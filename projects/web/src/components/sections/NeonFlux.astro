@@ -140,21 +140,21 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     },
     {
         id: "mcp",
-        tab: "MCP Access",
+        tab: "MCP v2 Access",
         hint: "Control settings from AI tools",
         icon: "config-sliders",
         channel: "On the Website",
-        aside: "Each token is bound to one server and one scope, and security controls such as anti-nuke, lockdown, moderation rules and private cases stay blocked over MCP",
+        aside: "Uses the stateless MCP v2 (2026-07-28) protocol with per-server tokens. Message reading stays strictly read-only with whitelist or blacklist channel filters, and security controls such as anti-nuke, lockdown, moderation rules and private cases stay blocked over MCP",
         messages: [
             {
                 from: "page",
                 card: {
-                    author: "Streamable HTTP · /api/mcp",
+                    author: "MCP v2 (2026-07-28) · /api/mcp",
                     title: "Scoped AI Dashboard Control",
-                    description: "Create revocable read-only or read-write tokens in the dashboard so MCP clients can run health checks, inspect settings and apply revision-checked updates with full audit logs",
+                    description: "Create revocable read-only or read-write tokens in the dashboard so MCP v2 clients can inspect settings, read allowed channels and forum posts, run health checks and apply revision-checked updates with full audit logs",
                     fields: [
-                        ["Tools", "Overview, health check, config read and apply, audit log, backups"],
-                        ["Guardrails", "Per-server tokens, live permission checks, security controls blocked"],
+                        ["Tools", "Discovery, overview, health check, channel and message reads, config read and apply, audit log, backups"],
+                        ["Guardrails", "Stateless MCP v2, dual bot and creator read permissions, channel filters, security controls blocked"],
                     ],
                 },
             },
@@ -175,7 +175,7 @@ const groups: { title: string; text: string; icon: IconName }[] = [
     { title: "Messages", text: "Announcements, greetings, Bluesky, X, YouTube and Twitch feeds, custom replies and cleanup", icon: "announce-megaphone" },
     { title: "Support", text: "Tickets, forum help desk and suggestions", icon: "support-lifebuoy" },
     { title: "Voice", text: "Temporary voice rooms and looking for a group", icon: "first-reply-radio" },
-    { title: "Setup", text: "Check NeonFlux, connect AI tools over MCP, apply presets, see analytics, edit structure and back up the server", icon: "config-sliders" },
+    { title: "Setup", text: "Check NeonFlux, connect AI tools over MCP v2, apply presets, see analytics, edit structure and back up the server", icon: "config-sliders" },
     { title: "Basics", text: "Ping, help, away status, prefix, command rules and reply style", icon: "commands-key" },
 ]
 
