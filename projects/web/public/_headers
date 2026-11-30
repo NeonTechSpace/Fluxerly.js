@@ -44,6 +44,9 @@
 /404.html
   X-Robots-Tag: noindex
 
+/sitemap.xml
+  X-Robots-Tag: noindex
+
 /llms.txt
   X-Robots-Tag: noindex
 

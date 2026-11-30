@@ -141,7 +141,7 @@ test("feature page SEO metadata stays Fluxer-native and follows prose rules", ()
 test("public _headers does not apply noindex to the root wildcard or duplicate API markdown rules", () => {
     const headers = readFileSync(new URL("../public/_headers", import.meta.url), "utf8")
     assert.doesNotMatch(headers, /^\/\*\s*\r?\n(?:[ \t]+[^\r\n]*\r?\n?)*?[ \t]+x-robots-tag\s*:[^\r\n]*noindex/im)
-    for (const route of ["/llms.txt", "/llms-full.txt", "/SKILL.md", "/docs/*.md", "/docs/*.txt"]) {
+    for (const route of ["/sitemap.xml", "/llms.txt", "/llms-full.txt", "/SKILL.md", "/docs/*.md", "/docs/*.txt"]) {
         assert.ok(headers.includes(`${route}\n  X-Robots-Tag: noindex`), `missing noindex rule for ${route}`)
     }
     assert.equal(headers.includes("/docs/api/*.md"), false, "/docs/*.md already matches nested API Markdown on Cloudflare Pages")
