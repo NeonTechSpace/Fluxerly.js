@@ -205,7 +205,16 @@ test("CLI command and TypeScript snippet sync with package manager and self-host
             instanceOrigin: "https://chat.example.com",
             packageManager: "pnpm",
         }),
-        "pnpm exec fluxerly invite 42 --instance https://chat.example.com",
+        'pnpm exec fluxerly invite 42 --instance "https://chat.example.com"',
+    )
+    assert.equal(
+        buildInviteCliCommand({
+            applicationId: "42",
+            orderedNames: [],
+            instanceOrigin: "http://[::1]:3000",
+            packageManager: "npm",
+        }),
+        'npx --no fluxerly invite 42 --instance "http://[::1]:3000"',
     )
 
     const hostedUrl = buildInstallationUrl({

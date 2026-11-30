@@ -146,7 +146,7 @@ export function buildInviteCliCommand({
 }): string {
     const parts = [pmExecPrefix[packageManager], "fluxerly", "invite", applicationId]
     if (orderedNames.length > 0) parts.push("--permissions", orderedNames.join(","))
-    if (instanceOrigin !== defaultHostedInstance) parts.push("--instance", instanceOrigin)
+    if (instanceOrigin !== defaultHostedInstance) parts.push("--instance", JSON.stringify(instanceOrigin))
     return parts.join(" ")
 }
 

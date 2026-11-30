@@ -490,7 +490,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         </button>
                     </div>
                     <div className="ib-snippet-box">
-                        <pre className="ib-snippet-pre" tabIndex={0} aria-label="TypeScript Snippet">
+                        <pre className="ib-snippet-pre" role="region" tabIndex={0} aria-label="TypeScript Snippet">
                             <code data-ib-code>{codeSnippet}</code>
                         </pre>
                     </div>

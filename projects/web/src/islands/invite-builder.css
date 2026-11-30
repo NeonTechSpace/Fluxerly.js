@@ -588,6 +588,7 @@
     white-space: pre;
     background: transparent;
     border: 0;
+    border-radius: inherit;
     box-shadow: none;
     scrollbar-width: thin;
     scrollbar-color: var(--hair-strong) transparent;
