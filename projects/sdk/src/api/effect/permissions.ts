@@ -41,7 +41,7 @@ export interface PermissionHelpers {
      * Use the default right before an action where a stale grant matters. With caches disabled, `preferCache` behaves as the default.
      * A thread channel adds a read of its parent channel, and the result follows Fluxer's thread rule as in calculate.
      * Underlying fetches can enter enabled caches, but the calculated result is not cached.
-     * The sequential reads are separate observations, so the result does not guarantee a later action will succeed.
+     * The underlying reads are separate observations, so the result does not guarantee a later action will succeed.
      * The default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers the helper's reads, including queueing and retries. Required cleanup is awaited and can finish after the deadline.
      * Only fetches count toward it, so reads served by a cache need no time.
      * Invalid target, deadline or a `preferCache` that is not a boolean fails with permissions.fetch reason input.

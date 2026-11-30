@@ -103,12 +103,22 @@ export function rateRoute(
         users: "user_id",
         webhooks: "webhook_id",
         invites: "invite_code",
+        streams: "stream_key",
     }
     for (let index = 1; index < parts.length - 1; index++) {
         const parameter = names[parts[index]!]
         if (!parameter || !parts[index + 1]) continue
-        parameters[parameter] = parts[index + 1]!
-        if (parameter === "user_id") parameters.target_id = parts[index + 1]!
+        const raw = parts[index + 1]!
+        let value = raw
+        if (parameter === "stream_key" && raw.includes("%")) {
+            try {
+                value = decodeURIComponent(raw)
+            } catch {
+                // allow-silent: Malformed percent-encoding stays as the raw segment for bucket isolation
+            }
+        }
+        parameters[parameter] = value
+        if (parameter === "user_id") parameters.target_id = value
     }
     // Message, member, role and emoji identifiers do not partition these learned
     // provider templates. Distinct endpoint shapes still get separate provisional keys
@@ -235,6 +245,8 @@ export class RateLimits {
             return undefined
         }
         alias.expires = now + aliasIdleMs
+        this.#aliases.delete(route)
+        this.#aliases.set(route, alias)
         return alias
     }
 
@@ -325,6 +337,12 @@ export class RateLimits {
         )
         // A response from an older dispatched attempt must not undo a newer mapping
         if (!previous || sequence >= previous.sequence) {
+            if (!previous && this.#aliases.size >= capacity) {
+                for (const [candidate, alias] of this.#aliases) {
+                    if (alias.expires <= now && !this.#protected(alias.key, now) && alias.carryUntil <= now)
+                        this.#aliases.delete(candidate)
+                }
+            }
             if (!previous && this.#aliases.size >= capacity) {
                 for (const [candidate, alias] of this.#aliases) {
                     if (!this.#protected(alias.key, now) && alias.carryUntil <= now) {

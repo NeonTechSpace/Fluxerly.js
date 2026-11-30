@@ -23,6 +23,7 @@ import {
 import { TransportError, withDeadline } from "#sdk/internal/effect-failures"
 import { record } from "#sdk/internal/decode/primitives"
 import { suspendInput } from "#sdk/internal/defects"
+import { parseRetryAfterHeader } from "#sdk/internal/rest/classify"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
 import { createInstanceLinks } from "#sdk/helpers"
@@ -191,14 +192,15 @@ function redirectUrl(location: string, previous: string, allowInsecure: boolean)
 }
 
 function retryAfter(response: Response, body: unknown): number | null {
-    const header = response.headers.get("retry-after")
-    let delay = header === null ? NaN : Number(header) * 1_000
-    if (header !== null && !Number.isFinite(delay)) delay = Date.parse(header) - Date.now()
+    let delay = parseRetryAfterHeader(response.headers.get("retry-after"))
     if (record(body) && typeof body.retry_after === "number") {
         const fromBody = body.retry_after * 1_000
-        if (Number.isFinite(fromBody) && fromBody >= 0) delay = Math.max(Number.isFinite(delay) ? delay : 0, fromBody)
+        if (Number.isFinite(fromBody) && fromBody >= 0) {
+            const bodyDelay = Math.ceil(fromBody)
+            delay = delay === null ? bodyDelay : Math.max(delay, bodyDelay)
+        }
     }
-    return Number.isFinite(delay) && delay >= 0 ? Math.ceil(delay) : null
+    return delay
 }
 
 /** Read the optional web domain migration switch. Malformed or absent data is treated as no announced migration */
@@ -581,24 +583,24 @@ export class InstanceResolver {
         const owner = this
         return Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
-                if (owner.#closed) return yield* Effect.fail(new ClientClosedError())
-                if (owner.#cached) return owner.#cached.context
-                const active = owner.#active
-                // During a discovery rate limit, a new request would only be refused again
-                const cooling = Math.ceil(owner.#coolUntil - owner.now())
-                if (!active && cooling > 0) return yield* Effect.fail(new RateLimitError("http", cooling))
-                if (active?.stopping) {
-                    yield* restore(Deferred.await(active.finished))
-                    return yield* owner.resolve()
-                }
-                const task = active ?? (yield* owner.#start())
-                task.waiters += 1
-                return yield* restore(
-                    Deferred.await(task.result).pipe(
+                while (true) {
+                    if (owner.#closed) return yield* Effect.fail(new ClientClosedError())
+                    if (owner.#cached) return owner.#cached.context
+                    const active = owner.#active
+                    // During a discovery rate limit, a new request would only be refused again
+                    const cooling = Math.ceil(owner.#coolUntil - owner.now())
+                    if (!active && cooling > 0) return yield* Effect.fail(new RateLimitError("http", cooling))
+                    if (active?.stopping) {
+                        yield* restore(Deferred.await(active.finished))
+                        continue
+                    }
+                    const task = active ?? (yield* owner.#start())
+                    task.waiters += 1
+                    return yield* restore(Deferred.await(task.result)).pipe(
                         Effect.map((value) => value.context),
                         Effect.onExit(() => owner.#release(task)),
-                    ),
-                )
+                    )
+                }
             }),
         )
     }

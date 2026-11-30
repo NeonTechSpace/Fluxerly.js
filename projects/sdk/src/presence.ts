@@ -100,7 +100,7 @@ export class PresenceError extends FluxerlyError {
                 code: `presence.${reason}`,
                 hint:
                     reason === "limit"
-                        ? "Reduce the member count or request size when those limits apply. Clearing releases member capacity. A sent community selection keeps its community slot until that shard starts a fresh gateway session or the client confirms a community leave"
+                        ? "Reduce the member count or request size, or clear an unused community selection with setMembers(guildId, []) to free its community and member capacity"
                         : operationFailureHint({
                               reason,
                               outcome: "notDispatched",

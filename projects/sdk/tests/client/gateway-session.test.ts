@@ -299,4 +299,34 @@ describeBothApis("gateway session", (mode) => {
         })
         expect(postReadyServer.sockets).toHaveLength(1)
     })
+
+    test("reports field s for non-integer or negative dispatch sequence numbers", async () => {
+        for (const sequence of [-1, 1.5]) {
+            const { client } = await start(
+                mode,
+                {
+                    autoReady: false,
+                    onCommand: (command, socket) => {
+                        if (command.op === Opcode.identify)
+                            socket.send(
+                                JSON.stringify({
+                                    op: Opcode.dispatch,
+                                    s: sequence,
+                                    t: "READY",
+                                    d: { session_id: "fixture-session" },
+                                }),
+                            )
+                    },
+                },
+                { maxStartupAttempts: 1 },
+            )
+            expect(await outcome(client.connect())).toMatchObject({
+                error: {
+                    _tag: "ConnectionError",
+                    reason: "protocol",
+                    details: { opcode: Opcode.dispatch, field: "s" },
+                },
+            })
+        }
+    })
 })

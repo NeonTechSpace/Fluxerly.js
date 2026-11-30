@@ -301,13 +301,24 @@ test.each(modes)("%s copies the target before remote reads can observe a caller 
 
 test.each(modes)("%s preserves resource failures and rejects cross-guild remote snapshots", async (mode) => {
     const calls: string[] = []
-    rest(async (url) => {
+    let channelAborted = false
+    rest(async (url, init) => {
         const path = new URL(url).pathname
         calls.push(path)
         if (path.endsWith("/guilds/20")) return Response.json(wireGuild())
         if (path.endsWith("/members/30")) return Response.json(wireMember())
         // A rejection that is not retried keeps the test free of real retry backoff
-        return Response.json({ message: "Missing access", code: 50001 }, { status: 403 })
+        if (path.endsWith("/roles")) return Response.json({ message: "Missing access", code: 50001 }, { status: 403 })
+        if (path.endsWith("/channels/50"))
+            return new Promise<Response>((_resolve, reject) => {
+                const abort = () => {
+                    channelAborted = true
+                    reject(new DOMException("Aborted", "AbortError"))
+                }
+                if (init.signal?.aborted) abort()
+                else init.signal?.addEventListener("abort", abort, { once: true })
+            })
+        throw Error(`Unexpected request ${path}`)
     })
     const api = await setup(mode)
     await expect(api.fetch(target)).rejects.toMatchObject({
@@ -316,12 +327,10 @@ test.each(modes)("%s preserves resource failures and rejects cross-guild remote 
         reason: "rejected",
         status: 403,
     })
-    // The guild and member were read once and the channel never. The REST layer owns how often roles are retried
-    expect(calls.filter((path) => path !== "/api/v1/guilds/20/roles")).toEqual([
-        "/api/v1/guilds/20",
-        "/api/v1/guilds/20/members/30",
-    ])
+    expect(calls).toContain("/api/v1/guilds/20")
+    expect(calls).toContain("/api/v1/guilds/20/members/30")
     expect(calls).toContain("/api/v1/guilds/20/roles")
+    expect(channelAborted).toBe(true)
 
     rest(async (url) => {
         const path = new URL(url).pathname
@@ -344,30 +353,32 @@ test.each(modes)("%s gives later permission reads only the shared deadline remai
     vi.spyOn(Effect.runSync(Clock.Clock), "monotonicTimeNanosUnsafe").mockImplementation(() =>
         BigInt(Math.floor(performance.now() * 1_000_000)),
     )
-    let enteredGuild!: () => void
     let enteredMember!: () => void
-    let memberAborted = false
-    const guildRead = new Promise<void>((resolve) => {
-        enteredGuild = resolve
-    })
+    let enteredRoles!: () => void
+    let rolesAborted = false
     const memberRead = new Promise<void>((resolve) => {
         enteredMember = resolve
     })
+    const rolesRead = new Promise<void>((resolve) => {
+        enteredRoles = resolve
+    })
     rest(async (url, init) => {
         const path = new URL(url).pathname
-        if (path.endsWith("/guilds/20")) {
-            enteredGuild()
+        if (path.endsWith("/guilds/20")) return Response.json(wireGuild())
+        if (path.endsWith("/channels/50")) return Response.json(wireChannel([]))
+        if (path.endsWith("/members/30")) {
+            enteredMember()
             await new Promise((resolve) => setTimeout(resolve, 40))
-            return Response.json(wireGuild())
+            return Response.json(wireMember())
         }
-        if (!path.endsWith("/members/30")) throw Error(`Unexpected request ${path}`)
-        enteredMember()
+        if (!path.endsWith("/roles")) throw Error(`Unexpected request ${path}`)
+        enteredRoles()
         return new Promise<Response>((_resolve, reject) => {
             const signal = init.signal as AbortSignal
             signal.addEventListener(
                 "abort",
                 () => {
-                    memberAborted = true
+                    rolesAborted = true
                     reject(new DOMException("Timed out", "AbortError"))
                 },
                 { once: true },
@@ -375,27 +386,28 @@ test.each(modes)("%s gives later permission reads only the shared deadline remai
         })
     })
     const api = await setup(mode)
-    const pending = api.fetch(target, { timeoutMs: 50 }).then(
+    // With preferCache enabled, the role fetch starts only after the member's roleIds arrive and shares the remainder
+    const pending = api.fetch(target, { timeoutMs: 50, preferCache: true }).then(
         () => undefined,
         (error) => error,
     )
-    await guildRead
-    await vi.advanceTimersByTimeAsync(40)
     await memberRead
+    await vi.advanceTimersByTimeAsync(40)
+    await rolesRead
     await vi.advanceTimersByTimeAsync(11)
-    expect(memberAborted).toBe(true)
+    expect(rolesAborted).toBe(true)
     expect(await pending).toMatchObject({
         _tag: "GuildOperationError",
-        operation: "members.fetch",
+        operation: "roles.fetchAll",
         reason: "timeout",
     })
 })
 
 test.each(modes)("%s permission fetch awaits request cleanup on cancellation", async (mode) => {
     let active = 0
-    // The aborted request finishes its cleanup only when the test releases it
+    // The aborted requests finish their cleanup only when the test releases them
     const cleanup = Promise.withResolvers<void>()
-    let aborted = false
+    let aborted = 0
     rest(
         async (_url, init) =>
             new Promise<Response>((_resolve, reject) => {
@@ -403,7 +415,7 @@ test.each(modes)("%s permission fetch awaits request cleanup on cancellation", a
                 ;(init.signal as AbortSignal).addEventListener(
                     "abort",
                     () => {
-                        aborted = true
+                        aborted++
                         void cleanup.promise.then(() => {
                             active--
                             reject(new DOMException("Aborted", "AbortError"))
@@ -420,7 +432,7 @@ test.each(modes)("%s permission fetch awaits request cleanup on cancellation", a
             settled = true
         }
         void pending.then(mark, mark)
-        await vi.waitFor(() => expect(aborted).toBe(true))
+        await vi.waitFor(() => expect(aborted).toBe(4))
         // One host turn drains the promise jobs that would settle an operation not waiting for its cleanup
         await turn()
         expect(settled).toBe(false)
@@ -431,7 +443,7 @@ test.each(modes)("%s permission fetch awaits request cleanup on cancellation", a
         const controller = new AbortController()
         if (api.native) {
             const pending = Effect.runPromiseExit(api.native.permissions.fetch(target), { signal: controller.signal })
-            await vi.waitFor(() => expect(active).toBe(1))
+            await vi.waitFor(() => expect(active).toBe(4))
             controller.abort()
             await release(pending)
             const failure = await pending
@@ -441,7 +453,7 @@ test.each(modes)("%s permission fetch awaits request cleanup on cancellation", a
                 const result = await api.defaultApi!.permissions.fetch(target, { signal: controller.signal })
                 return result.isErr() ? result.error : undefined
             })()
-            await vi.waitFor(() => expect(active).toBe(1))
+            await vi.waitFor(() => expect(active).toBe(4))
             controller.abort()
             await release(pending)
             expect(await pending).toMatchObject({ _tag: "CancelledError" })
@@ -1028,3 +1040,140 @@ test("the sendable-channels filter of the fetchChannels examples keeps only chan
         .map(({ channel }) => channel.id)
     expect(sendable).toEqual(["1", "2"])
 })
+
+test.each(modes)("%s fetch dispatches independent permission reads concurrently", async (mode) => {
+    const barrier = Promise.withResolvers<void>()
+    const started: string[] = []
+    rest(async (url, init) => {
+        const path = new URL(url).pathname
+        started.push(path)
+        if (started.length === 4) barrier.resolve()
+        const abort = () => barrier.reject(new Error("Concurrent fetch aborted"))
+        init.signal?.addEventListener("abort", abort, { once: true })
+        try {
+            await barrier.promise
+        } finally {
+            init.signal?.removeEventListener("abort", abort)
+        }
+        if (path.endsWith("/guilds/20")) return Response.json(wireGuild())
+        if (path.endsWith("/members/30")) return Response.json(wireMember())
+        if (path.endsWith("/roles")) return Response.json([wireRole("20", 2n), wireRole("40", 4n)])
+        if (path.endsWith("/channels/50")) return Response.json(wireChannel([]))
+        throw Error(`Unexpected request ${path}`)
+    })
+    const api = await setup(mode)
+    expect(await api.fetch(target, { timeoutMs: 1_000 })).toBe(6n)
+    expect(started).toHaveLength(4)
+})
+
+test.each(modes)(
+    "%s fetchChannels dispatches independent reads concurrently, cancels siblings on failure and awaits cleanup on cancellation",
+    async (mode) => {
+        const barrier = Promise.withResolvers<void>()
+        const started: string[] = []
+        rest(async (url, init) => {
+            const path = new URL(url).pathname
+            started.push(path)
+            if (started.length === 4) barrier.resolve()
+            const abort = () => barrier.reject(new Error("Concurrent fetchChannels aborted"))
+            init.signal?.addEventListener("abort", abort, { once: true })
+            try {
+                await barrier.promise
+            } finally {
+                init.signal?.removeEventListener("abort", abort)
+            }
+            if (path.endsWith("/guilds/20")) return Response.json(wireGuild())
+            if (path.endsWith("/members/30")) return Response.json(wireMember())
+            if (path.endsWith("/roles")) return Response.json([wireRole("20", 2n), wireRole("40", 4n)])
+            if (path.endsWith("/guilds/20/channels")) return Response.json([listedChannel("50", [])])
+            throw Error(`Unexpected request ${path}`)
+        })
+        const api = await setup(mode)
+        const result = await api.fetchChannels(channelTarget, { timeoutMs: 1_000 })
+        expect(started).toHaveLength(4)
+        expect(result.map(({ channel, permissions }) => [channel.id, permissions])).toEqual([["50", 6n]])
+
+        // A failure in one read aborts all 3 sibling reads and preserves the failing resource error
+        const failureBarrier = Promise.withResolvers<void>()
+        let failureStarted = 0
+        let siblingsAborted = 0
+        rest(async (url, init) => {
+            const path = new URL(url).pathname
+            if (++failureStarted === 4) failureBarrier.resolve()
+            await failureBarrier.promise
+            if (path.endsWith("/guilds/20/channels"))
+                return Response.json({ message: "Missing access", code: 50001 }, { status: 403 })
+            return new Promise<Response>((_resolve, reject) => {
+                const abort = () => {
+                    siblingsAborted++
+                    reject(new DOMException("Sibling cancelled", "AbortError"))
+                }
+                if (init.signal?.aborted) abort()
+                else init.signal?.addEventListener("abort", abort, { once: true })
+            })
+        })
+        await expect(api.fetchChannels(channelTarget)).rejects.toMatchObject({
+            _tag: "ChannelOperationError",
+            operation: "channels.fetchAll",
+            reason: "rejected",
+            status: 403,
+        })
+        expect(siblingsAborted).toBe(3)
+
+        // Caller cancellation aborts all 4 concurrent reads and waits for their cleanup before settling
+        let active = 0
+        let aborted = 0
+        const cleanup = Promise.withResolvers<void>()
+        rest(
+            async (_url, init) =>
+                new Promise<Response>((_resolve, reject) => {
+                    active++
+                    ;(init.signal as AbortSignal).addEventListener(
+                        "abort",
+                        () => {
+                            aborted++
+                            void cleanup.promise.then(() => {
+                                active--
+                                reject(new DOMException("Aborted", "AbortError"))
+                            })
+                        },
+                        { once: true },
+                    )
+                }),
+        )
+        try {
+            const controller = new AbortController()
+            let settled = false
+            const pending = api.native
+                ? Effect.runPromiseExit(api.native.permissions.fetchChannels(channelTarget), {
+                      signal: controller.signal,
+                  })
+                : api.defaultApi!.permissions.fetchChannels(channelTarget, { signal: controller.signal })
+            void pending.then(
+                () => {
+                    settled = true
+                },
+                () => {
+                    settled = true
+                },
+            )
+            await vi.waitFor(() => expect(active).toBe(4))
+            controller.abort()
+            await vi.waitFor(() => expect(aborted).toBe(4))
+            await turn()
+            expect(settled).toBe(false)
+            cleanup.resolve()
+            const final = await pending
+            if (api.native) {
+                const exit = final as Exit.Exit<unknown, unknown>
+                expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+            } else {
+                const res = final as { isErr(): boolean; error?: unknown }
+                expect(res.isErr() && res.error).toMatchObject({ _tag: "CancelledError" })
+            }
+            expect(active).toBe(0)
+        } finally {
+            cleanup.resolve()
+        }
+    },
+)

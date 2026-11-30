@@ -876,23 +876,33 @@ function forwardLines(
     configuration: ChildConfiguration,
     logger: ClientLogger,
     done: () => void,
-) {
-    if (!stream) return done()
+): () => void {
+    if (!stream) {
+        done()
+        return () => undefined
+    }
     const label = outputLabel(configuration)
     const { format, color } = logger.consoleFormat(name)
     let pending = ""
     let skipping = false
     let finished = false
+    let waitingDrain = false
+    const onDrain = () => {
+        waitingDrain = false
+        if (!finished) stream.resume()
+    }
     const emit = (line: string) => {
         const text =
             format === "json" ? jsonOutputLine(line, configuration, name) : prettyOutputLine(line, label, color)
-        if (!target.write(`${text}\n`) && !stream.isPaused()) {
+        if (!target.write(`${text}\n`) && !finished && !stream.isPaused()) {
             stream.pause()
-            target.once("drain", () => stream.resume())
+            if (!waitingDrain) {
+                waitingDrain = true
+                target.once("drain", onDrain)
+            }
         }
     }
-    stream.setEncoding("utf8")
-    stream.on("data", (chunk: string) => {
+    const onData = (chunk: string) => {
         let start = 0
         while (start < chunk.length) {
             const end = chunk.indexOf("\n", start)
@@ -912,19 +922,23 @@ function forwardLines(
                 skipping = false
             }
         }
-    })
+    }
     const finish = () => {
         if (finished) return
         finished = true
+        if (waitingDrain) {
+            waitingDrain = false
+            target.off("drain", onDrain)
+        }
+        stream.off("data", onData)
+        stream.off("end", finish)
+        stream.off("close", finish)
         if (pending !== "" && !skipping) emit(pending)
         pending = ""
         done()
     }
-    stream.once("end", finish)
-    stream.once("close", finish)
-    // A read error ends forwarding of this stream while the child can keep running, so the error is recorded. The child's
-    // exit is still observed and logged separately
-    stream.once("error", (error) => {
+    const onError = (error: unknown) => {
+        if (finished) return
         logger.log({
             level: "warn",
             category: "supervisor",
@@ -934,7 +948,15 @@ function forwardLines(
             fields: { child: configuration.id, shards: configuration.assignment.shardIds.join(","), stream: name },
         })
         finish()
-    })
+    }
+    stream.setEncoding("utf8")
+    stream.on("data", onData)
+    stream.once("end", finish)
+    stream.once("close", finish)
+    // A read error ends forwarding of this stream while the child can keep running, so the error is recorded. The child's
+    // exit is still observed and logged separately
+    stream.on("error", onError)
+    return finish
 }
 
 /** Owns only processes forked from one local supervisor instance */
@@ -1226,11 +1248,13 @@ export class SupervisorOwner {
         let openStreams = output === "prefix" ? 2 : 0
         let exited: [number | null, NodeJS.Signals | null] | undefined
         let grace: ReturnType<typeof setTimeout> | undefined
+        const stopForwarders: Array<() => void> = []
         const settle = (force = false) => {
             if (!exited || (openStreams > 0 && !force)) return
             const [code, signal] = exited
             exited = undefined
             if (grace) clearTimeout(grace)
+            if (force) for (const stop of stopForwarders) stop()
             this.#exit(slot, child, generation, code, signal)
         }
         if (output === "prefix") {
@@ -1239,8 +1263,10 @@ export class SupervisorOwner {
                 settle()
             }
             const logger = this.#configuration!.logger
-            forwardLines(child.stdout, process.stdout, "stdout", slot.configuration, logger, drained)
-            forwardLines(child.stderr, process.stderr, "stderr", slot.configuration, logger, drained)
+            stopForwarders.push(
+                forwardLines(child.stdout, process.stdout, "stdout", slot.configuration, logger, drained),
+                forwardLines(child.stderr, process.stderr, "stderr", slot.configuration, logger, drained),
+            )
         }
         this.#log(
             "info",
@@ -1262,10 +1288,17 @@ export class SupervisorOwner {
             )
             this.#fail(new SupervisorError(slot.configuration.id, "startupTimeout"))
         }, startupTimeoutMs)
-        child.on("message", (message: unknown) => this.#message(slot, child, generation, message))
+        let childErrored = false
+        const onMessage = (message: unknown) => this.#message(slot, child, generation, message)
+        child.on("message", onMessage)
         child.once("disconnect", () => this.#disconnect(slot, child, generation))
-        child.once("error", (error) => this.#childError(slot, child, generation, error))
+        child.on("error", (error) => {
+            if (childErrored) return
+            childErrored = true
+            this.#childError(slot, child, generation, error)
+        })
         child.once("exit", (code, signal) => {
+            child.off?.("message", onMessage)
             exited = [code, signal]
             if (openStreams > 0) grace = setTimeout(() => settle(true), outputDrainGraceMs)
             settle()
@@ -2378,6 +2411,7 @@ export class ChildBridge {
         if (this.#ended) return this.#cleanup(false)
         this.#ended = true
         this.#stopping = true
+        this.#abort.abort()
         Deferred.doneUnsafe(this.#assignment, Effect.fail(new SupervisorChildError("protocol")))
         Deferred.doneUnsafe(this.#stop, Effect.fail(new SupervisorChildError("protocol")))
         this.#cleanup(false)

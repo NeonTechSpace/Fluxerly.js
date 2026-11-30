@@ -661,3 +661,63 @@ test("safe alias eviction discards learning, not a live denial", () => {
     expect(state.wait(channelRoute("1").key, 2)).toBe(0)
     expect(state.wait(channelRoute("2").key, 2)).toBe(1001)
 })
+
+test("refreshing an alias keeps it ahead of older untouched entries during LRU eviction", () => {
+    const state = new RateLimits()
+    for (let index = 1; index <= 2048; index++) {
+        state.observe(state.begin(channelRoute(String(index))), limited("account-wide", 10), 0)
+    }
+    // Touching the first route moves it to most-recently-used so eviction targets the second route instead
+    expect(state.wait(channelRoute("1").key, 100)).toBe(0)
+    state.observe(state.begin(channelRoute("2049")), limited("account-wide", 0), 101)
+    expect(state.wait(channelRoute("1").key, 102)).toBe(1101)
+    expect(state.wait(channelRoute("2").key, 102)).toBe(0)
+    expect(state.wait(channelRoute("3").key, 102)).toBe(1101)
+})
+
+test("learning a new alias at capacity sweeps expired aliases before evicting live entries", () => {
+    const state = new RateLimits()
+    for (let index = 1; index <= 100; index++) {
+        state.observe(state.begin(channelRoute(String(index))), limited("account-wide", 10), 0)
+    }
+    for (let index = 101; index <= 2048; index++) {
+        state.observe(state.begin(channelRoute(String(index))), limited("account-wide", 10), 200_000)
+    }
+    expect(state.inspect().aliases).toBe(2048)
+
+    // At 350_000 ms, entries 1..100 have passed the 300_000 ms idle window while 101..2048 are still live
+    state.observe(state.begin(channelRoute("2049")), limited("account-wide", 0), 350_000)
+    expect(state.inspect().aliases).toBe(1949)
+    expect(state.wait(channelRoute("101").key, 350_001)).toBe(351_000)
+    expect(state.wait(channelRoute("2048").key, 350_001)).toBe(351_000)
+    expect(state.wait(channelRoute("1").key, 350_001)).toBe(0)
+})
+
+test("stream_key templates partition rate limits per stream without triggering client-wide overflow", () => {
+    for (const [template, method, suffix] of [
+        ["channel:stream:update::stream_key", "PATCH", "stream"],
+        ["channel:stream:preview:get::stream_key", "GET", "preview"],
+        ["channel:stream:preview:post::stream_key", "POST", "preview"],
+        ["channel:stream:preview:upload_url::stream_key", "POST", "preview/upload-url"],
+        ["channel:stream:preview:delete::stream_key", "DELETE", "preview"],
+    ] as const) {
+        const state = new RateLimits()
+        const firstEncoded = rateRoute(method, `/streams/20%3A30%3A100/${suffix}`, "streams")
+        const firstRaw = rateRoute(method, `/streams/20:30:100/${suffix}`, "streams")
+        const second = rateRoute(method, `/streams/20%3A30%3A200/${suffix}`, "streams")
+        const unrelated = channelRoute("99")
+
+        expect(firstEncoded.parameters.stream_key).toBe("20:30:100")
+        expect(firstRaw.parameters.stream_key).toBe("20:30:100")
+        expect(firstEncoded.key).not.toContain("20:30:100")
+
+        const target = state.observe(state.begin(firstEncoded), limited(template, 0), 0)
+        expect(target).not.toBe("overflow")
+        expect(state.observe(state.begin(second), limited(template, 10), 0)).not.toBe("overflow")
+
+        expect(state.wait(firstEncoded.key, 1)).toBe(1000)
+        expect(state.wait(firstRaw.key, 1)).toBe(1000)
+        expect(state.wait(second.key, 1)).toBe(0)
+        expect(state.wait(unrelated.key, 1)).toBe(0)
+    }
+})

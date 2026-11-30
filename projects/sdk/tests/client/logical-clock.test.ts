@@ -154,10 +154,11 @@ const permissionOwner = (
                 if (operation === "members.fetch") return permissionMember
                 return [permissionRole("20", 0n), permissionRole("40", 4n)]
             }),
-        channel: (_operation: string, _request: unknown, options: { timeoutMs?: number }) =>
+        channel: (_operation: string, build: () => { readonly path: string }, options: { timeoutMs?: number }) =>
             Effect.gen(function* () {
                 timeouts.push(options.timeoutMs!)
                 yield* TestClock.adjust(10)
+                if (build().path === "/channels/51") return { id: "51", guildId: "20", type: 11, parentId: "50" }
                 return { id: "50", guildId: "20", type: 0, permissionOverwrites: [] }
             }),
     }) as unknown as Parameters<typeof fetchPermissions>[0]
@@ -168,10 +169,11 @@ test("composed owner workflows decrement one creation-Clock budget", async () =>
             const clock = yield* Clock.Clock
             const timeouts: number[] = []
             const owner = permissionOwner(new LogicalScheduler(clock), timeouts)
+            // The four independent reads start concurrently at t=0, then the parent-channel read follows after them
             expect(
-                yield* fetchPermissions(owner, { guildId: "20", userId: "30", channelId: "50" }, { timeoutMs: 100 }),
+                yield* fetchPermissions(owner, { guildId: "20", userId: "30", channelId: "51" }, { timeoutMs: 100 }),
             ).toBe(4n)
-            expect(timeouts).toEqual([100, 90, 80, 70])
+            expect(timeouts).toEqual([100, 100, 100, 100, 60])
         }),
     )
 })
@@ -181,18 +183,18 @@ test("cache-first permission reads charge only their remote reads to the deadlin
         Effect.gen(function* () {
             const clock = yield* Clock.Clock
             const timeouts: number[] = []
-            // The guild and member are cached, but only the everyone role is, so one list read replaces the roles
+            // The guild and member are cached, so only the roles list, thread and parent channel are fetched remotely
             const owner = permissionOwner(new LogicalScheduler(clock), timeouts, {
                 resources: { guilds: permissionGuild, members: permissionMember, "roles:20": permissionRole("20", 0n) },
             })
             expect(
                 yield* fetchPermissions(
                     owner,
-                    { guildId: "20", userId: "30", channelId: "50" },
+                    { guildId: "20", userId: "30", channelId: "51" },
                     { timeoutMs: 100, preferCache: true },
                 ),
             ).toBe(4n)
-            expect(timeouts).toEqual([100, 90])
+            expect(timeouts).toEqual([100, 100, 80])
         }),
     )
 })

@@ -3,8 +3,18 @@
  * Captures classifyResponse(response, context) across representative (method, status, flags, headers, body)
  * combinations and its side-effect callbacks, stored in a reviewable snapshot fixture
  */
-import { expect, test } from "vitest"
-import { classifyResponse, RestFailure, type ClassifyContext, type Outcome } from "../../src/internal/rest/classify.js"
+import { afterEach, expect, test, vi } from "vitest"
+import {
+    classifyResponse,
+    parseRetryAfterHeader,
+    RestFailure,
+    type ClassifyContext,
+    type Outcome,
+} from "../../src/internal/rest/classify.js"
+
+afterEach(() => {
+    vi.restoreAllMocks()
+})
 
 interface ClassifyCase {
     readonly name: string
@@ -301,4 +311,130 @@ async function renderMatrix(): Promise<string> {
 
 test("REST response classification matrix matches snapshot", async () => {
     await expect(await renderMatrix()).toMatchFileSnapshot("./rest-classify-matrix.snapshot.txt")
+})
+
+test("parseRetryAfterHeader parses strict seconds and HTTP dates while rejecting empty and invalid strings", () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 0)
+    expect(parseRetryAfterHeader(null, now)).toBeNull()
+    expect(parseRetryAfterHeader("", now)).toBeNull()
+    expect(parseRetryAfterHeader("   ", now)).toBeNull()
+    expect(parseRetryAfterHeader("0", now)).toBe(0)
+    expect(parseRetryAfterHeader(" 0 ", now)).toBe(0)
+    expect(parseRetryAfterHeader("0.0", now)).toBe(0)
+    expect(parseRetryAfterHeader("2", now)).toBe(2_000)
+    expect(parseRetryAfterHeader(" 2.5 ", now)).toBe(2_500)
+    expect(parseRetryAfterHeader("0.0001", now)).toBe(1)
+    expect(parseRetryAfterHeader(new Date(now + 5_000).toUTCString(), now)).toBe(5_000)
+    expect(parseRetryAfterHeader(new Date(now - 5_000).toUTCString(), now)).toBe(0)
+    expect(parseRetryAfterHeader("Thursday, 01-Jan-26 12:00:03 GMT", now)).toBe(3_000)
+    expect(parseRetryAfterHeader("Thu Jan  1 12:00:04 2026", now)).toBe(4_000)
+    for (const invalid of [
+        "-5",
+        "+5",
+        "1e2",
+        "0x10",
+        "NaN",
+        "Infinity",
+        "abc 1",
+        "not-a-date",
+        "Thu, 99 Jan 2026 12:00:01 GMT",
+        "9".repeat(400),
+    ])
+        expect(parseRetryAfterHeader(invalid, now), invalid).toBeNull()
+})
+
+test("classifyResponse applies strict Retry-After parsing across 429, signed uploads and rejections", async () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 0)
+    vi.spyOn(Date, "now").mockReturnValue(now)
+    const makeContext = (upload = false): { context: ClassifyContext; effects: string[] } => {
+        const effects: string[] = []
+        return {
+            effects,
+            context: {
+                method: upload ? "PUT" : "POST",
+                retriesAsRead: false,
+                upload,
+                multipart: false,
+                preparation: false,
+                hasFeatureFallback: false,
+                progress: { outcome: "unknown" },
+                signal: new AbortController().signal,
+                cleanupDefects: [],
+                now: () => fixedNow,
+                pauseGlobal: (until) => effects.push(`pauseGlobal(${until - fixedNow})`),
+                pauseClient: (until) => {
+                    effects.push(`pauseClient(${until - fixedNow})`)
+                    return until
+                },
+                responded: () => effects.push("responded"),
+                pauseBucket: (until) => effects.push(`pauseBucket(${until - fixedNow})`),
+                notFound: () => effects.push("notFound"),
+            },
+        }
+    }
+
+    for (const header of ["", "   ", "0", "-5", "not-a-date", new Date(now - 1_000).toUTCString()]) {
+        const { context, effects } = makeContext()
+        await expect(
+            classifyResponse(
+                new Response(null, { status: 429, headers: { "x-ratelimit-global": "true", "retry-after": header } }),
+                context,
+            ),
+        ).rejects.toMatchObject({ reason: "rateLimit", status: 429, retryAfterMs: null })
+        expect(effects).toEqual([])
+    }
+
+    // Empty header must not block a valid body retry_after or pre-pause global for 0 ms
+    {
+        const { context, effects } = makeContext()
+        const classified = await classifyResponse(
+            Response.json(
+                { global: true, retry_after: 1.5 },
+                { status: 429, headers: { "x-ratelimit-global": "true", "retry-after": "   " } },
+            ),
+            context,
+        )
+        expect(classified).toMatchObject({ kind: "retry", retry: 1_500, global: true, pause: "client" })
+        expect(effects).toEqual(["pauseGlobal(1500)", "responded"])
+    }
+
+    // Future HTTP-date on 429 retries for the exact computed wait
+    {
+        const { context, effects } = makeContext()
+        const classified = await classifyResponse(
+            new Response(null, {
+                status: 429,
+                headers: { "x-ratelimit-bucket": "bucket-1", "retry-after": new Date(now + 4_000).toUTCString() },
+            }),
+            context,
+        )
+        expect(classified).toMatchObject({ kind: "retry", retry: 4_000, global: false, pause: "bucket" })
+        expect(effects).toEqual(["pauseBucket(4000)", "responded"])
+    }
+
+    const expectedByHeader: readonly [string, number | null][] = [
+        ["", null],
+        ["   ", null],
+        ["0", 0],
+        ["2.5", 2_500],
+        [new Date(now + 6_000).toUTCString(), 6_000],
+        [new Date(now - 2_000).toUTCString(), 0],
+        ["-5", null],
+        ["not-a-date", null],
+    ]
+    for (const [header, expected] of expectedByHeader) {
+        for (const [status, upload] of [
+            [429, true],
+            [503, false],
+        ] as const) {
+            const { context } = makeContext(upload)
+            await expect(
+                classifyResponse(new Response(null, { status, headers: { "retry-after": header } }), context),
+            ).rejects.toMatchObject({
+                reason: upload ? "rateLimit" : "rejected",
+                status,
+                retryAfterMs: expected,
+            })
+        }
+    }
 })

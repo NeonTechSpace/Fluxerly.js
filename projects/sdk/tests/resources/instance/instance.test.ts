@@ -87,6 +87,7 @@ function heldDiscovery() {
 afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+    vi.restoreAllMocks()
 })
 
 test.each(modes)(
@@ -873,6 +874,152 @@ test.each(modes)(
             await expect(settle(value.instance.resolve())).rejects.toMatchObject({
                 _tag: "ConnectionError",
                 reason: "protocol",
+            })
+            vi.unstubAllGlobals()
+        }
+    },
+)
+
+test.each(modes)(
+    "%s keeps a waiter that queued behind stopping discovery interruptible by its deadline",
+    async (mode) => {
+        vi.useFakeTimers({ now: 0, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] })
+        const first = heldDiscovery()
+        const second = heldDiscovery()
+        let calls = 0
+        vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+            calls += 1
+            return calls === 1 ? first.fetch(url, init) : second.fetch(url, init)
+        })
+        const value = await client(mode)
+        const firstResolve =
+            mode === "default"
+                ? (value as DefaultClient).instance.resolve({ timeoutMs: 1_000 })
+                : Effect.runPromiseExit((value as NativeClient).instance.resolve({ timeoutMs: 1_000 }))
+        await first.requestStarted
+        await vi.advanceTimersByTimeAsync(1_000)
+        await first.cleanupStarted
+
+        // The second caller arrives while the first discovery is stopping and must stay interruptible on its replacement
+        const secondResolve =
+            mode === "default"
+                ? (value as DefaultClient).instance.resolve({ timeoutMs: 1_000 })
+                : Effect.runPromiseExit((value as NativeClient).instance.resolve({ timeoutMs: 1_000 }))
+        await Promise.resolve()
+        await Promise.resolve()
+        first.releaseCleanup()
+        await second.requestStarted
+        expect(calls).toBe(2)
+
+        await vi.advanceTimersByTimeAsync(1_000)
+        await second.cleanupStarted
+        expect(second.aborts).toBe(1)
+        second.releaseCleanup()
+
+        for (const pending of [firstResolve, secondResolve]) {
+            if (mode === "default") {
+                const result = await (pending as ReturnType<DefaultClient["instance"]["resolve"]>)
+                expect(result.isErr() && result.error).toMatchObject({
+                    _tag: "ConnectionTimeoutError",
+                    timeoutMs: 1_000,
+                })
+            } else {
+                const exit = await (pending as Promise<Exit.Exit<unknown, unknown>>)
+                expect(Exit.isFailure(exit)).toBe(true)
+                if (Exit.isFailure(exit)) {
+                    const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+                    expect(failure?._tag === "Fail" && failure.error).toMatchObject({
+                        _tag: "ConnectionTimeoutError",
+                        timeoutMs: 1_000,
+                    })
+                }
+            }
+        }
+    },
+)
+
+test.each(modes)(
+    "%s keeps a waiter that queued behind stopping discovery cancellable by caller abort",
+    async (mode) => {
+        const first = heldDiscovery()
+        const second = heldDiscovery()
+        let calls = 0
+        vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+            calls += 1
+            return calls === 1 ? first.fetch(url, init) : second.fetch(url, init)
+        })
+        const value = await client(mode)
+        const firstAbort = new AbortController()
+        const secondAbort = new AbortController()
+        const firstResolve =
+            mode === "default"
+                ? (value as DefaultClient).instance.resolve({ signal: firstAbort.signal })
+                : Effect.runPromiseExit((value as NativeClient).instance.resolve(), { signal: firstAbort.signal })
+        await first.requestStarted
+        firstAbort.abort()
+        await first.cleanupStarted
+
+        const secondResolve =
+            mode === "default"
+                ? (value as DefaultClient).instance.resolve({ signal: secondAbort.signal })
+                : Effect.runPromiseExit((value as NativeClient).instance.resolve(), { signal: secondAbort.signal })
+        await turn()
+        first.releaseCleanup()
+        await second.requestStarted
+        expect(calls).toBe(2)
+
+        secondAbort.abort()
+        await second.cleanupStarted
+        expect(second.aborts).toBe(1)
+        second.releaseCleanup()
+
+        for (const pending of [firstResolve, secondResolve]) {
+            if (mode === "default") {
+                const result = await (pending as ReturnType<DefaultClient["instance"]["resolve"]>)
+                expect(result.isErr() && result.error).toBeInstanceOf(CancelledError)
+            } else {
+                const exit = await (pending as Promise<Exit.Exit<unknown, unknown>>)
+                expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+            }
+        }
+
+        vi.stubGlobal("fetch", async () => Response.json(document()))
+        expect((await settle(value.instance.resolve())).apiCodeVersion).toBe(7)
+    },
+)
+
+test.each(modes)(
+    "%s parses discovery Retry-After strictly across empty, numeric, HTTP-date and invalid values",
+    async (mode) => {
+        const now = Date.UTC(2026, 0, 1, 12, 0, 0)
+        vi.spyOn(Date, "now").mockReturnValue(now)
+        const cases: readonly {
+            readonly header: string | null
+            readonly body?: unknown
+            readonly expected: number | null
+        }[] = [
+            { header: "", expected: null },
+            { header: "   ", expected: null },
+            { header: "0", expected: 0 },
+            { header: "2", expected: 2_000 },
+            { header: "1.5", expected: 1_500 },
+            { header: new Date(now + 4_000).toUTCString(), expected: 4_000 },
+            { header: new Date(now - 5_000).toUTCString(), expected: 0 },
+            { header: "-5", expected: null },
+            { header: "not-a-date", expected: null },
+            { header: "", body: { retry_after: 3 }, expected: 3_000 },
+        ]
+        for (const entry of cases) {
+            vi.stubGlobal("fetch", async () => {
+                const headers = entry.header === null ? undefined : { "retry-after": entry.header }
+                return entry.body === undefined
+                    ? new Response("rate limited", { status: 429, ...(headers ? { headers } : {}) })
+                    : Response.json(entry.body, { status: 429, ...(headers ? { headers } : {}) })
+            })
+            const value = await client(mode)
+            await expect(settle(value.instance.resolve())).rejects.toMatchObject({
+                _tag: "RateLimitError",
+                retryAfterMs: entry.expected,
             })
             vi.unstubAllGlobals()
         }

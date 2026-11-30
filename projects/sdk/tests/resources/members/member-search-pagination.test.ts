@@ -1,7 +1,12 @@
 import { typedResult } from "../../support/settle.js"
 import { Effect, Exit, Scope, Stream } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
-import { createClient, type MemberSearchQuery, type MemberSearchIterationLimits } from "../../../src/index.js"
+import {
+    createClient,
+    GuildMemberJoinSourceTypes,
+    type MemberSearchQuery,
+    type MemberSearchIterationLimits,
+} from "../../../src/index.js"
 import { createClient as createNative } from "../../../src/effect.js"
 import { modes, type Mode } from "../../support/both-apis.js"
 import { stubFetchWithHostedDiscovery } from "../../support/hosted-discovery.js"
@@ -263,3 +268,84 @@ test.each(modes)("%s search and traversal preserve structural filters at consump
         { ...sent[2], query: "later", role_ids: ["403"] },
     ])
 })
+
+test.each(modes)(
+    "%s sensitive search traversal checks ManageGuild once across multiple pages and fails before sending when lacking permission",
+    async (mode) => {
+        const api = await setup(mode)
+        const requests: string[] = []
+        let rolePermissions = "32"
+        const selfMember = {
+            user: { id: "30", username: "bot", bot: true },
+            roles: [],
+            joined_at: "2026-01-01T00:00:00.000Z",
+            nick: null,
+            avatar: null,
+            banner: null,
+        }
+        const guild = {
+            id: "200",
+            owner_id: "40",
+            name: "Fixture guild",
+            features: [],
+            icon: null,
+            banner: null,
+            splash: null,
+            embed_splash: null,
+            content_warning_text: null,
+        }
+        stubFetchWithHostedDiscovery(async (url: string, init: RequestInit) => {
+            const path = new URL(url).pathname
+            requests.push(`${init.method} ${path}`)
+            if (path === "/api/v1/guilds/200/members/@me") return Response.json(selfMember)
+            if (path === "/api/v1/guilds/200") return Response.json(guild)
+            if (path === "/api/v1/guilds/200/roles")
+                return Response.json([
+                    {
+                        id: "200",
+                        name: "@everyone",
+                        color: 0,
+                        position: 0,
+                        permissions: rolePermissions,
+                        hoist: false,
+                        mentionable: false,
+                        unicode_emoji: null,
+                    },
+                ])
+            if (path === "/api/v1/guilds/200/members-search") {
+                const body = JSON.parse(String(init.body)) as { offset: number }
+                return body.offset === 0
+                    ? page(["301", "302"], 5)
+                    : body.offset === 2
+                      ? page(["303", "304"], 5)
+                      : page(["305"], 5)
+            }
+            throw new Error(`Unexpected fixture route: ${path}`)
+        })
+
+        const source = api.iterate(
+            {
+                joinSourceTypes: [GuildMemberJoinSourceTypes.InstantInvite],
+                sourceInviteCodes: ["fixture-invite"],
+            },
+            { maxItems: 5, pageSize: 2 },
+        )
+        const items = await collect(source)
+        expect(items.map((item) => item.userId)).toEqual(["301", "302", "303", "304", "305"])
+        // Preflight reads run once for the 3-page traversal, not once per page
+        expect(requests.filter((entry) => entry === "GET /api/v1/guilds/200/members/@me")).toHaveLength(1)
+        expect(requests.filter((entry) => entry === "GET /api/v1/guilds/200")).toHaveLength(1)
+        expect(requests.filter((entry) => entry === "GET /api/v1/guilds/200/roles")).toHaveLength(1)
+        expect(requests.filter((entry) => entry === "POST /api/v1/guilds/200/members-search")).toHaveLength(3)
+
+        // A new traversal checks permissions fresh and fails before sending any search page when ManageGuild is revoked
+        requests.length = 0
+        rolePermissions = "0"
+        await expect(collect(source)).rejects.toMatchObject({
+            operation: "members.search",
+            reason: "rejected",
+            outcome: "notDispatched",
+        })
+        expect(requests).not.toContain("POST /api/v1/guilds/200/members-search")
+    },
+)

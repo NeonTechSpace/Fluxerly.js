@@ -1,4 +1,5 @@
-import { Cause, Effect, Exit, Scope, Stream } from "effect"
+import { Cause, Clock, Effect, Exit, Fiber, Redacted, Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { once } from "node:events"
 import { createServer, type ServerResponse } from "node:http"
 import { setImmediate as turn } from "node:timers/promises"
@@ -9,7 +10,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import {
+    AttachmentDownloadError,
     builders,
+    ClientClosedError,
     createClient,
     type Attachment,
     type AttachmentFileSource,
@@ -24,11 +27,16 @@ import {
     MessageFlags,
     SdkDefect,
 } from "../../../src/index.js"
+import { maximumTimerMs } from "../../../src/internal/clock.js"
+import { LogicalScheduler, makeLogicalScheduler } from "../../../src/internal/logical-scheduler.js"
 import { encodeMessage } from "../../../src/internal/message.js"
+import { AttachmentDownloadSource, openAttachmentStream } from "../../../src/internal/rest/download.js"
+import { RestRuntime } from "../../../src/internal/rest/owner.js"
 import { MessageError } from "../../../src/message-errors.js"
 import { builders as nativeBuilders, createClient as createNative } from "../../../src/effect.js"
 import { modes, type Mode } from "../../support/both-apis.js"
 import { driveSdkTime, fakeHostTime, hostTurnsUntil, sdkClock } from "../../support/client-clock.js"
+import { runWithTestClock } from "../../support/clock.js"
 import { sendJson, startRestServer } from "../../support/rest-server.js"
 import { settle, typedResult } from "../../support/settle.js"
 import { fixtureHost } from "../../support/loopback.js"
@@ -4133,4 +4141,256 @@ test("stream cleanup failures that no caller saw are retained within a bound, wi
     expect(withValue.length).toBeGreaterThan(1)
     expect(withValue.length).toBeLessThan(total)
     expect(reasons).toHaveLength(withValue.length + 1)
+})
+
+test("openAttachmentStream distinguishes timeout, caller abort and client close during accept", async () => {
+    const endpoint = {
+        apiPublic: "https://fluxer.com/api",
+        gateway: "wss://gateway.fluxer.com",
+        media: "https://fluxerusercontent.com",
+        staticCdn: "https://fluxerstatic.com",
+        webapp: "https://fluxer.com",
+        invite: "https://fluxer.gg",
+        presignedAttachmentUploads: false,
+        proxyAttachmentsThroughApi: false,
+        allowInsecure: false,
+    }
+    const token = Redacted.make("fixture-only-not-a-credential")
+    for (const kind of ["timeout", "timeoutThrow", "interrupt", "closed"] as const) {
+        await runWithTestClock(
+            Effect.gen(function* () {
+                const scope = Scope.makeUnsafe()
+                const logical = yield* makeLogicalScheduler(scope)
+                let cancelled = false
+                let released = false
+                let runtime!: RestRuntime<never>
+                runtime = new RestRuntime({
+                    uploadMaxBytes: 1024,
+                    resolveInstance: () => Effect.succeed(endpoint),
+                    decodeMessage: () => undefined as never,
+                    logical,
+                    http: async () => {
+                        const reader = {
+                            read: async () => ({ done: true as const, value: undefined }),
+                            cancel: async () => {
+                                cancelled = true
+                            },
+                            releaseLock: () => {
+                                released = true
+                            },
+                        }
+                        return {
+                            ok: true,
+                            status: 200,
+                            bodyUsed: false,
+                            headers: new Headers(),
+                            body: {
+                                cancel: async () => {
+                                    cancelled = true
+                                },
+                                getReader() {
+                                    const active = [...runtime.downloads][0]!
+                                    if (kind === "timeout") {
+                                        active.fail(new AttachmentDownloadError({ reason: "timeout" }))
+                                        return reader
+                                    }
+                                    if (kind === "timeoutThrow") {
+                                        active.fail(new AttachmentDownloadError({ reason: "timeout" }))
+                                        throw new DOMException("Aborted", "AbortError")
+                                    }
+                                    if (kind === "interrupt") {
+                                        active.interrupt()
+                                        return reader
+                                    }
+                                    runtime.closed = true
+                                    active.fail(new ClientClosedError())
+                                    return reader
+                                },
+                            },
+                        } as unknown as Response
+                    },
+                })
+                const exit = yield* Effect.exit(openAttachmentStream(runtime, token, streamInput, { maxBytes: 10 }))
+                expect(Exit.isFailure(exit)).toBe(true)
+                if (Exit.isFailure(exit)) {
+                    if (kind === "interrupt") {
+                        expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+                    } else {
+                        const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+                        expect(failure?._tag === "Fail" && failure.error).toMatchObject(
+                            kind === "closed"
+                                ? { _tag: "ClientClosedError" }
+                                : { _tag: "AttachmentDownloadError", reason: "timeout" },
+                        )
+                    }
+                }
+                if (kind !== "timeoutThrow") {
+                    expect(cancelled).toBe(true)
+                    expect(released).toBe(true)
+                }
+                expect(runtime.downloads.size).toBe(0)
+                expect(runtime.controllers.size).toBe(0)
+                expect(runtime.operations.size).toBe(0)
+                expect(runtime.admission.diagnostics().activeRequests).toBe(0)
+                yield* Scope.close(scope, Exit.void)
+            }),
+        )
+    }
+})
+
+test("downloadAttachment and openAttachmentStream stay bound to the client creation Clock", async () => {
+    let phase: "body" | "open" | "streamBody" = "body"
+    transport({
+        download: async (_url, init) => {
+            if (phase === "open")
+                return new Promise<Response>((_resolve, reject) =>
+                    init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }),
+                )
+            return new Response(
+                new ReadableStream({
+                    start: (controller) => {
+                        init.signal?.addEventListener("abort", () => controller.error(init.signal!.reason), {
+                            once: true,
+                        })
+                    },
+                    pull: () => new Promise<void>(() => {}),
+                }),
+            )
+        },
+    })
+    await runWithTestClock(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const creationClock = yield* TestClock.testClockWith(Effect.succeed)
+                const operationClock = yield* TestClock.make({ warningDelay: "10 seconds" })
+                const scope = Scope.makeUnsafe()
+                const client = yield* createNative({ token: "fixture-only-not-a-credential" }).pipe(
+                    Scope.provide(scope),
+                    Effect.provideService(Clock.Clock, creationClock),
+                )
+
+                // Buffered download body read times out on creationClock, never on operationClock
+                phase = "body"
+                let bufferedSettled = false
+                const buffered = yield* Effect.forkChild(
+                    Effect.exit(client.attachments.download(streamInput, { maxBytes: 10, timeoutMs: 500 })).pipe(
+                        Effect.provideService(Clock.Clock, operationClock),
+                        Effect.ensuring(Effect.sync(() => (bufferedSettled = true))),
+                    ),
+                )
+                yield* Effect.yieldNow
+                yield* operationClock.adjust(500)
+                yield* Effect.yieldNow
+                expect(bufferedSettled).toBe(false)
+                yield* creationClock.adjust(499)
+                yield* Effect.yieldNow
+                expect(bufferedSettled).toBe(false)
+                yield* creationClock.adjust(1)
+                const bufferedExit = yield* Fiber.join(buffered)
+                expect(Exit.isFailure(bufferedExit)).toBe(true)
+                if (Exit.isFailure(bufferedExit))
+                    expect(bufferedExit.cause.reasons).toContainEqual(
+                        expect.objectContaining({
+                            _tag: "Fail",
+                            error: expect.objectContaining({ _tag: "AttachmentDownloadError", reason: "timeout" }),
+                        }),
+                    )
+
+                // Streamed download opening and body read both stay bound to creationClock
+                for (const streamPhase of ["open", "streamBody"] as const) {
+                    phase = streamPhase
+                    let settled = false
+                    const streamed = yield* Effect.forkChild(
+                        Effect.exit(
+                            Stream.runDrain(client.attachments.stream(streamInput, { maxBytes: 10, timeoutMs: 500 })),
+                        ).pipe(
+                            Effect.provideService(Clock.Clock, operationClock),
+                            Effect.ensuring(Effect.sync(() => (settled = true))),
+                        ),
+                    )
+                    yield* Effect.yieldNow
+                    yield* operationClock.adjust(500)
+                    yield* Effect.yieldNow
+                    expect(settled).toBe(false)
+                    yield* creationClock.adjust(499)
+                    yield* Effect.yieldNow
+                    expect(settled).toBe(false)
+                    yield* creationClock.adjust(1)
+                    const streamExit = yield* Fiber.join(streamed)
+                    expect(Exit.isFailure(streamExit)).toBe(true)
+                    if (Exit.isFailure(streamExit))
+                        expect(streamExit.cause.reasons).toContainEqual(
+                            expect.objectContaining({
+                                _tag: "Fail",
+                                error: expect.objectContaining({ _tag: "AttachmentDownloadError", reason: "timeout" }),
+                            }),
+                        )
+                }
+
+                yield* client.shutdown()
+                yield* Scope.close(scope, Exit.void)
+            }),
+        ),
+    )
+})
+
+test("AttachmentDownloadSource caps logical deadline timers at maximumTimerMs and re-arms without overflow", async () => {
+    const scheduled: number[] = []
+    const originalSet = LogicalScheduler.prototype.set
+    vi.spyOn(LogicalScheduler.prototype, "set").mockImplementation(function (
+        this: LogicalScheduler,
+        callback,
+        delayMs,
+        owner,
+    ) {
+        if (owner === "attachment download deadline") scheduled.push(delayMs)
+        return originalSet.call(this, callback, delayMs, owner)
+    })
+
+    await runWithTestClock(
+        Effect.gen(function* () {
+            const scope = Scope.makeUnsafe()
+            const logical = yield* makeLogicalScheduler(scope)
+            const source = new AttachmentDownloadSource({
+                controller: new AbortController(),
+                maxBytes: 10,
+                deadline: logical.now() + maximumTimerMs + 5_000,
+                logical,
+                release: () => {},
+                onClose: () => {},
+                onDefect: () => {},
+                onDefectObserved: () => {},
+                http: async () => new Response(new Uint8Array()),
+            })
+            expect(scheduled).toEqual([maximumTimerMs])
+            yield* TestClock.adjust(maximumTimerMs)
+            expect(source.failure).toBeUndefined()
+            expect(scheduled).toEqual([maximumTimerMs, 5_000])
+            yield* TestClock.adjust(4_999)
+            expect(source.failure).toBeUndefined()
+            yield* TestClock.adjust(1)
+            expect(source.failure).toMatchObject({ _tag: "AttachmentDownloadError", reason: "timeout" })
+            yield* source.closeEffect
+            yield* Scope.close(scope, Exit.void)
+        }),
+    )
+
+    // Real-clock maximum timeoutMs never passes an overflowing delay to setTimeout
+    const timeoutDelays: number[] = []
+    const originalSetTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+    ) => {
+        if (typeof timeout === "number") timeoutDelays.push(timeout)
+        return originalSetTimeout(handler, timeout, ...(args as []))
+    }) as typeof globalThis.setTimeout)
+    transport({ download: async () => new Response(new Uint8Array([1])) })
+    const api = await driver("native")
+    const bytes = await Effect.runPromise(
+        Stream.runCollect(api.native!.attachments.stream(streamInput, { maxBytes: 10, timeoutMs: maximumTimerMs })),
+    )
+    expect([...bytes]).toEqual([new Uint8Array([1])])
+    expect(timeoutDelays.every((delay) => delay <= maximumTimerMs)).toBe(true)
 })

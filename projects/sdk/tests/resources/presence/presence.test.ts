@@ -415,22 +415,50 @@ test("member presence validates identifier, per-client capacity and the complete
     expect(totalOwner.setMembers("100", [...hundred, "101"])).toBe("limit")
 })
 
-test("clearing a sent selection frees member capacity but no community slot, as the limit hint says", () => {
+test("clearing a sent selection frees its community slot while bounding cleared resume tombstones", () => {
     const clock = timers()
+    const frames: Array<{ readonly subscriptions: Readonly<Record<string, { readonly members: readonly string[] }>> }> =
+        []
     const owner = new PresenceOwner(clock.timer)
     const noPresence = () => undefined
-    owner.attach(noPresence, () => undefined)
-    for (let guild = 1; guild <= 100; guild += 1) {
+    const sendMembers = (frame: (typeof frames)[number]) => void frames.push(frame)
+    owner.attach(noPresence, sendMembers)
+
+    // Subscribe and clear more than maxSelectedGuilds (100) guilds in one session
+    for (let guild = 1; guild <= 120; guild += 1) {
         expect(owner.setMembers(String(guild), ["30"])).toBeUndefined()
         clock.advance(125)
         expect(owner.setMembers(String(guild), [])).toBeUndefined()
         clock.advance(125)
     }
-    expect(owner.setMembers("101", ["30"])).toBe("limit")
-    owner.attach(noPresence, () => undefined, "resume")
-    expect(owner.setMembers("101", ["30"])).toBe("limit")
-    owner.attach(noPresence, () => undefined, "identify")
-    expect(owner.setMembers("101", ["30"])).toBeUndefined()
+    // Keep one active selection alongside cleared guilds and verify the active 100-guild limit still applies
+    expect(owner.setMembers("500", ["30"])).toBeUndefined()
+    clock.advance(125)
+    for (let guild = 501; guild <= 599; guild += 1) expect(owner.setMembers(String(guild), ["30"])).toBeUndefined()
+    expect(owner.setMembers("600", ["30"])).toBe("limit")
+    expect(owner.setMembers("599", [])).toBeUndefined()
+    expect(owner.setMembers("600", ["30"])).toBeUndefined()
+    for (let guild = 501; guild <= 598; guild += 1) expect(owner.setMembers(String(guild), [])).toBeUndefined()
+    expect(owner.setMembers("600", [])).toBeUndefined()
+
+    // Resume replays the active guild and only the bounded set of recently cleared guilds (<= 100), not all 120
+    frames.length = 0
+    owner.attach(noPresence, sendMembers, "resume")
+    for (let step = 0; step < 150; step += 1) clock.advance(125)
+    const replayed = new Map<string, readonly string[]>()
+    for (const frame of frames)
+        for (const [guildId, entry] of Object.entries(frame.subscriptions)) replayed.set(guildId, entry.members)
+    expect(replayed.get("500")).toEqual(["30"])
+    expect(replayed.get("120")).toEqual([])
+    expect(replayed.has("1")).toBe(false)
+    expect(replayed.size).toBe(101)
+
+    // Fresh Identify drops cleared tombstones and replays only active selections
+    frames.length = 0
+    owner.attach(noPresence, sendMembers, "identify")
+    clock.advance(0)
+    clock.advance(125)
+    expect(frames).toEqual([{ subscriptions: { "500": { members: ["30"] } } }])
 })
 
 test("an expiry that elapsed while disconnected is not restored", () => {
@@ -470,8 +498,6 @@ test.each(modes)(
                 "limit",
             )
             expect(limit).toMatchObject({ inputValidation: null })
-            // Clearing a sent selection frees no community slot, so the hint must not offer it as the way to free one
-            expect((limit as { readonly hint: string }).hint).not.toContain("clear the selection")
             expect(wsTarget.sockets).toEqual([])
             await api.shutdown()
             expect(api.state()).toBe("Closed")

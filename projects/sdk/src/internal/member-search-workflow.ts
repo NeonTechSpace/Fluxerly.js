@@ -57,19 +57,50 @@ export function searchMembers(
                 ),
             )
         return Effect.succeed([request, timeout] as const)
-    }).pipe(Effect.flatMap(([request, timeout]) => searchValidated(owner, request.guildId, request, timeout)))
+    }).pipe(Effect.flatMap(([request, timeout]) => searchValidated(owner, request, timeout)))
+}
+
+/** Check Manage Guild concurrently across self member, guild and roles before a sensitive member search */
+function checkSensitiveSearch(
+    owner: Pick<ClientOwner, "guild" | "logical">,
+    guildId: string,
+    remaining: () => Effect.Effect<{ readonly timeoutMs: number }, GuildOperationError>,
+) {
+    return Effect.gen(function* () {
+        const [member, guild, roles] = yield* Effect.all(
+            [
+                remaining().pipe(
+                    Effect.flatMap((options) => owner.guild("members.fetchSelf", () => memberSelf(guildId), options)),
+                ),
+                remaining().pipe(
+                    Effect.flatMap((options) => owner.guild("guilds.fetch", () => guildFetch(guildId), options)),
+                ),
+                remaining().pipe(
+                    Effect.flatMap((options) => owner.guild("roles.fetchAll", () => roleList(guildId), options)),
+                ),
+            ],
+            { concurrency: 3 },
+        )
+        const bits = yield* calculatePermissions({ guild, member, roles })
+        if ((bits & Permissions.ManageGuild) !== Permissions.ManageGuild)
+            return yield* Effect.fail(
+                new GuildOperationError({
+                    operation: "members.search",
+                    reason: "rejected",
+                    outcome: "notDispatched",
+                }),
+            )
+    })
 }
 
 /** Run one validated member search, checking Manage Guild first when the filters select sensitive join sources */
 function searchValidated(
     owner: Pick<ClientOwner, "guild" | "logical">,
-    guildId: string,
     request: Exclude<ReturnType<typeof memberSearch>, InputValidationFailure>,
     timeout: number,
+    skipPermissionCheck = false,
 ) {
     return Effect.gen(function* () {
-        const body = JSON.parse(request.json!) as { join_source_type?: unknown[]; source_invite_code?: unknown[] }
-        const sensitive = (body.join_source_type?.length ?? 0) > 0 || (body.source_invite_code?.length ?? 0) > 0
         const now = () => owner.logical.now()
         const deadline = now() + timeout
         const remaining = () =>
@@ -85,32 +116,10 @@ function searchValidated(
                           }),
                       )
             })
-        if (sensitive) {
-            const [member, guild, roles] = yield* Effect.all(
-                [
-                    remaining().pipe(
-                        Effect.flatMap((options) =>
-                            owner.guild("members.fetchSelf", () => memberSelf(guildId), options),
-                        ),
-                    ),
-                    remaining().pipe(
-                        Effect.flatMap((options) => owner.guild("guilds.fetch", () => guildFetch(guildId), options)),
-                    ),
-                    remaining().pipe(
-                        Effect.flatMap((options) => owner.guild("roles.fetchAll", () => roleList(guildId), options)),
-                    ),
-                ],
-                { concurrency: 3 },
-            )
-            const bits = yield* calculatePermissions({ guild, member, roles })
-            if ((bits & Permissions.ManageGuild) !== Permissions.ManageGuild)
-                return yield* Effect.fail(
-                    new GuildOperationError({
-                        operation: "members.search",
-                        reason: "rejected",
-                        outcome: "notDispatched",
-                    }),
-                )
+        if (!skipPermissionCheck) {
+            const body = JSON.parse(request.json!) as { join_source_type?: unknown[]; source_invite_code?: unknown[] }
+            if ((body.join_source_type?.length ?? 0) > 0 || (body.source_invite_code?.length ?? 0) > 0)
+                yield* checkSensitiveSearch(owner, request.guildId, remaining)
         }
         return yield* owner.guild("members.search", () => request, yield* remaining())
     })
@@ -209,12 +218,25 @@ export function searchMemberPagination(
         if (validated instanceof InputValidationFailure) return invalid(validated)
         const copied = validated.query
         const requestOptions = timeoutMs === undefined ? {} : { timeoutMs }
+        const pageTimeout = timeoutMs ?? owner.defaultTimeoutMs ?? 30_000
+        let permissionChecked = false
         const source = {
             identity: (hit: import("#sdk/member-search").MemberSearchHit) => hit.userId,
             load: (cursor: string | undefined, limit: number) =>
                 Effect.gen(function* () {
                     const offset = cursor === undefined ? 0 : Number(cursor)
-                    const page = yield* searchMembers(owner, guildId, { ...copied, offset, limit }, requestOptions)
+                    const request = memberSearch(guildId, { ...copied, offset, limit })
+                    if (request instanceof InputValidationFailure)
+                        return yield* Effect.fail(
+                            new GuildOperationError({
+                                operation: "members.search",
+                                reason: "input",
+                                outcome: "notDispatched",
+                                inputValidation: request.detail,
+                            }),
+                        )
+                    const page = yield* searchValidated(owner, request, pageTimeout, permissionChecked)
+                    permissionChecked = true
                     if (page.indexing)
                         return yield* Effect.fail(
                             new PaginationError({ operation: "members.iterateSearch", reason: "indexing" }),

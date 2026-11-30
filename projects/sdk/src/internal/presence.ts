@@ -27,6 +27,7 @@ const statuses = new Set<PresenceStatus>(["online", "idle", "dnd", "invisible"])
 const presenceIntervalMs = 4_000
 const memberSelectionIntervalMs = 125
 const maxSelectedGuilds = 100
+const maxClearedGuilds = maxSelectedGuilds
 const maxSelectedMemberIds = 10_000
 const maxMembersPerGuild = 1_000
 
@@ -337,6 +338,7 @@ function fitsGatewayMemberPayload(guildId: string, members: readonly string[]) {
 }
 
 type MemberSelection = { readonly members: readonly string[]; readonly shardId: number }
+type ClearedSelection = { readonly shardId: number; readonly sent: boolean }
 
 type PresenceSession = {
     readonly shardId: number
@@ -363,7 +365,8 @@ export class PresenceOwner implements PresenceGatewayOwner {
     #sessions = new Map<number, PresenceSession>()
     #memberSelections = new Map<string, MemberSelection>()
     #memberCount = 0
-    #memberTouched = new Map<string, number>()
+    #memberSent = new Map<string, number>()
+    #memberCleared = new Map<string, ClearedSelection>()
     #closed = false
 
     constructor(
@@ -418,14 +421,16 @@ export class PresenceOwner implements PresenceGatewayOwner {
         this.#sessions.set(shardId, session)
         this.#schedule(session)
         if (mode === "identify") {
-            for (const [guildId, ownerShard] of this.#memberTouched)
-                if (ownerShard === shardId) this.#memberTouched.delete(guildId)
+            for (const [guildId, ownerShard] of this.#memberSent)
+                if (ownerShard === shardId) this.#memberSent.delete(guildId)
+            for (const [guildId, cleared] of this.#memberCleared)
+                if (cleared.shardId === shardId) this.#memberCleared.delete(guildId)
         }
         for (const [guildId, selection] of this.#memberSelections)
             if (selection.shardId === shardId) session.memberDirty.add(guildId)
         if (mode === "resume")
-            for (const [guildId, ownerShard] of this.#memberTouched)
-                if (ownerShard === shardId) session.memberDirty.add(guildId)
+            for (const [guildId, cleared] of this.#memberCleared)
+                if (cleared.shardId === shardId) session.memberDirty.add(guildId)
         this.#scheduleMembers(session)
     }
 
@@ -456,7 +461,8 @@ export class PresenceOwner implements PresenceGatewayOwner {
     reroute(): void {
         if (this.#closed) return
         this.detach()
-        this.#memberTouched.clear()
+        this.#memberSent.clear()
+        this.#memberCleared.clear()
         for (const [guildId, selection] of this.#memberSelections) {
             const shardId = this.routeGuild(guildId)
             if (validShard(shardId)) this.#memberSelections.set(guildId, { members: selection.members, shardId })
@@ -475,7 +481,8 @@ export class PresenceOwner implements PresenceGatewayOwner {
         this.#intent = undefined
         this.#memberSelections.clear()
         this.#memberCount = 0
-        this.#memberTouched.clear()
+        this.#memberSent.clear()
+        this.#memberCleared.clear()
     }
 
     /**
@@ -510,12 +517,7 @@ export class PresenceOwner implements PresenceGatewayOwner {
             this.#memberCount - (previous?.members.length ?? 0) + members.length > maxSelectedMemberIds
         )
             return "limit"
-        if (
-            members.length > 0 &&
-            previous === undefined &&
-            !this.#memberTouched.has(guildId) &&
-            this.#trackedGuilds() >= maxSelectedGuilds
-        )
+        if (members.length > 0 && previous === undefined && this.#memberSelections.size >= maxSelectedGuilds)
             return "limit"
 
         if (members.length === 0) {
@@ -523,17 +525,24 @@ export class PresenceOwner implements PresenceGatewayOwner {
                 this.#memberSelections.delete(guildId)
                 this.#memberCount -= previous.members.length
             }
-            const ownerShard = previous?.shardId ?? this.#memberTouched.get(guildId) ?? routedShard
-            if (this.#memberTouched.has(guildId)) this.#markMemberDirty(ownerShard, guildId)
-            else {
-                const session = this.#sessions.get(ownerShard)
-                if (session) this.#withdrawMemberSelection(session, guildId)
-                session?.memberDirty.delete(guildId)
-                if (session) this.#scheduleMembers(session)
+            const sentShard = this.#memberSent.get(guildId)
+            const cleared = this.#memberCleared.get(guildId)
+            const ownerShard = previous?.shardId ?? sentShard ?? cleared?.shardId ?? routedShard
+            if (sentShard !== undefined || cleared !== undefined) {
+                this.#memberSent.delete(guildId)
+                this.#recordCleared(guildId, ownerShard, false)
+                this.#markMemberDirty(ownerShard, guildId)
+            } else {
+                this.#dropMemberPending(ownerShard, guildId)
             }
         } else {
             this.#memberSelections.set(guildId, { members, shardId: routedShard })
             this.#memberCount += members.length - (previous?.members.length ?? 0)
+            const cleared = this.#memberCleared.get(guildId)
+            if (cleared !== undefined) {
+                this.#memberCleared.delete(guildId)
+                this.#memberSent.set(guildId, cleared.shardId)
+            }
             this.#markMemberDirty(routedShard, guildId)
         }
         return undefined
@@ -541,28 +550,27 @@ export class PresenceOwner implements PresenceGatewayOwner {
 
     /** Replays the latest selected or cleared guild intent after its gateway snapshot becomes available without retaining a guild inventory */
     guildCreate(guildId: string): void {
-        const shardId = this.#memberSelections.get(guildId)?.shardId ?? this.#memberTouched.get(guildId)
+        const shardId = this.#memberSelections.get(guildId)?.shardId ?? this.#memberCleared.get(guildId)?.shardId
         if (shardId !== undefined) this.#markMemberDirty(shardId, guildId)
     }
 
     /** Drops intent only after an independently confirmed membership departure */
     forgetMembers(guildId: string): void {
         const selection = this.#memberSelections.get(guildId)
-        const touchedShard = this.#memberTouched.get(guildId)
+        const sentShard = this.#memberSent.get(guildId)
+        const cleared = this.#memberCleared.get(guildId)
         if (selection !== undefined) {
             this.#memberSelections.delete(guildId)
             this.#memberCount -= selection.members.length
-            const session = this.#sessions.get(selection.shardId)
-            if (session) this.#withdrawMemberSelection(session, guildId)
-            session?.memberDirty.delete(guildId)
-            if (session) this.#scheduleMembers(session)
+            this.#dropMemberPending(selection.shardId, guildId)
         }
-        if (touchedShard !== undefined) {
-            this.#memberTouched.delete(guildId)
-            const session = this.#sessions.get(touchedShard)
-            if (session) this.#withdrawMemberSelection(session, guildId)
-            session?.memberDirty.delete(guildId)
-            if (session) this.#scheduleMembers(session)
+        if (sentShard !== undefined) {
+            this.#memberSent.delete(guildId)
+            this.#dropMemberPending(sentShard, guildId)
+        }
+        if (cleared !== undefined) {
+            this.#memberCleared.delete(guildId)
+            this.#dropMemberPending(cleared.shardId, guildId)
         }
     }
 
@@ -630,8 +638,33 @@ export class PresenceOwner implements PresenceGatewayOwner {
         session.timer = undefined
     }
 
-    #trackedGuilds() {
-        return new Set([...this.#memberSelections.keys(), ...this.#memberTouched.keys()]).size
+    #dropMemberPending(shardId: number, guildId: string) {
+        const session = this.#sessions.get(shardId)
+        if (!session) return
+        this.#withdrawMemberSelection(session, guildId)
+        session.memberDirty.delete(guildId)
+        this.#scheduleMembers(session)
+    }
+
+    #recordCleared(guildId: string, shardId: number, sent: boolean) {
+        this.#memberCleared.delete(guildId)
+        if (this.#memberCleared.size >= maxClearedGuilds) this.#evictCleared()
+        this.#memberCleared.set(guildId, { shardId, sent })
+    }
+
+    #evictCleared() {
+        let victim: [string, ClearedSelection] | undefined
+        for (const entry of this.#memberCleared) {
+            if (entry[1].sent) {
+                victim = entry
+                break
+            }
+        }
+        victim ??= this.#memberCleared.entries().next().value as [string, ClearedSelection] | undefined
+        if (!victim) return
+        const [guildId, entry] = victim
+        this.#memberCleared.delete(guildId)
+        this.#dropMemberPending(entry.shardId, guildId)
     }
 
     #withdrawMemberSelection(session: PresenceSession, guildId: string) {
@@ -677,20 +710,26 @@ export class PresenceOwner implements PresenceGatewayOwner {
         )
             return
         session.memberDirty.delete(guildId)
+        const members = this.#memberSelections.get(guildId)?.members ?? []
+        const clearing = members.length === 0
         let completed = false
         const settled = (sent: boolean) => {
             completed = true
             session.memberPending = undefined
             session.memberPendingGuild = undefined
             if (!sent || this.#sessions.get(session.shardId) !== session) return
-            this.#memberTouched.set(guildId, session.shardId)
+            if (clearing) {
+                if (!this.#memberSelections.has(guildId)) this.#recordCleared(guildId, session.shardId, true)
+            } else if (this.#memberSelections.has(guildId)) {
+                this.#memberSent.set(guildId, session.shardId)
+            } else {
+                this.#recordCleared(guildId, session.shardId, false)
+                this.#markMemberDirty(session.shardId, guildId)
+            }
             session.nextMemberSendAt = this.timer.now() + memberSelectionIntervalMs
             this.#scheduleMembers(session)
         }
-        const submission = session.sendMemberSubscriptions(
-            memberSubscriptions(guildId, this.#memberSelections.get(guildId)?.members ?? []),
-            settled,
-        )
+        const submission = session.sendMemberSubscriptions(memberSubscriptions(guildId, members), settled)
         if (typeof submission === "string") {
             session.memberDirty.add(guildId)
             session.nextMemberSendAt = this.timer.now() + memberSelectionIntervalMs

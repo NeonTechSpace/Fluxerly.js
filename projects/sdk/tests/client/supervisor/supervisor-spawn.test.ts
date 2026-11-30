@@ -1,6 +1,7 @@
 import { typedResult } from "../../support/settle.js"
 import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
 import { Effect } from "effect"
 import { expect, test, vi } from "vitest"
 
@@ -13,6 +14,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 import { ConfigurationError, supervisor } from "../../../src/index.js"
 import { supervisor as nativeSupervisor } from "../../../src/effect.js"
+import { ChildBridge } from "../../../src/internal/supervisor.js"
 import type { SupervisorOptions } from "../../../src/supervisor.js"
 
 test.each([
@@ -58,11 +60,11 @@ function childWithoutPid(): ChildProcess {
     child = {
         pid: undefined,
         connected: false,
-        on: () => child,
-        once: (event, listener) => {
+        on: (event, listener) => {
             if (event === "error") queueMicrotask(() => listener(new Error("private process failure")))
             return child
         },
+        once: () => child,
     }
     return child as ChildProcess
 }
@@ -252,3 +254,153 @@ test.each(["default", "native"] as const)(
         }
     },
 )
+
+test("ChildBridge protocol failure aborts its configure signal and cleans up IPC listeners", async () => {
+    const connectedDescriptor = Object.getOwnPropertyDescriptor(process, "connected")
+    const sendDescriptor = Object.getOwnPropertyDescriptor(process, "send")
+    const messageListenersBefore = process.listenerCount("message")
+    const disconnectListenersBefore = process.listenerCount("disconnect")
+    Object.defineProperty(process, "connected", { value: true, configurable: true })
+    Object.defineProperty(process, "send", {
+        value: (_message: unknown, _handle?: unknown, _options?: unknown, callback?: (error: Error | null) => void) => {
+            callback?.(null)
+            return true
+        },
+        configurable: true,
+    })
+    try {
+        const bridge = await Effect.runPromise(ChildBridge.open())
+        expect(bridge.signal.aborted).toBe(false)
+        process.emit("message", {
+            type: "assignment",
+            generation: 1,
+            assignment: { totalShards: 1, shardIds: [0] },
+            diagnosticsIntervalMs: 5_000,
+            drainMs: 1_000,
+        })
+        expect(await Effect.runPromise(bridge.waitForAssignment())).toEqual({ totalShards: 1, shardIds: [0] })
+        expect(bridge.signal.aborted).toBe(false)
+
+        let aborted = false
+        bridge.signal.addEventListener("abort", () => {
+            aborted = true
+        })
+        process.emit("message", { type: "unexpected-protocol-frame" })
+
+        expect(bridge.signal.aborted).toBe(true)
+        expect(aborted).toBe(true)
+        const stopped = await Effect.runPromise(typedResult(bridge.waitForStop()))
+        expect(stopped).toMatchObject({
+            _tag: "Failure",
+            failure: { _tag: "SupervisorChildError", reason: "protocol" },
+        })
+        expect(process.listenerCount("message")).toBe(messageListenersBefore)
+        expect(process.listenerCount("disconnect")).toBe(disconnectListenersBefore)
+    } finally {
+        if (connectedDescriptor) Object.defineProperty(process, "connected", connectedDescriptor)
+        else delete (process as { connected?: boolean }).connected
+        if (sendDescriptor) Object.defineProperty(process, "send", sendDescriptor)
+        else delete (process as { send?: unknown }).send
+    }
+})
+
+test("prefix output removes its drain listener when a paused child stream ends, closes or errors", async () => {
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => false)
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => false)
+    const stdoutBefore = process.stdout.listenerCount("drain")
+    const stderrBefore = process.stderr.listenerCount("drain")
+    try {
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const child = Object.assign(acknowledgedChild(), { stdout, stderr })
+        fork.mockReturnValueOnce(child)
+        const managed = supervisor.create({
+            entry: process.execPath,
+            totalShards: 1,
+            assignments: [{ id: "pipes", shardIds: [0] }],
+            childOutput: "prefix",
+            logging: { level: "silent" },
+        })
+        const started = await managed.start()
+        expect(started.isOk()).toBe(true)
+
+        // Writing lines with backpressure pauses both child streams and registers one drain listener per target
+        stdout.write("line-1\npartial-stdout")
+        stderr.write("err-1\npartial-stderr")
+        await vi.waitFor(() => {
+            expect(process.stdout.listenerCount("drain")).toBe(stdoutBefore + 1)
+            expect(process.stderr.listenerCount("drain")).toBe(stderrBefore + 1)
+        })
+
+        // Closing stdout and erroring stderr while paused must remove both drain listeners cleanly
+        stdout.destroy()
+        stderr.destroy(new Error("pipe read failure"))
+        await vi.waitFor(() => {
+            expect(process.stdout.listenerCount("drain")).toBe(stdoutBefore)
+            expect(process.stderr.listenerCount("drain")).toBe(stderrBefore)
+        })
+
+        await managed.shutdown()
+        await managed.waitForClose()
+        expect(process.stdout.listenerCount("drain")).toBe(stdoutBefore)
+        expect(process.stderr.listenerCount("drain")).toBe(stderrBefore)
+    } finally {
+        out.mockRestore()
+        err.mockRestore()
+        fork.mockReset()
+    }
+})
+
+test("repeated child error events are handled without throwing an uncaught error", async () => {
+    const child = Object.assign(new EventEmitter(), {
+        pid: 109,
+        connected: true,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        send(message: unknown) {
+            const received = message as { readonly type?: unknown }
+            if (received.type === "assignment")
+                queueMicrotask(() => child.emit("message", { type: "ready", generation: 1 }))
+            return true
+        },
+        kill() {
+            return true
+        },
+    })
+    queueMicrotask(() => child.emit("message", { type: "hello" }))
+    fork.mockReturnValueOnce(child)
+    try {
+        const managed = supervisor.create({
+            entry: process.execPath,
+            totalShards: 1,
+            assignments: [{ id: "epipe", shardIds: [0] }],
+            childOutput: "ignore",
+            logging: { level: "silent" },
+        })
+        const started = await managed.start()
+        expect(started.isOk()).toBe(true)
+
+        const first = new Error("first ipc failure")
+        const second = Object.assign(new Error("subsequent EPIPE"), { code: "EPIPE" })
+        expect(() => {
+            child.emit("error", first)
+            child.emit("error", second)
+        }).not.toThrow()
+        expect(managed.status().children[0]?.state).toBe("stopping")
+
+        child.connected = false
+        child.exitCode = 1
+        child.emit("disconnect")
+        child.emit("exit", 1, null)
+
+        const closed = await managed.waitForClose()
+        expect(closed.isErr() && closed.error).toMatchObject({
+            _tag: "SupervisorError",
+            childId: "epipe",
+            reason: "spawn",
+            cause: first,
+        })
+    } finally {
+        fork.mockReset()
+    }
+})

@@ -110,21 +110,15 @@ export function readDispatchEnvelope(
 ): DispatchEnvelope | FrameRejection {
     const sequence = payload.s
     const type = payload.t
-    if (
-        !receivedHello ||
-        !("s" in payload) ||
-        typeof sequence !== "number" ||
-        !Number.isSafeInteger(sequence) ||
-        sequence < 0 ||
-        !("t" in payload) ||
-        typeof type !== "string"
-    )
+    const validSequence =
+        "s" in payload && typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0
+    if (!receivedHello || !validSequence || !("t" in payload) || typeof type !== "string")
         return rejection({
             detail: !receivedHello
                 ? "received a dispatch before HELLO"
                 : "received a dispatch without a valid sequence and type",
             opcode: Opcode.dispatch,
-            field: !receivedHello ? "op" : !("s" in payload) || typeof sequence !== "number" ? "s" : "t",
+            field: !receivedHello ? "op" : !validSequence ? "s" : "t",
         })
     return { rejected: false, sequence, type }
 }
@@ -168,7 +162,7 @@ export function readReady(
                   : "received an invalid READY",
             opcode: Opcode.dispatch,
             dispatch: "READY",
-            field: sessionId === undefined ? "d.session_id" : "d.shard",
+            field: receivedReady || resuming ? "t" : sessionId === undefined ? "d.session_id" : "d.shard",
         })
     return sessionId
 }

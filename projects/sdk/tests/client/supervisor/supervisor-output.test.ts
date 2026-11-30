@@ -289,13 +289,16 @@ test("prefix output pauses a child stream while the parent stream applies backpr
         const before = stdout.length
         expect(before).toBeGreaterThan(0)
         expect(long()).toBe(false)
-        // Each drain resumes the child stream until the next refused write pauses it again
-        do {
+        // Each drain resumes the child stream until the next refused write pauses it again, or the stream closes and
+        // detaches its drain listener once the final long line arrives
+        while (!long()) {
             process.stdout.emit("drain")
-            await vi.waitFor(paused)
-        } while (!long())
+            await vi.waitFor(() => expect(long() || process.stdout.listenerCount("drain") === listeners + 1).toBe(true))
+        }
         expect(stdout.length).toBeGreaterThan(before)
+        if (process.stdout.listenerCount("drain") > listeners) process.stdout.emit("drain")
         await running
+        expect(process.stdout.listenerCount("drain")).toBe(listeners)
     } finally {
         out.mockRestore()
         err.mockRestore()

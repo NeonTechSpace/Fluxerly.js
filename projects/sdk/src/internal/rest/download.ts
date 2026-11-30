@@ -8,6 +8,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -17,6 +18,7 @@ import { AttachmentDownloadError } from "#sdk/attachments"
 import { ClientClosedError, ConnectionError } from "#sdk/errors"
 import type { MessageCore } from "#sdk/messages"
 import { inputValidationFailure, unsupportedKeyFailure, type InputValidationConstraint } from "#sdk/input-validation"
+import type { LogicalScheduler, LogicalTimer } from "#sdk/internal/logical-scheduler"
 import { maximumTimerMs } from "../clock.js"
 import { record } from "../decode/primitives.js"
 import { readCaller, suspendMarked, thrownCause } from "../defects.js"
@@ -87,8 +89,9 @@ export class UnobservedDownloadDefects {
 interface DownloadSourceOptions {
     readonly controller: AbortController
     readonly maxBytes: number
-    /** Wall-clock deadline in epoch milliseconds */
+    /** Logical deadline in monotonic milliseconds */
     readonly deadline: number
+    readonly logical: LogicalScheduler
     /** Release the media slot */
     readonly release: () => void
     /** Called once after the source closed, successfully or not */
@@ -107,6 +110,7 @@ export class AttachmentDownloadSource {
     #opening: Promise<Response> | undefined
     #ended = false
     #closed = false
+    #cleanupStarted = false
     #reading = false
     #total = 0
     #failure: AttachmentDownloadFailure | undefined
@@ -117,20 +121,49 @@ export class AttachmentDownloadSource {
     /** The failure handed to onDefect, so the owner can match it when a caller observes it */
     #recorded: Cause.Cause<never> | undefined
     #defectObserved = false
-    #timer: ReturnType<typeof setTimeout> | undefined
+    #timer: LogicalTimer | undefined
     #removeSignal: (() => void) | undefined
     /** Caller-side signal cleanup, kept out of the SDK cleanup steps so a throw keeps its own origin */
     #signalClosed: (() => void) | undefined
 
     constructor(private readonly options: DownloadSourceOptions) {
-        const remaining = options.deadline - Date.now()
-        this.#timer = setTimeout(
-            () => this.fail(new AttachmentDownloadError({ reason: "timeout" })),
-            Math.max(1, remaining),
+        this.#armDeadline()
+    }
+
+    /** Recorded terminal failure for this source, such as timeout or client closure */
+    get failure(): AttachmentDownloadFailure | undefined {
+        return this.#failure
+    }
+
+    /** Whether caller cancellation interrupted this source */
+    get interrupted(): boolean {
+        return this.#interrupted
+    }
+
+    #armDeadline() {
+        if (this.#closed) return
+        const remaining = this.options.deadline - this.options.logical.now()
+        if (remaining <= 0) {
+            this.fail(new AttachmentDownloadError({ reason: "timeout" }))
+            return
+        }
+        const delay = Math.min(maximumTimerMs, Math.max(1, Math.ceil(remaining)))
+        this.#timer = this.options.logical.set(
+            () => {
+                this.#timer = undefined
+                this.#armDeadline()
+            },
+            delay,
+            "attachment download deadline",
         )
     }
 
     open(url: string, headers?: Readonly<Record<string, string>>): Promise<Response> {
+        if (this.#closed)
+            return Promise.reject(
+                this.#failure ??
+                    (this.#interrupted ? new AttachmentDownloadError({ reason: "network" }) : new ClientClosedError()),
+            )
         this.#opening = this.options
             .http(url, {
                 method: "GET",
@@ -147,8 +180,26 @@ export class AttachmentDownloadSource {
         })
     }
 
+    async #releaseLateReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
+        const controller = this.options.controller
+        try {
+            await completeCleanup([
+                () =>
+                    reader.cancel().catch((error: unknown) => {
+                        if (error !== controller.signal.reason) throw error
+                    }),
+                () => reader.releaseLock(),
+            ])
+        } catch (error) {
+            this.#recordDefect(Cause.die(new AttachmentStreamCleanupError(error)))
+        }
+    }
+
     accept(response: Response, verifyLength = true) {
-        if (this.#closed) throw this.#failure ?? new ClientClosedError()
+        if (this.#closed) {
+            if (this.#interrupted) return
+            throw this.#failure ?? new ClientClosedError()
+        }
         this.#response = response
         const declared = response.headers.get("content-length")
         if (verifyLength && declared !== null) {
@@ -157,7 +208,20 @@ export class AttachmentDownloadSource {
             if (Number(declared) > this.options.maxBytes)
                 throw new AttachmentDownloadError({ reason: "tooLarge", status: response.status })
         }
-        this.#reader = response.body?.getReader()
+        if (this.#closed) {
+            if (this.#interrupted) return
+            throw this.#failure ?? new ClientClosedError()
+        }
+        const reader = response.body?.getReader()
+        if (this.#closed) {
+            if (reader) {
+                if (!this.#cleanupStarted) this.#reader = reader
+                else this.#close = (this.#close ?? Promise.resolve()).then(() => this.#releaseLateReader(reader))
+            }
+            if (this.#interrupted) return
+            throw this.#failure ?? new ClientClosedError()
+        }
+        this.#reader = reader
     }
 
     /**
@@ -208,7 +272,7 @@ export class AttachmentDownloadSource {
     async #finish() {
         if (this.#closed) return
         this.#closed = true
-        clearTimeout(this.#timer)
+        this.options.logical.clear(this.#timer)
         this.#timer = undefined
         const controller = this.options.controller
         controller.abort()
@@ -216,6 +280,7 @@ export class AttachmentDownloadSource {
         // allow-silent: The opening request's own failure is reported by the operation that started it
         await this.#opening?.catch(() => undefined)
         this.#opening = undefined
+        this.#cleanupStarted = true
         const reader = this.#reader
         this.#reader = undefined
         const response = this.#response
@@ -531,7 +596,7 @@ export function openAttachmentStream<M extends MessageCore>(
             Deferred.doneUnsafe(operation, Effect.void)
         }
         let source: AttachmentDownloadSource | undefined
-        const deadline = Date.now() + timeout
+        const deadline = runtime.logical.now() + timeout
         return Effect.gen(function* () {
             const instance = yield* mediaInstance(runtime)
             const target = attachmentDownloadTarget(attachmentUrl, instance)
@@ -543,6 +608,7 @@ export function openAttachmentStream<M extends MessageCore>(
                 controller,
                 maxBytes,
                 deadline,
+                logical: runtime.logical,
                 release,
                 onClose: () => {
                     runtime.controllers.delete(controller)
@@ -556,27 +622,52 @@ export function openAttachmentStream<M extends MessageCore>(
             runtime.downloads.add(source)
             const response = yield* Effect.tryPromise({
                 try: () => source!.open(target.url, downloadHeaders(target, token)),
-                // Shutdown fails the source with ClientClosedError, which open rethrows
+                // Shutdown fails the source with ClientClosedError, and timeout fails it with AttachmentDownloadError
                 catch: (error) =>
-                    error instanceof AttachmentDownloadError || error instanceof ClientClosedError
+                    source!.failure ??
+                    (error instanceof AttachmentDownloadError || error instanceof ClientClosedError
                         ? error
-                        : new AttachmentDownloadError({ reason: "network", cause: new TransportError(error) }),
-            })
+                        : new AttachmentDownloadError({ reason: "network", cause: new TransportError(error) })),
+            }).pipe(
+                Effect.catchIf(
+                    () => source!.interrupted,
+                    () => Effect.interrupt,
+                ),
+            )
+            if (source.interrupted) return yield* Effect.interrupt
+            if (source.failure) return yield* Effect.fail(source.failure)
             try {
                 source.accept(response, response.ok)
             } catch (error) {
+                if (source.interrupted) return yield* Effect.interrupt
+                if (source.failure) return yield* Effect.fail(source.failure)
                 return yield* Effect.fail(
                     error instanceof AttachmentDownloadError || error instanceof ClientClosedError
                         ? error
                         : new AttachmentDownloadError({ reason: "network", status: response.status }),
                 )
             }
-            if (controller.signal.aborted) return yield* Effect.fail(new ClientClosedError())
+            if (source.interrupted) return yield* Effect.interrupt
+            if (source.failure) return yield* Effect.fail(source.failure)
+            if (controller.signal.aborted)
+                return yield* Effect.fail(
+                    runtime.closed
+                        ? new ClientClosedError()
+                        : controller.signal.reason instanceof AttachmentDownloadError ||
+                            controller.signal.reason instanceof ClientClosedError
+                          ? controller.signal.reason
+                          : new AttachmentDownloadError({
+                                reason: "network",
+                                status: response.status,
+                                cause: new TransportError(controller.signal.reason),
+                            }),
+                )
             if (!response.ok)
                 return yield* Effect.fail(new AttachmentDownloadError({ reason: "response", status: response.status }))
             return source
         }).pipe(
             withDeadline(timeout, () => new AttachmentDownloadError({ reason: "timeout" })),
+            Effect.provideService(Clock.Clock, runtime.logical.clock),
             Effect.onExit((exit) =>
                 Exit.isFailure(exit) ? (source ? source.closeEffect : Effect.sync(complete)) : Effect.void,
             ),
@@ -704,6 +795,7 @@ export function downloadAttachment<M extends MessageCore>(
             })
         }).pipe(
             withDeadline(timeout, () => new AttachmentDownloadError({ reason: "timeout" })),
+            Effect.provideService(Clock.Clock, runtime.logical.clock),
             Effect.ensuring(
                 Effect.uninterruptible(
                     Effect.promise(async () => {

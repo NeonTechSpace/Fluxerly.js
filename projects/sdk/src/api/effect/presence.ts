@@ -48,7 +48,8 @@ export interface Presence {
      * The client retains selections for at most 100 communities and 10,000 IDs.
      * Clearing an unsent selection withdraws its queued command and releases its slot immediately.
      * Changes to a selection that has not reached the socket replace that unsent request.
-     * Clearing a selection already sent keeps one bounded session slot until fresh Identify or confirmed community leave, because a local socket write cannot confirm that Fluxer applied a clear
+     * Clearing a selection releases its community and member capacity immediately.
+     * A cleared selection that already reached the socket keeps a separate bounded replay marker so resume or matching guild creation still replays the clear until fresh Identify or confirmed community leave
      *
      * After READY or RESUMED, the latest selection or clear is combined and sent at most once per 125 ms per shard.
      * This interval starts at actual socket transmission, and at most one member-selection command waits per shard.

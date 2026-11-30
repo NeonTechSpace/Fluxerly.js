@@ -161,11 +161,34 @@ export function instanceFailure(error: unknown): RestFailure | ClientClosedError
     return new RestFailure({ reason: "network", outcome: "notDispatched", cause: new TransportError(error) })
 }
 
-function retryAfter(response: Response, now: number): number | null {
-    const value = response.headers.get("retry-after")?.trim()
+const retryAfterSecondsPattern = /^\d+(?:\.\d+)?$/
+const imfFixdatePattern =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)$/
+const rfc850DatePattern =
+    /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} (?:GMT|UTC)$/
+const asctimeDatePattern =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/
+
+/**
+ * Parse a Retry-After header as non-negative numeric seconds or an HTTP-date measured against now, returning whole
+ * milliseconds rounded up, or null when missing, empty or malformed
+ */
+export function parseRetryAfterHeader(header: string | null, now = Date.now()): number | null {
+    const value = header?.trim()
     if (!value) return null
-    const delay = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now
-    return Number.isFinite(delay) ? Math.max(0, Math.ceil(delay)) : null
+    if (retryAfterSecondsPattern.test(value)) {
+        const delay = Number(value) * 1_000
+        return Number.isFinite(delay) ? Math.ceil(delay) : null
+    }
+    if (imfFixdatePattern.test(value) || rfc850DatePattern.test(value)) {
+        const timestamp = Date.parse(value)
+        return Number.isFinite(timestamp) ? Math.max(0, Math.ceil(timestamp - now)) : null
+    }
+    if (asctimeDatePattern.test(value)) {
+        const timestamp = Date.parse(`${value} GMT`)
+        return Number.isFinite(timestamp) ? Math.max(0, Math.ceil(timestamp - now)) : null
+    }
+    return null
 }
 
 function globalRateLimit(response: Response): boolean {
@@ -461,16 +484,9 @@ function collect(context: ClassifyContext, read: ApiErrorRead) {
         context.cleanupDefects.push(read.cleanupDefect)
 }
 
-/** The wait a 429 asks for in its Retry-After header, in seconds or as a date. NaN when it has none or it is unreadable */
-function retryAfterHeaderDelay(response: Response): number {
-    const header = response.headers.get("retry-after")
-    const delay = header === null ? NaN : Number(header) * 1000
-    return header !== null && !Number.isFinite(delay) ? Date.parse(header) - Date.now() : delay
-}
-
 /** The longer of the waits a rejection asks for in its headers and in its body */
 function rejectionRetryAfter(response: Response, apiRead: ApiErrorRead): number | null {
-    const headerRetryAfterMs = retryAfter(response, Date.now())
+    const headerRetryAfterMs = parseRetryAfterHeader(response.headers.get("retry-after"))
     return headerRetryAfterMs === null
         ? apiRead.retryAfterMs
         : apiRead.retryAfterMs === null
@@ -513,20 +529,20 @@ export async function classifyResponse(response: Response, context: ClassifyCont
                 apiError: apiRead.detail,
             })
         }
-        let delay = retryAfterHeaderDelay(response)
+        let delay = parseRetryAfterHeader(response.headers.get("retry-after"))
         const headerGlobal = globalRateLimit(response)
         // Protect other routes before bounded body inspection, including
         // when the request is interrupted while waiting for that body
-        if (headerGlobal && Number.isFinite(delay) && delay > 0) context.pauseGlobal(context.now() + Math.ceil(delay))
+        if (headerGlobal && delay !== null && delay > 0) context.pauseGlobal(context.now() + delay)
         const apiRead = await readApiError(response, context.signal, "fluxer", false)
         collect(context, apiRead)
         // A body never shortens the header's wait. Fluxer rounds its header up from the body, and a proxy in front of
         // the API may hold requests for longer than a body it passes on
         if (apiRead.retryAfterMs !== null)
-            delay = Number.isFinite(delay) ? Math.max(delay, apiRead.retryAfterMs) : apiRead.retryAfterMs
+            delay = delay !== null ? Math.max(delay, apiRead.retryAfterMs) : apiRead.retryAfterMs
         // Mutation resends require a received rate-limit rejection
         if (!context.preparation) progress.outcome = "rejected"
-        if (!Number.isFinite(delay) || delay <= 0)
+        if (delay === null || delay <= 0)
             throw new RestFailure({
                 reason: "rateLimit",
                 outcome: progress.outcome,

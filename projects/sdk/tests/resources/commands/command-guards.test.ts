@@ -486,18 +486,26 @@ describe.each(modes)("%s built-in guards", (mode) => {
         expect(executed).toEqual(["send:25", "purge:27"])
         expect(rejected).toEqual([{ _tag: "CommandGuardRejected", reason: guardDenials.missing(["SendMessages"]) }])
         expect(reports).toEqual([])
-        const reads = (thread: string, parent: string) => [
-            `/api/v1/guilds/${guildId}`,
-            `/api/v1/guilds/${guildId}/members/30`,
-            `/api/v1/guilds/${guildId}/roles`,
-            `/api/v1/channels/${thread}`,
-            `/api/v1/channels/${parent}`,
-        ]
-        expect(remote.calls.map((call) => call.path)).toEqual([
-            ...reads("25", "20"),
-            ...reads("27", "26"),
-            ...reads("27", "26"),
-        ])
+        const initial = (thread: string) =>
+            [
+                `/api/v1/guilds/${guildId}`,
+                `/api/v1/guilds/${guildId}/members/30`,
+                `/api/v1/guilds/${guildId}/roles`,
+                `/api/v1/channels/${thread}`,
+            ].toSorted()
+        const paths = remote.calls.map((call) => call.path)
+        expect(paths).toHaveLength(15)
+        for (const [index, [thread, parent]] of (
+            [
+                ["25", "20"],
+                ["27", "26"],
+                ["27", "26"],
+            ] as const
+        ).entries()) {
+            const group = paths.slice(index * 5, (index + 1) * 5)
+            expect(group.slice(0, 4).toSorted()).toEqual(initial(thread))
+            expect(group[4]).toBe(`/api/v1/channels/${parent}`)
+        }
     })
 
     test("requirePermissions in a thread uses a cached thread and parent and reads only what the cache lacks", async () => {

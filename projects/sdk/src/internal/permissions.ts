@@ -463,10 +463,11 @@ export function fetchPermissions(
             const now = () => owner.logical.now()
             const deadline = now() + (validatedOptions.timeoutMs ?? owner.defaultTimeoutMs ?? 30_000)
             // Each remote read gets the time left, and none starts once the deadline has passed. Cache reads need no time
-            const remote = <A, E>(run: (budget: RequestOptions) => Effect.Effect<A, E>) => {
-                const remaining = remainingOptions(deadline, now)
-                return remaining ? run(remaining) : Effect.fail(timeoutFailure("permissions.fetch"))
-            }
+            const remote = <A, E>(run: (budget: RequestOptions) => Effect.Effect<A, E>) =>
+                Effect.suspend((): Effect.Effect<A, E | GuildOperationError> => {
+                    const remaining = remainingOptions(deadline, now)
+                    return remaining ? run(remaining) : Effect.fail(timeoutFailure("permissions.fetch"))
+                })
             const readChannel = (id: string) =>
                 Effect.gen(function* () {
                     const cached = preferCache
@@ -481,30 +482,66 @@ export function fetchPermissions(
                         return yield* Effect.fail(unconfirmedFailure(id, "permissions.fetch"))
                     return fetched
                 })
-
-            const guild =
-                (preferCache ? yield* closedBeforeRead(owner.getResource("guilds", guildId)) : undefined) ??
-                (yield* remote((budget) => owner.guild("guilds.fetch", () => guildFetch(guildId), budget)))
-
-            const member =
-                (preferCache
-                    ? yield* closedBeforeRead(owner.getResource("members", { guildId, userId }))
-                    : undefined) ??
-                (yield* remote((budget) => owner.guild("members.fetch", () => memberFetch(targetSnapshot), budget)))
-
-            // The everyone role and every member role must be cached, or one list read replaces them all
-            let roles: GuildRole[] | undefined
-            if (preferCache) {
-                const cached = yield* Effect.forEach([guildId, ...member.roleIds], (id) =>
-                    closedBeforeRead(owner.getResource("roles", { guildId, id })),
+            const readGuild = Effect.gen(function* () {
+                return (
+                    (preferCache ? yield* closedBeforeRead(owner.getResource("guilds", guildId)) : undefined) ??
+                    (yield* remote((budget) => owner.guild("guilds.fetch", () => guildFetch(guildId), budget)))
                 )
-                if (cached.every((role): role is GuildRole => role !== undefined)) roles = cached
-            }
-            roles ??= [...(yield* remote((budget) => owner.guild("roles.fetchAll", () => roleList(guildId), budget)))]
+            })
+            const readMember = Effect.gen(function* () {
+                return (
+                    (preferCache
+                        ? yield* closedBeforeRead(owner.getResource("members", { guildId, userId }))
+                        : undefined) ??
+                    (yield* remote((budget) => owner.guild("members.fetch", () => memberFetch(targetSnapshot), budget)))
+                )
+            })
+            // The everyone role and every member role must be cached, or one list read replaces them all
+            const readRoles = (memberRoleIds?: readonly string[]) =>
+                Effect.gen(function* () {
+                    if (preferCache && memberRoleIds !== undefined) {
+                        const cached = yield* Effect.forEach([guildId, ...memberRoleIds], (id) =>
+                            closedBeforeRead(owner.getResource("roles", { guildId, id })),
+                        )
+                        if (cached.every((role): role is GuildRole => role !== undefined)) return cached
+                    }
+                    return [
+                        ...(yield* remote((budget) => owner.guild("roles.fetchAll", () => roleList(guildId), budget))),
+                    ]
+                })
+            const readChannelTree =
+                channelId === undefined
+                    ? Effect.succeed([undefined, undefined] as const)
+                    : Effect.gen(function* () {
+                          const channel = yield* readChannel(channelId)
+                          // A thread takes its permissions from its parent channel, read under the same deadline
+                          const parentChannel = isThreadChannel(channel)
+                              ? yield* readChannel(channel.parentId)
+                              : undefined
+                          return [channel, parentChannel] as const
+                      })
 
-            const channel = channelId === undefined ? undefined : yield* readChannel(channelId)
-            // A thread takes its permissions from its parent channel, read under the same deadline
-            const parentChannel = isThreadChannel(channel) ? yield* readChannel(channel.parentId) : undefined
+            const [guild, member, roles, [channel, parentChannel]] = preferCache
+                ? yield* Effect.all(
+                      [
+                          readGuild,
+                          readMember.pipe(
+                              Effect.flatMap((fetchedMember) =>
+                                  readRoles(fetchedMember.roleIds).pipe(
+                                      Effect.map((fetchedRoles) => [fetchedMember, fetchedRoles] as const),
+                                  ),
+                              ),
+                          ),
+                          readChannelTree,
+                      ],
+                      { concurrency: 3 },
+                  ).pipe(
+                      Effect.map(
+                          ([fetchedGuild, [fetchedMember, fetchedRoles], fetchedChannels]) =>
+                              [fetchedGuild, fetchedMember, fetchedRoles, fetchedChannels] as const,
+                      ),
+                  )
+                : yield* Effect.all([readGuild, readMember, readRoles(), readChannelTree], { concurrency: 4 })
 
             return yield* calculatePermissions({
                 guild,
@@ -545,20 +582,21 @@ export function fetchChannelPermissions(
             const now = () => owner.logical.now()
             const deadline = now() + (validatedOptions.timeoutMs ?? owner.defaultTimeoutMs ?? 30_000)
             // Each remote read gets the time left, and none starts once the deadline has passed
-            const remote = <A, E>(run: (budget: RequestOptions) => Effect.Effect<A, E>) => {
-                const remaining = remainingOptions(deadline, now)
-                return remaining ? run(remaining) : Effect.fail(timeoutFailure(operation))
-            }
-            const guild = yield* remote((budget) => owner.guild("guilds.fetch", () => guildFetch(guildId), budget))
-            const member = yield* remote((budget) =>
-                owner.guild("members.fetch", () => memberFetch({ guildId, userId }), budget),
+            const remote = <A, E>(run: (budget: RequestOptions) => Effect.Effect<A, E>) =>
+                Effect.suspend((): Effect.Effect<A, E | GuildOperationError> => {
+                    const remaining = remainingOptions(deadline, now)
+                    return remaining ? run(remaining) : Effect.fail(timeoutFailure(operation))
+                })
+            const [guild, member, fetchedRoles, channels] = yield* Effect.all(
+                [
+                    remote((budget) => owner.guild("guilds.fetch", () => guildFetch(guildId), budget)),
+                    remote((budget) => owner.guild("members.fetch", () => memberFetch({ guildId, userId }), budget)),
+                    remote((budget) => owner.guild("roles.fetchAll", () => roleList(guildId), budget)),
+                    remote((budget) => owner.channel("channels.fetchAll", () => channelList(guildId), budget)),
+                ],
+                { concurrency: 4 },
             )
-            const roles = [
-                ...(yield* remote((budget) => owner.guild("roles.fetchAll", () => roleList(guildId), budget))),
-            ]
-            const channels = yield* remote((budget) =>
-                owner.channel("channels.fetchAll", () => channelList(guildId), budget),
-            )
+            const roles = [...fetchedRoles]
             const results: ChannelPermissions[] = []
             for (const channel of channels) {
                 // A thread takes its parent's permissions and Fluxer lists none here, so a stray one is left out
