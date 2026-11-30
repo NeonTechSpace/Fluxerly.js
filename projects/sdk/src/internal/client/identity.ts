@@ -1,0 +1,191 @@
+/**
+ * Bot identity state learned from READY and self reads, plus the lifecycle.connected summary record.
+ * Invariant: Mention-prefix lookups share a single in-flight users.fetchSelf read with exponential failure backoff
+ * until READY supplies the bot ID, and an incomplete READY user never overwrites a previously decoded self user.
+ * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
+ */
+import type * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import type { ClientClosedError } from "#sdk/errors"
+import type { LinkHelpers } from "#sdk/helpers"
+import type { User, UserOperationError } from "#sdk/users"
+import { identifier, record } from "../decode/primitives.js"
+import type { ClientLogger } from "../logging.js"
+import type { LogicalScheduler } from "../logical-scheduler.js"
+import type { ShardPlan } from "../sharding.js"
+import { decodeUser } from "../users.js"
+
+/** Tracks the bot account identity, READY community counts and instance installation links for one client */
+export class BotIdentity {
+    #selfUserId: string | undefined
+    /** The bot's own public account from the latest READY that carried a complete one, for users.getSelf */
+    #selfUser: User | undefined
+    /**
+     * The bot account ID from a members.fetchSelf result, which members.getSelf uses before READY supplies it. It is kept
+     * apart from the READY ID so mention prefixes and thread intake behave as before
+     */
+    #selfMemberUserId: string | undefined
+    /** The one users.fetchSelf read in flight, which concurrent mentions share */
+    #selfUserRead: Deferred.Deferred<string | undefined> | undefined
+    /** Consecutive failed reads, and the logical time before which no new read starts */
+    #selfUserFailures = 0
+    #selfUserRetryAtMs = 0
+    static readonly #selfUserBackoffMs = 5_000
+    static readonly #selfUserMaxBackoffMs = 300_000
+
+    /** The bot's username from the latest READY, for the connected record */
+    #readyName: string | undefined
+    /** Each shard's community count from its latest READY, for the connected record */
+    readonly #readyCommunities = new Map<number, number>()
+    /** Links for the discovered instance, so the connected record can offer an installation link */
+    #instanceLinks: LinkHelpers | undefined
+
+    /** The bot account ID once READY or a self read supplied it, without starting a read, for gateway cache intake */
+    get botUserId(): string | undefined {
+        return this.#selfUserId
+    }
+
+    /** The bot's own account for gateway cache intake, which completes its startup community memberships */
+    get botUser(): User | undefined {
+        return this.#selfUser
+    }
+
+    /** The bot account ID from READY or members.fetchSelf, for members.getSelf */
+    get selfMemberUserId(): string | undefined {
+        return this.#selfUserId ?? this.#selfMemberUserId
+    }
+
+    /** Keep the bot account ID learned from members.fetchSelf */
+    recordSelfMemberUserId(userId: string): void {
+        this.#selfMemberUserId = userId
+    }
+
+    /** Store discovered instance links for the zero-community installation hint */
+    setInstanceLinks(links: LinkHelpers): void {
+        this.#instanceLinks = links
+    }
+
+    /**
+     * Keep the bot account ID from a READY body's user, so mention prefixes need no REST read, its public account for
+     * users.getSelf when the user is complete, so an incomplete one keeps the previous account, and the bot's username
+     * and the shard's community count for the connected record. For a bot, READY lists each community as unavailable
+     */
+    observeReady(body: unknown, shardId: number): void {
+        const user = record(body) && record(body.user) ? body.user : undefined
+        if (identifier(user?.id) && user.id !== "0") this.#selfUserId = user.id
+        const self = decodeUser(user)
+        if (self !== undefined && self.id !== "0") this.#selfUser = self
+        if (typeof user?.username === "string" && user.username.length > 0) this.#readyName = user.username
+        if (record(body) && Array.isArray(body.guilds)) this.#readyCommunities.set(shardId, body.guilds.length)
+        else this.#readyCommunities.delete(shardId)
+    }
+
+    /**
+     * Log once per start that every local shard is connected, naming the bot and its community count when READY
+     * supplied them. A bot that owns every shard and is in no community gets a Warn with an installation link instead
+     */
+    logConnected(options: {
+        readonly plan: ShardPlan | undefined
+        readonly logging: ClientLogger
+        readonly context: Context.Context<never>
+    }): void {
+        const { plan, logging, context } = options
+        if (plan === undefined) return
+        const counts = plan.shardIds.map((shardId) => this.#readyCommunities.get(shardId))
+        const communities = counts.every((count) => count !== undefined)
+            ? counts.reduce<number>((total, count) => total + count!, 0)
+            : undefined
+        const everyShard = plan.shardIds.length === plan.totalShards
+        const subject = `Connected to Fluxer${this.#readyName === undefined ? "" : ` as ${this.#readyName}`}`
+        const empty = communities === 0 && everyShard
+        const message = empty
+            ? `${subject}, but the bot is not in any community yet. ${this.#inviteText()}`
+            : communities === undefined
+              ? subject
+              : `${subject} in ${communities} ${communities === 1 ? "community" : "communities"}${everyShard ? "" : " on this client's shards"}`
+        logging.log(
+            {
+                level: empty ? "warn" : "info",
+                category: "lifecycle",
+                code: "lifecycle.connected",
+                message,
+                fields: { communities: communities ?? null, shards: plan.shardIds.length },
+            },
+            context,
+        )
+    }
+
+    /** Where to invite the bot: Its installation link when the bot account ID and instance are known */
+    #inviteText(): string {
+        const id = this.#selfUserId
+        if (id === undefined || this.#instanceLinks === undefined)
+            return "Invite it with an installation link that uses the application ID"
+        try {
+            return `Invite it by opening ${this.#instanceLinks.installation(id)}`
+        } catch {
+            // allow-silent: An ID the link helper rejects still gets the general instruction
+            return "Invite it with an installation link that uses the application ID"
+        }
+    }
+
+    /** The bot's own public account from the latest READY, kept for the client lifetime. It never fails */
+    getSelf(): Effect.Effect<User | undefined> {
+        return Effect.sync(() => this.#selfUser)
+    }
+
+    /**
+     * The bot account ID for command mention prefixes, kept for the client lifetime.
+     * READY normally supplies it. Until then it is read through users.fetchSelf, and concurrent callers share one read.
+     * A failed read is logged at Warn and produces undefined, and callers get undefined without a new read for a backoff
+     * that starts at 5 seconds and doubles per consecutive failure up to 5 minutes, unless READY supplies the ID first
+     */
+    resolveSelfUserId(options: {
+        readonly logical: LogicalScheduler
+        readonly logging: ClientLogger
+        readonly fetchSelf: () => Effect.Effect<User, UserOperationError | ClientClosedError>
+    }): Effect.Effect<string | undefined> {
+        const { logical, logging, fetchSelf } = options
+        return Effect.suspend(() => {
+            if (this.#selfUserId !== undefined) return Effect.succeed(this.#selfUserId)
+            if (this.#selfUserRead !== undefined) return Deferred.await(this.#selfUserRead)
+            if (logical.now() < this.#selfUserRetryAtMs) return Effect.succeed(undefined)
+            const read = Deferred.makeUnsafe<string | undefined>()
+            this.#selfUserRead = read
+            return fetchSelf().pipe(
+                Effect.map((user) => {
+                    this.#selfUserFailures = 0
+                    return (this.#selfUserId = user.id)
+                }),
+                Effect.catch((error) =>
+                    Effect.sync(() => {
+                        this.#selfUserFailures += 1
+                        const retryInMs = Math.min(
+                            BotIdentity.#selfUserMaxBackoffMs,
+                            BotIdentity.#selfUserBackoffMs * 2 ** (this.#selfUserFailures - 1),
+                        )
+                        this.#selfUserRetryAtMs = logical.now() + retryInMs
+                        logging.log({
+                            level: "warn",
+                            category: "commands",
+                            code: "commands.mentionPrefixUnavailable",
+                            message: `The bot's user ID could not be read, so commands that start with a mention of the bot are ignored for ${retryInMs / 1_000} s. The next such command after that reads the ID again`,
+                            error,
+                            fields: { retryInMs, failures: this.#selfUserFailures },
+                        })
+                        return undefined
+                    }),
+                ),
+                // Waiters get the reader's result. An interrupted or defective read releases them with undefined and
+                // lets the next mention read again
+                Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                        this.#selfUserRead = undefined
+                        Deferred.doneUnsafe(read, Effect.succeed(Exit.isSuccess(exit) ? exit.value : undefined))
+                    }),
+                ),
+            )
+        })
+    }
+}
