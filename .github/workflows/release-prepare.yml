@@ -57,14 +57,15 @@ jobs:
         run: node web/scripts/checked-source.js --scope npm --allow-missing
       - name: Restore Fluxer's pinned OpenAPI document and docs source
         id: fluxer_source_cache
-        # Restore only, so this workflow still never saves a cache. A cache entry can't change what gets built: the
+        # Restore only, so this workflow still never saves a cache. A cache entry can't change what gets built: The
         # endpoint map checks every file, cached or downloaded, against the sha256 that this checkout's
         # projects/release/upstream/manifest.json pins, and downloads again any file that differs. A tampered or stale
         # entry costs one download, never different content. CI's Check workflow saves this cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: projects/web/.cache/fluxer
+          path: projects/release/.cache/upstream
           key: fluxer-source-${{ hashFiles('projects/release/upstream/manifest.json') }}
+          restore-keys: fluxer-source-
       - name: Run the SDK and release tooling checks
         id: workspace
         if: steps.ci.outputs.reused == 'false'

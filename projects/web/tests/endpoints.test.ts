@@ -438,21 +438,22 @@ test("Fluxer's pinned files download once per pin, and a cached file that doesn'
         assert.deepEqual(again.documents, first.documents)
 
         // A cached file that changed on disk is checked against the pin, discarded and downloaded again, alone
-        writeFileSync(join(cacheDir, commitA, docsFolder, "users/mfa.mdx"), "## Tampered")
+        const mfaHash = sha(repositoryAt[commitA]![`${docsFolder}/users/mfa.mdx`]!)
+        writeFileSync(join(cacheDir, "sha256", mfaHash), "## Tampered")
         const repaired = await fluxerSource(pinAt(commitA), { cacheDir, fetchFile: repository.fetchFile, log })
         assert.deepEqual(repository.reads, [`a ${docsFolder}/users/mfa.mdx`])
         assert.equal(repaired.documents[1]!.text, "## MFA")
-        assert.equal(readFileSync(join(cacheDir, commitA, docsFolder, "users/mfa.mdx"), "utf8"), "## MFA")
+        assert.equal(readFileSync(join(cacheDir, "sha256", mfaHash), "utf8"), "## MFA")
 
-        // A new pin downloads its files once, then reads them from the cache, which keeps only the current pin
+        // A new pin reuses unchanged SHA-256 copies, downloads only changed files once, and prunes stale hashes
         repository.reads.length = 0
         await fluxerSource(pinAt(commitB), { cacheDir, fetchFile: repository.fetchFile, log })
         await fluxerSource(pinAt(commitB), { cacheDir, fetchFile: repository.fetchFile, log })
         // The assert.deepEqual calls above narrow the type to an empty list
         const moved = repository.reads as string[]
-        assert.equal(moved.length, 4)
-        assert.ok(moved.every((read) => read.startsWith("b ")))
-        assert.deepEqual(readdirSync(cacheDir), [commitB])
+        assert.deepEqual(moved, ["b fluxer_api/src/api/openapi/openapi.json", `b ${docsFolder}/users/mfa.mdx`])
+        const commitBHashes = Object.values(repositoryAt[commitB]!).map(sha).sort()
+        assert.deepEqual(readdirSync(join(cacheDir, "sha256")).sort(), commitBHashes)
     } finally {
         rmSync(cacheDir, { recursive: true, force: true })
     }
@@ -464,7 +465,8 @@ test("a downloaded file must match its pin, and a mismatch is never cached", asy
         // The manifest pins commit A's hashes, but the files served are commit B's
         const served = fakeRepository({ [commitA]: repositoryAt[commitB]! })
         await assert.rejects(fluxerSource(pinAt(commitA), { cacheDir, fetchFile: served.fetchFile, log: () => {} }), /not the pinned/)
-        assert.equal(existsSync(join(cacheDir, commitA, "fluxer_api/src/api/openapi/openapi.json")), false)
+        assert.equal(existsSync(join(cacheDir, "sha256", sha(repositoryAt[commitA]!["fluxer_api/src/api/openapi/openapi.json"]!))), false)
+        assert.equal(existsSync(join(cacheDir, "sha256", sha(repositoryAt[commitB]!["fluxer_api/src/api/openapi/openapi.json"]!))), false)
         // A manifest written before the endpoint docs were pinned says how to pin them
         const { endpointDocs, ...older } = pinAt(commitA)
         assert.ok(endpointDocs.length)
@@ -477,7 +479,7 @@ test("a downloaded file must match its pin, and a mismatch is never cached", asy
 test("a route whose general rule would mislead carries its own fallback and note", () => {
     const operation = (method: string, path: string, tokens: string[]) => ({ key: routeKey(method, path), method, path, summary: path, tokens })
     const kept = [
-        operation("GET", "/gateway/bot", []),
+        operation("GET", "/users/check-tag", []),
         operation("POST", "/channels/{channel_id}/attachments", ["botToken"]),
         operation("POST", "/channels/{channel_id}/attachments/complete", ["botToken"]),
         operation("POST", "/guilds/{guild_id}/delete", ["botToken"]),
@@ -488,9 +490,9 @@ test("a route whose general rule would mislead carries its own fallback and note
     const rows = (map.areas as { routes: { path: string; fallback: string; note?: string; methods: unknown[] }[] }[]).flatMap((area) => area.routes)
     const row = (path: string) => rows.find((route) => route.path === path)!
 
-    // Fluxer lists this route with no security, and it needs a bot token
-    assert.equal(row("/gateway/bot").fallback, "rest")
-    assert.ok(row("/gateway/bot").note)
+    // Route exceptions can override fallback and supply an explanatory note
+    assert.equal(row("/users/check-tag").fallback, "rest")
+    assert.ok(row("/users/check-tag").note)
     // Sending attachments uses these two without any raw request, so their rows have to say so
     assert.notEqual(row("/channels/{channel_id}/attachments").note, undefined)
     assert.notEqual(row("/channels/{channel_id}/attachments/complete").note, undefined)

@@ -200,12 +200,14 @@ jobs:
         working-directory: projects
       - name: Restore Fluxer's pinned OpenAPI document and docs source
         id: fluxer_source_cache
-        # Saved here and only restored by the release and website workflows, which never save caches. The endpoint map
-        # checks every file against the hash in projects/release/upstream/manifest.json, so the key only saves downloads
+        # Saved here and only restored by the release, website and screen workflows, which never save caches. The endpoint
+        # map checks every file against the sha256 in projects/release/upstream/manifest.json, so unchanged hashes reuse
+        # the previous pin's cached copies through restore-keys
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: projects/web/.cache/fluxer
+          path: projects/release/.cache/upstream
           key: fluxer-source-${{ hashFiles('projects/release/upstream/manifest.json') }}
+          restore-keys: fluxer-source-
       - name: Check contribution forms and the documentation website side by side
         id: website
         env:
@@ -357,12 +359,14 @@ jobs:
       - name: Restore Fluxer's pinned OpenAPI document and docs source
         id: fluxer_source_cache
         if: steps.scope.outputs.run == 'true'
-        # Saved here and only restored by the release and website workflows, which never save caches. The endpoint map
-        # checks every file against the hash in projects/release/upstream/manifest.json, so the key only saves downloads
+        # Saved here and only restored by the release, website and screen workflows, which never save caches. The endpoint
+        # map checks every file against the sha256 in projects/release/upstream/manifest.json, so unchanged hashes reuse
+        # the previous pin's cached copies through restore-keys
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: projects/web/.cache/fluxer
+          path: projects/release/.cache/upstream
           key: fluxer-source-${{ hashFiles('projects/release/upstream/manifest.json') }}
+          restore-keys: fluxer-source-
       - name: Build the SDK and documentation
         id: build
         if: steps.scope.outputs.run == 'true'

@@ -1438,6 +1438,10 @@ test("The command exits 0 when Fluxer changed and 1 when the check itself breaks
   );
   copyFileSync(new URL("../upstream.js", import.meta.url), script);
   copyFileSync(
+    new URL("../upstream-cache.js", import.meta.url),
+    join(directory, "release", "upstream-cache.js"),
+  );
+  copyFileSync(
     new URL("../upstream/manifest.json", import.meta.url),
     join(directory, "release", "upstream", "manifest.json"),
   );

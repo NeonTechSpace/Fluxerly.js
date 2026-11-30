@@ -321,11 +321,16 @@ test("Check runs of a version branch share one group, which a newer run or a clo
 })
 
 test("Release and website workflows only restore Fluxer's pinned files that CI saves, under the same key", () => {
-    const fluxerCache = (/** @type {any} */ step) => step.with?.path === "projects/web/.cache/fluxer"
+    for (const { where, step } of steps())
+        assert.notEqual(step.with?.path, "projects/web/.cache/fluxer", `${where} must use the unified upstream cache path`)
+    const fluxerCache = (/** @type {any} */ step) =>
+        step.id === "fluxer_source_cache" && step.with?.path === "projects/release/.cache/upstream"
     const saved = [...steps()].filter(({ where, step }) => where.startsWith("ci.yml/") && fluxerCache(step))
     assert.ok(saved.length >= 1)
     const key = saved[0].step.with.key
     assert.equal(key, "fluxer-source-${{ hashFiles('projects/release/upstream/manifest.json') }}")
+    for (const { where, step } of saved)
+        assert.equal(step.with["restore-keys"], "fluxer-source-", `${where} reuses unchanged SHA-256 copies across pin bumps`)
     for (const file of ["release-prepare.yml", "release-version.yml", "release-publish.yml", "website.yml", "screens.yml"])
         for (const { where, step } of steps())
             if (where.startsWith(`${file}/`) && String(step.uses).startsWith("actions/cache"))
@@ -334,6 +339,7 @@ test("Release and website workflows only restore Fluxer's pinned files that CI s
         const restored = [...steps()].filter(({ where, step }) => where.startsWith(`${file}/`) && fluxerCache(step))
         assert.equal(restored.length, 1, file)
         assert.equal(restored[0].step.with.key, key, `${file} restores what CI saves`)
+        assert.equal(restored[0].step.with["restore-keys"], "fluxer-source-", `${file} reuses unchanged SHA-256 copies`)
     }
 })
 
@@ -884,6 +890,90 @@ test("Effect drift checks the SDK only with a newer release that pnpm resolves f
                     readFileSync(output, "utf8"),
                     `pinned=4.1.0\nrange=^4.1.0\nresolved=${JSON.parse(resolved)}\nchanged=${changed}\n`,
                 )
+            }
+        }
+    } finally {
+        rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+test("Deep verify runs weekly with read-only permissions, pinned actions and validated deterministic fuzz inputs", () => {
+    const workflow = workflows["deep-verify.yml"]
+    assert.ok(workflow, "deep-verify.yml must exist")
+    const [minute, hour, day, month, weekday] = workflow.on.schedule[0].cron.split(" ")
+    assert.deepEqual([day, month, weekday], ["*", "*", "0"], "Runs weekly on Sunday UTC")
+    assert.ok(Number(minute) > 0 && Number(minute) < 60 && Number(minute) !== 30)
+    assert.ok(Number(hour) >= 0 && Number(hour) < 24)
+    const dispatchInputs = workflow.on.workflow_dispatch.inputs
+    assert.deepEqual(Object.keys(dispatchInputs).sort(), ["iterations", "seed"])
+    assert.equal(dispatchInputs.seed.required, false)
+    assert.equal(dispatchInputs.seed.default, "42")
+    assert.equal(dispatchInputs.iterations.required, false)
+    assert.equal(dispatchInputs.iterations.default, "500")
+    assert.deepEqual(workflow.permissions, { contents: "read" })
+    assert.equal(workflow["cache-mode"], "read")
+    assertSerialized(workflow.concurrency, "deep-verify.yml")
+
+    const { steps: verifySteps } = workflow.jobs.verify
+    assert.equal(workflow.jobs.verify.permissions, undefined)
+    const ciCheckout = workflows["ci.yml"].jobs.sdk.steps.find((step) => String(step.uses).startsWith("actions/checkout@"))
+    const ciSetup = workflows["ci.yml"].jobs.sdk.steps.find((step) => String(step.uses).startsWith("pnpm/setup@"))
+    const checkout = verifySteps.find((step) => step.id === "checkout")
+    const setup = verifySteps.find((step) => step.id === "setup")
+    assert.equal(checkout.uses, ciCheckout.uses)
+    assert.equal(checkout.with["persist-credentials"], false)
+    assert.equal(setup.uses, ciSetup.uses)
+    assert.equal(setup.with["working-directory"], "projects")
+    assert.equal(setup.with["require-lockfile"], true)
+    assert.equal(verifySteps.at(-1).uses, "$/.github/actions/summary")
+
+    const verify = verifySteps.find((step) => step.id === "verify")
+    assert.equal(verify["working-directory"], "projects")
+    assert.equal(verify.env.FLUXERLY_FUZZ_SEED, "${{ inputs.seed || '42' }}")
+    assert.equal(verify.env.FLUXERLY_MODEL_SEED, "${{ inputs.seed || '42' }}")
+    assert.equal(verify.env.FLUXERLY_FUZZ_ITERATIONS, "${{ inputs.iterations || '500' }}")
+
+    const directory = mkdtempSync(join(realpathSync(tmpdir()), "fluxerly-deep-verify-"))
+    const fakePnpm = `pnpm() { printf '%s\\n' "$*" > "$PNPM_ARGS"; }\n`
+    try {
+        for (const [index, [seed, iterations, valid]] of [
+            ["42", "500", true],
+            ["0", "1", true],
+            ["4294967295", "1000", true],
+            ["08", "500", false],
+            ["-1", "500", false],
+            ["4294967296", "500", false],
+            ["42", "0", false],
+            ["42", "1001", false],
+            ["42", "0500", false],
+            ["abc", "500", false],
+        ].entries()) {
+            const output = join(directory, `output-${index}`)
+            const argsFile = join(directory, `args-${index}`)
+            writeFileSync(output, "")
+            const result = spawnSync(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", fakePnpm + verify.run], {
+                cwd: directory,
+                encoding: "utf8",
+                timeout: 10_000,
+                windowsHide: true,
+                env: {
+                    ...process.env,
+                    FLUXERLY_FUZZ_SEED: seed,
+                    FLUXERLY_MODEL_SEED: seed,
+                    FLUXERLY_FUZZ_ITERATIONS: iterations,
+                    PNPM_ARGS: argsFile,
+                    GITHUB_OUTPUT: output,
+                },
+            })
+            assert.ifError(result.error)
+            if (valid) {
+                assert.equal(result.status, 0, `case ${index}: ${result.stderr}`)
+                assert.equal(readFileSync(argsFile, "utf8").trim(), "verify:deep")
+                assert.equal(readFileSync(output, "utf8"), `seed=${seed}\niterations=${iterations}\n`)
+            } else {
+                assert.notEqual(result.status, 0, `case ${index} should reject seed=${seed} iterations=${iterations}`)
+                assert.equal(existsSync(argsFile), false, `case ${index} must not run pnpm on invalid input`)
+                assert.equal(readFileSync(output, "utf8"), "")
             }
         }
     } finally {

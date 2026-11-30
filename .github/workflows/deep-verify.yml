@@ -1,0 +1,74 @@
+name: Deep verify
+on:
+  # Weekly high-iteration fuzz, model-based property and chaos verification on Sunday early UTC
+  schedule:
+    - cron: '17 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional unsigned 32-bit deterministic seed for FLUXERLY_FUZZ_SEED (defaults to 42)
+        required: false
+        type: string
+        default: '42'
+      iterations:
+        description: Optional case count from 1 through 1000 for FLUXERLY_FUZZ_ITERATIONS (defaults to 500)
+        required: false
+        type: string
+        default: '500'
+permissions:
+  contents: read
+# Scheduled verification reads caches without writing back to shared caches
+cache-mode: read
+concurrency:
+  group: deep-verify
+  cancel-in-progress: false
+  queue: max
+jobs:
+  verify:
+    name: Deep fuzz, property and chaos verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        id: setup
+        with:
+          working-directory: projects
+          require-lockfile: true
+          cache: true
+      - name: Run deep fuzz, property and chaos verification
+        id: verify
+        working-directory: projects
+        shell: bash
+        env:
+          FLUXERLY_FUZZ_SEED: ${{ inputs.seed || '42' }}
+          FLUXERLY_MODEL_SEED: ${{ inputs.seed || '42' }}
+          FLUXERLY_FUZZ_ITERATIONS: ${{ inputs.iterations || '500' }}
+        run: |
+          if [[ ! "$FLUXERLY_FUZZ_SEED" =~ ^(0|[1-9][0-9]{0,9})$ ]] || (( 10#$FLUXERLY_FUZZ_SEED > 4294967295 )); then
+            echo "Seed must be an unsigned 32-bit integer" >&2
+            exit 1
+          fi
+          if [[ ! "$FLUXERLY_FUZZ_ITERATIONS" =~ ^[1-9][0-9]{0,3}$ ]] || (( 10#$FLUXERLY_FUZZ_ITERATIONS > 1000 )); then
+            echo "Iterations must be an integer from 1 through 1000" >&2
+            exit 1
+          fi
+          printf 'seed=%s\niterations=%s\n' "$FLUXERLY_FUZZ_SEED" "$FLUXERLY_FUZZ_ITERATIONS" >> "$GITHUB_OUTPUT"
+          pnpm verify:deep
+      - name: Summarize deep verification
+        if: always()
+        uses: $/.github/actions/summary
+        with:
+          title: Deep verification
+          steps: ${{ toJSON(steps) }}
+          checks: '{"Deep fuzz, property and chaos suite": "verify"}'
+          details: >-
+            {"Seed": ${{ toJSON(steps.verify.outputs.seed) }}, "Iterations": ${{ toJSON(steps.verify.outputs.iterations) }}}
+          next: All deep fuzz, property and chaos checks passed with this deterministic seed
+          failure: Deep verification found a regression. Open the verify step log for the failing seed and replay locally
+          reproduce: |-
+            cd projects
+            FLUXERLY_FUZZ_SEED=${{ steps.verify.outputs.seed || '42' }} FLUXERLY_MODEL_SEED=${{ steps.verify.outputs.seed || '42' }} FLUXERLY_FUZZ_ITERATIONS=${{ steps.verify.outputs.iterations || '500' }} pnpm verify:deep

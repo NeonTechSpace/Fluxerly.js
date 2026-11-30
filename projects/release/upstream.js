@@ -1,30 +1,34 @@
 // @ts-check
 
 // Comparison of upstream Fluxer protocol documents with a reviewed pin or a previous observation
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   appendFile,
-  mkdir,
   readFile,
   readdir,
-  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  defaultMaxBytes,
+  pruneSha256Cache,
+  readLimitedResponse,
+  upstreamCachePath,
+  writeFileAtomic,
+  writeVerifiedSha256,
+} from "./upstream-cache.js";
 
 const manifestPath = fileURLToPath(
   new URL("./upstream/manifest.json", import.meta.url),
 );
-// The CLI, the SDK's fixture generators and its guild feature check keep a copy of each upstream file here (gitignored),
-// named by its Git object ID
-export const copiesPath = fileURLToPath(
-  new URL("./.cache/upstream/", import.meta.url),
-);
+// The CLI, the SDK's fixture generators, its guild feature check and the website's endpoint map share this gitignored
+// cache folder: Top-level Git object IDs alongside sha256/<sha256> content-addressed copies
+export const copiesPath = upstreamCachePath;
 const commitPattern = /^[a-f0-9]{40}$/;
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const maximumBytes = 32 * 1024 * 1024;
+const maximumBytes = defaultMaxBytes;
 const listLimit = 30;
 // GitHub refuses an issue comment over 65,536 characters
 const commentLimit = 60_000;
@@ -1557,39 +1561,7 @@ export async function download(url, headers, limit = maximumBytes) {
     await response.body?.cancel();
     throw new Error(`Upstream request returned HTTP ${response.status}`);
   }
-  const contentLength = response.headers.get("content-length");
-  if (contentLength !== null && /^\d+$/.test(contentLength.trim())) {
-    const declared = Number(contentLength.trim());
-    if (declared > limit) {
-      await response.body?.cancel();
-      throw new Error("Upstream document exceeds the byte limit");
-    }
-  }
-  if (!response.body) {
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > limit)
-      throw new Error("Upstream document exceeds the byte limit");
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  /** @type {Uint8Array[]} */
-  const chunks = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        throw new Error("Upstream document exceeds the byte limit");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total);
+  return readLimitedResponse(response, limit);
 }
 
 /** @param {string} accept */
@@ -1807,15 +1779,7 @@ export function keepingCopies(source, folder) {
           `Upstream ${path} at ${commit} does not match the Git object its folder lists`,
         );
       // Written beside its place and renamed, so a stopped run leaves no partial copy under the ID
-      await mkdir(folder, { recursive: true });
-      const partial = `${copy}.${process.pid}.${randomUUID()}.partial`;
-      try {
-        await writeFile(partial, bytes);
-        await rename(partial, copy);
-      } catch (error) {
-        await rm(partial, { force: true }).catch(() => undefined);
-        throw error;
-      }
+      await writeFileAtomic(copy, bytes);
       return bytes;
     },
     async prune() {
@@ -2078,6 +2042,22 @@ export async function runUpstream(
       ...(folders ? { folders } : {}),
     };
     await writeFile(manifestFile, JSON.stringify(pin, null, 4) + "\n");
+    if (copiesFolder) {
+      // Seed the shared SHA-256 cache from the already-fetched bytes, so follow-up generators download nothing again
+      const pinnedFiles = [pin.files.openapi, ...pin.endpointDocs];
+      for (const file of pinnedFiles) {
+        const bytes = await source.fetchFile(
+          manifest.repository,
+          result.commit,
+          file.path,
+        );
+        await writeVerifiedSha256(copiesFolder, file.sha256, bytes);
+      }
+      await pruneSha256Cache(
+        copiesFolder,
+        new Set(pinnedFiles.map((file) => file.sha256)),
+      );
+    }
     await copies?.prune();
     return {
       report: `Pinned ${manifest.repository} at ${result.commit}`,
