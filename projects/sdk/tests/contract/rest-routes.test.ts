@@ -56,3 +56,42 @@ test("a REST schema correction that names something missing or changes nothing f
     expect(generate({ property: "value", branches: [{ type: "object" }] })).not.toThrow()
     expect(generate({ remove: ["kept"] })).not.toThrow()
 })
+
+test("a REST response nonNull correction removes null and fails closed when unused or non-nullable", async () => {
+    const { restRoutesSource } = (await import(new URL("../../scripts/rest-routes.js", import.meta.url).href)) as {
+        restRoutesSource(input: unknown): { readonly text: string }
+    }
+    const generate = (responses: unknown[], schema: unknown) => () =>
+        restRoutesSource({
+            spec: {
+                openapi: "3.1.0",
+                paths: {
+                    "/typing": {
+                        post: {
+                            operationId: "typing",
+                            security: [{ botToken: [] }],
+                            responses: {
+                                "200": { content: { "application/json": { schema } } },
+                                "204": { description: "No Content" },
+                            },
+                        },
+                    },
+                },
+                components: { schemas: { Cooldown: { type: "object", properties: { ms: { type: "integer" } } } } },
+            },
+            docs: { sections: new Map() },
+            corrections: { routes: [], query: [], responses, schemas: [] },
+            source: { repository: "fluxerapp/fluxer", commit: "0".repeat(40) },
+            stamp: "fixture",
+        })
+    const nullable = { anyOf: [{ $ref: "#/components/schemas/Cooldown" }, { type: "null" }] }
+    const valid = [{ route: "POST /typing", status: "200", nonNull: true, evidence: ["fluxer_api/src/api/F.ts:1"] }]
+    expect(generate(valid, nullable)().text).toContain('readonly "POST /typing": Route<{}, Cooldown | undefined>')
+    expect(generate(valid, { $ref: "#/components/schemas/Cooldown" })).toThrow(/nullable JSON response union/)
+    expect(
+        generate(
+            [{ route: "POST /missing", status: "200", nonNull: true, evidence: ["fluxer_api/src/api/F.ts:1"] }],
+            nullable,
+        ),
+    ).toThrow(/Response corrections name responses/)
+})

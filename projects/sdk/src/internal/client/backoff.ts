@@ -31,11 +31,11 @@ export const defaultConnectionAttemptMs = 30_000
 
 /** Fluxer may hold an Identify in its shard permit queue for 5 seconds and gives a session start 20 seconds before it
  * gives up (shard_permit_wait_ms and manager_start_timeout in fluxer_gateway/src/fluxer_gateway/config/settings.gleam
- * and gateway/socket.gleam at 66cede64). A Resume has no such wait. When the caller leaves a connection deadline at its
- * default, sending Identify adds this 25-second ceiling to it. After such a failure Fluxer holds the Identify and
- * retries it every one to two seconds while the socket stays open, with no limit
- * (gateway/socket.gleam pending_identify_retry_base_ms / pending_identify_retry_jitter_ms), so no finite deadline
- * follows it exactly
+ * and gateway/socket.gleam at 75781bf9). A Resume has no such wait. When the caller leaves a connection deadline at its
+ * default, sending Identify adds this 25-second extension to it for the first start attempt. After a failed start
+ * Fluxer holds the Identify and retries it with exponential backoff from 1 to 15 seconds plus up to 1 second of jitter
+ * for a 30-second budget checked after each failed start before closing the socket (socket_pending_identify_retry_base_ms,
+ * socket_pending_identify_retry_jitter_ms, socket_held_start_retry_cap_ms and socket_held_start_budget_ms)
  */
 export const defaultIdentifyWaitMs = 25_000
 

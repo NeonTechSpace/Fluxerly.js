@@ -205,8 +205,8 @@ export function fallbackOf(operation) {
 /** Routes that no SDK method sends, whose general rule above would mislead. Each states its own fallback and what its row says */
 export const routeExceptions = new Map([
     // Fluxer's documents list no security for this route, but fluxer_api/src/api/gateway/GatewayRequestService.ts requires a bot
-    // token and answers with fixed values
-    ["GET /gateway/bot", { fallback: "rest", note: "Use client.rest.request. The shard count and session-start numbers in this response are fixed values, not measured capacity" }],
+    // token, divides the bot's guild count by 2,500 (rounded up, minimum 1) for shards and answers with fixed session-start numbers
+    ["GET /gateway/bot", { fallback: "rest", note: "Use client.rest.request. The shard count divides the bot's communities by 2,500, rounded up with a minimum of one, while the session-start numbers remain fixed values rather than measured capacity" }],
     // The SDK calls these two itself when it sends attachments
     ["POST /channels/{}/attachments", { fallback: "rest", note: "Used automatically when sending attachments. Use client.rest.request for a standalone upload plan" }],
     ["POST /channels/{}/attachments/complete", { fallback: "rest", note: "Used automatically for multipart uploads. Use client.rest.request for a standalone completion" }],

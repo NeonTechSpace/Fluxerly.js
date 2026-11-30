@@ -301,9 +301,10 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
      * The value "auto", or totalShards "auto", sizes the plan once, at the first connect, and assigns every shard to this
      * client. The SDK counts the bot's communities by paging GET /users/@me/guilds within startupTimeoutMs and uses one
      * shard per 2,000 communities, from 1 through 16,384 shards. It never uses the shard count from GET /gateway/bot, which
-     * Fluxer fixes at 1. Fluxer rejects a new session with close code 4011 (sharding required) when that one shard holds
-     * more than 2,500 communities (max_guilds_per_shard in fluxer_gateway/src/fluxer_gateway/session/seed.gleam). Community IDs do not
-     * split evenly across shards, so the lower target keeps every shard below that ceiling and leaves room to grow.
+     * divides by Fluxer's hard ceiling of 2,500 communities per shard. Fluxer rejects a new session with close code 4011
+     * (sharding required) when one shard holds more than 2,500 communities (max_guilds_per_shard in
+     * fluxer_gateway/src/fluxer_gateway/session/seed.gleam). Community IDs do not split evenly across shards, so the lower
+     * target keeps every shard below that ceiling and leaves room to grow.
      * Until that count completes, client.shards and diagnostics().shards are empty and community routing treats every community
      * as unowned. A failed count fails startup like a connection failure: A rejected token with AuthenticationError, an
      * exhausted rate limit with RateLimitError, the deadline with ConnectionTimeoutError and other failures with

@@ -497,6 +497,8 @@ function connectionErrorHint(
             return "Check instance.url and update @neontechspace/fluxerly if Fluxer changed its gateway API version"
         if (status === CloseCode.unknownOpcode || status === CloseCode.decodeError)
             return "Check any gateway.send payloads and gateway.ignoredEvents settings. Older Fluxer instances limit gateway payloads to 4,096 bytes"
+        if (status === CloseCode.notAuthenticated && reason === "closed")
+            return "The gateway closed before Identify or Resume arrived in time. Check any sharding.identify coordinator delay, then create a new client to reconnect"
         if (status === CloseCode.notAuthenticated || status === CloseCode.alreadyAuthenticated)
             return "This is a gateway session state error. Create a new client to reconnect, or report it with describeError if it repeats"
         if (status === CloseCode.invalidPayload || status === CloseCode.messageTooBig)

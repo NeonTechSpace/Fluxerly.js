@@ -412,16 +412,57 @@ test.each(modes)("%s webhook message edits send empty embed text, which Fluxer r
             outcome: "notDispatched",
             inputValidation: { path: "embeds[]", constraint: "required" },
         })
-    // Fluxer's MessageEmbedAuthorSchema omits author when name is "" on webhook sends too, while empty optional URLs on
-    // a kept author still fail on sends (MessageRequestSchemas.ts:39-89 at 66cede64)
+    // Fluxer drops author when name is "" and preprocesses exact "" to undefined on embed optional URL/description
+    // fields and webhook username/avatar_url (MessageRequestSchemas.ts:39-108 and WebhookRequestSchemas.ts:108-113 at
+    // 75781bf9), while timestamp and whitespace remain invalid on webhook sends
     await settle(webhook.send({ embeds: [{ title: "Kept", author: { name: "" } }] }))
+    await settle(
+        webhook.send({
+            username: "",
+            avatarUrl: "",
+            embeds: [
+                {
+                    title: "Kept",
+                    url: "",
+                    author: { name: "Author", url: "", iconUrl: "" },
+                    footer: { text: "Footer", iconUrl: "" },
+                    image: { url: "https://example.com/a.png", description: "" },
+                },
+            ],
+        }),
+    )
+    expect(bodies.at(-1)).toMatchObject({
+        username: "",
+        avatar_url: "",
+        embeds: [
+            {
+                title: "Kept",
+                url: "",
+                author: { name: "Author", url: "", icon_url: "" },
+                footer: { text: "Footer", icon_url: "" },
+                image: { url: "https://example.com/a.png", description: "" },
+            },
+        ],
+    })
     await expect(
-        settle(webhook.send({ embeds: [{ title: "Kept", author: { name: "Author", url: "" } }] })),
+        settle(webhook.send({ embeds: [{ title: "Kept", author: { name: "Author", url: " " } }] })),
     ).rejects.toMatchObject({
         reason: "input",
         inputValidation: { path: "embeds[].author.url" },
     })
-    expect(bodies).toHaveLength(kept.length + 1)
+    await expect(settle(webhook.send({ content: "Kept", username: " " }))).rejects.toMatchObject({
+        reason: "input",
+        inputValidation: { path: "username" },
+    })
+    await expect(settle(webhook.send({ content: "Kept", avatarUrl: " " }))).rejects.toMatchObject({
+        reason: "input",
+        inputValidation: { path: "avatarUrl" },
+    })
+    await expect(settle(webhook.send({ embeds: [{ title: "Kept", timestamp: "" }] }))).rejects.toMatchObject({
+        reason: "input",
+        inputValidation: { path: "embeds[].timestamp" },
+    })
+    expect(bodies).toHaveLength(kept.length + 2)
 })
 
 // Fluxer reads the mention settings of a webhook send with content, and never those of a webhook message edit

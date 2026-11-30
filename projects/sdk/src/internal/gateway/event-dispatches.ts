@@ -46,7 +46,6 @@ const eventDispatchMap = {
     guildMemberUpdate: ["GUILD_MEMBER_UPDATE"],
     guildMemberRemove: ["GUILD_MEMBER_REMOVE"],
     presenceUpdate: ["PRESENCE_UPDATE"],
-    presenceUpdateBulk: ["PRESENCE_UPDATE_BULK"],
     voiceStateSnapshot: ["GUILD_CREATE"],
     voiceStateUpdate: ["VOICE_STATE_UPDATE"],
     guildBanAdd: ["GUILD_BAN_ADD"],

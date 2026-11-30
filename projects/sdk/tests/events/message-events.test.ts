@@ -5,7 +5,6 @@ import {
     type MessageDeletion,
     type MessageBulkDeletion,
     type PresenceUpdate,
-    type PresenceUpdateBulk,
     type VoiceState,
     type VoiceStateSnapshot,
 } from "../../src/index.js"
@@ -83,19 +82,6 @@ const directPresenceWire = (overrides: Record<string, unknown> = {}) => ({
     status: "idle",
     mobile: true,
     afk: false,
-    ...overrides,
-})
-const presenceBulkWire = (overrides: Record<string, unknown> = {}) => ({
-    guild_id: "40",
-    presences: [
-        {
-            user: { id: "30", username: "fixture" },
-            status: "online",
-            mobile: false,
-            afk: true,
-            custom_status: { text: null, expires_at: null, emoji_id: null, emoji_name: "🎉", emoji_animated: false },
-        },
-    ],
     ...overrides,
 })
 const voiceMemberWire = {
@@ -523,86 +509,6 @@ test("native presence callbacks and streams route the same frozen observation", 
     )
 })
 
-test("presence recovery batches stay frozen and distinct from individual observations through both entry points", async () => {
-    const defaultServer = await fixture()
-    const defaultClient = defaultApi()
-    const individual: PresenceUpdate[] = []
-    const batches: PresenceUpdateBulk[] = []
-    defaultClient.on("presenceUpdate", (presence) => {
-        individual.push(presence)
-    })
-    defaultClient.on("presenceUpdateBulk", (batch) => {
-        batches.push(batch)
-    })
-    const pull = defaultClient.subscribe("presenceUpdateBulk")
-    await settle(defaultClient.connect())
-    defaultServer.dispatch("PRESENCE_UPDATE_BULK", presenceBulkWire())
-    await vi.waitFor(() => expect(batches).toHaveLength(1))
-    const expected = {
-        guildId: "40",
-        presences: [
-            {
-                guildId: "40",
-                userId: "30",
-                status: "online",
-                mobile: false,
-                afk: true,
-                customStatus: { text: null, expiresAt: null, emoji: { id: null, name: "🎉", animated: false } },
-            },
-        ],
-    }
-    expect(batches[0]).toEqual(expected)
-    expect(await settle(pull.next())).toEqual(expected)
-    expect(individual).toEqual([])
-    expect(Object.isFrozen(batches[0])).toBe(true)
-    expect(Object.isFrozen(batches[0]!.presences)).toBe(true)
-    expect(Object.isFrozen(batches[0]!.presences[0])).toBe(true)
-
-    const nativeServer = await fixture()
-    const received: PresenceUpdateBulk[] = []
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const client = yield* createNative({
-                    token: "fixture-only-not-a-credential",
-                    gateway: { onMalformedDispatch: "terminate" as const },
-                })
-                yield* client.on("presenceUpdateBulk", (batch) =>
-                    Effect.sync(() => {
-                        received.push(batch)
-                    }),
-                )
-                const stream = yield* Effect.forkScoped(
-                    Stream.runCollect(client.subscribe("presenceUpdateBulk").pipe(Stream.take(1))),
-                )
-                yield* client.connect()
-                nativeServer.dispatch("PRESENCE_UPDATE_BULK", presenceBulkWire())
-                expect(yield* Fiber.join(stream)).toEqual([expected])
-                yield* Effect.promise(() => vi.waitFor(() => expect(received).toEqual([expected])))
-            }),
-        ),
-    )
-})
-
-test("the provider's 500-entry presence batch retains context through the public event boundary", async () => {
-    const server = await fixture()
-    const client = defaultApi()
-    const pull = client.subscribe("presenceUpdateBulk")
-    await settle(client.connect())
-    server.dispatch(
-        "PRESENCE_UPDATE_BULK",
-        presenceBulkWire({
-            presences: Array.from({ length: 500 }, (_, index) =>
-                directPresenceWire({ user: { id: String(index + 1) } }),
-            ),
-        }),
-    )
-    const batch = (await settle(pull.next()))!
-    expect(batch.presences).toHaveLength(500)
-    expect(batch.presences[499]).toMatchObject({ guildId: "40", userId: "500" })
-    expect(Object.isFrozen(batch.presences[499])).toBe(true)
-})
-
 test("voice decoders distinguish an explicit empty initial snapshot and reject sparse or cross-guild states", () => {
     expect(decodeVoiceStateSnapshot(guildSnapshotWire([]))).toEqual({ guildId: "40", voiceStates: [] })
     expect(decodeVoiceStateSnapshot(guildSnapshotWire())).toBeUndefined()
@@ -962,16 +868,6 @@ test.each([
     ["PRESENCE_UPDATE", { guild_id: "40", user: { id: "invalid" }, status: "online", mobile: true, afk: false }],
     ["PRESENCE_UPDATE", { guild_id: "40", user: { id: "30" }, status: "", mobile: true, afk: false }],
     ["PRESENCE_UPDATE", { guild_id: "40", user: { id: "30" }, status: "online", mobile: "true", afk: false }],
-    ["PRESENCE_UPDATE_BULK", { guild_id: "40", presences: [] }],
-    ["PRESENCE_UPDATE_BULK", presenceBulkWire({ presences: Array.from({ length: 501 }, () => directPresenceWire()) })],
-    ["PRESENCE_UPDATE_BULK", { guild_id: "40", presences: [{ user: { id: "30" }, status: "online", mobile: true }] }],
-    [
-        "PRESENCE_UPDATE_BULK",
-        {
-            guild_id: "40",
-            presences: [{ guild_id: "41", user: { id: "30" }, status: "online", mobile: true, afk: false }],
-        },
-    ],
 ] as const)(
     "malformed %s closes with a typed protocol failure instead of emitting invented data",
     async (event, body) => {

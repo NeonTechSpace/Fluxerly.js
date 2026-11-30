@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "58062ed2e5fc57f3a9754748874d365b23690148",
+        "commit": "75781bf9f9f12231bfcb81fe0d901f09bb8b9162",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "df2e47b1529668ab723e2bcf3e6ca19552cf52e7a7a16df3bdd00152dcb09e76"
+        "sha256": "554b7923af5acce87f2f7e9649e0722e329dea7c44015cf61019740e5fbd617d"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -127,7 +127,7 @@
             "file": "events.md",
             "anchor": "channel-delete",
             "scope": "Channel visibility",
-            "prose": "A channel was deleted or the session can no longer see it. The payload is the channel object as it was before. Remove every thread whose `parent_id` is the channel yourself, because Fluxer sends no Thread Delete for them.",
+            "prose": "A channel was deleted or the session can no longer see it. The payload is the channel object as it was before. Fluxer sends no Thread Delete for the channel's threads. Remove every thread whose `parent_id` is the channel yourself.",
             "payload": { "link": "/http-api/channels/#channel-object" },
             "fields": []
         },
@@ -135,7 +135,7 @@
             "file": "events.md",
             "anchor": "channel-member-counts-update",
             "scope": "Command response",
-            "prose": "The answer to Request Channel Member Counts. You only get an entry for a channel where you have `VIEW_CHANNEL_MEMBERS`.",
+            "prose": "The answer to Request Channel Member Counts. You only get an entry for a channel that isn't a thread and where you have `VIEW_CHANNEL` and `VIEW_CHANNEL_MEMBERS`.",
             "fields": [
                 {
                     "name": "counts",
@@ -208,7 +208,7 @@
             "file": "events.md",
             "anchor": "channel-recipient-add",
             "scope": "Private channel",
-            "prose": "A user joined a group direct message the session is in.",
+            "prose": "A user joined a group direct message that the session is in.",
             "fields": [
                 {
                     "name": "channel_id",
@@ -230,7 +230,7 @@
             "file": "events.md",
             "anchor": "channel-recipient-remove",
             "scope": "Private channel",
-            "prose": "A user left a group direct message the session is in.",
+            "prose": "A user left a group direct message that the session is in.",
             "fields": [
                 {
                     "name": "channel_id",
@@ -461,7 +461,7 @@
             "file": "events.md",
             "anchor": "guild-counts-update",
             "scope": "Command response",
-            "prose": "The answer to Request Guild Counts. A guild that isn't connected or didn't respond in time has no entry.",
+            "prose": "The answer to Request Guild Counts. A guild that isn't connected or didn't respond in time has no entry in it.",
             "fields": [
                 {
                     "name": "counts",
@@ -552,6 +552,28 @@
                 }
             ]
         },
+        "GUILD_HEALTH_UPDATE": {
+            "file": "events.md",
+            "anchor": "guild-health-update",
+            "scope": "Guild connection",
+            "prose": "A connected guild started or stopped responding slowly. While a guild is degraded, its events can arrive late. Fluxer sends this after Ready for every guild that is already degraded.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Guild the update is about",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "degraded",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the guild is degraded. Fluxer sends `false` once it recovers",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
         "GUILD_MEMBERS_CHUNK": {
             "file": "events.md",
             "anchor": "guild-members-chunk",
@@ -639,9 +661,9 @@
                 },
                 {
                     "name": "channel_id",
-                    "optional": true,
+                    "optional": false,
                     "type": "snowflake",
-                    "description": "Channel the list is scoped to",
+                    "description": "Channel the list belongs to, the same value as `id`",
                     "shape": { "kind": "snowflake" }
                 },
                 {
@@ -848,7 +870,7 @@
             "file": "events.md",
             "anchor": "guild-update",
             "scope": "Guild connection",
-            "prose": "A guild's settings changed. The payload is the guild object with `guild_id` added. An unavailable guild sends no other event.",
+            "prose": "A guild's settings changed. The payload is the guild object with `guild_id` added. A guild with the `UNAVAILABLE_FOR_EVERYONE` or `UNAVAILABLE_FOR_EVERYONE_BUT_STAFF` feature sends no other event.",
             "payload": { "link": "/http-api/guilds/#guild-object" },
             "fields": []
         },
@@ -994,7 +1016,7 @@
             "file": "events.md",
             "anchor": "message-delete",
             "scope": "Message access",
-            "prose": "A message was deleted. Absent when an instance admin or Fluxer itself deleted the message",
+            "prose": "A message was deleted. Absent when an instance admin or Fluxer itself deleted the message Absent when an instance admin or Fluxer itself deleted the message, except when Fluxer removes an account's messages",
             "fields": [
                 {
                     "name": "id",
@@ -1138,7 +1160,7 @@
             "file": "events.md",
             "anchor": "message-reaction-add-many",
             "scope": "Message access",
-            "prose": "Reactions in private channels, grouped over 650 ms, for a session with the `DEBOUNCE_MESSAGE_REACTIONS` session flag. Each window keeps only the latest 512 reactions and drops older ones. Each event covers one message. A window with a single reaction sends Message Reaction Add.",
+            "prose": "Reactions the session receives, grouped over 650 ms, for a session with the `DEBOUNCE_MESSAGE_REACTIONS` session flag. Each window keeps only the latest 512 reactions and drops older ones. Each event covers one message. A message with only one reaction in the window gets a Message Reaction Add.",
             "fields": [
                 {
                     "name": "channel_id",
@@ -1304,6 +1326,13 @@
             "payload": { "link": "/http-api/messages/#message-object" },
             "fields": []
         },
+        "OPERATOR_PASS_UPDATE": {
+            "file": "events.md",
+            "anchor": "operator-pass-update",
+            "scope": "Current user",
+            "prose": "The current user's Operator Passes or Pass it on offers changed. Only fluxer.com sends this event. The payload is the same object that `GET /v1/operator-pass/passes` returns, with the passes the account has and its open offers.",
+            "fields": []
+        },
         "PASSIVE_UPDATES": {
             "file": "events.md",
             "anchor": "passive-updates",
@@ -1337,31 +1366,9 @@
             "file": "events.md",
             "anchor": "presence-update",
             "scope": "Presence subscription",
-            "prose": "A visible presence changed. The payload is a presence object. You get presences for friends, group direct message recipients and the guild members you name in a Lazy Request, as Presence subscriptions describes.",
+            "prose": "A visible presence changed. The payload is a presence object. You get presences for friends, group direct message recipients and the guild members you list in `members` of a Lazy Request.",
             "payload": { "object": "presence-object" },
             "fields": []
-        },
-        "PRESENCE_UPDATE_BULK": {
-            "file": "events.md",
-            "anchor": "presence-update-bulk",
-            "scope": "Guild connection",
-            "prose": "The online presences of a guild that was unavailable, sent right after the Guild Create that restores it.",
-            "fields": [
-                {
-                    "name": "guild_id",
-                    "optional": false,
-                    "type": "snowflake",
-                    "description": "Guild the presences belong to",
-                    "shape": { "kind": "snowflake" }
-                },
-                {
-                    "name": "presences",
-                    "optional": false,
-                    "type": "array[presence object]",
-                    "description": "Up to 500 presences, split across several events when there are more",
-                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "presence-object" } }
-                }
-            ]
         },
         "RATE_LIMITED": {
             "file": "events.md",
@@ -1396,7 +1403,7 @@
             "file": "events.md",
             "anchor": "ready-object",
             "scope": "Session lifecycle",
-            "prose": "The session's initial state, sent once after a successful Identify. On a bot session every entry is `{\"id\": \"...\", \"unavailable\": true}`, and a Guild Create or Guild Delete for each one follows Ready Relationships in Ready have no `user`, and each guild member's `user` has only `id`. The full accounts are in `users`. A bot gets an empty `users`, its Guild Create burst after Ready has members with the same `{\"id\": \"...\"}` user, and it fetches the accounts with Request Guild Members. A later Guild Create and every Guild Sync have full members. Always empty for a bot session Shortly after Ready, the session gets a Call Create for each private channel with an active call.",
+            "prose": "The session's initial state, sent once after a successful Identify. On a bot session every entry is `{\"id\": \"...\", \"unavailable\": true}`, and a Guild Create or Guild Delete for each one follows Ready Relationships in Ready have no `user`, and each guild member's `user` has only `id`. The full accounts are in `users`. A bot gets an empty `users`, its Guild Create burst after Ready has members with the same `{\"id\": \"...\"}` user, and it fetches the accounts with Request Guild Members. A later Guild Create and every Guild Sync have full members. Always empty for a bot session Shortly after Ready, the session gets a Call Create for each private channel with a call.",
             "fields": [
                 {
                     "name": "session_id",
@@ -1553,7 +1560,7 @@
                     "name": "rtc_regions",
                     "optional": false,
                     "type": "array[RTC region object]",
-                    "description": "Voice regions you can pick, nearest first, without hidden regions",
+                    "description": "Voice regions you can pick, starting with `automatic`, without hidden regions",
                     "shape": { "kind": "array", "item": { "kind": "ref", "object": "rtc-region-object" } }
                 },
                 {
@@ -1562,6 +1569,13 @@
                     "type": "string",
                     "description": "Country of the connecting address, `US` when unknown",
                     "shape": { "kind": "string" }
+                },
+                {
+                    "name": "geoip_country_code",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "Country of the connecting address, null when unknown",
+                    "shape": { "kind": "string", "nullable": true }
                 },
                 {
                     "name": "latitude",
@@ -1752,7 +1766,7 @@
             "file": "threads.md",
             "anchor": "thread-create",
             "scope": "Thread visibility",
-            "prose": "A thread is created or the session is added to one. The payload is the thread object with these fields. A passive session gets it only when its user is a member.",
+            "prose": "A thread is created or the session is added to one. The payload is the thread object with these fields added. A passive session gets it only when its user is a member.",
             "payload": { "link": "/http-api/threads/#thread-object" },
             "fields": [
                 {
@@ -1815,7 +1829,7 @@
             "file": "threads.md",
             "anchor": "thread-list-sync",
             "scope": "Guild connection",
-            "prose": "The session's active threads are replaced for a guild or for some of its channels. A user session that did not set `threads` gets only the threads it joined unless `channel_ids` is present. Fluxer sends it after Lazy Request sets `threads` to true and when the session gets view access to channels with active threads. Resume does not replay it.",
+            "prose": "The session's active threads are replaced for a guild or for some of its channels. A user session that did not set `threads` gets only the threads it joined unless `channel_ids` is present. Fluxer sends it after Lazy Request sets `threads` to true and when the session gets view access to channels with active threads. A Resume does not replay this event.",
             "fields": [
                 {
                     "name": "guild_id",
@@ -1861,7 +1875,7 @@
             "file": "threads.md",
             "anchor": "thread-members-update",
             "scope": "Thread visibility",
-            "prose": "Users join or leave a thread. `member` is the guild member or null. `presence` is the presence object or null when the user is not visibly online. A passive session gets it only when its user was added or removed.",
+            "prose": "Users join or leave a thread. `member` is the guild member or null. `presence` is the presence object or null when the user is not visibly online. A passive session gets it only when its user is added or removed.",
             "fields": [
                 {
                     "name": "id",
@@ -1948,7 +1962,7 @@
             "file": "threads.md",
             "anchor": "thread-update",
             "scope": "Thread visibility",
-            "prose": "A thread changes, and the payload is the thread object. A message sent to an archived thread unarchives it and sends this event. A passive session gets it only for a thread it joined.",
+            "prose": "A thread changes, and the payload is the thread object. A message sent to an archived thread unarchives it and sends this event. A passive session gets it only when its user is a member.",
             "payload": { "link": "/http-api/threads/#thread-object" },
             "fields": []
         },
@@ -1956,7 +1970,7 @@
             "file": "events.md",
             "anchor": "typing-start",
             "scope": "Channel visibility",
-            "prose": "A user started typing. Typing is decided separately explains which sessions get it.",
+            "prose": "A user started typing. The Lazy Request `typing` value for the guild decides which sessions get it, and without one it follows the active state.",
             "fields": [
                 {
                     "name": "channel_id",
@@ -2071,7 +2085,7 @@
             "file": "events.md",
             "anchor": "voice-server-update",
             "scope": "Current session",
-            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant has `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you follow Peer-to-peer voice. Voice has the rest. On a LiveKit grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates the key, so this isn't end-to-end encryption A new grant comes when the connection opens, moves to another channel or changes region. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant.",
+            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant has `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you connect to each peer over WebRTC. Connect to LiveKit with a LiveKit grant. On a LiveKit grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates this key A new grant comes when the connection opens, moves to another channel or changes region. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant.",
             "fields": [
                 {
                     "name": "token",
@@ -2135,7 +2149,7 @@
             "file": "events.md",
             "anchor": "voice-signal",
             "scope": "Current session",
-            "prose": "Another connection in a peer-to-peer call sent this session a signaling message with the Voice Signal command. Only the session that owns the target connection receives it. Ignore a signal whose `from` is no longer in your roster. ```",
+            "prose": "Another connection in a peer-to-peer call sent this session a signalling message with the Voice Signal command. Only the session that owns the target connection receives it. Ignore a signal whose `from` is no longer in your roster. ```",
             "fields": [
                 {
                     "name": "guild_id",
@@ -2169,7 +2183,7 @@
                     "name": "data",
                     "optional": false,
                     "type": "object",
-                    "description": "The signaling message exactly as the sender sent it",
+                    "description": "The signalling message exactly as the sender sent it",
                     "shape": { "kind": "object" }
                 }
             ]
@@ -2460,7 +2474,7 @@
                     "name": "threads",
                     "optional": true,
                     "type": "array[thread object]",
-                    "description": "Active threads, as Guild threads describes",
+                    "description": "Active threads the user joined and can view, or every one a bot can view",
                     "shape": {
                         "kind": "array",
                         "item": { "kind": "rest", "name": "thread", "link": "/http-api/threads/#thread-object" }
@@ -2574,7 +2588,7 @@
                     "name": "mobile",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Whether the user's active status comes from a mobile session",
+                    "description": "Whether `status` is `online` and one of the user's online sessions is mobile",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -2774,14 +2788,14 @@
                     "name": "mute",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Server mute",
+                    "description": "Whether a moderator muted the participant",
                     "shape": { "kind": "boolean" }
                 },
                 {
                     "name": "deaf",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Server deafen",
+                    "description": "Whether a moderator deafened the participant",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -3073,14 +3087,14 @@
                     "name": "nsfw",
                     "optional": true,
                     "type": "boolean",
-                    "description": "Whether the channel is age restricted, or a group direct message is marked for mature content",
+                    "description": "Whether the channel is marked 18+, or a group direct message is marked for mature content",
                     "shape": { "kind": "boolean" }
                 },
                 {
                     "name": "nsfw_override",
                     "optional": true,
                     "type": "?boolean",
-                    "description": "Whether this channel overrides the inherited age restriction, null when it inherits",
+                    "description": "Whether this channel overrides the inherited 18+ marking, null when it inherits",
                     "shape": { "kind": "boolean", "nullable": true }
                 },
                 {
@@ -3603,7 +3617,7 @@
                     "name": "accent_color",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The guild profile accent color as packed 24-bit RGB",
+                    "description": "The guild profile accent colour as packed 24-bit RGB",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -4747,7 +4761,7 @@
                     "name": "color",
                     "optional": true,
                     "type": "integer",
-                    "description": "The color",
+                    "description": "The colour",
                     "shape": { "kind": "integer" }
                 },
                 {
@@ -4836,7 +4850,7 @@
                     "name": "html",
                     "optional": true,
                     "type": "string",
-                    "description": "Sanitized oEmbed markup",
+                    "description": "Sanitised oEmbed markup",
                     "shape": { "kind": "string" }
                 },
                 {
@@ -5530,7 +5544,7 @@
                     "name": "color",
                     "optional": false,
                     "type": "integer",
-                    "description": "The color of the role as an RGB integer (0-16777215)",
+                    "description": "The colour of the role as an RGB integer (0-16777215)",
                     "shape": { "kind": "integer" }
                 },
                 {
@@ -5926,7 +5940,7 @@
                     "name": "id",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The ID of the folder, `-1` for the uncategorized folder",
+                    "description": "The ID of the folder, `-1` for the uncategorised folder",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -5940,7 +5954,7 @@
                     "name": "color",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The folder color as 24-bit RGB, or null",
+                    "description": "The folder colour as 24-bit RGB, or null",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -6009,7 +6023,7 @@
                     "name": "avatar_color",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The 24-bit RGB color taken from the avatar, or null",
+                    "description": "The 24-bit RGB colour taken from the avatar, or null",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -6133,7 +6147,7 @@
                     "name": "accent_color",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The profile accent color as 24-bit RGB, or null",
+                    "description": "The profile accent colour as 24-bit RGB, or null",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -6161,7 +6175,7 @@
                     "name": "banner_color",
                     "optional": false,
                     "type": "?integer",
-                    "description": "The 24-bit RGB color taken from the banner, or null",
+                    "description": "The 24-bit RGB colour taken from the banner, or null",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -6259,7 +6273,7 @@
                     "name": "premium_badge_hidden",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Deprecated. Whether the premium badge the account holds is in the hidden list",
+                    "description": "Deprecated. Whether the premium badge the account has is in the hidden list",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -6329,7 +6343,7 @@
                     "name": "nsfw_allowed",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Whether the account can see age-restricted content",
+                    "description": "Whether the account can see mature content",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -6383,7 +6397,7 @@
                     "name": "has_age_range",
                     "optional": true,
                     "type": "boolean",
-                    "description": "Whether Fluxer keeps an age range for the account. The range itself is not included",
+                    "description": "Whether the account unlocked mature content in the iOS or Android app. What the Apple or Google account shared is not included",
                     "shape": { "kind": "boolean" }
                 },
                 {

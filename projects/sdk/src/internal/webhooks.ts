@@ -405,7 +405,7 @@ function avatarUrlFailure(avatarUrl: unknown): InputValidationFailure | undefine
     return inputValidationFailure(
         "avatarUrl",
         "format",
-        "Webhook avatarUrl must be null or an http:// or https:// URL without a user name or password, whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 UTF-16 code units after Fluxer's normalization",
+        "Webhook avatarUrl must be null, empty or an http:// or https:// URL without a user name or password, whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 UTF-16 code units after Fluxer's normalization",
     )
 }
 
@@ -591,16 +591,16 @@ export function webhookSend(id: string, value: WebhookMessageInput | string): We
             "relationship",
             "A new post has no earlier message to refer to, so a message with a messageReference cannot set threadName",
         )
-    // Fluxer accepts null for both, which keeps the webhook's own name and avatar
-    // (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:106-107,
-    // fluxer_api/src/api/webhook/WebhookService.ts:465-467 and MessageSendService.ts:1125 at 0098958f)
-    if (username !== undefined && username !== null && !name(username))
+    // Fluxer accepts null and an empty string for both, which keep the webhook's own name and avatar
+    // (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:108-113,
+    // fluxer_api/src/api/webhook/WebhookService.ts:458, 473-475 and MessageSendService.ts:1186-1187 at 75781bf9)
+    if (username !== undefined && username !== null && username !== "" && !name(username))
         return inputValidationFailure(
             "username",
             "length",
-            "Webhook username must be null or contain 1 through 80 UTF-16 code units after Fluxer's normalization",
+            "Webhook username must be null, empty or contain 1 through 80 UTF-16 code units after Fluxer's normalization",
         )
-    if (avatarUrl !== undefined && avatarUrl !== null) {
+    if (avatarUrl !== undefined && avatarUrl !== null && avatarUrl !== "") {
         const invalidAvatar = avatarUrlFailure(avatarUrl)
         if (invalidAvatar) return invalidAvatar
     }

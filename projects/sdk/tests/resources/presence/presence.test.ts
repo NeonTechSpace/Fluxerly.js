@@ -7,7 +7,6 @@ import { createClient as createEffectClient } from "../../../src/effect.js"
 import { InputValidationFailure } from "../../../src/input-validation.js"
 import {
     decodePresenceUpdate,
-    decodePresenceUpdateBulk,
     PresenceOwner,
     presenceUpdate,
     presenceInput,
@@ -173,15 +172,6 @@ test("observed presence keeps a recognized status and reports an unrecognized pr
         decodePresenceUpdate({ user: { id: "30" }, status, mobile: false, afk: false, guild_id: "20" })?.status
     for (const status of ["online", "idle", "dnd", "offline", "invisible"]) expect(observed(status)).toBe(status)
     for (const status of ["streaming", "ONLINE", "away", " online"]) expect(observed(status)).toBe("unknown")
-    expect(
-        decodePresenceUpdateBulk({
-            guild_id: "20",
-            presences: [
-                { user: { id: "30" }, status: "idle", mobile: true, afk: false },
-                { user: { id: "31" }, status: "future-status", mobile: false, afk: true },
-            ],
-        })?.presences.map((presence) => presence.status),
-    ).toEqual(["idle", "unknown"])
 })
 
 test("observed presence keeps the custom status Fluxer reports, with null for none and for an offline account", () => {
@@ -222,14 +212,6 @@ test("observed presence keeps the custom status Fluxer reports, with null for no
         emoji: { id: "55", name: null, animated: false },
         expiresAt: null,
     })
-    const batch = decodePresenceUpdateBulk({
-        guild_id: "20",
-        presences: [
-            { user: { id: "30" }, status: "online", mobile: false, afk: false, custom_status: { text: "One" } },
-            { user: { id: "31" }, status: "idle", mobile: false, afk: false, custom_status: null },
-        ],
-    })
-    expect(batch?.presences.map((presence) => presence.customStatus?.text ?? null)).toEqual(["One", null])
 })
 
 test("a custom status field of the wrong type reads as null, because Fluxer stores user statuses without validating them", () => {
@@ -243,11 +225,6 @@ test("a custom status field of the wrong type reads as null, because Fluxer stor
     expect(
         decodePresenceUpdate({ ...valid, custom_status: { text: "\ud800", emoji_name: "x", emoji_animated: null } }),
     ).toMatchObject({ customStatus: { text: null, emoji: { id: null, name: "x", animated: false } } })
-    const bulk = decodePresenceUpdateBulk({
-        guild_id: "20",
-        presences: [valid, { ...valid, user: { id: "31" }, custom_status: { text: 5 } }],
-    })
-    expect(bulk?.presences).toHaveLength(2)
 })
 
 test("presence input is validated, copied and encoded without caller-owned fields", () => {

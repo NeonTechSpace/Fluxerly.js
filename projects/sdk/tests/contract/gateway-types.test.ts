@@ -31,7 +31,13 @@ test("a gateway correction that names something missing, changes nothing or lack
         fixture: { events: Record<string, unknown> }
         corrections: {
             objects: { object: string; optional?: string[]; evidence: string[]; reason: string }[]
-            newEvents: { event: string }[]
+            newEvents: {
+                event: string
+                reason: string
+                evidence: string[]
+                scope: string
+                fields: { name: string; optional: boolean; shape: { kind: string } }[]
+            }[]
         }
     }
     const withCorrections = (change: (corrections: typeof sources.corrections) => void) => {
@@ -49,9 +55,14 @@ test("a gateway correction that names something missing, changes nothing or lack
     await expect(withCorrections((c) => c.objects.push(structuredClone(options(c))))).rejects.toThrow()
     // An event Fluxer's documents now describe needs no added event
     await expect(
-        generator.renderGatewayTypes({
-            ...sources,
-            fixture: { ...sources.fixture, events: { ...sources.fixture.events, GUILD_HEALTH_UPDATE: {} } },
-        }),
+        withCorrections((c) =>
+            c.newEvents.push({
+                event: "GUILD_HEALTH_UPDATE",
+                reason: "already listed",
+                evidence: ["fluxer_gateway/src/fluxer_gateway/session/readiness.gleam:189-200"],
+                scope: "Guild connection",
+                fields: [{ name: "guild_id", optional: false, shape: { kind: "snowflake" } }],
+            }),
+        ),
     ).rejects.toThrow()
 })

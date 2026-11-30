@@ -195,17 +195,6 @@
                         }
                     }
                 }
-            ],
-            "addFields": [
-                {
-                    "name": "geoip_country_code",
-                    "optional": false,
-                    "description": "Country of the connecting address from the address lookup, null when the lookup found none",
-                    "shape": {
-                        "kind": "string",
-                        "nullable": true
-                    }
-                }
             ]
         },
         {
@@ -370,30 +359,5 @@
             ]
         }
     ],
-    "newEvents": [
-        {
-            "event": "GUILD_HEALTH_UPDATE",
-            "reason": "The documents never mention this event, and the server sends it to a session when the health of one of its guilds changes",
-            "evidence": ["fluxer_gateway/src/fluxer_gateway/session/readiness.gleam:189-200"],
-            "scope": "Guild connection",
-            "fields": [
-                {
-                    "name": "guild_id",
-                    "optional": false,
-                    "description": "The ID of the guild",
-                    "shape": {
-                        "kind": "snowflake"
-                    }
-                },
-                {
-                    "name": "degraded",
-                    "optional": false,
-                    "description": "Whether the guild is degraded",
-                    "shape": {
-                        "kind": "boolean"
-                    }
-                }
-            ]
-        }
-    ]
+    "newEvents": []
 }

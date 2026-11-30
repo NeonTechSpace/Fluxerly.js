@@ -253,7 +253,8 @@ export type WebhookMessageOptions = {
     /** Which mentions may notify people. By default, mention text does not enable notifications */
     readonly allowedMentions?: AllowedMentions
     /** Override the sender name for this message only, using 1–80 UTF-16 code units after U+000C and U+202E removal
-     * and surrounding-whitespace trimming. The original string is sent unchanged. Null keeps the webhook's own name
+     * and surrounding-whitespace trimming. The original string is sent unchanged. Null or an empty string keeps the
+     * webhook's own name
      */
     readonly username?: string | null
     /** Override the avatar for this message only. Use a URL that starts with http:// or https:// in lowercase, without
@@ -261,7 +262,7 @@ export type WebhookMessageOptions = {
      * U+000C and U+202E removal and surrounding-whitespace trimming. The original string is sent unchanged. As in hosted
      * Fluxer, the host must be an IP address or a domain name with a top-level domain, such as example.com, not localhost.
      * A client for a custom instance skips only the top-level domain rule locally and leaves it to that server.
-     * Null keeps the webhook's own avatar
+     * Null or an empty string keeps the webhook's own avatar
      */
     readonly avatarUrl?: string | null
     /** Decimal ID of a thread in the webhook's channel, sent as the thread_id query parameter so the message goes to

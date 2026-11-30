@@ -259,7 +259,6 @@ export type {
     ObservedPresenceStatus,
     ObservedCustomStatus,
     ObservedCustomStatusEmoji,
-    PresenceUpdateBulk,
     VoiceState,
     VoiceStateSnapshot,
     CallCreate,

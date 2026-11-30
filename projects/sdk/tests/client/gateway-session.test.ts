@@ -193,4 +193,110 @@ describeBothApis("gateway session", (mode) => {
         expect(server.sockets).toHaveLength(1)
         expect(logs.withCode("lifecycle.connectionLost")).toEqual([])
     })
+
+    test("retries close 4003 before READY or RESUMED, preserves Resume state, and fails permanently afterwards", async () => {
+        const clock = sdkClock()
+        const server = await startGatewayServer()
+        stubFetchWithHostedDiscovery(async () => Response.json({}))
+        let attempts = 0
+        let releasePermit: (() => void) | undefined
+        const client = (await setup(mode, {
+            sharding: {
+                totalShards: 1,
+                identify: {
+                    permit: (_shardId, _totalShards, signal) => {
+                        attempts++
+                        if (attempts > 1) return Promise.resolve()
+                        return new Promise<void>((resolve, reject) => {
+                            releasePermit = resolve
+                            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+                        })
+                    },
+                },
+            },
+        })) as AnyClient
+        const connecting = settle(client.connect())
+        await vi.waitFor(() => expect(server.sockets).toHaveLength(1))
+        await vi.waitFor(() => expect(attempts).toBe(1))
+        expect(server.commandsWithOp(Opcode.identify)).toEqual([])
+        // Fluxer closes an unauthenticated socket with 4003 after one heartbeat interval without Identify
+        server.closeCurrent(4003, "Not authenticated")
+        await clock.waiting(500)
+        await clock.advance(500)
+        await connecting
+        expect(client.state).toBe("Connected")
+        expect(server.sockets).toHaveLength(2)
+        expect(server.commandsWithOp(Opcode.identify)).toHaveLength(1)
+        releasePermit?.()
+
+        // A late Identify crossing Fluxer's timeout close before READY also retries instead of failing permanently
+        let identifyCloses = 0
+        const raceServer = await startGatewayServer({
+            autoReady: () => identifyCloses > 0,
+            onCommand: (command, socket) => {
+                if (command.op === Opcode.identify && identifyCloses === 0) {
+                    identifyCloses++
+                    socket.close(4003, "Not authenticated")
+                }
+            },
+        })
+        const racing = (await setup(mode)) as AnyClient
+        const racingConnect = settle(racing.connect())
+        await clock.waiting(500)
+        await clock.advance(500)
+        await racingConnect
+        expect(racing.state).toBe("Connected")
+        expect(raceServer.sockets).toHaveLength(2)
+        expect(raceServer.commandsWithOp(Opcode.identify)).toHaveLength(2)
+
+        // During recovery, a 4003 crossing Resume before RESUMED retries while preserving the session for Resume
+        let resumeCloses = 0
+        const resumeServer = await startGatewayServer({
+            autoReady: (command) => command.op !== Opcode.resume || resumeCloses > 0,
+            onCommand: (command, socket) => {
+                if (command.op === Opcode.resume && resumeCloses === 0) {
+                    resumeCloses++
+                    socket.close(4003, "Not authenticated")
+                }
+            },
+        })
+        const resuming = (await setup(mode)) as AnyClient
+        await settle(resuming.connect())
+        resumeServer.closeCurrent(4000)
+        await clock.waiting(500)
+        await clock.advance(500)
+        await clock.waiting(1_000)
+        await clock.advance(1_000)
+        await vi.waitFor(() => expect(resuming.state).toBe("Connected"))
+        expect(resumeServer.commandsWithOp(Opcode.identify)).toHaveLength(1)
+        expect(resumeServer.commandsWithOp(Opcode.resume)).toHaveLength(2)
+
+        // When retries are exhausted on pre-READY 4003, the surfaced ConnectionError carries the closed-4003 hint
+        await startGatewayServer({
+            autoReady: false,
+            onCommand: (command, socket) => {
+                if (command.op === Opcode.identify) socket.close(4003, "Not authenticated")
+            },
+        })
+        const exhausted = (await setup(mode, { connection: { maxStartupAttempts: 1 } })) as AnyClient
+        expect(await outcome(exhausted.connect())).toMatchObject({
+            error: {
+                _tag: "ConnectionError",
+                reason: "closed",
+                status: 4003,
+                hint: expect.stringContaining("before Identify or Resume arrived in time"),
+            },
+        })
+
+        // Once READY has completed, 4003 remains a permanent protocol failure
+        const postReadyServer = await startGatewayServer()
+        const established = (await setup(mode)) as AnyClient
+        await settle(established.connect())
+        const closing = outcome(established.waitForClose())
+        postReadyServer.closeCurrent(4003, "Not authenticated")
+        expect(await closing).toMatchObject({
+            error: { _tag: "ConnectionError", reason: "protocol", status: 4003 },
+        })
+        expect(postReadyServer.sockets).toHaveLength(1)
+    })
 })

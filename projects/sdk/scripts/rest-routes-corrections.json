@@ -5,7 +5,7 @@
             "reason": "The document lists no security for this route, but the server answers it only for a valid bot token",
             "evidence": [
                 "fluxer_api/src/api/gateway/GatewayController.ts:11",
-                "fluxer_api/src/api/gateway/GatewayRequestService.ts:32-41"
+                "fluxer_api/src/api/gateway/GatewayRequestService.ts:38-50"
             ]
         },
         {
@@ -233,6 +233,15 @@
                 "fluxer_api/src/api/instance/InstanceController.ts:374",
                 "packages/schema/src/domains/instance/InstanceSchemas.ts:463-467"
             ]
+        }
+    ],
+    "responses": [
+        {
+            "route": "POST /channels/{channel_id}/typing",
+            "status": "200",
+            "nonNull": true,
+            "reason": "The document allows null in the 200 JSON body, but the controller returns HTTP 204 when there is no cooldown and never sends JSON null",
+            "evidence": ["fluxer_api/src/api/channel/controllers/MessageController.ts:516-517"]
         }
     ],
     "schemas": [

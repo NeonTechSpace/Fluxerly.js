@@ -238,6 +238,52 @@ test.each(modes)(
     },
 )
 
+test.each(modes)(
+    "%s sends exact empty strings on optional embed URL and description fields, and rejects whitespace",
+    async (mode) => {
+        const server = await fixture()
+        const api = await driver(mode)
+        // Fluxer preprocesses exact "" to undefined through omitEmptyString on these optional fields
+        // (packages/schema/src/domains/message/MessageRequestSchemas.ts:50-108 at 75781bf9)
+        const embed: EmbedInput = {
+            title: "Kept",
+            description: "",
+            url: "",
+            author: { name: "Author", url: "", iconUrl: "" },
+            footer: { text: "Footer", iconUrl: "" },
+            image: { url: "https://example.com/a.png", description: "" },
+            thumbnail: { url: "https://example.com/b.png", description: "" },
+        }
+        await api.send({ embeds: [embed] })
+        await api.reply({ embeds: [embed] })
+        await api.edit({ embeds: [embed] })
+        expect(server.requests).toHaveLength(3)
+        expect(server.requests[0]!.body.embeds).toEqual([
+            {
+                title: "Kept",
+                description: "",
+                url: "",
+                author: { name: "Author", url: "", icon_url: "" },
+                footer: { text: "Footer", icon_url: "" },
+                image: { url: "https://example.com/a.png", description: "" },
+                thumbnail: { url: "https://example.com/b.png", description: "" },
+            },
+        ])
+        // Whitespace-only strings are not exact "" and remain rejected locally
+        for (const blank of [
+            { url: " " },
+            { description: " " },
+            { author: { name: "Author", url: " " } },
+            { author: { name: "Author", iconUrl: " " } },
+            { footer: { text: "Footer", iconUrl: " " } },
+            { image: { url: "https://example.com/a.png", description: " " } },
+            { thumbnail: { url: "https://example.com/b.png", description: " " } },
+        ] satisfies EmbedInput[])
+            await rejectsInput(api.send({ embeds: [{ title: "Kept", ...blank }] }))
+        expect(server.requests).toHaveLength(3)
+    },
+)
+
 test.each(modes)("%s rejects invalid input before dispatch without exposing private embed contents", async (mode) => {
     const server = await fixture()
     const api = await driver(mode)
@@ -252,10 +298,7 @@ test.each(modes)("%s rejects invalid input before dispatch without exposing priv
         { timestamp: "2025-02-29T00:00:00.000Z" },
         { url: "javascript:alert(1)" },
         { image: { url: "attachment://file.png" } },
-        // Message sends and channel edits keep empty optional fields on non-empty sub-objects and top-level fields literal
-        { author: { name: "Author", url: "" } },
-        { image: { url: "https://example.com/a.png", description: "" } },
-        { url: "" },
+        // Timestamp does not use omitEmptyString, so empty timestamps stay invalid on sends, replies and channel edits
         { timestamp: "" },
         { footer: { text: "x", unknown: true } },
         { image: {} },

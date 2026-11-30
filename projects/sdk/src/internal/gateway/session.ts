@@ -570,8 +570,10 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 )
                                 break
                             case Opcode.gatewayError:
-                                // A refused voice join, sent with no sequence and leaving the connection open
-                                // (opcodes-and-close-codes.md in fluxerapp/fluxer fluxer_docs)
+                                // A refused voice join, sent with no sequence and leaving the connection open.
+                                // Fluxer's opcodes-and-close-codes.md still lists only three codes, while the gateway
+                                // source (fluxer_gateway/src/fluxer_gateway/voice/p2p.gleam:122-137 at 75781bf9) sends
+                                // eleven distinct voice refusal codes. Every frame passes through unvalidated
                                 onGatewayError?.(body, bytes)
                                 break
                             default:
@@ -624,8 +626,27 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         )
                     }
                     const onClose = (code: number, reason?: Uint8Array | string) => {
-                        if (phase.kind !== "stopping")
-                            fail(classifyClose(code, resuming && phase.kind !== "ready", closeReasonText(reason)))
+                        if (phase.kind === "stopping") return
+                        const text = closeReasonText(reason)
+                        // Fluxer closes an unauthenticated socket with 4003 when no Identify or Resume arrives within
+                        // one heartbeat interval (fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:1391-1394 at
+                        // 75781bf9). Before READY or RESUMED this SDK never sends session commands, so any 4003 before
+                        // readiness, including one crossing an in-flight Identify or Resume, is a transient close rather
+                        // than a permanent protocol error and preserves Resume state
+                        if (code === CloseCode.notAuthenticated && phase.kind !== "ready") {
+                            fail(
+                                new AttemptFailure(
+                                    new ConnectionError("gateway", "closed", code),
+                                    true,
+                                    false,
+                                    "closed",
+                                    code,
+                                    text,
+                                ),
+                            )
+                            return
+                        }
+                        fail(classifyClose(code, resuming && phase.kind !== "ready", text))
                     }
                     socket.on("message", onMessage)
                     socket.on("error", onError)

@@ -2,12 +2,13 @@
  * Message operations reject unknown keys and null values locally
  *
  * On all message routes, an author with an empty name, a footer with empty text, or an image or thumbnail with an
- * empty url is dropped by Fluxer together with its other values, which the SDK sends unchecked, and an empty
- * description is omitted. Other empty strings on sends, replies, channel message edits and webhook sends are checked
- * like any other value. A webhook message edit differs, because Fluxer treats an empty string there as absent
- * everywhere except in fields, so the SDK sends it as given, and an embed whose values are all empty text fails locally
- * with reason input and path embeds[], since Fluxer refuses it. A color or a fields list, even an empty one, keeps
- * such an embed
+ * empty url is dropped by Fluxer together with its other values, which the SDK sends unchecked. Fluxer also omits an
+ * exact empty string in description, url, author.url, author.iconUrl, footer.iconUrl and media description on all
+ * message routes, so the SDK sends it as given, while an empty timestamp is checked like any other value on sends,
+ * replies, channel message edits and webhook sends. A webhook message edit differs, because Fluxer treats an empty
+ * string there as absent everywhere except in fields, including timestamp, so the SDK sends it as given, and an embed
+ * whose values are all empty text fails locally with reason input and path embeds[], since Fluxer refuses it. A color
+ * or a fields list, even an empty one, keeps such an embed
  *
  * Text length limits count UTF-16 code units, the units used by JavaScript string length. For validation, the SDK removes
  * U+000C and U+202E and trims surrounding whitespace. It sends the original text unchanged
@@ -69,7 +70,7 @@ export interface EmbedInput {
     readonly title?: string
     /** Main body text. An empty string is omitted by Fluxer. A nonempty value must contain 1–4,096 normalized UTF-16 code units */
     readonly description?: string
-    /** Destination URL for the title. In a webhook message edit, an empty string counts as absent */
+    /** Destination URL for the title. An empty string is omitted by Fluxer */
     readonly url?: string
     /** RGB integer from 0x000000 through 0xffffff */
     readonly color?: number
@@ -99,11 +100,9 @@ export interface EmbedAuthorInput {
      * including url and iconUrl
      */
     readonly name: string
-    /** Destination for the author label. In a webhook message edit, an empty string counts as absent */
+    /** Destination for the author label. An empty string is omitted by Fluxer */
     readonly url?: string
-    /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. In a webhook message edit, an
-     * empty string counts as absent
-     */
+    /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. An empty string is omitted by Fluxer */
     readonly iconUrl?: string
 }
 
@@ -117,9 +116,7 @@ export interface EmbedFooterInput {
      * including iconUrl
      */
     readonly text: string
-    /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. In a webhook message edit, an
-     * empty string counts as absent
-     */
+    /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. An empty string is omitted by Fluxer */
     readonly iconUrl?: string
 }
 
@@ -133,9 +130,7 @@ export interface EmbedMediaInput {
      * An empty string makes Fluxer drop the whole image or thumbnail, including description
      */
     readonly url: string
-    /** Optional description for readers who cannot see the media, 1–4,096 normalized UTF-16 code units. In a webhook
-     * message edit, an empty string counts as absent
-     */
+    /** Optional description for readers who cannot see the media. An empty string is omitted by Fluxer. A nonempty value must contain 1–4,096 normalized UTF-16 code units */
     readonly description?: string
 }
 

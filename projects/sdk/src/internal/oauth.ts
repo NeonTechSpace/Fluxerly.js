@@ -154,34 +154,31 @@ function identity(value: unknown): OAuthIdentity | undefined {
         return undefined
     if (
         (value.global_name !== null && typeof value.global_name !== "string") ||
-        (value.avatar !== null && typeof value.avatar !== "string")
+        (value.avatar !== null && typeof value.avatar !== "string") ||
+        (value.avatar_color !== null && !int32(value.avatar_color)) ||
+        typeof value.bot !== "boolean" ||
+        typeof value.system !== "boolean"
     )
         return undefined
     if (value.email !== undefined && value.email !== null && typeof value.email !== "string") return undefined
     if (value.verified !== undefined && value.verified !== null && typeof value.verified !== "boolean") return undefined
-    if (
-        (value.flags !== undefined && !int32(value.flags)) ||
-        (value.avatar_color !== undefined && value.avatar_color !== null && !int32(value.avatar_color)) ||
-        (value.bot !== undefined && typeof value.bot !== "boolean") ||
-        (value.system !== undefined && typeof value.system !== "boolean")
-    )
-        return undefined
+    if (value.flags !== undefined && !int32(value.flags)) return undefined
     return Object.freeze({
         id: value.id,
         username: value.username,
         discriminator: value.discriminator,
         displayName: value.global_name,
         avatar: value.avatar,
+        avatarColor: value.avatar_color,
+        isBot: value.bot,
+        isSystem: value.system,
         ...(value.email === undefined ? {} : { email: value.email }),
         ...(value.verified === undefined ? {} : { verified: value.verified }),
         ...(value.flags === undefined ? {} : { flags: value.flags }),
-        ...(value.avatar_color === undefined ? {} : { avatarColor: value.avatar_color }),
-        ...(value.bot === undefined ? {} : { isBot: value.bot }),
-        ...(value.system === undefined ? {} : { isSystem: value.system }),
     })
 }
 
-/** GET /oauth2/@me, an OAuth2MeResponse (packages/schema/src/domains/oauth/OAuthSchemas.ts:237 at 5f3fc0b1) */
+/** GET /oauth2/@me, an OAuth2MeResponse (packages/schema/src/domains/oauth/OAuthSchemas.ts:236 at 75781bf9) */
 function authorization(value: unknown): OAuthAuthorization | undefined {
     if (!record(value) || !record(value.application)) return undefined
     const application = value.application
@@ -192,7 +189,6 @@ function authorization(value: unknown): OAuthAuthorization | undefined {
         (application.description !== null && typeof application.description !== "string") ||
         typeof application.bot_public !== "boolean" ||
         typeof application.bot_require_code_grant !== "boolean" ||
-        !int32(application.flags) ||
         !Array.isArray(value.scopes) ||
         value.scopes.length > 50 ||
         !value.scopes.every((scope) => typeof scope === "string") ||
@@ -210,7 +206,6 @@ function authorization(value: unknown): OAuthAuthorization | undefined {
             description: application.description,
             botPublic: application.bot_public,
             botRequireCodeGrant: application.bot_require_code_grant,
-            flags: application.flags,
         }),
         scopes: Object.freeze([...(value.scopes as string[])]),
         expiresAt: value.expires,

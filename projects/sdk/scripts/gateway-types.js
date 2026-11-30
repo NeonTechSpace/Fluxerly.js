@@ -54,6 +54,10 @@ const docsOrigin = "https://docs.fluxer.com"
  * @type {Readonly<Record<string, { type: string, words: string }>>}
  */
 const described = {
+    OPERATOR_PASS_UPDATE: {
+        type: "{ readonly [field: string]: unknown }",
+        words: "object that `GET /v1/operator-pass/passes` returns",
+    },
     USER_PINNED_DMS_UPDATE: { type: "readonly string[]", words: "array of every pinned channel ID" },
 }
 

@@ -69,7 +69,7 @@
     },
     "GUILD_CREATE presences": {
         "category": "always empty, null or false here",
-        "reason": "Documented always empty, and presences arrive as PRESENCE_UPDATE and PRESENCE_UPDATE_BULK"
+        "reason": "Documented always empty, and presences arrive as PRESENCE_UPDATE"
     },
     "GUILD_CREATE roles": {
         "category": "cache-only",
@@ -99,10 +99,6 @@
         "category": "paired with another field",
         "reason": "Documented to repeat id, and a mismatch is rejected"
     },
-    "GUILD_HEALTH_UPDATE": {
-        "category": "handled but not documented",
-        "reason": "The SDK decodes it, but the pinned gateway documents do not list it"
-    },
     "GUILD_MEMBERS_CHUNK": {
         "category": "answers a request, checked through the request",
         "reason": "Delivered to the owner of a pending member request, not to event handlers"
@@ -131,13 +127,13 @@
         "category": "intentionally dropped",
         "reason": "The requesting session's gateway identifier in a private channel, which is session bookkeeping rather than reaction data"
     },
+    "OPERATOR_PASS_UPDATE": {
+        "category": "unhandled user-account event",
+        "reason": "Operator Passes and Pass it on offers of the signed-in user's account"
+    },
     "PASSIVE_UPDATES": {
         "category": "unhandled user-session event",
         "reason": "Sent only to passive user sessions, and a bot session is never passive"
-    },
-    "PRESENCE_UPDATE_BULK presences[].guild_id": {
-        "category": "paired with another field",
-        "reason": "Each entry must name the batch's guild, so a replacement alone is rejected"
     },
     "RATE_LIMITED": {
         "category": "answers a request, checked through the request",

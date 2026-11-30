@@ -15,7 +15,7 @@ export const DiscoveryCategories: Readonly<{
     readonly Education: 3
     /** Category for science and technology communities */
     readonly ScienceAndTechnology: 4
-    /** Category for communities centered on content creators */
+    /** Category for streamer and artist communities, named ContentCreator in Fluxer's constants */
     readonly ContentCreator: 5
     /** Category for anime and manga communities */
     readonly AnimeAndManga: 6

@@ -2179,7 +2179,7 @@ export class ClientOwner<M extends MessageCore = Message> {
 
     /**
      * Size the plan from the bot's guild count, read by paging the current-user guild list under the startup deadline.
-     * GET /gateway/bot is never used, because Fluxer returns a fixed compatibility shard count there
+     * GET /gateway/bot is not used, because it divides by the 2,500-guild hard ceiling instead of keeping per-shard headroom
      */
     #automaticPlan(configuration: Configuration<M>): Effect.Effect<ShardPlan, ConnectionFailure> {
         const owner = this

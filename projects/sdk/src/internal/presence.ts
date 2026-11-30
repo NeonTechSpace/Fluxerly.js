@@ -8,7 +8,6 @@ import type {
     ObservedCustomStatusEmoji,
     ObservedPresenceStatus,
     PresenceUpdate,
-    PresenceUpdateBulk,
 } from "#sdk/events"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { CustomStatusEmoji, PresenceInput, PresenceStatus } from "#sdk/presence"
@@ -126,26 +125,6 @@ export function decodePresenceUpdate(value: unknown): PresenceUpdate | undefined
         customStatus,
     }
     return Object.freeze(guildId === undefined ? presence : { guildId, ...presence })
-}
-
-/** Decode one provider recovery batch without flattening it into individual notifications or retaining current presence. Fluxer's gateway at commit 66cede64 emits individual PRESENCE_UPDATE frames instead of bulk batches, so this stays for compatibility */
-export function decodePresenceUpdateBulk(value: unknown): PresenceUpdateBulk | undefined {
-    if (
-        !record(value) ||
-        !identifier(value.guild_id) ||
-        !Array.isArray(value.presences) ||
-        value.presences.length < 1 ||
-        value.presences.length > 500
-    )
-        return undefined
-    const presences: PresenceUpdate[] = []
-    for (const entry of value.presences) {
-        if (!record(entry) || (entry.guild_id !== undefined && entry.guild_id !== value.guild_id)) return undefined
-        const presence = decodePresenceUpdate({ ...entry, guild_id: value.guild_id })
-        if (presence === undefined) return undefined
-        presences.push(presence)
-    }
-    return Object.freeze({ guildId: value.guild_id, presences: Object.freeze(presences) })
 }
 
 const clock: PresenceTimer = {

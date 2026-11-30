@@ -33,6 +33,10 @@ const length =
  * Responses keep their strings as received, so the output tables use string, not this
  */
 const inputUrl = (value: unknown): string | undefined => (fluxerHttpUrl(value) ? value : undefined)
+/** Optional embed URL fields preprocess an exact empty string to undefined through Fluxer's omitEmptyString
+ * (packages/schema/src/domains/message/MessageRequestSchemas.ts:50-108 at 75781bf9)
+ */
+const inputUrlOrEmpty: Reader = (value) => (value === "" ? value : inputUrl(value))
 // Fluxer's MessageHelpers.getContentType uses mime 4.1.0 standard and other image/video mappings,
 // with ContentTypeUtils overriding .ts to text/plain. Starred MIME aliases do not resolve extensions
 const attachmentMediaExtensions: ReadonlySet<string> = Object.freeze(
@@ -133,11 +137,12 @@ const subjects: Readonly<Record<string, string>> = {
 
 /** On all message routes, Fluxer drops an embed author, footer or media object whose required field is an empty string
  * without reading its other values (omitEmbedObjectWithoutRequiredField in
- * packages/schema/src/domains/message/MessageRequestSchemas.ts:39-89 at 66cede64), so omitWhenRequiredEmpty sends that
- * object's string fields unchecked. With emptyIsAbsent, an empty string counts as absent everywhere in an embed except
- * its fields, as on Fluxer's webhook message edit route, the only message route whose body passes through
- * Validator('json') (fluxer_api/src/api/webhook/WebhookController.ts and fluxer_api/src/api/Validator.ts). On other
- * message routes, an empty string in non-omitted fields such as url or timestamp is still checked like any other value
+ * packages/schema/src/domains/message/MessageRequestSchemas.ts:39-89 at 75781bf9), so omitWhenRequiredEmpty sends that
+ * object's string fields unchecked. Fluxer also omits an exact empty string on optional embed URL and description
+ * fields through omitEmptyString, while timestamp is omitted only with emptyIsAbsent on Fluxer's webhook message edit
+ * route, the only message route whose body passes through Validator('json')
+ * (fluxer_api/src/api/webhook/WebhookController.ts and fluxer_api/src/api/Validator.ts). On other message routes, an
+ * empty timestamp is still checked like any other value
  */
 function projectInput(
     value: unknown,
@@ -237,20 +242,20 @@ const inputAuthor: Shape = {
     ],
     url: [
         "url",
-        inputUrl,
+        inputUrlOrEmpty,
         false,
         [
             "format",
-            "Embed author URL must be an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
+            "Embed author URL must be empty or an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
         ],
     ],
     iconUrl: [
         "icon_url",
-        inputUrl,
+        inputUrlOrEmpty,
         false,
         [
             "format",
-            "Embed author iconUrl must be an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
+            "Embed author iconUrl must be empty or an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
         ],
     ],
 }
@@ -263,11 +268,11 @@ const inputFooter: Shape = {
     ],
     iconUrl: [
         "icon_url",
-        inputUrl,
+        inputUrlOrEmpty,
         false,
         [
             "format",
-            "Embed footer iconUrl must be an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
+            "Embed footer iconUrl must be empty or an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
         ],
     ],
 }
@@ -283,11 +288,11 @@ const inputMedia = (uploadedFilenames: EmbedAttachmentFiles): Shape => ({
     ],
     description: [
         "description",
-        length(1, 4096),
+        (value) => (value === "" ? value : length(1, 4096)(value)),
         false,
         [
             "length",
-            "Embed media description must contain 1 through 4,096 UTF-16 code units after Fluxer's normalization",
+            "Embed media description must be empty or contain 1 through 4,096 UTF-16 code units after Fluxer's normalization",
         ],
     ],
 })
@@ -328,11 +333,11 @@ const inputEmbed = (uploadedFilenames: EmbedAttachmentFiles, emptyIsAbsent: bool
     ],
     url: [
         "url",
-        inputUrl,
+        inputUrlOrEmpty,
         false,
         [
             "format",
-            "Embed URL must be an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
+            "Embed URL must be empty or an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
         ],
     ],
     color: [

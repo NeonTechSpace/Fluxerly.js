@@ -294,23 +294,6 @@ export interface ObservedCustomStatusEmoji {
 export type ObservedPresenceStatus = "online" | "idle" | "dnd" | "offline" | "invisible" | "unknown"
 
 /**
- * Visible online presences grouped into one event after a community becomes available again.
- * Fluxer's gateway at commit 66cede64 emits individual presenceUpdate frames instead of bulk batches, so this event
- * stays decoded for documented-protocol compatibility when an instance sends PRESENCE_UPDATE_BULK.
- * Fluxer supplies community context for every entry, omits the recipient's own presence and splits batches at 500 entries.
- * A batch can include visible members outside this client's selected member IDs.
- * The frozen batch does not refill a cache, acknowledge subscriptions or emit individual presenceUpdate events
- *
- * @category Events and collectors
- */
-export interface PresenceUpdateBulk {
-    /** Community ID shared by every presence in the batch */
-    readonly guildId: string
-    /** Frozen presence observations, each carrying this batch's guildId */
-    readonly presences: readonly PresenceUpdate[]
-}
-
-/**
  * One account's voice connection as observed in a community, without audio or video access.
  * A null `channelId` reports a disconnect. Moving channels can produce a disconnect followed by a join with a new connectionId.
  * Fluxer filters delivery by channel visibility, and connection gaps can miss changes.
@@ -758,8 +741,6 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
     readonly directMessageCreate: import("./users.js").DirectMessageChannel
     /** Current private conversation data, without previous values to compare. Updates its enabled private-conversation cache observation */
     readonly directMessageUpdate: import("./users.js").DirectMessageChannel
-    /** Visible online presences delivered together after community recovery, without individual presenceUpdate events */
-    readonly presenceUpdateBulk: PresenceUpdateBulk
     /** Visible initial voice connections when a community becomes available, including an explicitly supplied empty collection */
     readonly voiceStateSnapshot: VoiceStateSnapshot
     /** A visible voice connection joined, changed or disconnected. A move can produce multiple phases, and no voice-state cache is updated */
@@ -969,10 +950,9 @@ export interface RawDispatch {
 
 /** What the raw event delivers: A dispatch whose type the SDK describes, or one it does not.
  * The SDK describes each type Fluxer's documentation describes, with reviewed corrections where Fluxer's source sends
- * something else, and a few types Fluxer's source sends but its documentation leaves out, such as GUILD_HEALTH_UPDATE.
- * Check documented first, then compare t with a dispatch type, and TypeScript gives d that type's shape with Fluxer's
- * own field names. A dispatch type that is new, or that the SDK at its reviewed Fluxer commit does not describe, still
- * arrives, with documented false and an unknown d.
+ * something else. Check documented first, then compare t with a dispatch type, and TypeScript gives d that type's shape
+ * with Fluxer's own field names. A dispatch type that is new, or that the SDK at its reviewed Fluxer commit does not
+ * describe, still arrives, with documented false and an unknown d.
  * The types check nothing at runtime: d is still the unvalidated body Fluxer sent, which can lack a documented field or
  * carry newer ones, so check a value before relying on it
  *
@@ -1021,9 +1001,11 @@ export interface UndocumentedRawDispatch extends RawDispatch {
 
 /** One opcode 12 Gateway Error frame as Fluxer sent it, delivered as the gatewayError event.
  * Fluxer sends it to the session that sent a Voice State Update, such as one sent with client.gateway.send, when it
- * refuses the join. At the SDK's reviewed Fluxer commit the codes are VOICE_P2P_CONSENT_REQUIRED, when the call is
- * peer-to-peer and the join did not say p2p: true, VOICE_P2P_UNAVAILABLE and VOICE_CHANNEL_FULL. Other refused joins
- * get no frame. The connection stays open, and the frame does not stop or reconnect the shard
+ * refuses the join. At the SDK's reviewed Fluxer commit the gateway sends VOICE_PERMISSION_DENIED,
+ * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
+ * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,
+ * VOICE_P2P_UNAVAILABLE and VOICE_TOKEN_FAILED, while other refused joins get no frame. The connection stays open, and
+ * the frame does not stop or reconnect the shard
  *
  * The frame is not a dispatch: It has no t or s, raw subscribers never receive it, Resume does not replay it, and a
  * frame sent while the shard is disconnected is lost. gateway.ignoredEvents never suppresses it, and subscribing does not

@@ -240,7 +240,8 @@ async function fixture(
         | "introspectionRefresh"
         | "introspectionLarge"
         | "authorizationNoUser"
-        | "authorizationMalformed" = "normal",
+        | "authorizationMalformed"
+        | "identityMissingBot" = "normal",
     webappPath = "",
 ) {
     const requests: Array<{
@@ -361,18 +362,17 @@ async function fixture(
                     iat: 1_700_000_000,
                 }),
             )
-        // An OAuth2MeResponse, as OAuth2RequestService.getMe builds it at 5f3fc0b1
+        // An OAuth2MeResponse, as OAuth2RequestService.getMe builds it at 75781bf9
         if (request.url === "/oauth2/@me")
             return response.end(
                 JSON.stringify({
                     application: {
                         id: "1",
                         name: "App",
-                        icon: null,
-                        description: null,
-                        bot_public: true,
+                        icon: "bot-icon",
+                        description: "Bot bio",
+                        bot_public: mode === "authorizationMalformed" ? "yes" : true,
                         bot_require_code_grant: false,
-                        flags: mode === "authorizationMalformed" ? "0" : 0,
                     },
                     scopes: ["identify", "guilds"],
                     expires: "2026-11-10T00:00:00.000Z",
@@ -380,12 +380,15 @@ async function fixture(
                         ? {}
                         : {
                               user: {
+                                  sub: "2",
                                   id: "2",
                                   username: "name",
                                   discriminator: "0",
                                   global_name: null,
                                   avatar: null,
                                   avatar_color: null,
+                                  bot: false,
+                                  system: false,
                                   flags: 0,
                               },
                           }),
@@ -400,9 +403,9 @@ async function fixture(
                     discriminator: "0",
                     global_name: "Display",
                     avatar: null,
-                    // Fluxer's userinfo also maps these public account fields
+                    // Fluxer's userinfo requires avatar_color, bot and system and maps flags
                     flags: 4,
-                    bot: false,
+                    ...(mode === "identityMissingBot" ? {} : { bot: false }),
                     system: false,
                     avatar_color: 1234,
                 }),
@@ -941,11 +944,10 @@ describe("oauth", () => {
             application: {
                 id: "1",
                 name: "App",
-                icon: null,
-                description: null,
+                icon: "bot-icon",
+                description: "Bot bio",
                 botPublic: true,
                 botRequireCodeGrant: false,
-                flags: 0,
             },
             scopes: ["identify", "guilds"],
             expiresAt: "2026-11-10T00:00:00.000Z",
@@ -956,6 +958,8 @@ describe("oauth", () => {
                 displayName: null,
                 avatar: null,
                 avatarColor: null,
+                isBot: false,
+                isSystem: false,
                 flags: 0,
             },
         })
@@ -973,6 +977,12 @@ describe("oauth", () => {
             settle((await oauthClient(mode, malformed.base)).fetchAuthorization("access")),
         ).rejects.toMatchObject({
             operation: "oauth.fetchAuthorization",
+            reason: "response",
+            details: { read: true },
+        })
+        const missingBot = await fixture("identityMissingBot")
+        await expect(settle((await oauthClient(mode, missingBot.base)).fetchIdentity("access"))).rejects.toMatchObject({
+            operation: "oauth.fetchIdentity",
             reason: "response",
             details: { read: true },
         })

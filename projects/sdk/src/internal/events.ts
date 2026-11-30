@@ -1007,7 +1007,6 @@ export class EventBus<M extends MessageCore = Message> {
         guildMemberUpdate: new Set(),
         guildMemberRemove: new Set(),
         presenceUpdate: new Set(),
-        presenceUpdateBulk: new Set(),
         voiceStateSnapshot: new Set(),
         voiceStateUpdate: new Set(),
         guildBanAdd: new Set(),

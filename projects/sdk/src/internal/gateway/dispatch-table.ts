@@ -33,7 +33,7 @@ import {
 import { decodeExpressionUpdate } from "../expressions.js"
 import { decodeInviteDelete, decodeInviteMetadata } from "../invites.js"
 import { decodeAuditLogEntry } from "../audit-logs.js"
-import { decodePresenceUpdate, decodePresenceUpdateBulk, type PresenceGatewayOwner } from "../presence.js"
+import { decodePresenceUpdate, type PresenceGatewayOwner } from "../presence.js"
 import type { CountGatewayOwner } from "../counts.js"
 import type { MemberChunkOwner } from "../member-chunks.js"
 import { decodeCallCreate, decodeCallDelete, decodeCallUpdate, decodeEntranceSoundPlay } from "../calls.js"
@@ -244,11 +244,6 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         event: "presenceUpdate",
         decode: (body) => decodePresenceUpdate(body),
         project: (presence, sinks) => sinks.emit("presenceUpdate", presence),
-    }),
-    PRESENCE_UPDATE_BULK: entry({
-        event: "presenceUpdateBulk",
-        decode: (body) => decodePresenceUpdateBulk(body),
-        project: (presences, sinks) => sinks.emit("presenceUpdateBulk", presences),
     }),
     GUILD_EMOJIS_UPDATE: entry({
         event: "guildEmojisUpdate",

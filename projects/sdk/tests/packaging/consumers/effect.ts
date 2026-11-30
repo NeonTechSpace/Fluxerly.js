@@ -61,7 +61,6 @@ import {
     type MessageBulkDeletion,
     type TypingStart,
     type PresenceUpdate,
-    type PresenceUpdateBulk,
     type FailureReport,
     type LogRecord,
     type ClientOptions,
@@ -1076,19 +1075,6 @@ export function watchPresence(client: Client) {
             void expiresAt
             // @ts-expect-error Presence observations are immutable
             update.afk = true
-        }),
-    )
-}
-
-/** Typechecked recovery presence batch through the packed Effect entry point */
-export function watchPresenceRecovery(client: Client) {
-    return client.on("presenceUpdateBulk", (batch) =>
-        Effect.sync(() => {
-            const update: PresenceUpdateBulk = batch
-            const first: PresenceUpdate | undefined = update.presences[0]
-            void first
-            // @ts-expect-error Recovery observations and their batch are immutable
-            update.presences.push(batch.presences[0]!)
         }),
     )
 }

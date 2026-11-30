@@ -71,8 +71,9 @@ const structuralKeywords = new Set([
 /**
  * @typedef {{ route: string, reason?: string, evidence: string[] }} RouteCorrection
  * @typedef {{ route: string, name: string, type: "integer" | "boolean", evidence: string[] }} QueryCorrection
+ * @typedef {{ route: string, status: string, nonNull: true, reason?: string, evidence: string[] }} ResponseCorrection
  * @typedef {{ schema: string | string[], property?: string, values?: unknown[], branches?: unknown[], required?: string[], remove?: string[], reason?: string, evidence: string[] }} SchemaCorrection
- * @typedef {{ routes: RouteCorrection[], query: QueryCorrection[], schemas: SchemaCorrection[] }} Corrections
+ * @typedef {{ routes: RouteCorrection[], query: QueryCorrection[], responses?: ResponseCorrection[], schemas: SchemaCorrection[] }} Corrections
  * @typedef {{ sections: Map<string, { page: string, anchor: string }> }} Docs
  */
 
@@ -342,7 +343,7 @@ function typeWriter(schemas) {
 }
 
 /**
- * @typedef {{ writer: ReturnType<typeof typeWriter>, schemas: Record<string, any>, hoisted: Map<string, string>, byText: Map<string, string>, shapes: Set<keyof typeof sharedShapes>, queryCorrections: Map<string, QueryCorrection>, usedQueryCorrections: Set<string>, files: boolean }} Context
+ * @typedef {{ writer: ReturnType<typeof typeWriter>, schemas: Record<string, any>, hoisted: Map<string, string>, byText: Map<string, string>, shapes: Set<keyof typeof sharedShapes>, queryCorrections: Map<string, QueryCorrection>, usedQueryCorrections: Set<string>, responseCorrections: Map<string, ResponseCorrection>, usedResponseCorrections: Set<string>, files: boolean }} Context
  */
 
 /**
@@ -543,7 +544,17 @@ function responseType(context, operation, id, where) {
     for (const [status, response] of successes) {
         const others = Object.keys(response?.content ?? {}).filter((type) => type !== "application/json")
         if (others.length) throw new Error(`${where}: Unsupported ${status} response media type ${others.join(", ")}`)
-        const schema = response?.content?.["application/json"]?.schema
+        let schema = response?.content?.["application/json"]?.schema
+        const key = `${where} ${status}`
+        if (context.responseCorrections.has(key)) {
+            context.usedResponseCorrections.add(key)
+            const unionKey = Array.isArray(schema?.anyOf) ? "anyOf" : Array.isArray(schema?.oneOf) ? "oneOf" : undefined
+            const branches = unionKey ? schema[unionKey] : undefined
+            const kept = branches?.filter((/** @type {any} */ branch) => !(isObject(branch) && branch.type === "null"))
+            if (!branches || kept.length === branches.length || kept.length === 0)
+                throw new Error(`The response correction ${key} expects a nullable JSON response union`)
+            schema = kept.length === 1 ? kept[0] : { ...schema, [unionKey]: kept }
+        }
         const name = `${id}Response${successes.length > 1 ? status : ""}`
         types.add(schema === undefined ? "undefined" : namedType(context, schema, name, `${where} ${status}`))
     }
@@ -622,19 +633,30 @@ export function restRoutesSource({ spec, docs, corrections, source, stamp }) {
         shapes: new Set(),
         queryCorrections: new Map(),
         usedQueryCorrections: new Set(),
+        responseCorrections: new Map(),
+        usedResponseCorrections: new Set(),
         files: false,
     }
-    const { writer, queryCorrections, usedQueryCorrections } = context
+    const { writer, queryCorrections, usedQueryCorrections, responseCorrections, usedResponseCorrections } = context
     for (const correction of corrections.query) {
         checkEvidence(correction, `${correction.route} ${correction.name}`)
         if (correction.type !== "integer" && correction.type !== "boolean")
             throw new Error(`The query correction ${correction.route} ${correction.name} has an unknown type`)
         queryCorrections.set(`${correction.route} ${correction.name}`, correction)
     }
+    for (const correction of corrections.responses ?? []) {
+        const key = `${correction.route} ${correction.status}`
+        checkEvidence(correction, key)
+        if (correction.nonNull !== true) throw new Error(`The response correction ${key} must set nonNull`)
+        responseCorrections.set(key, correction)
+    }
     const routes = botRoutes(specOperations(spec), corrections.routes)
     const members = routes.map((route) => routeMember(context, spec, docs, route))
     const unused = [...queryCorrections.keys()].filter((key) => !usedQueryCorrections.has(key))
     if (unused.length) throw new Error(`Query corrections name parameters the typed routes lack: ${unused.join(", ")}`)
+    const unusedResponses = [...responseCorrections.keys()].filter((key) => !usedResponseCorrections.has(key))
+    if (unusedResponses.length)
+        throw new Error(`Response corrections name responses the typed routes lack: ${unusedResponses.join(", ")}`)
 
     // Each named schema the routes reach, including those reached through other schemas
     /** @type {string[]} */

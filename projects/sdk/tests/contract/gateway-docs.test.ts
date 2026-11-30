@@ -373,7 +373,6 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
     MESSAGE_REACTION_ADD_MANY: [["reactions[].user_id", "reactions[].member.user.id"]],
     MESSAGE_REACTION_REMOVE: [["user_id", "member.user.id"]],
     TYPING_START: [["user_id", "member.user.id"]],
-    PRESENCE_UPDATE_BULK: [["guild_id", "presences[].guild_id"]],
     THREAD_LIST_SYNC: [
         ["guild_id", "threads[].guild_id"],
         ["threads[].id", "members[].id"],
@@ -451,7 +450,6 @@ function withoutKey(body: unknown, pointer: Pointer): unknown {
 /** Arrays the documents say are never sent empty, which the minimal body of a field keeps filled */
 const neverEmpty: Readonly<Record<string, string>> = {
     "CHANNEL_UPDATE_BULK channels": "The document says an empty result produces no Dispatch",
-    "PRESENCE_UPDATE_BULK presences": "The document says a batch that would be empty produces no Dispatch",
     "MESSAGE_REACTION_ADD_MANY reactions": "The event merges additions, so a window without any sends nothing",
 }
 

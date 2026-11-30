@@ -178,12 +178,12 @@ export interface OAuthIdentity {
     readonly verified?: boolean | null
     /** Public account flags, such as badges, absent when Fluxer omits them. Unrecognized 32-bit values are kept */
     readonly flags?: number
-    /** Dominant avatar color, for a fallback while the avatar loads. Null when unset, absent when Fluxer omits it */
-    readonly avatarColor?: number | null
-    /** Whether Fluxer identifies this account as a bot, absent when Fluxer omits it. Fluxer names it bot */
-    readonly isBot?: boolean
-    /** Whether Fluxer identifies this account as a system user, absent when Fluxer omits it. Fluxer names it system */
-    readonly isSystem?: boolean
+    /** Dominant avatar color, for a fallback while the avatar loads, or null when unset. Fluxer names it avatar_color */
+    readonly avatarColor: number | null
+    /** Whether Fluxer identifies this account as a bot. Fluxer names it bot */
+    readonly isBot: boolean
+    /** Whether Fluxer identifies this account as a system user. Fluxer names it system */
+    readonly isSystem: boolean
 }
 
 /** Frozen description of the authorization behind a delegated access token, returned by fetchAuthorization.
@@ -199,16 +199,14 @@ export interface OAuthAuthorization {
         readonly id: string
         /** Application name */
         readonly name: string
-        /** Icon hash, or null. Fluxer currently always sends null here */
+        /** Icon hash from the application's bot avatar, or null when absent */
         readonly icon: string | null
-        /** Description, or null. Fluxer currently always sends null here */
+        /** Description from the application's bot bio, or null when absent */
         readonly description: string | null
         /** Whether anyone can add the application's bot to a community */
         readonly botPublic: boolean
         /** Whether adding the bot requires the full authorization-code flow */
         readonly botRequireCodeGrant: boolean
-        /** Application flags as a 32-bit integer. Fluxer currently always sends 0 here */
-        readonly flags: number
     }
     /** Scopes granted to the token, as Fluxer lists them */
     readonly scopes: readonly string[]

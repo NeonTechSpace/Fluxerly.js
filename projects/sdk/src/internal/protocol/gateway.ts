@@ -204,7 +204,8 @@ const closeCodes: ReadonlyMap<number, CloseCodeInfo> = new Map<number, CloseCode
         {
             name: "NOT_AUTHENTICATED",
             action: "fatal",
-            meaning: "The gateway received a command before authentication established a session",
+            meaning:
+                "The gateway received a command before authentication established a session, or no Identify or Resume arrived in time",
         },
     ],
     [

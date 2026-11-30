@@ -52,7 +52,7 @@ Both use the queue, rate limits, deadline and logging of the named methods. Logs
 
 ## Read an event without a type
 
-Every gateway event also arrives as the `raw` event, in the form Fluxer sent it. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code, and from server code alone for a few types the documentation leaves out, such as `GUILD_HEALTH_UPDATE`. This one notices when the bot's own membership of a thread changes:
+Every gateway event also arrives as the `raw` event, in the form Fluxer sent it. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code. This one notices when the bot's own membership of a thread changes:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -83,7 +83,7 @@ export function reportRefusedVoiceJoins(client: Client) {
 }
 ```
 
-At the reviewed Fluxer commit the codes are `VOICE_P2P_CONSENT_REQUIRED`, `VOICE_P2P_UNAVAILABLE` and `VOICE_CHANNEL_FULL`, and other refused joins send no frame. The connection stays open. The frame has no sequence number, so Resume does not replay it and a frame sent while the shard is disconnected is lost. `gateway.ignoredEvents` never suppresses it. Without a `gatewayError` subscription, the SDK logs each frame at Warn with the code `gateway.gatewayError`. In a test, `test.emitGatewayError({ code, message })` delivers one to the bot
+At the reviewed Fluxer commit the gateway sends `VOICE_PERMISSION_DENIED`, `VOICE_MEMBER_TIMED_OUT`, `VOICE_CHANNEL_FULL`, `VOICE_CONNECTION_LIMIT_REACHED`, `VOICE_CAMERA_USER_LIMIT`, `VOICE_UNCLAIMED_ACCOUNT`, `VOICE_ACCOUNT_VERIFICATION_REQUIRED`, `VOICE_E2EE_REQUIRED`, `VOICE_P2P_CONSENT_REQUIRED`, `VOICE_P2P_UNAVAILABLE` and `VOICE_TOKEN_FAILED`, while other refused joins send no frame. The connection stays open. The frame has no sequence number, so Resume does not replay it and a frame sent while the shard is disconnected is lost. `gateway.ignoredEvents` never suppresses it. Without a `gatewayError` subscription, the SDK logs each frame at Warn with the code `gateway.gatewayError`. In a test, `test.emitGatewayError({ code, message })` delivers one to the bot
 
 ## Send a gateway command without a method
 
