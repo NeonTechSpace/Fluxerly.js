@@ -7,7 +7,8 @@ import type { ReactionEmojiInput } from "./reactions.js"
 
 /** Choose who may confirm or cancel a reaction prompt, which emoji represent each choice and how long it listens.
  * The bot sends the prompt, adds both emoji as the bot, waits for the first allowed reaction addition, and removes both
- * of its own reactions once listening ends. Only Add Reactions and Read Message History are needed.
+ * of its own reactions once listening ends. Sending and observing the prompt requires View Channel, Send Messages
+ * (or Send Messages in Threads), Add Reactions and Read Message History.
  * Registration needs a connected gateway, like messages.collectReactions
  *
  * @category Messages

@@ -166,8 +166,8 @@ async function streamResponseBody(
 
     let bytes = 0
     try {
-        if (races !== undefined && signal?.aborted) return { kind: "aborted" }
         while (true) {
+            if (races !== undefined && signal?.aborted) return { kind: "aborted" }
             let next: ReadableStreamReadResult<Uint8Array> | "aborted" | "timedOut"
             if (races === undefined) {
                 try {

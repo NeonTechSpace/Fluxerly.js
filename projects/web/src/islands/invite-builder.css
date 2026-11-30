@@ -593,6 +593,11 @@
     scrollbar-color: var(--hair-strong) transparent;
 }
 
+.docs-prose .ib pre.ib-snippet-pre:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
 .docs-prose .ib pre.ib-snippet-pre > code {
     padding: 0;
     font: inherit;

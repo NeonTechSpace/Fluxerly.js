@@ -152,6 +152,70 @@ test.each(modes)("%s cancels stalled API error reads without retaining their bod
 })
 
 test.each(modes)(
+    "%s aborts messages.send during a 403 body read cleanly when body.cancel repeats signal.reason",
+    async (mode) => {
+        const reading = Promise.withResolvers<void>()
+        let cancelCalls = 0
+        let cancelResult: Promise<void> | undefined
+        let abortReason: unknown
+        stubFetchWithHostedDiscovery(
+            vi.fn(async (_input, init) => {
+                const requestSignal = init?.signal
+                const body = new ReadableStream<Uint8Array>(
+                    {
+                        start(streamController) {
+                            requestSignal?.addEventListener(
+                                "abort",
+                                () => {
+                                    abortReason = requestSignal.reason
+                                    // Real fetch streams error with the request signal's reason, causing body.cancel() to reject with it
+                                    streamController.error(requestSignal.reason)
+                                },
+                                { once: true },
+                            )
+                        },
+                        pull() {
+                            reading.resolve()
+                            return new Promise<void>(() => undefined)
+                        },
+                    },
+                    { highWaterMark: 0 },
+                )
+                const originalCancel = body.cancel.bind(body)
+                vi.spyOn(body, "cancel").mockImplementation((reason) => {
+                    cancelCalls++
+                    cancelResult = originalCancel(reason)
+                    return cancelResult
+                })
+                return new Response(body, { status: 403, headers: { "content-type": "application/json" } })
+            }),
+        )
+        const controller = new AbortController()
+        const client = await setup(mode)
+        if (mode === "default") {
+            const operation = (client as DefaultClient).messages.send(target.channelId, "hello", {
+                signal: controller.signal,
+            })
+            await reading.promise
+            controller.abort()
+            const result = await operation
+            expect(result.isErr()).toBe(true)
+            if (result.isErr()) expect(result.error).toMatchObject({ _tag: "CancelledError" })
+        } else {
+            const operation = Effect.runPromiseExit((client as NativeClient).messages.send(target.channelId, "hello"), {
+                signal: controller.signal,
+            })
+            await reading.promise
+            controller.abort()
+            const exit = await operation
+            expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        }
+        expect(cancelCalls).toBe(1)
+        await expect(cancelResult).rejects.toBe(abortReason)
+    },
+)
+
+test.each(modes)(
     "%s retains a rejected outcome as a defect beside the API error body cleanup defect and masks its credentials",
     async (mode) => {
         fakeHostTime()

@@ -362,7 +362,8 @@ async function readApiError(
         try {
             await body.cancel()
         } catch (error) {
-            recordCleanupDefect(error)
+            // Re-cancelling a fetch body after its own request abort can reject with that exact reason
+            if (!(signal.aborted && error === signal.reason)) recordCleanupDefect(error)
         }
     }
     return { detail: result, providerCode, retryAfterMs, global, fluxerLimit, sent, cleanupDefect }
