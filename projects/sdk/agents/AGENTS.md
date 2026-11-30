@@ -84,26 +84,33 @@ Sending a single message over HTTP needs no gateway connection. For a long-runni
    These comments document the installed SDK version
 4. Look for existing SDK helpers, command routing and paginated iterators before writing equivalent code
 
-Paths in the map are relative to `node_modules/@neontechspace/fluxerly/`. The Effect API uses the same names under `dist/api/effect/`, imported from `@neontechspace/fluxerly/effect`
+Paths in the map are relative to `node_modules/@neontechspace/fluxerly/`. The Effect API uses matching module names under `dist/api/effect/`, plus `dist/api/effect/service.d.ts` for `FluxerClient` and `dist/api/effect/hierarchy.d.ts` for `hierarchy`, imported from `@neontechspace/fluxerly/effect`. Native Effect tests live in `dist/effect-testing.d.ts`, imported from `@neontechspace/fluxerly/effect/testing`
 
 - Run a bot with event handlers and commands: `dist/api/default/bot.d.ts`, starting with `defineBot`, `runBot` and their options
-- Prefix commands, arguments and help pages: `dist/api/default/commands.d.ts`, `dist/command-arguments.d.ts`, starting with the `commands` option of `runBot`
+- Create and control a client, schedule tasks and read diagnostics: `dist/api/default/client.d.ts`, `dist/client.d.ts`, `dist/api/default/options.d.ts`, starting with `createClient`, `client.run`, `client.connect`, `client.schedule`, `client.diagnostics`
+- Prefix commands, arguments, guards and help pages: `dist/api/default/commands.d.ts`, `dist/api/default/guards.d.ts`, `dist/command-arguments.d.ts`, starting with the `commands` option of `runBot` and `guards`
 - Send, reply, edit, delete, react, pin and read history: `dist/api/default/messages.d.ts`, starting with `client.messages`
-- Embeds and message content: `dist/builders.d.ts`, `dist/messages.d.ts`, starting with `EmbedBuilder`, `MessageBuilder`
-- Wait for replies or reactions: `dist/api/default/messages.d.ts`, `dist/collectors.d.ts`, starting with `client.messages.collect`, `client.messages.collectReactions`
+- Embeds, message builders and voice notes: `dist/builders.d.ts`, `dist/messages.d.ts`, `dist/voice-notes.d.ts`, starting with `EmbedBuilder`, `MessageBuilder`, `voiceWaveform`
+- Wait for replies or reactions: `dist/api/default/messages.d.ts`, `dist/api/default/collectors.d.ts`, `dist/collectors.d.ts`, starting with `client.messages.collect`, `client.messages.collectReactions`
 - Ban, kick, time out, rename and change member roles: `dist/api/default/members.d.ts`, starting with `client.members`
 - Roles and the role hierarchy: `dist/api/default/roles.d.ts`, `dist/role-hierarchy.d.ts`, starting with `client.roles`, `hierarchy`
 - Check permissions: `dist/api/default/permissions.d.ts`, `dist/api/default/helpers.d.ts`, starting with `client.permissions`, `permissionBits`
 - Channels, threads and forums: `dist/api/default/channels.d.ts`, `dist/api/default/threads.d.ts`, starting with `client.channels`, `client.threads`
-- Community data and settings: `dist/api/default/guilds.d.ts`, starting with `client.guilds`
-- Event names, payloads and handler context: `dist/events.d.ts`, starting with `EventMap`, `EventContext`
-- Errors and Results: `dist/errors.d.ts`, `dist/api-errors.d.ts`, `dist/input-validation.d.ts`, `dist/error-tools.d.ts`, starting with `errors`, `describeError`
+- Community data, counts and settings: `dist/api/default/guilds.d.ts`, starting with `client.guilds`
+- Users and direct messages: `dist/api/default/users.d.ts`, `dist/api/default/direct-messages.d.ts`, starting with `client.users`, `client.directMessages`
+- Invites, audit logs and community discovery: `dist/api/default/invites.d.ts`, `dist/api/default/audit-logs.d.ts`, `dist/api/default/discovery.d.ts`, starting with `client.invites`, `client.auditLogs`, `client.discovery`
+- Bot presence, application info and custom instances: `dist/api/default/presence.d.ts`, `dist/api/default/application.d.ts`, `dist/api/default/instance.d.ts`, starting with `client.presence`, `client.application`, `client.instance`
+- Optional local caches: `dist/api/default/cache.d.ts`, `dist/cache.d.ts`, starting with `client.cache` and the `cache` client option
+- Event names, payloads, subscriptions, middleware and handler context: `dist/events.d.ts`, `dist/api/default/events.d.ts`, starting with `EventMap`, `EventContext`
+- Raw REST requests and gateway commands: `dist/api/default/rest.d.ts`, `dist/rest-routes.d.ts`, `dist/api/default/gateway.d.ts`, `dist/gateway-payloads.d.ts`, starting with `client.rest.call`, `client.rest.request`, `client.gateway.send`
+- Errors and Results: `dist/errors.d.ts`, `dist/api-errors.d.ts`, `dist/input-validation.d.ts`, `dist/error-tools.d.ts`, `dist/api/default/results.d.ts`, starting with `errors`, `describeError`, `orThrow`
 - Upload, refresh, download or stream attachments: `dist/api/default/attachments.d.ts`, `dist/attachments.d.ts`, starting with `client.attachments`
-- Webhooks: `dist/api/default/webhooks.d.ts` for `client.webhooks`, and `dist/api/default/webhook-client.d.ts` for `createWebhookClient`, which sends through a webhook without a bot token
+- Webhooks and OAuth2: `dist/api/default/webhooks.d.ts` for `client.webhooks`, `dist/api/default/webhook-client.d.ts` for `createWebhookClient`, which sends through a webhook without a bot token, and `dist/api/default/oauth.d.ts` for `oauth`
 - Community emoji and stickers: `dist/api/default/emojis.d.ts`, `dist/api/default/stickers.d.ts`, starting with `client.emojis`, `client.stickers`
-- Logging: `dist/logging.d.ts`, starting with the `logging` option of `runBot` and `createClient`
-- Mentions, links, text and colors: `dist/api/default/helpers.d.ts`, starting with `format`, `links`, `text`, `colors`
-- Tests without a token or network: `dist/testing.d.ts`, starting with `createTestBot`
+- Sharding and multi-process supervision: `dist/sharding.d.ts`, `dist/api/default/supervisor.d.ts`, starting with `sharding` options, `fileSessionStore`, `supervisor`
+- Logging and observers: `dist/logging.d.ts`, `dist/api/default/logging.d.ts`, `dist/observer.d.ts`, starting with the `logging` option of `runBot` and `createClient`, and `client.logging`
+- Mentions, links, snowflakes, assets, text and colors: `dist/api/default/helpers.d.ts`, `dist/assets.d.ts`, starting with `format`, `links`, `snowflakes`, `display`, `assets`, `text`, `colors`
+- Tests without a token or network: `dist/testing.d.ts` (`@neontechspace/fluxerly/testing`) and `dist/effect-testing.d.ts` (`@neontechspace/fluxerly/effect/testing`), starting with `createTestBot` and `createTestClient`
 
 When the declarations do not answer a question, the documentation website has Markdown files for AI tools.
 Start with the task index at https://fluxerly.neontechspace.com/docs/where-do-i.md, which links the guide section for each common task, or the client method lists by task at https://fluxerly.neontechspace.com/docs/api/tasks-js.md, https://fluxerly.neontechspace.com/docs/api/tasks-effect.md and https://fluxerly.neontechspace.com/docs/api/tasks.md.
@@ -162,7 +169,7 @@ Release the default test client with `await using` or `shutdown()`
 - Keep IDs as decimal strings, not JavaScript numbers, and check documented units on timeout options. SDK methods and helpers trim surrounding whitespace from an ID and require a decimal without leading zeros, at most 9223372036854775807, and gateway IDs must also be nonzero. `client.rest.call` and `client.rest.request` send params and bodies as given
 - Null `content` clears a message's text. An edit without `flags` needs visible content, an embed or an attachment in the edit itself. To clear the text alone, include the message's current `flags` in the same edit, except on a voice note, where supplying flags clears the voice-note flag
 - Embed URLs, link channel URLs and webhook avatar URLs must start with lowercase `http://` or `https://`, carry no credentials and name an IP address or a domain. On hosted Fluxer the domain needs a top-level domain, while a custom instance decides that itself. These rules do not apply to URLs the bot receives
-- Download `maxBytes` is required and has no SDK ceiling. `client.attachments.download` holds the whole file in memory, so use `client.attachments.stream` for large files. Both also support API-proxied attachment URLs with bot authentication when `proxy_attachments_through_api` is enabled on the instance
+- Download `maxBytes` is required and has no SDK ceiling. Call `client.attachments.download(attachment, { maxBytes })` for in-memory bytes or `client.attachments.stream(attachment, { maxBytes })` for large files. Both also support API-proxied attachment URLs with bot authentication when `proxy_attachments_through_api` is enabled on the instance
 - Check whether the chosen method reads cached data or fetches it from Fluxer. An object missing from the cache may still exist on Fluxer
 - Keep tokens out of logs, examples, fixtures and error reports
 - Check the documented cancellation and retry behavior before adding retries.
@@ -219,7 +226,7 @@ Check each member's declaration rather than assuming every native member is an E
 - Check the installed declarations for an SDK method before using the raw tools below. Their types check nothing at runtime, so check a value before relying on it
 - For Fluxer API routes without an SDK method, use `client.rest.call("METHOD /path/{param}", { params, query, body })`, whose route, fields and response are typed from Fluxer's API description, with reviewed corrections from Fluxer's server code, and Fluxer's field names. Use `client.rest.request({ method, path })` for a route or field newer than the SDK, or a route `call` does not list, such as Fluxer's report flows. Both share the client's queue, rate limits and logging
 - For gateway commands without an SDK method, use `client.gateway.send(shardId, op, d)`, and read a voice join that Fluxer refuses from the `gatewayError` event
-- For dispatches without a typed event, such as `THREAD_MEMBER_UPDATE`, use `client.on("raw", handler)`: Check `documented`, then compare `t`, and `d` gets the payload type the SDK describes from Fluxer's documentation and reviewed server code, with Fluxer's field names. `documented` is true exactly for the types the SDK describes
+- For dispatches without a typed event, such as `THREAD_MEMBER_UPDATE`, use `client.on("raw", (dispatch) => ...)`: Check `dispatch.documented`, then compare `dispatch.t`, and `dispatch.d` gets the payload type the SDK describes from Fluxer's documentation and reviewed server code, with Fluxer's field names. The `documented` flag is true exactly for the types the SDK describes
 - The client logs startup, readiness, lost connections, long rate-limit waits, event drops, shutdown and every application failure by default. Records mask the token, Fluxer's credential forms and common credential names, such as Authorization headers, passwords and cookies, but not an unlabelled secret or another service's secret under a name the SDK does not know, so keep such secrets out of error messages.
   Adjust output with the `logging` option rather than filtering console output. Choose `format` (`"pretty"` or `"json"`), `sink` to forward records to another logger and `dedupe` when creating the client. Change `level`, per-category `categories` and `debug` while running with `client.logging.configure`.
   Set `FLUXERLY_DEBUG=1`, or a list of categories, for Debug records. Leave `unsafe` payload logging off unless explicitly authorized for local debugging.
@@ -230,3 +237,11 @@ Check each member's declaration rather than assuming every native member is an E
 
 Run `npx --no fluxerly agents`, `pnpm exec fluxerly agents` or `bunx --no-install fluxerly agents` in the application's folder to copy the rules above into its AGENTS.md, which many coding agent tools read automatically.
 Running it again after an SDK update refreshes only that section
+
+The installed `fluxerly` CLI also provides:
+
+- `fluxerly init` (`--template js|ts|effect`, `--dir <folder>`, `--pm npm|pnpm|bun`, `--no-install`): Scaffold a runnable starter bot project without replacing existing files
+- `fluxerly agents` (`--target agents|skill|cursor|claude|gemini|all`, `--check`, `--print`): Sync, check or print agent rules and tool-specific instruction files
+- `fluxerly doctor` (`--dir <folder>`, `--json`): Run offline static checks on Node.js, ESM, `tsconfig.json`, TypeScript 7, `@types/node`, Effect, `node_modules` drift, `AGENTS.md`, `.gitignore` and `.env` without printing secrets
+- `fluxerly triage` (`[problem]`, `--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file>`, `--run <command>`, `--print`): Investigate a bot or SDK issue with a coding agent or print a redacted triage brief
+- `fluxerly invite <applicationId>` (`--permissions <value>`, `--instance <url>`): Build a Fluxer bot installation URL offline from permission names or a decimal bitfield, optionally targeting a self-hosted instance origin

@@ -32,7 +32,7 @@ Guides use a fenced `command` block, `{{installation}}` or `{{init}}` for packag
 
 The site's art in `projects/web/public/art/` is cut by `pnpm --filter fluxerly-docs prepare:art` from the originals in [art-source](/projects/web/art-source/), which keeps only the files that [prepare-art.mjs](/projects/web/scripts/prepare-art.mjs) reads. The built site does not include them
 
-Each guide page names its Markdown in its head and has a Copy as Markdown button. Each served version also has files for AI tools: `llms.txt`, an index, `llms-full.txt`, with every guide, `llms-reference.txt`, a condensed reference, `api/tasks.md`, every client method by task, and each guide as `<guide>.md`. The site root serves the newest version's `llms.txt`
+Each guide page names its Markdown in its head and has a Copy as Markdown button. Each served version also has files for AI tools: `llms.txt`, an index, `llms-full.txt`, with every guide, `llms-reference.txt`, a condensed reference, `api/tasks.md`, every client method by task, and each guide as `<guide>.md`. The site root serves the newest version's `llms.txt`, `llms-full.txt` and `SKILL.md`
 
 ## Documentation placement
 
@@ -43,7 +43,7 @@ Before adding or expanding documentation, choose its owner:
 | Member signatures, defaults and caller-visible behavior | Public source comments, preserved in declarations for the website reference |
 | User guides, tutorials, examples and design explanations for SDK users | Documentation website |
 | Introduction, contributor setup, navigation, testing procedures and release policy | Repository Markdown |
-| Instructions for agents consuming the installed package | [Agent guide](/projects/sdk/agents/AGENTS.md), discovered through the package README |
+| Instructions for agents consuming the installed package | [Agent guide](/projects/sdk/agents/AGENTS.md), discovered through the package README, and canonical skill [SKILL.md](/projects/sdk/agents/SKILL.md), synced to [skills/fluxerly/SKILL.md](/skills/fluxerly/SKILL.md) with [sync-agent-docs.mjs](/projects/scripts/sync-agent-docs.mjs) and served at `/SKILL.md` through [ai-docs.ts](/projects/web/src/lib/ai-docs.ts) |
 | Cross-component ownership, invariants and coordination that maintainers need beyond documented public members | Concise repository implementation contracts |
 
 Keep member behavior in source comments and handwritten guides in website source.
@@ -140,4 +140,10 @@ Set these in GitHub Settings, Environments, `website`:
 | `CLOUDFLARE_PAGES_PROJECT` | Environment variable | The Pages project name |
 | `CLOUDFLARE_API_TOKEN` | Environment secret | A token that can read the project and deploy Pages |
 
-The homepage's download chart is drawn at build time from the counts the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy. The site has no server code, so the counts are as new as the last deploy
+Set this Cloudflare Pages binding in Cloudflare Dashboard, Workers & Pages, the Pages project, Settings, Bindings (for Production, and for Preview if wanted):
+
+| Binding | Type | Setup |
+| --- | --- | --- |
+| `NPM_DOWNLOADS` | Workers KV namespace | Create with `wrangler kv namespace create NPM_DOWNLOADS` and bind as `NPM_DOWNLOADS`. Applies from the next deployment uploaded from `projects/web` |
+
+The homepage's download chart renders its first paint from the snapshot the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy, then reads live daily counts from the Cloudflare Pages Function [npm-downloads.ts](/projects/web/functions/api/npm-downloads.ts) at `/api/npm-downloads`. That function serves the newer of the build snapshot and the shared `NPM_DOWNLOADS` KV copy behind Cloudflare's edge cache, refreshing once a day after 02:00 Europe/Berlin in the background so visitors do not wait on npm. Without the `NPM_DOWNLOADS` binding, the function still serves from the build snapshot and each Cloudflare location's edge cache, asking npm independently once a day
