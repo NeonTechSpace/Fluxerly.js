@@ -1057,11 +1057,33 @@ export interface GatewayErrorEvent {
 }
 
 /**
- * Event-name strings accepted by on, events and waitFor in both entry points
+ * Event-name strings accepted by on, onMany, events and waitFor in both entry points
  *
  * @category Events and collectors
  */
 export type EventName = keyof EventMap
+
+/**
+ * One event delivered to a `client.onMany` handler or partition function, pairing the event name with its frozen payload
+ *
+ * @category Events and collectors
+ */
+export interface EventEntryOf<K extends EventName, M extends MessageCore = Message> {
+    /** Name of the event that arrived */
+    readonly event: K
+    /** Frozen payload for `event` */
+    readonly payload: EventMap<M>[K]
+}
+
+/**
+ * Discriminated union of event entries delivered to `client.onMany`.
+ * Narrow `entry.event` to access the event-specific fields of `entry.payload`
+ *
+ * @category Events and collectors
+ */
+export type EventEntry<K extends EventName = EventName, M extends MessageCore = Message> = {
+    readonly [E in K]: EventEntryOf<E, M>
+}[K]
 
 /** Limit the waiting queue for one event subscription or collector.
  * Each registration owns its own queue. Filling it stops that registration, or drops events for a handler whose overflow policy drops them, and never affects unrelated subscriptions.

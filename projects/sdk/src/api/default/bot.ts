@@ -201,6 +201,7 @@ export type BotEvents<M extends MessageCore = Message> = {
 export interface BotCommandsOptions<
     M extends MessageCore = Message,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
+    G extends Readonly<Record<string, unknown>> = {},
 >
     extends PrefixCommandsOptions<M>, HandlerOptions<M> {
     /**
@@ -210,7 +211,7 @@ export interface BotCommandsOptions<
      * router throw ConfigurationError. Any other throw from the callback creates no client, and runBot returns an Err
      * ApplicationError whose source is "runBot commands" and whose cause is the thrown value
      */
-    readonly commands: PrefixCommandBatch<M, S> | ((router: PrefixCommandRouter<M>) => PrefixCommandRouter<M>)
+    readonly commands: PrefixCommandBatch<M, S, G> | ((router: PrefixCommandRouter<M>) => PrefixCommandRouter<M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
      * overflow that stops the router (overflow "stop"). With overflow dropOldest, a full queue only writes a Warn record
@@ -240,6 +241,7 @@ export interface BotCommandsOptions<
 export interface BotOptions<
     F extends MessageFields | undefined = undefined,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
+    G extends Readonly<Record<string, unknown>> = {},
 >
     extends ClientOptions<F>, RunBotOptions {
     /** Handlers registered before connecting and closed when the bot stops.
@@ -260,7 +262,7 @@ export interface BotOptions<
      */
     readonly ignoreBots?: boolean
     /** Prefix commands registered and attached before connecting. See BotCommandsOptions */
-    readonly commands?: BotCommandsOptions<SelectedMessage<F>, S>
+    readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, G>
     /**
      * Startup work after events and commands are registered and before the gateway connects, such as extra subscriptions,
      * cache warm-up or scheduled tasks. The bot connects only after a returned promise settles, so no handler runs before setup finishes.
@@ -312,8 +314,20 @@ export interface BotOptions<
 export function defineBot<
     const F extends MessageFields | undefined = undefined,
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
->(options: Omit<BotOptions<F, S>, "token">): Omit<BotOptions<F, S>, "token"> {
-    return options
+    const G extends Readonly<Record<string, unknown>> = {},
+    const DefinedCommands = unknown,
+>(
+    options: Omit<BotOptions<F, S, G>, "token"> & {
+        /** Prefix commands captured with their literal shape so guard narrowing and arguments survive spreading into runBot and createTestBot */
+        readonly commands?: DefinedCommands
+    },
+): unknown extends DefinedCommands
+    ? Omit<BotOptions<F, S, G>, "token">
+    : Omit<BotOptions<F, S, G>, "token" | "commands"> & {
+          /** Prefix commands passed in, keeping their literal guard and argument types for runBot and createTestBot */
+          readonly commands?: DefinedCommands
+      } {
+    return options as never
 }
 
 /**
@@ -378,14 +392,15 @@ export function defineBot<
 export function runBot<
     const F extends MessageFields | undefined = undefined,
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
+    const G extends Readonly<Record<string, unknown>> = {},
 >(
-    options: BotOptions<F, S>,
+    options: BotOptions<F, S, G>,
 ): ResultAsync<
     void,
     ConnectError | CancelledError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError
 > {
     try {
-        return startBot<F, S>(options)
+        return startBot<F, S, G>(options)
     } catch (error) {
         // Misuse is found inside validation, so the stack starts at the caller's line instead, as in createClient
         if (error instanceof ConfigurationError) Error.captureStackTrace(error, runBot)
@@ -393,9 +408,11 @@ export function runBot<
     }
 }
 
-function startBot<const F extends MessageFields | undefined, const S extends Readonly<Record<string, unknown>>>(
-    options: BotOptions<F, S>,
-): ResultAsync<void, BotFailure> {
+function startBot<
+    const F extends MessageFields | undefined,
+    const S extends Readonly<Record<string, unknown>>,
+    const G extends Readonly<Record<string, unknown>>,
+>(options: BotOptions<F, S, G>): ResultAsync<void, BotFailure> {
     type M = SelectedMessage<F>
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "The runBot options must be an object")

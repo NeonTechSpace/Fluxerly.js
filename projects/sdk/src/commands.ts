@@ -456,3 +456,116 @@ export interface RequireRolesOptions extends GuardCacheOptions {
      */
     readonly mode?: "any" | "all"
 }
+
+/**
+ * Hierarchy-check and cache settings for `guards.canManage`
+ *
+ * @category Commands
+ */
+export interface CanManageGuardOptions extends GuardCacheOptions {
+    /**
+     * Require the bot itself to outrank the target member in community role hierarchy. Defaults to true.
+     * At least one of `checkBot` and `checkActor` must be true
+     */
+    readonly checkBot?: boolean
+    /**
+     * Require the invoking member to outrank the target member in community role hierarchy. Defaults to true.
+     * At least one of `checkBot` and `checkActor` must be true
+     */
+    readonly checkActor?: boolean
+}
+
+/**
+ * Message-field narrowing attached to built-in community guards so `context.message.guildId` narrows to `string`
+ *
+ * @category Commands
+ */
+export interface GuildMessageRefinement {
+    /** Community ID guaranteed present after a community guard allows the command */
+    readonly guildId: string
+}
+
+/**
+ * Message narrowed to a community message whose `guildId` is present.
+ * Built-in community guards such as `guards.guildOnly()`, `guards.requirePermissions`, `guards.requireBotPermissions`,
+ * `guards.requireRoles` and `guards.guildOwnerOnly` narrow `context.message` to this type inside subsequent guards,
+ * `afterParse`, `cooldown.key` and `execute`
+ *
+ * @category Commands
+ */
+export type GuildMessage<M extends MessageCore = Message> = M & GuildMessageRefinement
+
+/**
+ * Extract the message narrowing contributed by a guard or a tuple of guards.
+ * Dynamic non-tuple arrays and optional or mixed unions conservatively produce `unknown` because a narrowing guard is not guaranteed to run
+ *
+ * @category Commands
+ */
+export type GuardMessageRefinement<G> = 0 extends 1 & G
+    ? unknown
+    : [G] extends [never]
+      ? unknown
+      : G extends readonly unknown[]
+        ? number extends G["length"]
+            ? unknown
+            : (
+                    G[number] extends infer Element
+                        ? Element extends {
+                              /** Phantom type marker carrying the message refinement narrowed by a guard */
+                              readonly __message?: infer Narrow
+                          }
+                            ? [unknown] extends [Narrow]
+                                ? never
+                                : Exclude<Narrow, undefined>
+                            : never
+                        : never
+                ) extends infer Refinements
+              ? [Refinements] extends [never]
+                  ? unknown
+                  : (Refinements extends unknown ? (value: Refinements) => void : never) extends (
+                          value: infer Intersected,
+                      ) => void
+                    ? Intersected
+                    : unknown
+              : unknown
+        : G extends {
+                /** Phantom type marker carrying the message refinement narrowed by a guard */
+                readonly __message?: infer Narrow
+            }
+          ? [unknown] extends [Narrow]
+              ? unknown
+              : [Exclude<Narrow, undefined>] extends [never]
+                ? unknown
+                : Exclude<Narrow, undefined>
+          : unknown
+
+/**
+ * Apply a guard refinement `G` to a message type `M`, leaving `M` unchanged when no guard narrows it
+ *
+ * @category Commands
+ */
+export type NarrowedMessage<M extends MessageCore, G> =
+    NoInfer<GuardMessageRefinement<G>> extends infer Refinement
+        ? [unknown] extends [Refinement]
+            ? M
+            : [Refinement] extends [never]
+              ? M
+              : M & Refinement
+        : M
+
+/**
+ * Narrow a command context's `message` property using a guard refinement `G`, leaving the context type unchanged when no guard narrows it
+ *
+ * @category Commands
+ */
+export type NarrowedCommandContext<Context, M extends MessageCore, G> =
+    NoInfer<GuardMessageRefinement<G>> extends infer Refinement
+        ? [unknown] extends [Refinement]
+            ? Context
+            : [Refinement] extends [never]
+              ? Context
+              : Context & {
+                    /** Incoming message narrowed by the command's guards */
+                    readonly message: M & Refinement
+                }
+        : Context

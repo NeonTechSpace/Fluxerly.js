@@ -7,13 +7,15 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { ConfigurationError } from "#sdk/errors"
-import { Permissions } from "#sdk/guilds"
+import { Permissions, type MemberReference } from "#sdk/guilds"
 import type { PermissionName } from "#sdk/helpers"
 import type { MessageCore } from "#sdk/messages"
 import { UserOperationError } from "#sdk/users"
 import { inputGatewayId, inputId, record } from "./decode/primitives.js"
 import { permissionLabel } from "./permission-labels.js"
 import { suggestName, unsupportedKeyHint } from "./suggest.js"
+
+const guardArgumentName = /^[A-Za-z][A-Za-z0-9_]*$/
 
 /** Deny reasons the built-in guards return, written for a reply to the invoking user */
 export const guardDenials = Object.freeze({
@@ -29,6 +31,8 @@ export const guardDenials = Object.freeze({
         mode === "all"
             ? "Using this command requires all of the required roles"
             : "Using this command requires one of the required roles",
+    cannotManageActor: "That member ranks at or above the invoking member",
+    cannotManageBot: "That member ranks at or above the bot",
     unconfirmedChannel: "This command cannot confirm this channel's permissions",
 })
 
@@ -160,6 +164,98 @@ export function requireRolesOptions(value: unknown): { readonly mode: "any" | "a
     if (preferCache !== undefined && typeof preferCache !== "boolean")
         throw new ConfigurationError("command", 'The requireRoles guard option "preferCache" must be a boolean')
     return { mode: mode ?? "any", preferCache: preferCache ?? true }
+}
+
+/** Validate the member argument name passed to guards.canManage when the guard is created */
+export function canManageArgumentName(value: unknown): string {
+    if (typeof value !== "string" || !guardArgumentName.test(value))
+        throw new ConfigurationError(
+            "command",
+            "The canManage guard argument name must begin with a letter and contain only letters, numbers or `_`",
+            {
+                hint: 'Pass the name of a member argument from the command\'s arguments, such as guards.canManage("member")',
+            },
+        )
+    return value
+}
+
+/** Validate optional hierarchy-check and cache settings for guards.canManage */
+export function canManageGuardOptions(value: unknown): {
+    readonly checkBot: boolean
+    readonly checkActor: boolean
+    readonly preferCache: boolean
+} {
+    if (value === undefined) return { checkBot: true, checkActor: true, preferCache: true }
+    if (!record(value)) throw new ConfigurationError("command", "The canManage guard options must be an object")
+    const supported = ["checkBot", "checkActor", "preferCache"]
+    for (const key of Reflect.ownKeys(value))
+        if (typeof key !== "string" || !supported.includes(key))
+            throw new ConfigurationError(
+                "command",
+                typeof key === "string"
+                    ? `Unsupported canManage guard option ${JSON.stringify(key)}`
+                    : "The canManage guard options must not have symbol keys",
+                { hint: unsupportedKeyHint(typeof key === "string" ? key : "", supported) },
+            )
+    const { checkBot, checkActor, preferCache } = value
+    if (checkBot !== undefined && typeof checkBot !== "boolean")
+        throw new ConfigurationError("command", 'The canManage guard option "checkBot" must be a boolean')
+    if (checkActor !== undefined && typeof checkActor !== "boolean")
+        throw new ConfigurationError("command", 'The canManage guard option "checkActor" must be a boolean')
+    if (preferCache !== undefined && typeof preferCache !== "boolean")
+        throw new ConfigurationError("command", 'The canManage guard option "preferCache" must be a boolean')
+    const resolvedCheckBot = checkBot ?? true
+    const resolvedCheckActor = checkActor ?? true
+    if (!resolvedCheckBot && !resolvedCheckActor)
+        throw new ConfigurationError(
+            "command",
+            'The canManage guard needs at least one of "checkBot" or "checkActor" to be true',
+        )
+    return {
+        checkBot: resolvedCheckBot,
+        checkActor: resolvedCheckActor,
+        preferCache: preferCache ?? true,
+    }
+}
+
+/** Read and validate the converted member reference for guards.canManage from a post-parse command context */
+export function canManageTarget(
+    context: unknown,
+    argumentName: string,
+):
+    | { readonly _tag: "GuildOnly" }
+    | { readonly _tag: "Skip" }
+    | { readonly _tag: "Target"; readonly member: MemberReference } {
+    const values: unknown = record(context) ? context.values : undefined
+    if (!record(values))
+        throw new ConfigurationError(
+            "command",
+            `The canManage guard for ${JSON.stringify(argumentName)} must be used in afterParse, after arguments are converted`,
+            { hint: `Pass guards.canManage(${JSON.stringify(argumentName)}) in the command's afterParse option` },
+        )
+    const message = (context as { readonly message: MessageCore }).message
+    if (!inGuild(message)) return { _tag: "GuildOnly" }
+    if (!Object.hasOwn(values, argumentName))
+        throw new ConfigurationError(
+            "command",
+            `The canManage guard argument ${JSON.stringify(argumentName)} was not found in the command's converted values`,
+            { hint: `Add a member argument named ${JSON.stringify(argumentName)} to the command's arguments` },
+        )
+    const candidate: unknown = values[argumentName]
+    if (candidate === undefined) return { _tag: "Skip" }
+    if (
+        !record(candidate) ||
+        typeof candidate.guildId !== "string" ||
+        candidate.guildId.length === 0 ||
+        typeof candidate.userId !== "string" ||
+        candidate.userId.length === 0
+    )
+        throw new ConfigurationError(
+            "command",
+            `The canManage guard argument ${JSON.stringify(argumentName)} must convert to a MemberReference`,
+            { hint: `Declare ${JSON.stringify(argumentName)} with { type: "member" } in the command's arguments` },
+        )
+    return { _tag: "Target", member: candidate as unknown as MemberReference }
 }
 
 /** Whether a member's held role IDs satisfy the required role list under mode */

@@ -8,8 +8,8 @@ const { bot } = await import("./bot.js")
 
 const messageId = "100"
 
-// Setup reads the channel, the bot's own membership and the roles, then reacts to the message. The bot's role ranks
-// above the opt-in role, as setup requires
+// Setup reads the channel, the community, the bot's own membership and the roles, then reacts to the message. The
+// bot's role ranks above the opt-in role, as setup requires
 function answerSetup(testBot) {
     const { fixtures, rest } = testBot
     const { guild, channel } = fixtures.ids
@@ -19,6 +19,7 @@ function answerSetup(testBot) {
     process.env.ROLE_MESSAGE_ID = messageId
     process.env.ROLE_ID = optInRole.id
     rest.respond(`GET /channels/${channel}`, { body: fixtures.channel() })
+    rest.respond(`GET /guilds/${guild}`, { body: fixtures.guild() })
     rest.respond(`GET /guilds/${guild}/members/@me`, {
         body: fixtures.member({ user: fixtures.botUser(), roles: [botRole.id] }),
     })

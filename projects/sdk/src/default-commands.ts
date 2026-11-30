@@ -4,6 +4,7 @@ import type {
     CommandCooldownPer,
     CommandCooldownRequest,
     MemoryCooldownOptions,
+    NarrowedCommandContext,
     PrefixCommandDefinition,
     PrefixCommandGroupDefinition,
     PrefixCommandGroupMetadata,
@@ -80,7 +81,7 @@ import type { RequestOptions, ConfirmOptions, PaginateOptions } from "./api/defa
 /**
  * Frozen command information copied for a matched message and passed to its guards, middleware and rejection callback.
  * Includes the incoming message and parsed strings, but not converted argument values.
- * Execution and cooldown-key callbacks receive the extended execution context
+ * Post-parse guards, execution and cooldown-key callbacks receive the extended execution context
  *
  * @category Commands
  */
@@ -153,7 +154,7 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
 }
 
 /**
- * Matched-command context plus fully converted argument values, supplied to execution and cooldown-key callbacks
+ * Matched-command context plus fully converted argument values, supplied to post-parse guards, execution and cooldown-key callbacks
  *
  * @category Commands
  */
@@ -161,7 +162,7 @@ export interface PrefixCommandExecutionContext<
     S extends CommandArgumentSchema = {},
     M extends MessageCore = Message,
 > extends PrefixCommandContext<M> {
-    /** Frozen values keyed by schema names, such as `values.count`. Empty when no schema is supplied. Guards and rejection callbacks never receive partial values */
+    /** Frozen values keyed by schema names, such as `values.count`. Empty when no schema is supplied. Pre-parse guards and rejection callbacks never receive partial values */
     readonly values: CommandArgumentValues<S>
 }
 
@@ -197,12 +198,33 @@ export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> 
  * Return true to allow it, false to deny it silently, or `{ deny: "reason" }` to deny it with text that
  * `onReject: "reply"` sends. A promise of those values is awaited.
  * A false verdict is still counted, logged at Debug and passed to a custom onReject callback, but never sends an automatic reply.
+ * Guards may also narrow `context.message` for `afterParse`, `cooldown.key` and `execute` through `Narrow`.
  * The built-in `guards` cover common checks. Throws, rejected promises, Err results and other values use subscription error reporting
  *
  * @category Commands
  */
-export type PrefixCommandGuard<M extends MessageCore = Message> = (
-    context: PrefixCommandContext<M>,
+export interface PrefixCommandGuard<M extends MessageCore = Message, Narrow = unknown> {
+    (context: PrefixCommandContext<M>): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>
+    /** Type-only marker naming message properties guaranteed when this guard allows execution */
+    readonly __message?: Narrow
+}
+
+/**
+ * Decide whether a matched command may run after argument conversion, from the converted execution context.
+ * Return true to allow it, false to deny it silently, or `{ deny: "reason" }` to deny it with text that
+ * `onReject: "reply"` sends. A promise of those values is awaited.
+ * Runs after `guard` and argument conversion, and before cooldown claims, so a denied command does not consume a cooldown.
+ * A denial rejects with `CommandGuardRejected`, invoking `onReject` cleanly without running `execute`.
+ * Throws, rejected promises, Err results and other values use subscription error reporting
+ *
+ * @category Commands
+ */
+export type PrefixCommandAfterParseGuard<
+    S extends CommandArgumentSchema = {},
+    M extends MessageCore = Message,
+    G = unknown,
+> = (
+    context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>,
 ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>
 
 /**
@@ -287,12 +309,16 @@ export interface CooldownStore {
 
 /**
  * Limit how often a known command executes, per user by default.
- * Claimed after its guards and argument conversion succeed, immediately before execution.
+ * Claimed after its guards, argument conversion and post-parse guards succeed, immediately before execution.
  * The router does not release an acquired claim after handler failure or cancellation
  *
  * @category Commands
  */
-export interface PrefixCommandCooldown<S extends CommandArgumentSchema = {}, M extends MessageCore = Message> {
+export interface PrefixCommandCooldown<
+    S extends CommandArgumentSchema = {},
+    M extends MessageCore = Message,
+    G = unknown,
+> {
     /** Whole milliseconds per reservation, from 1 through 2,147,483,647 */
     readonly durationMs: number
     /** Whose invocations share the cooldown: `user` (default), `channel` or `guild` */
@@ -306,12 +332,12 @@ export interface PrefixCommandCooldown<S extends CommandArgumentSchema = {}, M e
      * Return a nonempty key suffix from the converted execution context, replacing the one selected by `per`.
      * The router adds the command's canonical name or full group path, so aliases share a reservation and different groups remain separate
      */
-    readonly key?: (context: PrefixCommandExecutionContext<S, M>) => string
+    readonly key?: (context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>) => string
 }
 
 /**
  * A command name and the application callback that handles it.
- * Dispatch runs router middleware and the command's guards, converts arguments, claims any cooldown and then calls `execute`.
+ * Dispatch runs router middleware and the command's guards, converts arguments, runs any `afterParse` guards, claims any cooldown and then calls `execute`.
  * Registration copies metadata and arguments but retains callback and cooldown-store references.
  * No automatic message or retry is provided, and successful return values are ignored
  *
@@ -320,22 +346,29 @@ export interface PrefixCommandCooldown<S extends CommandArgumentSchema = {}, M e
 export interface PrefixCommand<
     S extends CommandArgumentSchema = {},
     M extends MessageCore = Message,
+    G = unknown,
 > extends PrefixCommandDefinition {
     /** Named positional conversions, read in property order. Omitted leaves `args` unrestricted and `values` empty */
     readonly arguments?: S
     /**
      * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+     * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`.
      * Each command owns its policy, with no inherited group guard or permission from help visibility
      */
     readonly guard?: PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[]
+    /**
+     * One post-parse guard or a list of post-parse guards, run in order after argument conversion and before cooldown claims.
+     * Receives the converted `values` and any message narrowing from `guard`. The first that denies rejects with `CommandGuardRejected` without consuming a cooldown
+     */
+    readonly afterParse?: PrefixCommandAfterParseGuard<S, M, G> | readonly PrefixCommandAfterParseGuard<S, M, G>[]
     /**
      * Feedback after a denied guard, rejected arguments or a denied cooldown claim, overriding the router's `onReject`.
      * A function receives raw context and a safe rejection classification, not partially converted values.
      * Throws, rejected promises and returned Err results use attachment error reporting, without retry
      */
     readonly onReject?: PrefixCommandRejectionFeedback<M>
-    /** Optional reservation required after the guards and arguments succeed. A denied claim skips execution */
-    readonly cooldown?: PrefixCommandCooldown<S, M>
+    /** Optional reservation required after the guards, arguments and post-parse guards succeed. A denied claim skips execution */
+    readonly cooldown?: PrefixCommandCooldown<S, M, G>
     /**
      * Perform application work after the command is allowed and all arguments convert.
      * Return normally or a promise completing that work. A returned or resolved Err result is reported like a throw,
@@ -343,7 +376,7 @@ export interface PrefixCommand<
      * Throws, rejected promises and Err results use attachment `onError` reporting, with no automatic retry or cooldown rollback.
      * Pass `context.signal` to cancellable operations when application work should stop with the subscription
      */
-    readonly execute: (context: PrefixCommandExecutionContext<S, M>) => unknown
+    readonly execute: (context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>) => unknown
 }
 
 /**
@@ -352,9 +385,13 @@ export interface PrefixCommand<
  *
  * @category Commands
  */
-export type PrefixCommandBatch<M extends MessageCore, S extends Readonly<Record<string, unknown>>> = {
+export type PrefixCommandBatch<
+    M extends MessageCore,
+    S extends Readonly<Record<string, unknown>>,
+    G extends Readonly<Record<string, unknown>> = {},
+> = {
     readonly [K in keyof S]: Omit<
-        PrefixCommand<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+        PrefixCommand<S[K] extends CommandArgumentSchema ? S[K] : {}, M, G[K & keyof G]>,
         "name" | "arguments"
     > & {
         /** Argument schema for the command under this key. Omit it to leave positional arguments unrestricted.
@@ -363,6 +400,11 @@ export type PrefixCommandBatch<M extends MessageCore, S extends Readonly<Record<
         readonly arguments?: {
             readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor ? S[K][A] : CommandArgumentDescriptor
         }
+    }
+} & {
+    readonly [K in keyof G]?: {
+        /** Guard or guard list captured with its literal type so built-in community guards narrow `context.message` */
+        readonly guard?: G[K]
     }
 }
 
@@ -432,8 +474,18 @@ export interface PrefixCommandRouter<M extends MessageCore = Message> {
      * Invalid definitions, collisions and missing or alias-only parent paths throw ConfigurationError.
      * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. The original router and its attachments are unchanged
      */
-    register<const S extends CommandArgumentSchema = {}>(
-        command: PrefixCommand<S, M>,
+    register<
+        const S extends CommandArgumentSchema = {},
+        const G extends PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[] =
+            PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[],
+    >(
+        command: Omit<PrefixCommand<S, M, G>, "guard"> & {
+            /**
+             * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+             * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
+             */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M>
     /**
@@ -444,10 +496,13 @@ export interface PrefixCommandRouter<M extends MessageCore = Message> {
      * If any definition is invalid or any name collides, the whole call throws
      * ConfigurationError, without a partially registered router or changes to this router and its attachments.
      * The optional parent is validated and snapshotted once for the whole batch. A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`.
-     * Each entry retains its own inferred argument-value type
+     * Each entry retains its own inferred argument-value and narrowed message types
      */
-    registerMany<const S extends Readonly<Record<string, unknown>>>(
-        commands: PrefixCommandBatch<M, S>,
+    registerMany<
+        const S extends Readonly<Record<string, unknown>>,
+        const G extends Readonly<Record<string, unknown>> = {},
+    >(
+        commands: PrefixCommandBatch<M, S, G>,
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M>
     /**
@@ -580,6 +635,7 @@ export const defaultCommands: Commands = Object.freeze({
 
 interface StoredDefaultCommand<M extends MessageCore> extends PrefixCommandDefinition {
     readonly guards: readonly PrefixCommandGuard<M>[]
+    readonly afterParse: readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[]
     readonly onReject?: PrefixCommandRejectionFeedback<M>
     readonly cooldown?: {
         readonly store?: CooldownStore
@@ -617,8 +673,18 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
         return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
     }
 
-    register<const S extends CommandArgumentSchema = {}>(
-        command: PrefixCommand<S, M>,
+    register<
+        const S extends CommandArgumentSchema = {},
+        const G extends PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[] =
+            PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[],
+    >(
+        command: Omit<PrefixCommand<S, M, G>, "guard"> & {
+            /**
+             * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+             * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
+             */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M> {
         return localSetup(() =>
@@ -634,10 +700,10 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
         )
     }
 
-    registerMany<const S extends Readonly<Record<string, unknown>>>(
-        commands: PrefixCommandBatch<M, S>,
-        options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<M> {
+    registerMany<
+        const S extends Readonly<Record<string, unknown>>,
+        const G extends Readonly<Record<string, unknown>> = {},
+    >(commands: PrefixCommandBatch<M, S, G>, options?: PrefixCommandRegistrationOptions): PrefixCommandRouter<M> {
         return localSetup(() => {
             const stored = readCaller(() => snapshotDefaultCommandBatch<M>(commands))
             return freezeRouter(
@@ -788,6 +854,17 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                     ...context,
                     values: values as CommandArgumentValues<CommandArgumentSchema>,
                 }),
+            afterParse: (definition, context) =>
+                definition.afterParse.length === 0
+                    ? Effect.succeed(true)
+                    : defaultCallback(async () => {
+                          for (const guard of definition.afterParse) {
+                              const verdict: unknown = await guard(context)
+                              throwIfErr(verdict)
+                              if (verdict !== true) return verdict
+                          }
+                          return true
+                      }),
             unmatched:
                 settings.onUnmatched === undefined
                     ? undefined
@@ -972,8 +1049,8 @@ function snapshotRouterSettings<M extends MessageCore>(options: PrefixCommandsOp
     })
 }
 
-function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends MessageCore>(
-    command: PrefixCommand<S, M>,
+function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends MessageCore, G>(
+    command: PrefixCommand<S, M, G>,
     keyedName?: string,
 ): StoredDefaultCommand<M> {
     validateCommandShape(command, [
@@ -984,11 +1061,12 @@ function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends Messa
         "hidden",
         "arguments",
         "guard",
+        "afterParse",
         "onReject",
         "cooldown",
         "execute",
     ])
-    const { execute, guard, onReject, cooldown: sourceCooldown } = command
+    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command
     if (typeof execute !== "function")
         throw new ConfigurationError("command", 'The command option "execute" must be a function')
     const guards =
@@ -1000,6 +1078,15 @@ function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends Messa
                     guard,
                     'The option "guard" must be a function or an array of functions',
                 )
+    const afterParseGuards =
+        afterParse === undefined
+            ? Object.freeze([])
+            : typeof afterParse === "function"
+              ? Object.freeze([afterParse])
+              : snapshotFunctions<PrefixCommandAfterParseGuard<CommandArgumentSchema, M>>(
+                    afterParse,
+                    'The option "afterParse" must be a function or an array of functions',
+                )
     if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
         throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
     const cooldown = snapshotCommandCooldown(sourceCooldown)
@@ -1008,6 +1095,7 @@ function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends Messa
         ...definition,
         execute: execute as StoredDefaultCommand<M>["execute"],
         guards: guards as readonly PrefixCommandGuard<M>[],
+        afterParse: afterParseGuards as readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[],
         ...(onReject === undefined ? {} : { onReject }),
         ...(cooldown === undefined ? {} : { cooldown: cooldown as NonNullable<StoredDefaultCommand<M>["cooldown"]> }),
     }) as StoredDefaultCommand<M>

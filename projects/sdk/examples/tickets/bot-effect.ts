@@ -1,5 +1,5 @@
 import { Data, Effect } from "effect"
-import { ChannelType, Permissions, defineBot, format, guards, runBot } from "@neontechspace/fluxerly/effect"
+import { ChannelType, defineBot, format, guards, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 
 // A missing or wrong setting fails setup, which stops the bot at startup with this message
 class SettingError extends Data.TaggedError("SettingError")<{ readonly message: string }> {}
@@ -10,7 +10,7 @@ const requiredEnv = (name: string) =>
         return value ? Effect.succeed(value) : new SettingError({ message: `Set the ${name} environment variable` })
     })
 
-const access = Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory
+const access = permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"])
 // Setup reads the required settings, so a test can import this file without them
 let categoryId = ""
 let staffRoleId = ""
@@ -33,8 +33,7 @@ export const bot = defineBot({
                 cooldown: { durationMs: 60_000, per: "user" },
                 execute: ({ client, message, reply }) =>
                     Effect.gen(function* () {
-                        const guildId = message.guildId
-                        if (guildId === undefined) return
+                        const { guildId } = message
                         const name = `ticket-${message.author.id}`
                         const channels = yield* client.channels.fetchAll(guildId)
                         const open = channels.find(
@@ -52,10 +51,10 @@ export const bot = defineBot({
                             parentId: categoryId,
                             // Hide the channel from other members. The member, the staff role and the bot can see it, as can the owner and Administrators
                             permissionOverwrites: [
-                                { id: guildId, type: "role", allow: 0n, deny: Permissions.ViewChannel },
-                                { id: staffRoleId, type: "role", allow: access, deny: 0n },
-                                { id: message.author.id, type: "member", allow: access, deny: 0n },
-                                { id: bot.id, type: "member", allow: access, deny: 0n },
+                                permissionBits.overwrite({ id: guildId, type: "role", deny: ["ViewChannel"] }),
+                                permissionBits.overwrite({ id: staffRoleId, type: "role", allow: access }),
+                                permissionBits.overwrite({ id: message.author.id, type: "member", allow: access }),
+                                permissionBits.overwrite({ id: bot.id, type: "member", allow: access }),
                             ],
                         })
                         yield* client.messages.send(channel.id, {

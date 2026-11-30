@@ -22,6 +22,7 @@ operation|default|Client.connect|(options?: OperationOptions | undefined) => Res
 operation|default|Client.diagnostics|() => ClientDiagnostics
 operation|default|Client.observeState|(listener: (state: ConnectionState) => unknown) => StateObserver
 operation|default|Client.on|<K extends EventName>(event: K, handler: (event: EventMap<M>[K], signal: AbortSignal, context: EventContext<K, M>) => unknown, options?: EventHandlerOptions<EventMap<M>[K]> | undefined) => Subscription
+operation|default|Client.onMany|<const K extends EventName>(events: readonly [K, ...K[]], handler: (entry: EventEntry<K, M>, signal: AbortSignal, context: EventContext<K, M>) => unknown, options?: EventHandlerOptions<EventEntry<K, M>> | undefined) => Subscription
 operation|default|Client.run|(options?: OperationOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | ConnectError>
 operation|default|Client.schedule|(task: (signal: AbortSignal) => unknown, options?: ScheduleOptions | undefined) => ScheduledTask
 operation|default|Client.shardIdForGuild|(guildId: string) => number | undefined
@@ -242,6 +243,7 @@ operation|native|Client.connect|() => Effect<void, ConnectError, never>
 operation|native|Client.diagnostics|() => ClientDiagnostics
 operation|native|Client.observeState|() => Stream<ConnectionState, never, never>
 operation|native|Client.on|<E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(event: K, handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventMap<M>[K]> | undefined) => Effect<Subscription, never, R | R2 | Scope>
+operation|native|Client.onMany|<E, R, E2 = never, R2 = never, const K extends EventName = keyof EventMap<Message>>(events: readonly [K, ...K[]], handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventEntry<K, M>> | undefined) => Effect<Subscription, never, R | R2 | Scope>
 operation|native|Client.run|() => Effect<void, ConnectError, never>
 operation|native|Client.schedule|<E = never, R = never>(task: Effect<unknown, E, R>, options?: ScheduleOptions | undefined) => Effect<ScheduledTask, never, Exclude<R, Scope>>
 operation|native|Client.shardIdForGuild|(guildId: string) => number | undefined
@@ -1446,6 +1448,8 @@ field|shared|EventContext.receipt|number|optional=false|nullable=false
 field|shared|EventContext.receivedBytes|number|optional=false|nullable=false
 field|shared|EventContext.sessionEpoch|number|optional=false|nullable=false
 field|shared|EventContext.shardId|number|optional=false|nullable=false
+field|shared|EventEntry.event|K|optional=false|nullable=false
+field|shared|EventEntry.payload|EventMap<M>[K]|optional=false|nullable=false
 field|shared|EventHandlerOptions.concurrency|number | undefined|optional=true|nullable=false
 field|shared|EventHandlerOptions.maxPendingBytes|number | undefined|optional=true|nullable=false
 field|shared|EventHandlerOptions.maxPendingMessages|number | undefined|optional=true|nullable=false

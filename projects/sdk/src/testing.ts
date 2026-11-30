@@ -363,7 +363,8 @@ function openTestClient<F extends MessageFields | undefined>(
 export type TestBotOptions<
     F extends MessageFields | undefined = undefined,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
-> = Omit<BotOptions<F, S>, "token" | "transport" | "instance"> &
+    G extends Readonly<Record<string, unknown>> = {},
+> = Omit<BotOptions<F, S, G>, "token" | "transport" | "instance"> &
     Omit<TestSettings, "token"> &
     TestClockSettings & {
         /** Token passed to the client, never sent anywhere. Omit it or pass undefined to use the fixture token */
@@ -450,7 +451,8 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
 export function createTestBot<
     const F extends MessageFields | undefined = undefined,
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
->(options: TestBotOptions<F, S>): TestBot<SelectedMessage<F>> {
+    const G extends Readonly<Record<string, unknown>> = {},
+>(options: TestBotOptions<F, S, G>): TestBot<SelectedMessage<F>> {
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "Bot options must be an object")
     checkTestOptionKeys(options, [...botOptionKeys, ...defaultTestSettingKeys])

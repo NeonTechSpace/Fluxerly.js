@@ -168,6 +168,7 @@ export interface BotCommandsOptions<
     RouterServices = never,
     ReadyServices = never,
     CallbackServices = never,
+    G extends Readonly<Record<string, unknown>> = {},
 >
     extends PrefixCommandsOptions<unknown, CallbackServices, M>, HandlerOptions<M> {
     /**
@@ -178,7 +179,7 @@ export interface BotCommandsOptions<
      * client, and runBot fails with ApplicationError whose source is "runBot commands" and whose cause is the thrown value
      */
     readonly commands:
-        | (C & PrefixCommandBatch<M, S>)
+        | (C & PrefixCommandBatch<M, S, G>)
         | ((router: PrefixCommandRouter<never, M>) => PrefixCommandRouter<RouterServices, M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
@@ -504,6 +505,7 @@ export function defineBot<
     SetupServices = never,
     ReadyServices = never,
     Callbacks = unknown,
+    const G extends Readonly<Record<string, unknown>> = {},
 >(
     options: Omit<
         BotOptions<unknown, unknown, OptionsError, OptionsServices, F>,
@@ -512,7 +514,7 @@ export function defineBot<
         /** Event handlers, as in runBot */
         readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
         /** Prefix commands, as in runBot */
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown>
+        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown, G>
         /** Startup work before the gateway connects, as in runBot */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
@@ -606,10 +608,11 @@ export function runBot<
     SetupServices = never,
     ReadyServices = never,
     Callbacks = unknown,
+    const G extends Readonly<Record<string, unknown>> = {},
 >(
     options: Omit<BotOptions<unknown, unknown, OptionsError, OptionsServices, F>, "events" | "commands" | "setup"> & {
         readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown>
+        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown, G>
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
         /**

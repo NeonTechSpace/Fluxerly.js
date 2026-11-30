@@ -3,6 +3,7 @@ import type {
     CommandCooldownPer,
     CommandCooldownRequest,
     MemoryCooldownOptions,
+    NarrowedCommandContext,
     PrefixCommandDefinition,
     PrefixCommandGroupDefinition,
     PrefixCommandGroupMetadata,
@@ -75,7 +76,7 @@ import type { RequestOptions } from "./client.js"
 
 /**
  * Message and parsed arguments for a native command's guard and rejection callback. These values cannot be changed.
- * Execution and cooldown-key callbacks receive the extended context with converted values.
+ * Post-parse guards, execution and cooldown-key callbacks receive the extended context with converted values.
  * Native callbacks run in the attachment's Effect context, with interruption rather than the default API's AbortSignal field
  *
  * @category Commands
@@ -144,7 +145,7 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
 }
 
 /**
- * Command context supplied to execution and cooldown-key callbacks only after the complete argument schema succeeds
+ * Command context supplied to post-parse guards, execution and cooldown-key callbacks only after the complete argument schema succeeds
  *
  * @category Commands
  */
@@ -152,7 +153,7 @@ export interface PrefixCommandExecutionContext<
     S extends CommandArgumentSchema = {},
     M extends MessageCore = Message,
 > extends PrefixCommandContext<M> {
-    /** Frozen values keyed by schema names, such as `values.count`, or an empty object when no schema is supplied. Not available to guards or rejection callbacks */
+    /** Frozen values keyed by schema names, such as `values.count`, or an empty object when no schema is supplied. Not available to pre-parse guards or rejection callbacks */
     readonly values: CommandArgumentValues<S>
 }
 
@@ -184,13 +185,37 @@ export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> 
  * Decide whether a matched command may run, from raw context before argument conversion.
  * The Effect produces true to allow it, false to deny it silently, or `{ deny: "reason" }` to deny it with text that
  * `onReject: "reply"` sends. The built-in `guards` cover common checks.
+ * Guards may also narrow `context.message` for `afterParse`, `cooldown.key` and `execute` through `Narrow`.
  * A false verdict is still counted, logged at Debug and passed to a custom onReject callback, but never sends an automatic reply.
  * Failures, defects and other values use subscription error reporting
  *
  * @category Commands
  */
-export type PrefixCommandGuard<E = never, R = never, M extends MessageCore = Message> = (
-    context: PrefixCommandContext<M>,
+export interface PrefixCommandGuard<E = never, R = never, M extends MessageCore = Message, Narrow = unknown> {
+    (context: PrefixCommandContext<M>): Effect.Effect<PrefixCommandGuardResult, E, R>
+    /** Type-only marker naming message properties guaranteed when this guard allows execution */
+    readonly __message?: Narrow
+}
+
+/**
+ * Decide whether a matched command may run after argument conversion, from the converted execution context.
+ * The Effect produces true to allow it, false to deny it silently, or `{ deny: "reason" }` to deny it with text that
+ * `onReject: "reply"` sends.
+ * Runs after `guard` and argument conversion, and before cooldown claims, so a denied command does not consume a cooldown.
+ * A denial rejects with `CommandGuardRejected`, invoking `onReject` cleanly without running `execute`.
+ * Non-Effect returns and invalid verdicts fail with ConfigurationError.
+ * Failures and defects use subscription error reporting rather than rejection feedback
+ *
+ * @category Commands
+ */
+export type PrefixCommandAfterParseGuard<
+    E = never,
+    R = never,
+    S extends CommandArgumentSchema = {},
+    M extends MessageCore = Message,
+    G = unknown,
+> = (
+    context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>,
 ) => Effect.Effect<PrefixCommandGuardResult, E, R>
 
 /**
@@ -300,8 +325,8 @@ export interface CooldownStore<E = never, R = never> {
 }
 
 /**
- * Limit how often a command executes, per user by default. Claimed after the guards allow execution and all arguments
- * convert, before executing the handler.
+ * Limit how often a command executes, per user by default. Claimed after the guards allow execution, all arguments
+ * convert and post-parse guards succeed, before executing the handler.
  * A claimed cooldown remains claimed if the handler fails or is interrupted
  *
  * @category Commands
@@ -311,6 +336,7 @@ export interface PrefixCommandCooldown<
     R = never,
     S extends CommandArgumentSchema = {},
     M extends MessageCore = Message,
+    G = unknown,
 > {
     /** Whole milliseconds per claim, from 1 through 2,147,483,647 */
     readonly durationMs: number
@@ -326,17 +352,17 @@ export interface PrefixCommandCooldown<
      * The router adds the canonical command name or full group path, so aliases share a claim but different parent groups do not.
      * Routers sharing a store also share claims when their command identities and suffixes match
      */
-    readonly key?: (context: PrefixCommandExecutionContext<S, M>) => string
+    readonly key?: (context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>) => string
 }
 
 /**
  * A prefix command whose application callbacks return Effects rather than promises.
- * Dispatch evaluates its guard, converts arguments, claims any cooldown and runs the execution Effect.
+ * Dispatch evaluates its guard, converts arguments, evaluates any `afterParse` guards, claims any cooldown and runs the execution Effect.
  * Callbacks use the attachment's captured services and interruption, without a detached runtime.
  * Registration copies metadata and arguments while retaining callbacks and the cooldown store.
  * `E` describes the failures and `R` the services of execute, and of every other callback by default.
- * The type parameters after `M` can set the services and then the failures of the guards, onReject and the cooldown
- * store separately, as register does when it infers them. Callback failures are reported by the subscription, not by a
+ * The type parameters after `M` can set the services and then the failures of the guards, onReject, cooldown
+ * store and `afterParse` separately, as register does when it infers them. Callback failures are reported by the subscription, not by a
  * completed `attach`
  *
  * @category Commands
@@ -352,11 +378,15 @@ export interface PrefixCommand<
     GuardErrors = E,
     RejectErrors = E,
     CooldownErrors = E,
+    G = unknown,
+    AfterParseServices = R,
+    AfterParseErrors = E,
 > extends PrefixCommandDefinition {
     /** Named positional conversions in property order. Omitted leaves parsed `args` unrestricted and converted `values` empty */
     readonly arguments?: S
     /**
      * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+     * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`.
      * Each command owns its policy, with no inherited group guard or authorization from help visibility.
      * Non-Effect returns and invalid verdicts fail with ConfigurationError.
      * Failures and defects use subscription error reporting rather than rejection feedback
@@ -364,14 +394,23 @@ export interface PrefixCommand<
     readonly guard?:
         PrefixCommandGuard<GuardErrors, GuardServices, M> | readonly PrefixCommandGuard<GuardErrors, GuardServices, M>[]
     /**
+     * One post-parse guard or a list of post-parse guards, run in order after argument conversion and before cooldown claims.
+     * Receives the converted `values` and any message narrowing from `guard`. The first that denies rejects with `CommandGuardRejected` without consuming a cooldown.
+     * Non-Effect returns and invalid verdicts fail with ConfigurationError.
+     * Failures and defects use subscription error reporting rather than rejection feedback
+     */
+    readonly afterParse?:
+        | PrefixCommandAfterParseGuard<AfterParseErrors, AfterParseServices, S, M, G>
+        | readonly PrefixCommandAfterParseGuard<AfterParseErrors, AfterParseServices, S, M, G>[]
+    /**
      * Feedback after a denied guard, rejected arguments or a denied cooldown, overriding the router's `onReject`.
      * A function receives raw context and a safe rejection classification, never partially converted values.
      * Its success value is discarded. Failures and defects use attachment error reporting, without retry.
      * Non-Effect returns fail with ConfigurationError
      */
     readonly onReject?: PrefixCommandRejectionFeedback<RejectErrors, RejectServices, M>
-    /** Optional cooldown claim required after the guard and arguments succeed. Denied claims skip execution */
-    readonly cooldown?: PrefixCommandCooldown<CooldownErrors, CooldownServices, S, M>
+    /** Optional cooldown claim required after the guard, arguments and post-parse guards succeed. Denied claims skip execution */
+    readonly cooldown?: PrefixCommandCooldown<CooldownErrors, CooldownServices, S, M, G>
     /**
      * Return the Effect that performs work for this allowed command with fully converted arguments.
      * The subscription runs it in the attachment's context and discards its success value, rather than sending it as a reply.
@@ -379,7 +418,9 @@ export interface PrefixCommand<
      * Non-Effect returns fail with ConfigurationError. Cooperative Effect work is interrupted when the attachment closes.
      * Synchronous work and promises that ignore cancellation cannot be forcibly stopped
      */
-    readonly execute: (context: PrefixCommandExecutionContext<S, M>) => Effect.Effect<unknown, E, R>
+    readonly execute: (
+        context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>,
+    ) => Effect.Effect<unknown, E, R>
 }
 
 /**
@@ -388,9 +429,25 @@ export interface PrefixCommand<
  *
  * @category Commands
  */
-export type PrefixCommandBatch<M extends MessageCore, S extends Readonly<Record<string, unknown>>> = {
+export type PrefixCommandBatch<
+    M extends MessageCore,
+    S extends Readonly<Record<string, unknown>>,
+    G extends Readonly<Record<string, unknown>> = {},
+> = {
     readonly [K in keyof S]: Omit<
-        PrefixCommand<unknown, unknown, S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+        PrefixCommand<
+            unknown,
+            unknown,
+            S[K] extends CommandArgumentSchema ? S[K] : {},
+            M,
+            unknown,
+            unknown,
+            unknown,
+            unknown,
+            unknown,
+            unknown,
+            G[K & keyof G]
+        >,
         "name" | "arguments"
     > & {
         /** Argument schema for the command under this key. Omit it to leave positional arguments unrestricted.
@@ -400,6 +457,11 @@ export type PrefixCommandBatch<M extends MessageCore, S extends Readonly<Record<
             readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor ? S[K][A] : CommandArgumentDescriptor
         }
     }
+} & {
+    readonly [K in keyof G]?: {
+        /** Guard or guard list captured with its literal type so built-in community guards narrow `context.message` */
+        readonly guard?: G[K]
+    }
 }
 
 /**
@@ -408,11 +470,13 @@ export type PrefixCommandBatch<M extends MessageCore, S extends Readonly<Record<
  * @category Commands
  */
 export type EffectRequirements<F> = F extends (...arguments_: never[]) => Effect.Effect<unknown, unknown, infer R>
-    ? R
+    ? unknown extends R
+        ? never
+        : R
     : never
 
 /**
- * The services required by one command's execute, guard, onReject and cooldown claim callbacks.
+ * The services required by one command's execute, guard, afterParse, onReject and cooldown claim callbacks.
  * Each callback is read by key, so a callback in an optional property, such as `guard?:` in an interface or one
  * spread in conditionally, still adds its services, and each member of a union of commands is read on its own
  *
@@ -425,6 +489,12 @@ export type CommandRequirements<C> = C extends unknown
             ? Guard extends readonly (infer Each)[]
                 ? EffectRequirements<Each>
                 : EffectRequirements<Guard>
+            : never)
+      // A post-parse guard, or each post-parse guard in a list
+      | (C[keyof C & "afterParse"] extends infer AfterParse
+            ? AfterParse extends readonly (infer Each)[]
+                ? EffectRequirements<Each>
+                : EffectRequirements<AfterParse>
             : never)
       | EffectRequirements<C[keyof C & "onReject"]>
       // The Effect a cooldown store's claim may return, read from each member of a union such as a claim or an Effect of one
@@ -535,21 +605,47 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
         GuardErrors = never,
         RejectErrors = never,
         CooldownErrors = never,
+        const G extends PrefixCommandGuard<unknown, unknown, M> | readonly PrefixCommandGuard<unknown, unknown, M>[] =
+            | PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>
+            | readonly PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>[],
+        AfterParseServices = never,
+        AfterParseErrors = never,
     >(
-        command: PrefixCommand<
-            E,
-            R2,
-            S,
-            M,
-            NoInfer<R2> | GuardServices,
-            NoInfer<R2> | RejectServices,
-            NoInfer<R2> | CooldownServices,
-            NoInfer<E> | GuardErrors,
-            NoInfer<E> | RejectErrors,
-            NoInfer<E> | CooldownErrors
-        >,
+        command: Omit<
+            PrefixCommand<
+                E,
+                R2,
+                S,
+                M,
+                NoInfer<R2> | GuardServices,
+                NoInfer<R2> | RejectServices,
+                NoInfer<R2> | CooldownServices,
+                NoInfer<E> | GuardErrors,
+                NoInfer<E> | RejectErrors,
+                NoInfer<E> | CooldownErrors,
+                G,
+                NoInfer<R2> | AfterParseServices,
+                NoInfer<E> | AfterParseErrors
+            >,
+            "guard"
+        > & {
+            /**
+             * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+             * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
+             */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<R | R2 | GuardServices | RejectServices | CooldownServices, M>
+    ): PrefixCommandRouter<
+        | R
+        | R2
+        | GuardServices
+        | CommandRequirements<{ readonly guard: G }>
+        | RejectServices
+        | CooldownServices
+        | AfterParseServices,
+        M
+    >
     /**
      * Validate and add a nonempty keyed command object to one new router, in JavaScript own enumerable string-key order and under one optional parent.
      * Each object key supplies its command name. Set `arguments: {}` to reject positional arguments, or `arguments: undefined` to leave raw args unrestricted.
@@ -558,7 +654,7 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
      * If any definition is invalid or any name collides, the call throws
      * ConfigurationError and produces no partially registered router. Earlier routers and attachments remain unchanged.
      * The optional parent is validated and snapshotted once. A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`.
-     * Each entry retains its inferred argument values, and the returned router records every callback service requirement
+     * Each entry retains its inferred argument values and narrowed message type, and the returned router records every callback service requirement
      */
     registerMany<
         const S extends Readonly<Record<string, unknown>>,
@@ -573,8 +669,9 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
                 }
             >
         >,
+        const G extends Readonly<Record<string, unknown>> = {},
     >(
-        commands: C & PrefixCommandBatch<M, S>,
+        commands: C & PrefixCommandBatch<M, S, G>,
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<R | BatchRequirements<C>, M>
     /**
@@ -741,6 +838,7 @@ export const nativeCommands: Commands = Object.freeze({
 
 interface StoredNativeCommand<M extends MessageCore> extends PrefixCommandDefinition {
     readonly guards: readonly PrefixCommandGuard<unknown, unknown, M>[]
+    readonly afterParse: readonly PrefixCommandAfterParseGuard<unknown, unknown, CommandArgumentSchema, M>[]
     readonly onReject?: PrefixCommandRejectionFeedback<unknown, unknown, M>
     readonly cooldown?: {
         readonly store?: CooldownStore<unknown, unknown>
@@ -784,24 +882,59 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
         GuardErrors = never,
         RejectErrors = never,
         CooldownErrors = never,
+        const G extends PrefixCommandGuard<unknown, unknown, M> | readonly PrefixCommandGuard<unknown, unknown, M>[] =
+            | PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>
+            | readonly PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>[],
+        AfterParseServices = never,
+        AfterParseErrors = never,
     >(
-        command: PrefixCommand<
-            E,
-            R2,
-            S,
-            M,
-            NoInfer<R2> | GuardServices,
-            NoInfer<R2> | RejectServices,
-            NoInfer<R2> | CooldownServices,
-            NoInfer<E> | GuardErrors,
-            NoInfer<E> | RejectErrors,
-            NoInfer<E> | CooldownErrors
-        >,
+        command: Omit<
+            PrefixCommand<
+                E,
+                R2,
+                S,
+                M,
+                NoInfer<R2> | GuardServices,
+                NoInfer<R2> | RejectServices,
+                NoInfer<R2> | CooldownServices,
+                NoInfer<E> | GuardErrors,
+                NoInfer<E> | RejectErrors,
+                NoInfer<E> | CooldownErrors,
+                G,
+                NoInfer<R2> | AfterParseServices,
+                NoInfer<E> | AfterParseErrors
+            >,
+            "guard"
+        > & {
+            /**
+             * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
+             * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
+             */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<R | R2 | GuardServices | RejectServices | CooldownServices, M> {
+    ): PrefixCommandRouter<
+        | R
+        | R2
+        | GuardServices
+        | CommandRequirements<{ readonly guard: G }>
+        | RejectServices
+        | CooldownServices
+        | AfterParseServices,
+        M
+    > {
         return localSetup(() =>
             freezeRouter(
-                new NativePrefixCommandRouterOwner<R | R2 | GuardServices | RejectServices | CooldownServices, M>(
+                new NativePrefixCommandRouterOwner<
+                    | R
+                    | R2
+                    | GuardServices
+                    | CommandRequirements<{ readonly guard: G }>
+                    | RejectServices
+                    | CooldownServices
+                    | AfterParseServices,
+                    M
+                >(
                     this.#registry.register(
                         readCaller(() => snapshotNativeCommand(command)),
                         options,
@@ -825,8 +958,9 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                 }
             >
         >,
+        const G extends Readonly<Record<string, unknown>> = {},
     >(
-        commands: C & PrefixCommandBatch<M, S>,
+        commands: C & PrefixCommandBatch<M, S, G>,
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<R | BatchRequirements<C>, M> {
         return localSetup(() => {
@@ -988,6 +1122,19 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                     ...context,
                     values: values as CommandArgumentValues<CommandArgumentSchema>,
                 }),
+            afterParse: (definition, context) =>
+                definition.afterParse.length === 0
+                    ? Effect.succeed(true)
+                    : Effect.gen(function* () {
+                          for (const guard of definition.afterParse) {
+                              const verdict: PrefixCommandGuardResult = yield* nativeCallback(
+                                  () => guard(context),
+                                  "A native command afterParse guard must return an Effect",
+                              )
+                              if (verdict !== true) return verdict
+                          }
+                          return true
+                      }),
             unmatched:
                 settings.onUnmatched === undefined
                     ? undefined
@@ -1175,8 +1322,8 @@ function settleNativeAround(
     return { finish, saved }
 }
 
-function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends MessageCore>(
-    command: PrefixCommand<E, R, S, M, unknown, unknown, unknown, unknown, unknown, unknown>,
+function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends MessageCore, G>(
+    command: PrefixCommand<E, R, S, M, unknown, unknown, unknown, unknown, unknown, unknown, G, unknown, unknown>,
     keyedName?: string,
 ): StoredNativeCommand<M> {
     validateCommandShape(command, [
@@ -1187,11 +1334,12 @@ function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends 
         "hidden",
         "arguments",
         "guard",
+        "afterParse",
         "onReject",
         "cooldown",
         "execute",
     ])
-    const { execute, guard, onReject, cooldown: sourceCooldown } = command
+    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command
     if (typeof execute !== "function")
         throw new ConfigurationError("command", 'The command option "execute" must be a function')
     const guards =
@@ -1203,6 +1351,15 @@ function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends 
                     guard,
                     'The option "guard" must be a function or an array of functions',
                 )
+    const afterParseGuards =
+        afterParse === undefined
+            ? Object.freeze([])
+            : typeof afterParse === "function"
+              ? Object.freeze([afterParse])
+              : snapshotFunctions<PrefixCommandAfterParseGuard<unknown, unknown, CommandArgumentSchema, M>>(
+                    afterParse,
+                    'The option "afterParse" must be a function or an array of functions',
+                )
     if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
         throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
     const cooldown = snapshotCommandCooldown(sourceCooldown)
@@ -1211,6 +1368,7 @@ function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends 
         ...definition,
         execute: execute as StoredNativeCommand<M>["execute"],
         guards: guards as StoredNativeCommand<M>["guards"],
+        afterParse: afterParseGuards as StoredNativeCommand<M>["afterParse"],
         ...(onReject === undefined ? {} : { onReject: onReject as StoredNativeCommand<M>["onReject"] }),
         ...(cooldown === undefined ? {} : { cooldown: cooldown as NonNullable<StoredNativeCommand<M>["cooldown"]> }),
     }) as StoredNativeCommand<M>

@@ -127,7 +127,7 @@ export type { Result, ResultAsync } from "neverthrow"
 // ---------------------------------------------------------------------------
 export { commands } from "./api/default/commands.js"
 export { guards } from "./api/default/guards.js"
-export type { Guards } from "./api/default/guards.js"
+export type { BuiltInCommandGuard, CanManageGuard, Guards } from "./api/default/guards.js"
 export { builders, EmbedBuilder, MessageBuilder } from "./builders.js"
 export type { EmbedFieldOptions, MissingMessageBody } from "./builders.js"
 export type {
@@ -159,10 +159,16 @@ export type {
 } from "./command-arguments.js"
 export type { CommandContextHelpOptions, CommandHelpOptions } from "./command-help.js"
 export type {
+    CanManageGuardOptions,
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
     GuardCacheOptions,
+    GuardMessageRefinement,
+    GuildMessage,
+    GuildMessageRefinement,
+    NarrowedCommandContext,
+    NarrowedMessage,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -185,6 +191,7 @@ export type {
     CooldownStore,
     MemoryCooldownStore,
     PrefixCommand,
+    PrefixCommandAfterParseGuard,
     PrefixCommandBatch,
     PrefixCommandContext,
     PrefixCommandExecutionContext,
@@ -276,6 +283,8 @@ export type {
     EventMap,
     EventName,
     EventContext,
+    EventEntry,
+    EventEntryOf,
     EventInvocation,
     EventInvocationOf,
     PreviousSnapshot,

@@ -31,7 +31,7 @@ import { makeClient } from "#sdk/internal/client"
 import { defaultMiddleware, defaultPartitionReady, type EventSource, waitForEvent } from "#sdk/internal/events"
 import { type EventWaitFailure } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
-import type { EventBufferOptions, EventContext, EventInvocation, EventMap, EventName } from "#sdk/events"
+import type { EventBufferOptions, EventContext, EventEntry, EventInvocation, EventMap, EventName } from "#sdk/events"
 import {
     type Subscription,
     type EventSubscription,
@@ -281,6 +281,58 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
         event: K,
         handler: (event: EventMap<M>[K], signal: AbortSignal, context: EventContext<K, M>) => unknown,
         options?: EventHandlerOptions<EventMap<M>[K]>,
+    ): Subscription
+    /**
+     * Register one handler for future events of several types on a single shared queue and ordering boundary, before or after connecting the client.
+     * Use the returned Subscription to close all listed event listeners atomically and observe waitForClose.
+     * Each listed event counts as subscribed for automatic gateway filtering, no history is replayed and HTTP operations do not create events locally.
+     * Enabled cache updates happen before the handler runs and do not depend on the subscription succeeding, including its overflow
+     *
+     * Every event in the list enters the same bounded queue in arrival order.
+     * With a partition, events of different types that share a partition key run strictly one at a time in arrival order, while events for other keys can run side by side up to concurrency.
+     * A partition function receives the same frozen `{ event, payload }` entry as the handler, while `"guild"` and `"channel"` read each event's own community or channel ID.
+     * Handlers run one at a time by default, except when `partition` is set or `events` includes `messageCreate`, which default to concurrency 8.
+     * Default pending limits are 256 payloads or 4 MiB of full source JSON across the shared queue, with overflow dropOldest by default
+     *
+     * A failed handler is isolated and not retried.
+     * Its original failure, with the arriving event's name, subscription ID and message IDs, goes to this subscription's onError, else the client-level onError, else an Error log record.
+     * Registration misuse, such as an empty array, a duplicate event name or an unknown event name, fails with ConfigurationError
+     *
+     * Each invocation also receives an EventContext with the receiving shard, its session epoch, its receipt, the received frame size and, for an event that changes or removes a cached entity, the previous snapshot of the enabled cache.
+     * Event middleware registered with use runs around every handler invocation with the arriving event's own name and payload
+     *
+     * @remarks
+     * The handler receives the frozen `{ event, payload }` entry, a signal requesting cancellation on close or shutdown, and the EventContext.
+     * Return or await asynchronous handler work. Other return values are ignored.
+     * The SDK cannot stop promises that ignore the signal or manage work the handler did not return.
+     * Registration returns the Subscription synchronously.
+     * Invalid arguments throw ConfigurationError, and unexpected failures throw SdkDefect.
+     * Registration after shutdown began, such as from a handler still running during shutdown, is not misuse: It returns
+     * an already-closed Subscription whose handler never runs and whose waitForClose succeeds, and writes a Warn log
+     * record with code events.registeredAfterShutdown
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly"
+     * export function reactionRoleListener(client: Client, roleId: string) {
+     *     return client.onMany(
+     *         ["messageReactionAdd", "messageReactionRemove"],
+     *         ({ event, payload }, signal) => {
+     *             if (!payload.guildId) return
+     *             const member = { guildId: payload.guildId, userId: payload.userId }
+     *             return event === "messageReactionAdd"
+     *                 ? client.members.addRole(member, roleId, { signal })
+     *                 : client.members.removeRole(member, roleId, { signal })
+     *         },
+     *         { partition: ({ payload }) => payload.userId },
+     *     )
+     * }
+     * ```
+     */
+    onMany<const K extends EventName>(
+        events: readonly [K, ...K[]],
+        handler: (entry: EventEntry<K, M>, signal: AbortSignal, context: EventContext<K, M>) => unknown,
+        options?: EventHandlerOptions<EventEntry<K, M>>,
     ): Subscription
     /**
      * Add event middleware that runs around every later on handler invocation, for every event and subscription, including
@@ -627,7 +679,7 @@ export function createClient<const F extends MessageFields | undefined = undefin
     }
     // Registration misuse throws its ConfigurationError, as other local misuse does. A closing client is not misuse: The
     // event bus returns an already-closed source for it
-    const register = <A, E>(effect: Effect.Effect<A, E>, operation: "on" | "subscribe"): A =>
+    const register = <A, E>(effect: Effect.Effect<A, E>, operation: "on" | "onMany" | "subscribe"): A =>
         localValue(owner.logging.provide(effect), operation)
     const shutdown = (options?: ShutdownOptions) => {
         let drainMs: number | ConfigurationError
@@ -753,6 +805,55 @@ export function createClient<const F extends MessageFields | undefined = undefin
                             .pipe(Effect.map(subscription))
                     }),
                     "on",
+                )
+            },
+            onMany: <const K extends EventName>(
+                events: readonly [K, ...K[]],
+                handler: (entry: EventEntry<K, M>, signal: AbortSignal, context: EventContext<K, M>) => unknown,
+                options?: EventHandlerOptions<EventEntry<K, M>>,
+            ) => {
+                return register(
+                    suspendInput(() => {
+                        if (typeof handler !== "function")
+                            return Effect.fail(
+                                new ConfigurationError("handler", "The event handler must be a function"),
+                            )
+                        const reporter = options?.onError
+                        if (reporter !== undefined && typeof reporter !== "function")
+                            return Effect.fail(
+                                new ConfigurationError("onError", 'The option "onError" must be a function'),
+                            )
+                        const partitionReady = options?.partitionReady
+                        if (partitionReady !== undefined && typeof partitionReady !== "function")
+                            return Effect.fail(
+                                new ConfigurationError(
+                                    "partitionReady",
+                                    'The option "partitionReady" must be a function',
+                                ),
+                            )
+                        return owner.events
+                            .onMany(events, {
+                                handler: (entry, context) =>
+                                    Effect.withFiber((fiber) => {
+                                        const rejections = fiberRejectionScope(fiber.context)
+                                        // @effect-diagnostics-next-line unknownInEffectCatch:off
+                                        return Effect.tryPromise({
+                                            try: (signal) =>
+                                                Promise.resolve(
+                                                    inRejectionScope(rejections, () => handler(entry, signal, context)),
+                                                ).then(throwIfErr),
+                                            catch: (error) => error,
+                                        })
+                                    }),
+                                options,
+                                onError: reporter ? promiseHook(reporter) : undefined,
+                                scope,
+                                partitionReady: partitionReady ? defaultPartitionReady(partitionReady) : undefined,
+                                reports: sharedReportQueue(options),
+                            })
+                            .pipe(Effect.map(subscription))
+                    }),
+                    "onMany",
                 )
             },
             use: (middleware: EventMiddleware<M>): MiddlewareRegistration => {

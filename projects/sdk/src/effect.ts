@@ -104,7 +104,7 @@ export type { OAuthClient } from "./api/effect/oauth.js"
 // ---------------------------------------------------------------------------
 export { commands } from "./api/effect/commands.js"
 export { guards } from "./api/effect/guards.js"
-export type { Guards } from "./api/effect/guards.js"
+export type { BuiltInCommandGuard, CanManageGuard, Guards } from "./api/effect/guards.js"
 export { builders, EmbedBuilder, MessageBuilder } from "./builders.js"
 export type { EmbedFieldOptions, MissingMessageBody } from "./builders.js"
 export type {
@@ -136,10 +136,16 @@ export type {
 } from "./command-arguments.js"
 export type { CommandContextHelpOptions, CommandHelpOptions } from "./command-help.js"
 export type {
+    CanManageGuardOptions,
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
     GuardCacheOptions,
+    GuardMessageRefinement,
+    GuildMessage,
+    GuildMessageRefinement,
+    NarrowedCommandContext,
+    NarrowedMessage,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -165,6 +171,7 @@ export type {
     EffectRequirements,
     MemoryCooldownStore,
     PrefixCommand,
+    PrefixCommandAfterParseGuard,
     PrefixCommandBatch,
     PrefixCommandContext,
     PrefixCommandExecutionContext,
@@ -247,6 +254,8 @@ export type {
     EventName,
     EventWaitOptions,
     EventContext,
+    EventEntry,
+    EventEntryOf,
     EventInvocation,
     EventInvocationOf,
     PreviousSnapshot,

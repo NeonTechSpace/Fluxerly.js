@@ -612,9 +612,11 @@ export interface CommandDispatchAdapter<
         context: C,
         rest: Effect.Effect<void, ConfigurationError | E, R>,
     ) => Effect.Effect<void, ConfigurationError | E, R>
-    /** Local synchronous conversion after a successful guard and before a cooldown claim */
+    /** Local synchronous conversion after a successful guard and before post-parse guards and cooldown claims */
     readonly convert?: (definition: D, context: C) => CommandArgumentConversion
     readonly executionContext?: (context: C, values: Readonly<Record<string, unknown>>) => X
+    /** Evaluate the command's post-parse guards with converted values, before cooldown claims */
+    readonly afterParse?: (definition: D, context: X) => Effect.Effect<unknown, E, R>
     /**
      * Claim the command's cooldown, producing the namespaced key and the store's unvalidated claim, or undefined when
      * the command has no cooldown
@@ -901,6 +903,30 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                 conversion === undefined || adapter.executionContext === undefined
                     ? (context as unknown as X)
                     : adapter.executionContext(context, conversion.values)
+            if (adapter.afterParse !== undefined) {
+                yield* active()
+                const postVerdict = guardVerdict(yield* adapter.afterParse(matched.definition, executionContext))
+                if (postVerdict !== true) {
+                    yield* active()
+                    yield* reject(
+                        matched.definition,
+                        context,
+                        Object.freeze({
+                            _tag: "CommandGuardRejected",
+                            ...(postVerdict.reason === undefined ? {} : { reason: postVerdict.reason }),
+                        }),
+                        {
+                            key: JSON.stringify([
+                                "guard",
+                                matched.path ?? [matched.definition.name],
+                                message.author.id,
+                            ]),
+                            until: (now) => now + guardFeedbackWindowMs,
+                        },
+                    )
+                    return
+                }
+            }
             if (adapter.cooldown !== undefined) {
                 yield* active()
                 const claimed = yield* adapter.cooldown(matched.definition, executionContext, registry.cooldowns)

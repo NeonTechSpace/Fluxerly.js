@@ -451,6 +451,7 @@ export type Operation =
     | "waitFor"
     | "shutdown"
     | "on"
+    | "onMany"
     | "subscribe"
     | "schedule"
     | "next"

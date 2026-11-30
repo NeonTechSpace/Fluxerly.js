@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream"
 import type {
     EventBufferOptions,
     EventContext,
+    EventEntry,
     EventInvocation,
     EventWaitOptions,
     HandlerOptions,
@@ -121,6 +122,8 @@ interface Origin {
 interface Delivery<A> extends Origin {
     readonly message: A
     readonly bytes: number
+    /** Event name this delivery arrived under */
+    readonly event: EventName
     /** Partition key of a partitioned handler, computed once when the event is admitted, or the failure computing it */
     readonly key?: string | { readonly failure: unknown }
 }
@@ -264,6 +267,8 @@ function eventContext<K extends EventName, M extends MessageCore>(delivery: Deli
 /** Identity and logging for one event source, shared with its overflow records */
 export interface SourceMeta {
     readonly event: EventName
+    /** Listed event names for an onMany source. Absent for single-event sources */
+    readonly events?: readonly EventName[]
     readonly id: string
     readonly logger: (() => ClientLogger | undefined) | undefined
     /** Whether overflow ends the source. Registrations report it separately */
@@ -372,7 +377,7 @@ const handlerOptionKeys: readonly string[] = [
 ]
 
 function limits(
-    event: EventName,
+    event: EventName | readonly EventName[],
     options: unknown,
     defaultOverflow: Limits["overflow"],
     supported: readonly string[],
@@ -392,8 +397,9 @@ function limits(
             "partition",
             'The event option "partition" must be "guild", "channel" or a function',
         )
+    const hasMessageCreate = Array.isArray(event) ? event.includes("messageCreate") : event === "messageCreate"
     const defaults = {
-        concurrency: partition === undefined && event !== "messageCreate" ? 1 : parallelConcurrency,
+        concurrency: partition === undefined && !hasMessageCreate ? 1 : parallelConcurrency,
         maxPendingMessages: 256,
         maxPendingBytes: 4_194_304,
     }
@@ -417,6 +423,13 @@ function limits(
     return { ...defaults, overflow, partition: partition as Limits["partition"] }
 }
 
+/** Count events per name in arrival order for accurate per-event drop totals on multi-event sources */
+function countEvents(events: readonly EventName[]): Map<EventName, number> {
+    const counts = new Map<EventName, number>()
+    for (const event of events) counts.set(event, (counts.get(event) ?? 0) + 1)
+    return counts
+}
+
 /** One bounded subscription. Gateway callbacks never await asynchronous consumer work, though a waiting synchronous filter can continue immediately after admission */
 export class EventSource<A = Message> {
     readonly closed = Deferred.makeUnsafe<void, EventOverflowError>()
@@ -429,6 +442,7 @@ export class EventSource<A = Message> {
     #active = true
     #reading = false
     #failure: EventOverflowError | undefined
+    #overflowEvent: EventName | undefined
     #stopWorker: (() => void) | undefined
     #managed = false
     #cleanupCause: Cause.Cause<never> = Cause.empty
@@ -452,6 +466,10 @@ export class EventSource<A = Message> {
     }
     get failure() {
         return this.#failure
+    }
+    /** Event name that triggered an overflow stop on this source, when any */
+    get overflowEvent() {
+        return this.#overflowEvent
     }
     /** Events waiting in this source's queue */
     get pendingCount() {
@@ -523,9 +541,13 @@ export class EventSource<A = Message> {
     }
 
     /** The partition key of an event. A throwing or invalid partition function becomes the event's failure */
-    #keyOf(message: A): string | { readonly failure: unknown } {
+    #keyOf(message: A, event: EventName): string | { readonly failure: unknown } {
         try {
-            const value = partitionKey(this.limits.partition!, this.meta.event, message)
+            const partition = this.limits.partition!
+            const value =
+                this.meta.events !== undefined && typeof partition === "function"
+                    ? partition(Object.freeze({ event, payload: message }) as never)
+                    : partitionKey(partition, event, message)
             return value === undefined
                 ? ""
                 : typeof value === "string"
@@ -541,10 +563,10 @@ export class EventSource<A = Message> {
         }
     }
 
-    #delivery(message: A, bytes: number, origin: Origin): Delivery<A> {
+    #delivery(message: A, bytes: number, origin: Origin, event: EventName): Delivery<A> {
         return this.limits.partition === undefined
-            ? { message, bytes, ...origin }
-            : { message, bytes, ...origin, key: this.#keyOf(message) }
+            ? { message, bytes, event, ...origin }
+            : { message, bytes, event, ...origin, key: this.#keyOf(message, event) }
     }
 
     /**
@@ -602,34 +624,35 @@ export class EventSource<A = Message> {
     }
 
     /** Admit one event received in a frame of the given byte length, from the shard, session and receipt of its origin */
-    offer(message: A, bytes: number, origin: Origin) {
+    offer(message: A, bytes: number, origin: Origin, event: EventName = this.meta.event) {
         if (!this.#active) return
         const waiter = this.#waiters.values().next().value
         if (waiter) {
             this.#waiters.delete(waiter)
-            waiter(Effect.succeed({ message, bytes, ...origin }))
+            waiter(Effect.succeed({ message, bytes, event, ...origin }))
             return
         }
         const full = () =>
             this.#pending.length >= this.limits.maxPendingMessages || bytes > this.limits.maxPendingBytes - this.#bytes
         if (!full()) {
-            this.#push(this.#delivery(message, bytes, origin))
+            this.#push(this.#delivery(message, bytes, origin, event))
             return
         }
         const limit = this.#pending.length >= this.limits.maxPendingMessages ? "messages" : "bytes"
         const policy = this.limits.overflow
         if (policy === "dropOldest" && bytes <= this.limits.maxPendingBytes) {
-            const arriving = this.#delivery(message, bytes, origin)
+            const arriving = this.#delivery(message, bytes, origin, event)
             const victims = this.#plan(this.limits.partition === undefined ? undefined : groupOf(arriving), bytes)
             if (victims === undefined) {
                 // Nothing the arrival could displace is worth more than it, so it alone goes
-                this.#dropped(1, "the arriving event", limit)
+                this.#dropped([event], "the arriving event", limit)
                 return
             }
+            const droppedEvents = victims.map((index) => this.#pending[index]!.event)
             for (const index of victims.toSorted((left, right) => right - left)) this.#remove(index)
             this.#push(arriving)
             this.#dropped(
-                victims.length,
+                droppedEvents,
                 this.limits.partition === undefined
                     ? victims.length === 1
                         ? "the oldest waiting event"
@@ -642,23 +665,25 @@ export class EventSource<A = Message> {
             return
         }
         if (policy !== "stop") {
-            this.#dropped(1, "the newest event", limit)
+            this.#dropped([event], "the newest event", limit)
             return
         }
         const discarded = this.#pending.length + 1
+        this.#overflowEvent = event
         const failure = new EventOverflowError(
             limit,
             limit === "messages" ? this.limits.maxPendingMessages : this.limits.maxPendingBytes,
         )
         const logger = this.meta.logger?.()
-        logger?.countDrop("overflow", discarded, this.meta.event)
+        for (const [droppedEvent, amount] of countEvents([...this.#pending.map((item) => item.event), event]))
+            logger?.countDrop("overflow", amount, droppedEvent)
         if (!this.meta.managed)
             logger?.log({
                 level: "warn",
                 category: "events",
                 code: "events.overflow",
-                message: `The ${this.meta.event} subscription ${this.meta.id} stopped because ${limit === "messages" ? `more than ${failure.capacity} ${failure.capacity === 1 ? "event was" : "events were"} waiting (maxPendingMessages)` : `waiting events exceeded ${failure.capacity} bytes (maxPendingBytes)`}, so ${discarded} unhandled ${discarded === 1 ? "event was" : "events were"} discarded`,
-                event: this.meta.event,
+                message: `The ${this.meta.events ? this.meta.events.join(", ") : this.meta.event} subscription ${this.meta.id} stopped because ${limit === "messages" ? `more than ${failure.capacity} ${failure.capacity === 1 ? "event was" : "events were"} waiting (maxPendingMessages)` : `waiting events exceeded ${failure.capacity} bytes (maxPendingBytes)`}, so ${discarded} unhandled ${discarded === 1 ? "event was" : "events were"} discarded`,
+                event,
                 subscriptionId: this.meta.id,
                 fields: { limit, capacity: failure.capacity, discarded },
                 error: failure,
@@ -666,17 +691,22 @@ export class EventSource<A = Message> {
         this.stop(failure)
     }
 
-    #dropped(count: number, which: string, limit: "messages" | "bytes") {
+    #dropped(events: readonly EventName[], which: string, limit: "messages" | "bytes") {
         const logger = this.meta.logger?.()
-        if (!logger) return
+        if (!logger || events.length === 0) return
+        const entries = [...countEvents(events).entries()]
+        const first = entries[0]
+        if (first === undefined) return
+        const [firstEvent, firstAmount] = first
+        for (const [otherEvent, amount] of entries.slice(1)) logger.countDrop("overflow", amount, otherEvent)
         logger.drop(
-            { event: "overflow", amount: count, eventName: this.meta.event },
+            { event: "overflow", amount: firstAmount, eventName: firstEvent },
             {
                 level: "warn",
                 category: "events",
                 code: "events.dropped",
-                message: `The queue of the ${this.meta.event} subscription ${this.meta.id} is full (${limit === "messages" ? "maxPendingMessages" : "maxPendingBytes"}), so ${which} ${count === 1 ? "was" : "were"} dropped`,
-                event: this.meta.event,
+                message: `The queue of the ${this.meta.events ? this.meta.events.join(", ") : this.meta.event} subscription ${this.meta.id} is full (${limit === "messages" ? "maxPendingMessages" : "maxPendingBytes"}), so ${which} ${events.length === 1 ? "was" : "were"} dropped`,
+                event: firstEvent,
                 subscriptionId: this.meta.id,
                 fields: {
                     limit,
@@ -693,7 +723,7 @@ export class EventSource<A = Message> {
         this.#active = false
         this.#failure = failure
         // An overflow stop has already recorded and counted the events it discarded
-        if (!failure && this.#pending.length) this.#discarded(this.#pending.length, reason)
+        if (!failure && this.#pending.length) this.#discarded(reason)
         this.#pending = []
         this.#waiting.clear()
         this.#bytes = 0
@@ -704,14 +734,16 @@ export class EventSource<A = Message> {
     }
 
     /** Count the waiting events a stop discards and log one summary: Info when the client closes, Debug when the subscription closes */
-    #discarded(count: number, reason: "clientClosed" | "subscriptionClosed") {
+    #discarded(reason: "clientClosed" | "subscriptionClosed") {
+        const count = this.#pending.length
         const logger = this.meta.logger?.()
-        logger?.countDrop("closed", count, this.meta.event)
+        for (const [droppedEvent, amount] of countEvents(this.#pending.map((item) => item.event)))
+            logger?.countDrop("closed", amount, droppedEvent)
         logger?.log({
             level: reason === "clientClosed" ? "info" : "debug",
             category: "events",
             code: "events.discarded",
-            message: `The ${this.meta.event} subscription ${this.meta.id} discarded ${count} waiting ${count === 1 ? "event" : "events"}, because ${reason === "clientClosed" ? "the client is closing" : "the subscription closed"}`,
+            message: `The ${this.meta.events ? this.meta.events.join(", ") : this.meta.event} subscription ${this.meta.id} discarded ${count} waiting ${count === 1 ? "event" : "events"}, because ${reason === "clientClosed" ? "the client is closing" : "the subscription closed"}`,
             event: this.meta.event,
             subscriptionId: this.meta.id,
             fields: { discarded: count, reason },
@@ -1036,6 +1068,8 @@ export class EventBus<M extends MessageCore = Message> {
         raw: new Set(),
         gatewayError: new Set(),
     }
+    /** Every open source across all events, without duplicates for multi-event subscriptions */
+    #activeSources = new Set<EventSource<unknown>>()
     /** Registered middleware in registration order. Replaced rather than mutated, so an invocation keeps the list it started with */
     #middleware: readonly InternalMiddleware[] = []
     /** Whether the bus stopped with its client, so registration fails with ClientClosedError */
@@ -1093,8 +1127,8 @@ export class EventBus<M extends MessageCore = Message> {
     /** Handler invocations still running and events still waiting in on handler queues */
     drainState(): { readonly running: number; readonly waiting: number } {
         let waiting = 0
-        for (const sources of Object.values(this.#sources))
-            for (const source of sources) if (source.meta.managed && source.active) waiting += source.pendingCount
+        for (const source of this.#activeSources)
+            if (source.meta.managed && source.active) waiting += source.pendingCount
         return { running: this.#running, waiting }
     }
     /** Wait until the next handler invocation finishes */
@@ -1113,7 +1147,7 @@ export class EventBus<M extends MessageCore = Message> {
     }
     diagnostics() {
         return {
-            subscriptions: Object.values(this.#sources).reduce((total, sources) => total + sources.size, 0),
+            subscriptions: this.#activeSources.size,
             messageCollectors: [...this.#collectors.values()].reduce((total, listeners) => total + listeners.size, 0),
             reactionCollectors: [...this.#reactionCollectors.values()].reduce(
                 (total, listeners) => total + listeners.size,
@@ -1169,6 +1203,7 @@ export class EventBus<M extends MessageCore = Message> {
                 settings,
                 () => {
                     sources.delete(source)
+                    this.#activeSources.delete(source as EventSource<unknown>)
                     this.#signalProgress()
                 },
                 {
@@ -1179,14 +1214,89 @@ export class EventBus<M extends MessageCore = Message> {
                 },
             )
             sources.add(source)
+            this.#activeSources.add(source as EventSource<unknown>)
+            return Effect.succeed(source)
+        })
+    }
+    /**
+     * Open one shared source listening to multiple distinct events in arrival order.
+     * Misuse fails with ConfigurationError before the closed check. Closing removes the source from every listed event atomically
+     */
+    openMany<K extends EventName>(
+        events: readonly K[],
+        options?: HandlerOptions<EventEntry<K, M>>,
+        behavior: {
+            readonly managed?: boolean
+            readonly defaultOverflow?: Limits["overflow"]
+            readonly partitionReady?: unknown
+        } = {},
+    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError> {
+        const { managed = false, defaultOverflow = "stop" } = behavior
+        return Effect.suspend((): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError> => {
+            if (!Array.isArray(events) || events.length === 0)
+                return Effect.fail(
+                    new ConfigurationError("event", "The onMany event list must be a non-empty array of event names", {
+                        hint: 'Pass one or more event names, such as ["messageReactionAdd", "messageReactionRemove"]',
+                    }),
+                )
+            const listed: K[] = []
+            const seen = new Set<string>()
+            for (let index = 0; index < events.length; index += 1) {
+                if (!Object.hasOwn(events, index))
+                    return Effect.fail(
+                        new ConfigurationError("event", "The onMany event list must not have empty slots"),
+                    )
+                const name: unknown = events[index]
+                if (typeof name !== "string" || !Object.hasOwn(this.#sources, name))
+                    return Effect.fail(unknownEventError(name, Object.keys(this.#sources)))
+                if (seen.has(name))
+                    return Effect.fail(
+                        new ConfigurationError("event", `Duplicate event name ${JSON.stringify(name)} in onMany`, {
+                            hint: "List each event name at most once",
+                        }),
+                    )
+                seen.add(name)
+                listed.push(name as K)
+            }
+            const frozenEvents = Object.freeze(listed)
+            let settings: Limits | ConfigurationError
+            try {
+                settings = limits(frozenEvents, options, defaultOverflow, handlerOptionKeys)
+            } catch (error) {
+                return Effect.failCause(inputDefect(error))
+            }
+            if (settings instanceof ConfigurationError) return Effect.fail(settings)
+            const misuse = partitionReadyError(behavior.partitionReady, settings.partition)
+            if (misuse) return Effect.fail(misuse)
+            if (this.#closed || this.#sealed)
+                return Effect.succeed(this.#closedSource(frozenEvents[0]!, settings, managed, frozenEvents))
+            const source = new EventSource<EventMap<M>[K]>(
+                settings,
+                () => {
+                    for (const name of frozenEvents)
+                        (this.#sources[name] as Set<EventSource<EventMap<M>[K]>>).delete(source)
+                    this.#activeSources.delete(source as EventSource<unknown>)
+                    this.#signalProgress()
+                },
+                {
+                    event: frozenEvents[0]!,
+                    events: frozenEvents,
+                    id: `onMany#${++this.#nextId}`,
+                    logger: this.logging,
+                    managed,
+                },
+            )
+            for (const name of frozenEvents) (this.#sources[name] as Set<EventSource<EventMap<M>[K]>>).add(source)
+            this.#activeSources.add(source as EventSource<unknown>)
             return Effect.succeed(source)
         })
     }
     /** A source registered after shutdown began: Stopped at once, never added to the bus and recorded as a warning */
-    #closedSource<K extends EventName>(event: K, settings: Limits, managed: boolean) {
-        const id = `${event}#${++this.#nextId}`
+    #closedSource<K extends EventName>(event: K, settings: Limits, managed: boolean, events?: readonly EventName[]) {
+        const id = `${events ? "onMany" : event}#${++this.#nextId}`
         const source = new EventSource<EventMap<M>[K]>(settings, () => undefined, {
             event,
+            ...(events === undefined ? {} : { events }),
             id,
             logger: this.logging,
             managed,
@@ -1196,9 +1306,10 @@ export class EventBus<M extends MessageCore = Message> {
             level: "warn",
             category: "events",
             code: "events.registeredAfterShutdown",
-            message: `The ${event} subscription ${id} was registered after the client began shutting down, so it starts closed and receives no events`,
+            message: `The ${events ? events.join(", ") : event} subscription ${id} was registered after the client began shutting down, so it starts closed and receives no events`,
             event,
             subscriptionId: id,
+            ...(events === undefined ? {} : { fields: { events: events.join(", ") } }),
         })
         return source
     }
@@ -1239,7 +1350,7 @@ export class EventBus<M extends MessageCore = Message> {
         for (const offer of messageCollectors ?? []) offer(message as M, bytes, shardId)
         const origin: Origin =
             previous === undefined ? { shardId, sessionEpoch, receipt } : { shardId, sessionEpoch, receipt, previous }
-        for (const source of this.#sources[event]) source.offer(message, bytes, origin)
+        for (const source of this.#sources[event]) source.offer(message, bytes, origin, event)
     }
     stop() {
         if (this.#closed) return
@@ -1259,7 +1370,7 @@ export class EventBus<M extends MessageCore = Message> {
                 fields: { refused },
             })
         }
-        this.#closingSources = Object.values(this.#sources).flatMap((sources) => [...sources])
+        this.#closingSources = [...this.#activeSources]
         for (const source of this.#closingSources) source.stop(undefined, "clientClosed")
     }
     shutdown(): Effect.Effect<void> {
@@ -1333,412 +1444,506 @@ export class EventBus<M extends MessageCore = Message> {
                     partitionReady,
                     handler: true,
                 })
-                // A registration after shutdown began gets an already-closed subscription with no worker or hook queue
-                if (!source.active) return source
-                // The subscription's own hook gets a bounded queue with one worker in the registration context, so
-                // reporting only enqueues: Hooks run one at a time in order and never hold a handler slot or shutdown.
-                // A caller that already owns such a queue, the command router, passes it as reports, so the
-                // subscription's reports and the caller's own enter that one queue in arrival order
-                let hooks: HookQueue | undefined
-                const context =
-                    onError !== undefined || partitionReady !== undefined
-                        ? ((yield* Effect.context<R2>()) as Context.Context<never>)
-                        : undefined
-                if (reports !== undefined) hooks = reports
-                else if (onError !== undefined) {
-                    const hook = onError as (report: InternalReport) => Effect.Effect<unknown, unknown>
-                    const failures = bus.failures?.()
-                    hooks = failures
-                        ? failures.subscriptionQueue(hook, context!)
-                        : standaloneHookQueue(() => bus.logging?.(), hook, context!)
-                }
-                const report = (kind: "handler" | "overflow", cause: Cause.Cause<unknown>, message?: unknown) =>
-                    Effect.withFiber((fiber) => {
-                        const logger = bus.logging?.()
-                        try {
-                            const internal = makeReport(
-                                {
-                                    kind,
-                                    cause,
-                                    event,
-                                    command,
-                                    subscriptionId: source.id,
-                                    message: messageReference(message),
-                                },
-                                logger?.secrets,
-                            )
-                            if (kind === "handler") metrics.handlerFailure(command ?? event, fiber.context)
-                            if (hooks) {
-                                if (kind === "handler") logger?.count("handlerFailures")
-                                hooks.offer(internal)
-                                return Effect.void
-                            }
-                            const failures = bus.failures?.()
-                            if (failures) failures.report(internal, fiber.context)
-                            else if (logger) logHandlerReport(logger, internal, fiber.context)
-                        } catch (fault) {
-                            // Reporting never alters handler scheduling or subscription lifetime
-                            logger?.outputFailure(fault)
-                        }
-                        return Effect.void
-                    })
-                // Failures after a middleware's next are reported where they occur, so next itself never fails and a
-                // middleware cannot hide a handler failure. Interruption still ends the whole invocation. The outcome
-                // records the first reported failure of one invocation for its handler observation
-                type Outcome = InvocationOutcome
-                const failed = (outcome: Outcome, cause: Cause.Cause<unknown>, message: EventMap<M>[K]) => {
-                    outcome.failure ??= cause
-                    return report("handler", cause, message)
-                }
-                const reported = (
-                    effect: Effect.Effect<unknown, unknown, R>,
-                    message: EventMap<M>[K],
-                    outcome: Outcome,
-                ) =>
-                    effect.pipe(
-                        Effect.asVoid,
-                        Effect.catchCause((cause) =>
-                            Cause.hasInterrupts(cause)
-                                ? Effect.failCause(
-                                      Cause.fromReasons<never>(
-                                          cause.reasons.filter((reason) => reason._tag !== "Fail") as never,
-                                      ),
-                                  )
-                                : failed(outcome, cause, message),
-                        ),
+                return yield* bus.#runManaged(source, {
+                    deliver: (_event, message, context) => handler(message, context),
+                    onError,
+                    scope,
+                    command,
+                    partitionReady,
+                    reports,
+                })
+            }),
+        )
+    }
+
+    /**
+     * Register one handler for several distinct events sharing a single bounded queue and partition order
+     */
+    onMany<K extends EventName, E, R, E2, R2>(
+        events: readonly K[],
+        subscription: {
+            readonly handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>
+            readonly options?: HandlerOptions<EventEntry<K, M>> | undefined
+            readonly onError?: ((report: InternalReport) => Effect.Effect<unknown, E2, R2>) | undefined
+            readonly scope: Scope.Scope
+            readonly partitionReady?: PartitionReady<E2, R2> | undefined
+            readonly reports?: HookQueue | undefined
+        },
+    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError, R | R2> {
+        const { handler, options, onError, scope, partitionReady, reports } = subscription
+        const bus = this
+        return Effect.uninterruptible(
+            Effect.gen(function* () {
+                if (typeof handler !== "function")
+                    return yield* Effect.fail(new ConfigurationError("handler", "The event handler must be a function"))
+                if (onError !== undefined && typeof onError !== "function")
+                    return yield* Effect.fail(
+                        new ConfigurationError("onError", 'The option "onError" must be a function'),
                     )
-                // Run the middleware registered when this invocation starts, first registered outermost, around the handler
-                const invoke = (
-                    message: EventMap<M>[K],
-                    context: EventContext<K, M>,
-                    outcome: Outcome,
-                ): Effect.Effect<unknown, unknown, R> => {
-                    const chain = bus.#middleware
-                    if (chain.length === 0) return handler(message, context)
-                    const invocation = Object.freeze({
-                        event,
-                        payload: message,
-                        context,
-                        subscriptionId: source.id,
-                    }) as EventInvocation<MessageCore>
-                    const step = (index: number): Effect.Effect<unknown, unknown, R> => {
-                        if (index === chain.length) return Effect.suspend(() => handler(message, context))
-                        return Effect.suspend(() => {
-                            let started: Deferred.Deferred<void> | undefined
-                            let finished = false
-                            const next: Effect.Effect<void, never, R> = Effect.suspend(() => {
-                                if (finished)
-                                    return failed(
-                                        outcome,
-                                        Cause.fail(
-                                            new ConfigurationError(
-                                                "next",
-                                                "Event middleware called next after it finished, so the rest of the chain did not run",
-                                                { hint: "Return or await the result of next inside the middleware" },
-                                            ),
+                const source = yield* bus.openMany(events, options, {
+                    managed: true,
+                    defaultOverflow: "dropOldest",
+                    partitionReady,
+                })
+                return yield* bus.#runManaged(source, {
+                    deliver: (deliveryEvent, message, context) =>
+                        handler(Object.freeze({ event: deliveryEvent, payload: message }) as EventEntry<K, M>, context),
+                    onError,
+                    scope,
+                    partitionReady,
+                    reports,
+                })
+            }),
+        )
+    }
+
+    /** Attach the managed worker loop, middleware, failure reporting and partition scheduling to an opened source */
+    #runManaged<K extends EventName, E, R, E2, R2>(
+        source: EventSource<EventMap<M>[K]>,
+        subscription: {
+            readonly deliver: (
+                event: K,
+                message: EventMap<M>[K],
+                context: EventContext<K, M>,
+            ) => Effect.Effect<unknown, E, R>
+            readonly onError?: ((report: InternalReport) => Effect.Effect<unknown, E2, R2>) | undefined
+            readonly scope: Scope.Scope
+            readonly command?: string | undefined
+            readonly partitionReady?: PartitionReady<E2, R2> | undefined
+            readonly reports?: HookQueue | undefined
+        },
+    ): Effect.Effect<EventSource<EventMap<M>[K]>, never, R | R2> {
+        const { deliver, onError, scope, command, partitionReady, reports } = subscription
+        const bus = this
+        return Effect.gen(function* () {
+            // A registration after shutdown began gets an already-closed subscription with no worker or hook queue
+            if (!source.active) return source
+            // The subscription's own hook gets a bounded queue with one worker in the registration context, so
+            // reporting only enqueues: Hooks run one at a time in order and never hold a handler slot or shutdown.
+            // A caller that already owns such a queue, the command router, passes it as reports, so the
+            // subscription's reports and the caller's own enter that one queue in arrival order
+            let hooks: HookQueue | undefined
+            const context =
+                onError !== undefined || partitionReady !== undefined
+                    ? ((yield* Effect.context<R2>()) as Context.Context<never>)
+                    : undefined
+            if (reports !== undefined) hooks = reports
+            else if (onError !== undefined) {
+                const hook = onError as (report: InternalReport) => Effect.Effect<unknown, unknown>
+                const failures = bus.failures?.()
+                hooks = failures
+                    ? failures.subscriptionQueue(hook, context!)
+                    : standaloneHookQueue(() => bus.logging?.(), hook, context!)
+            }
+            const report = (
+                kind: "handler" | "overflow",
+                cause: Cause.Cause<unknown>,
+                deliveryEvent: EventName,
+                message?: unknown,
+            ) =>
+                Effect.withFiber((fiber) => {
+                    const logger = bus.logging?.()
+                    try {
+                        const internal = makeReport(
+                            {
+                                kind,
+                                cause,
+                                event: deliveryEvent,
+                                command,
+                                subscriptionId: source.id,
+                                message: messageReference(message),
+                            },
+                            logger?.secrets,
+                        )
+                        if (kind === "handler") metrics.handlerFailure(command ?? deliveryEvent, fiber.context)
+                        if (hooks) {
+                            if (kind === "handler") logger?.count("handlerFailures")
+                            hooks.offer(internal)
+                            return Effect.void
+                        }
+                        const failures = bus.failures?.()
+                        if (failures) failures.report(internal, fiber.context)
+                        else if (logger) logHandlerReport(logger, internal, fiber.context)
+                    } catch (fault) {
+                        // Reporting never alters handler scheduling or subscription lifetime
+                        logger?.outputFailure(fault)
+                    }
+                    return Effect.void
+                })
+            // Failures after a middleware's next are reported where they occur, so next itself never fails and a
+            // middleware cannot hide a handler failure. Interruption still ends the whole invocation. The outcome
+            // records the first reported failure of one invocation for its handler observation
+            type Outcome = InvocationOutcome
+            const failed = (
+                outcome: Outcome,
+                cause: Cause.Cause<unknown>,
+                deliveryEvent: EventName,
+                message: EventMap<M>[K],
+            ) => {
+                outcome.failure ??= cause
+                return report("handler", cause, deliveryEvent, message)
+            }
+            const reported = (
+                effect: Effect.Effect<unknown, unknown, R>,
+                deliveryEvent: EventName,
+                message: EventMap<M>[K],
+                outcome: Outcome,
+            ) =>
+                effect.pipe(
+                    Effect.asVoid,
+                    Effect.catchCause((cause) =>
+                        Cause.hasInterrupts(cause)
+                            ? Effect.failCause(
+                                  Cause.fromReasons<never>(
+                                      cause.reasons.filter((reason) => reason._tag !== "Fail") as never,
+                                  ),
+                              )
+                            : failed(outcome, cause, deliveryEvent, message),
+                    ),
+                )
+            // Run the middleware registered when this invocation starts, first registered outermost, around the handler
+            const invoke = (
+                deliveryEvent: K,
+                message: EventMap<M>[K],
+                context: EventContext<K, M>,
+                outcome: Outcome,
+            ): Effect.Effect<unknown, unknown, R> => {
+                const chain = bus.#middleware
+                if (chain.length === 0) return deliver(deliveryEvent, message, context)
+                const invocation = Object.freeze({
+                    event: deliveryEvent,
+                    payload: message,
+                    context,
+                    subscriptionId: source.id,
+                }) as EventInvocation<MessageCore>
+                const step = (index: number): Effect.Effect<unknown, unknown, R> => {
+                    if (index === chain.length) return Effect.suspend(() => deliver(deliveryEvent, message, context))
+                    return Effect.suspend(() => {
+                        let started: Deferred.Deferred<void> | undefined
+                        let finished = false
+                        const next: Effect.Effect<void, never, R> = Effect.suspend(() => {
+                            if (finished)
+                                return failed(
+                                    outcome,
+                                    Cause.fail(
+                                        new ConfigurationError(
+                                            "next",
+                                            "Event middleware called next after it finished, so the rest of the chain did not run",
+                                            { hint: "Return or await the result of next inside the middleware" },
                                         ),
-                                        message,
-                                    )
-                                // A repeated call observes the same run instead of invoking the handler again
-                                if (started) return Deferred.await(started)
-                                const done = (started = Deferred.makeUnsafe<void>())
-                                return reported(step(index + 1), message, outcome).pipe(
-                                    Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(done, Effect.void))),
+                                    ),
+                                    deliveryEvent,
+                                    message,
                                 )
-                            })
-                            return Effect.exit(
-                                Effect.suspend(() => chain[index]!(invocation, next as Effect.Effect<void>)),
-                            ).pipe(
-                                Effect.flatMap((exit) => {
-                                    finished = true
-                                    // A middleware that started next without awaiting it still holds this handler slot until the chain ends
-                                    return started ? Deferred.await(started).pipe(Effect.andThen(exit)) : exit
-                                }),
+                            // A repeated call observes the same run instead of invoking the handler again
+                            if (started) return Deferred.await(started)
+                            const done = (started = Deferred.makeUnsafe<void>())
+                            return reported(step(index + 1), deliveryEvent, message, outcome).pipe(
+                                Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(done, Effect.void))),
                             )
                         })
-                    }
-                    return step(0)
-                }
-                /** Report one finished invocation to the application observer */
-                const observeInvocation = (
-                    exit: Exit.Exit<unknown, unknown>,
-                    outcome: Outcome,
-                    context: EventContext,
-                    startedAt: number,
-                ) => {
-                    const logger = bus.logging?.()
-                    const cancelled = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
-                    const failure = cancelled ? undefined : outcome.failure
-                    emitObservation(logger, {
-                        type: "handler",
-                        event,
-                        ...(outcome.command === undefined ? {} : { command: outcome.command }),
-                        subscriptionId: source.id,
-                        shardId: context.shardId,
-                        durationMs: performance.now() - startedAt,
-                        outcome: cancelled ? "cancelled" : failure ? "failure" : "success",
-                        ...(failure ? failureFacts(primaryError(failure), logger?.secrets ?? []) : {}),
+                        return Effect.exit(
+                            Effect.suspend(() => chain[index]!(invocation, next as Effect.Effect<void>)),
+                        ).pipe(
+                            Effect.flatMap((exit) => {
+                                finished = true
+                                // A middleware that started next without awaiting it still holds this handler slot until the chain ends
+                                return started ? Deferred.await(started).pipe(Effect.andThen(exit)) : exit
+                            }),
+                        )
                     })
                 }
-                let active = 0
-                let capacity = Deferred.makeUnsafe<void>()
-                // Replace the latch before releasing it. Completion resumes the waiting loop synchronously, and a loop
-                // that found the completed latch again would spin
-                const wake = () => {
-                    const released = capacity
-                    capacity = Deferred.makeUnsafe<void>()
-                    Deferred.doneUnsafe(released, Effect.void)
+                return step(0)
+            }
+            /** Report one finished invocation to the application observer */
+            const observeInvocation = (
+                deliveryEvent: EventName,
+                exit: Exit.Exit<unknown, unknown>,
+                outcome: Outcome,
+                context: EventContext,
+                startedAt: number,
+            ) => {
+                const logger = bus.logging?.()
+                const cancelled = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
+                const failure = cancelled ? undefined : outcome.failure
+                emitObservation(logger, {
+                    type: "handler",
+                    event: deliveryEvent,
+                    ...(outcome.command === undefined ? {} : { command: outcome.command }),
+                    subscriptionId: source.id,
+                    shardId: context.shardId,
+                    durationMs: performance.now() - startedAt,
+                    outcome: cancelled ? "cancelled" : failure ? "failure" : "success",
+                    ...(failure ? failureFacts(primaryError(failure), logger?.secrets ?? []) : {}),
+                })
+            }
+            let active = 0
+            let capacity = Deferred.makeUnsafe<void>()
+            // Replace the latch before releasing it. Completion resumes the waiting loop synchronously, and a loop
+            // that found the completed latch again would spin
+            const wake = () => {
+                const released = capacity
+                capacity = Deferred.makeUnsafe<void>()
+                Deferred.doneUnsafe(released, Effect.void)
+            }
+            const partition = source.limits.partition
+            /** Partition keys with a running invocation, so later events of the same key wait their turn */
+            const busyKeys = new Set<string>()
+            /** Aborts when the subscription stops, which includes a draining shutdown giving up, for partitionReady hooks */
+            const closing = new AbortController()
+            /**
+             * One readiness attempt per key with queued or running work. The entry is the attempt's token: A
+             * completion whose entry is no longer the key's current one is ignored. A key's events leave the queue
+             * only by starting, which needs a ready key, or by this attempt's failure, and an arriving event never
+             * evicts the last waiting event of another key, so a key with a pending attempt always keeps one
+             */
+            interface Readiness {
+                ready: boolean
+                started: boolean
+            }
+            const readiness = partitionReady === undefined ? undefined : new Map<string, Readiness>()
+            /** Keys with an attempt that has not started its hook yet, started by the loop outside the queue scan */
+            const unstarted: string[] = []
+            const track = (key: string) => {
+                if (readiness === undefined || readiness.has(key)) return
+                readiness.set(key, { ready: false, started: false })
+                unstarted.push(key)
+            }
+            /** Forget a ready key that has no waiting or running events, so the map holds only keys with queued or running work */
+            const forgetIdle = (key: string) => {
+                if (readiness?.get(key)?.ready && !busyKeys.has(key) && source.waitingFor(key) === 0)
+                    readiness.delete(key)
+            }
+            /** Whether this key may start: Not running and, with a hook, ready */
+            const isReady = (key: string) => readiness === undefined || readiness.get(key)?.ready === true
+            /** Free a slot's key, and the key's readiness when that left it idle */
+            const finished = (fiberId: number, key: string | undefined) => {
+                bus.#handlerFibers.delete(fiberId)
+                active--
+                if (key !== undefined) {
+                    busyKeys.delete(key)
+                    forgetIdle(key)
                 }
-                const partition = source.limits.partition
-                /** Partition keys with a running invocation, so later events of the same key wait their turn */
-                const busyKeys = new Set<string>()
-                /** Aborts when the subscription stops, which includes a draining shutdown giving up, for partitionReady hooks */
-                const closing = new AbortController()
-                /**
-                 * One readiness attempt per key with queued or running work. The entry is the attempt's token: A
-                 * completion whose entry is no longer the key's current one is ignored. A key's events leave the queue
-                 * only by starting, which needs a ready key, or by this attempt's failure, and an arriving event never
-                 * evicts the last waiting event of another key, so a key with a pending attempt always keeps one
-                 */
-                interface Readiness {
-                    ready: boolean
-                    started: boolean
-                }
-                const readiness = partitionReady === undefined ? undefined : new Map<string, Readiness>()
-                /** Keys with an attempt that has not started its hook yet, started by the loop outside the queue scan */
-                const unstarted: string[] = []
-                const track = (key: string) => {
-                    if (readiness === undefined || readiness.has(key)) return
-                    readiness.set(key, { ready: false, started: false })
-                    unstarted.push(key)
-                }
-                /** Forget a ready key that has no waiting or running events, so the map holds only keys with queued or running work */
-                const forgetIdle = (key: string) => {
-                    if (readiness?.get(key)?.ready && !busyKeys.has(key) && source.waitingFor(key) === 0)
-                        readiness.delete(key)
-                }
-                /** Whether this key may start: Not running and, with a hook, ready */
-                const isReady = (key: string) => readiness === undefined || readiness.get(key)?.ready === true
-                /** Free a slot's key, and the key's readiness when that left it idle */
-                const finished = (fiberId: number, key: string | undefined) => {
-                    bus.#handlerFibers.delete(fiberId)
-                    active--
-                    if (key !== undefined) {
-                        busyKeys.delete(key)
-                        forgetIdle(key)
-                    }
-                    bus.#invocationFinished()
-                    wake()
-                }
-                // An event whose key is running or not ready waits, while a later event of another key can start before it
-                const eligible = (delivery: Delivery<EventMap<M>[K]>) => {
-                    const key = delivery.key
-                    return typeof key !== "string" || (!busyKeys.has(key) && isReady(key))
-                }
-                const worker = (delivery: Delivery<EventMap<M>[K]>) =>
-                    Effect.withFiber((fiber) => {
-                        const { message } = delivery
-                        const context = eventContext<K, M>(delivery)
-                        const outcome: Outcome = { command, failure: undefined }
-                        const startedAt = observing(bus.logging?.()) ? performance.now() : undefined
-                        // Rejection records of this invocation wait for its outcome, so a failure is logged once
-                        const rejections = new RejectionScope()
-                        invocationOutcomes.set(rejections, outcome)
-                        let untrack: (() => void) | undefined
-                        const invocation = Effect.gen(function* () {
-                            bus.#handlerFibers.add(fiber.id)
-                            untrack = bus.callbackRuns.track(rejections)
-                            yield* Effect.scoped(Effect.suspend(() => invoke(message, context, outcome))).pipe(
-                                Effect.withSpan(
-                                    command === undefined ? "fluxerly.event.handle" : "fluxerly.command.execute",
-                                    {
-                                        attributes: {
-                                            "fluxerly.event": event,
-                                            "fluxerly.subscription": source.id,
-                                            ...(command === undefined ? {} : { "fluxerly.command": command }),
-                                        },
+                bus.#invocationFinished()
+                wake()
+            }
+            // An event whose key is running or not ready waits, while a later event of another key can start before it
+            const eligible = (delivery: Delivery<EventMap<M>[K]>) => {
+                const key = delivery.key
+                return typeof key !== "string" || (!busyKeys.has(key) && isReady(key))
+            }
+            const worker = (delivery: Delivery<EventMap<M>[K]>) =>
+                Effect.withFiber((fiber) => {
+                    const { message } = delivery
+                    const deliveryEvent = delivery.event as K
+                    const context = eventContext<K, M>(delivery)
+                    const outcome: Outcome = { command, failure: undefined }
+                    const startedAt = observing(bus.logging?.()) ? performance.now() : undefined
+                    // Rejection records of this invocation wait for its outcome, so a failure is logged once
+                    const rejections = new RejectionScope()
+                    invocationOutcomes.set(rejections, outcome)
+                    let untrack: (() => void) | undefined
+                    const invocation = Effect.gen(function* () {
+                        bus.#handlerFibers.add(fiber.id)
+                        untrack = bus.callbackRuns.track(rejections)
+                        yield* Effect.scoped(
+                            Effect.suspend(() => invoke(deliveryEvent, message, context, outcome)),
+                        ).pipe(
+                            Effect.withSpan(
+                                command === undefined ? "fluxerly.event.handle" : "fluxerly.command.execute",
+                                {
+                                    attributes: {
+                                        "fluxerly.event": deliveryEvent,
+                                        "fluxerly.subscription": source.id,
+                                        ...(command === undefined ? {} : { "fluxerly.command": command }),
                                     },
-                                    // The SDK-internal call site gives applications nothing, and capturing it costs every invocation
-                                    { captureStackTrace: false },
-                                ),
-                                Effect.onExit((exit) =>
-                                    Effect.sync(() => {
-                                        source.recordCleanup(exit)
-                                    }),
-                                ),
-                                Effect.catchCause((cause) => {
-                                    if (Cause.hasInterrupts(cause))
-                                        return Effect.failCause(
-                                            Cause.fromReasons(cause.reasons.filter((reason) => reason._tag !== "Fail")),
-                                        )
-                                    return failed(outcome, cause, message)
-                                }),
-                            )
-                        })
-                        return withRejectionScope(invocation, rejections).pipe(
-                            Effect.ensuring(
-                                Effect.sync(() => {
-                                    untrack?.()
-                                    rejections.end()
-                                }),
+                                },
+                                // The SDK-internal call site gives applications nothing, and capturing it costs every invocation
+                                { captureStackTrace: false },
                             ),
                             Effect.onExit((exit) =>
                                 Effect.sync(() => {
-                                    invocationOutcomes.delete(rejections)
-                                    if (startedAt !== undefined) observeInvocation(exit, outcome, context, startedAt)
+                                    source.recordCleanup(exit)
+                                }),
+                            ),
+                            Effect.catchCause((cause) => {
+                                if (Cause.hasInterrupts(cause))
+                                    return Effect.failCause(
+                                        Cause.fromReasons(cause.reasons.filter((reason) => reason._tag !== "Fail")),
+                                    )
+                                return failed(outcome, cause, deliveryEvent, message)
+                            }),
+                        )
+                    })
+                    return withRejectionScope(invocation, rejections).pipe(
+                        Effect.ensuring(
+                            Effect.sync(() => {
+                                untrack?.()
+                                rejections.end()
+                            }),
+                        ),
+                        Effect.onExit((exit) =>
+                            Effect.sync(() => {
+                                invocationOutcomes.delete(rejections)
+                                if (startedAt !== undefined)
+                                    observeInvocation(deliveryEvent, exit, outcome, context, startedAt)
+                            }),
+                        ),
+                    )
+                })
+            /**
+             * Run the hook of one attempt. A hook that completes at once marks the key ready before the next scan.
+             * A failed attempt reports each waiting event of the key as a failure of its handler and forgets the key.
+             * A defect in the cleanup of an interrupted hook joins the subscription's outcome, like a handler's
+             */
+            const settle = (key: string, entry: Readiness) =>
+                Effect.suspend((): Effect.Effect<unknown, unknown> => {
+                    const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
+                    return Effect.isEffect(result)
+                        ? result
+                        : Effect.fail(
+                              new ConfigurationError(
+                                  "partitionReady",
+                                  'The option "partitionReady" must return an Effect',
+                              ),
+                          )
+                }).pipe(
+                    Effect.scoped,
+                    Effect.provideContext(context!),
+                    Effect.onExit((exit) =>
+                        Effect.sync(() => {
+                            source.recordCleanup(exit)
+                        }),
+                    ),
+                    Effect.exit,
+                    Effect.flatMap((exit) => {
+                        if (!source.active || readiness!.get(key) !== entry) return Effect.void
+                        if (Exit.isSuccess(exit)) {
+                            entry.ready = true
+                            forgetIdle(key)
+                            wake()
+                            return Effect.void
+                        }
+                        readiness!.delete(key)
+                        return Effect.forEach(
+                            source.takeKey(key),
+                            (held) => report("handler", exit.cause, held.event, held.message),
+                            { discard: true },
+                        ).pipe(
+                            Effect.andThen(
+                                Effect.sync(() => {
+                                    bus.#signalProgress()
+                                    wake()
                                 }),
                             ),
                         )
-                    })
-                /**
-                 * Run the hook of one attempt. A hook that completes at once marks the key ready before the next scan.
-                 * A failed attempt reports each waiting event of the key as a failure of its handler and forgets the key.
-                 * A defect in the cleanup of an interrupted hook joins the subscription's outcome, like a handler's
-                 */
-                const settle = (key: string, entry: Readiness) =>
-                    Effect.suspend((): Effect.Effect<unknown, unknown> => {
-                        const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
-                        return Effect.isEffect(result)
-                            ? result
-                            : Effect.fail(
-                                  new ConfigurationError(
-                                      "partitionReady",
-                                      'The option "partitionReady" must return an Effect',
-                                  ),
-                              )
-                    }).pipe(
-                        Effect.scoped,
-                        Effect.provideContext(context!),
-                        Effect.onExit((exit) =>
-                            Effect.sync(() => {
-                                source.recordCleanup(exit)
-                            }),
-                        ),
-                        Effect.exit,
-                        Effect.flatMap((exit) => {
-                            if (!source.active || readiness!.get(key) !== entry) return Effect.void
-                            if (Exit.isSuccess(exit)) {
-                                entry.ready = true
-                                forgetIdle(key)
-                                wake()
-                                return Effect.void
-                            }
-                            readiness!.delete(key)
-                            return Effect.forEach(
-                                source.takeKey(key),
-                                (held) => report("handler", exit.cause, held.message),
-                                { discard: true },
-                            ).pipe(
-                                Effect.andThen(
-                                    Effect.sync(() => {
-                                        bus.#signalProgress()
-                                        wake()
-                                    }),
-                                ),
-                            )
-                        }),
-                    )
-                /** Start the hook of every key that has none yet, including keys that a hook admits while it runs */
-                const startReadiness = () =>
-                    Effect.gen(function* () {
-                        while (unstarted.length) {
-                            for (const key of unstarted.splice(0)) {
-                                const entry = readiness?.get(key)
-                                if (!entry || entry.started) continue
-                                entry.started = true
-                                // Scope-bound, so a stopping subscription interrupts every running hook
-                                yield* Effect.forkScoped(settle(key, entry), { startImmediately: true })
-                            }
+                    }),
+                )
+            /** Start the hook of every key that has none yet, including keys that a hook admits while it runs */
+            const startReadiness = () =>
+                Effect.gen(function* () {
+                    while (unstarted.length) {
+                        for (const key of unstarted.splice(0)) {
+                            const entry = readiness?.get(key)
+                            if (!entry || entry.started) continue
+                            entry.started = true
+                            // Scope-bound, so a stopping subscription interrupts every running hook
+                            yield* Effect.forkScoped(settle(key, entry), { startImmediately: true })
                         }
-                    })
-                // Allocate work only for received messages, not one idle fiber for every configured concurrency slot
-                const program = Effect.scoped(
-                    Effect.gen(function* () {
-                        if (partition !== undefined) {
-                            source.onArrival((key) => {
-                                if (key !== undefined) track(key)
-                                wake()
-                            })
-                            // Events that arrived before this loop started
-                            for (const key of source.waitingKeys()) track(key)
+                    }
+                })
+            // Allocate work only for received messages, not one idle fiber for every configured concurrency slot
+            const program = Effect.scoped(
+                Effect.gen(function* () {
+                    if (partition !== undefined) {
+                        source.onArrival((key) => {
+                            if (key !== undefined) track(key)
+                            wake()
+                        })
+                        // Events that arrived before this loop started
+                        for (const key of source.waitingKeys()) track(key)
+                    }
+                    while (source.active) {
+                        if (readiness) yield* startReadiness()
+                        if (active >= source.limits.concurrency) {
+                            const latch = capacity
+                            // A hook may have admitted a key while the loop yielded, and its wake-up is already spent
+                            if (unstarted.length) continue
+                            yield* Deferred.await(latch)
+                            continue
                         }
-                        while (source.active) {
-                            if (readiness) yield* startReadiness()
-                            if (active >= source.limits.concurrency) {
-                                const latch = capacity
-                                // A hook may have admitted a key while the loop yielded, and its wake-up is already spent
-                                if (unstarted.length) continue
+                        let delivery: Delivery<EventMap<M>[K]> | null | undefined
+                        let key: string | undefined
+                        if (partition === undefined) {
+                            delivery = yield* source.takeDelivery()
+                            if (delivery === null || !source.active) return
+                        } else {
+                            // Nothing can arrive or finish between this scan and the wait, so no wake-up is missed
+                            const latch = capacity
+                            if (unstarted.length) continue
+                            delivery = source.takeFirst(eligible)
+                            if (delivery === undefined) {
                                 yield* Deferred.await(latch)
                                 continue
                             }
-                            let delivery: Delivery<EventMap<M>[K]> | null | undefined
-                            let key: string | undefined
-                            if (partition === undefined) {
-                                delivery = yield* source.takeDelivery()
-                                if (delivery === null || !source.active) return
-                            } else {
-                                // Nothing can arrive or finish between this scan and the wait, so no wake-up is missed
-                                const latch = capacity
-                                if (unstarted.length) continue
-                                delivery = source.takeFirst(eligible)
-                                if (delivery === undefined) {
-                                    yield* Deferred.await(latch)
-                                    continue
-                                }
-                                const selected = delivery.key ?? ""
-                                if (typeof selected !== "string") {
-                                    // The handler cannot run without a key, so the failure is reported in its place
-                                    yield* report("handler", Cause.fail(selected.failure), delivery.message)
-                                    bus.#signalProgress()
-                                    continue
-                                }
-                                key = selected
-                                busyKeys.add(key)
+                            const selected = delivery.key ?? ""
+                            if (typeof selected !== "string") {
+                                // The handler cannot run without a key, so the failure is reported in its place
+                                yield* report("handler", Cause.fail(selected.failure), delivery.event, delivery.message)
+                                bus.#signalProgress()
+                                continue
                             }
-                            active++
-                            bus.#running++
-                            const invocation = yield* Effect.forkScoped(
-                                worker(delivery).pipe(
-                                    // allow-silent: The worker reports handler failures itself, so only interruption reaches this point
-                                    Effect.catchCause(() => Effect.void),
-                                ),
-                            )
-                            const selectedKey = key
-                            invocation.addObserver(() => finished(invocation.id, selectedKey))
+                            key = selected
+                            busyKeys.add(key)
                         }
-                    }).pipe(
-                        Effect.onExit(() =>
-                            Effect.sync(() => {
-                                source.stop()
-                                closing.abort()
-                            }),
-                        ),
-                    ),
-                ).pipe(
-                    Effect.interruptible,
-                    Effect.onExit((exit) =>
-                        Effect.gen(function* () {
+                        active++
+                        bus.#running++
+                        const invocation = yield* Effect.forkScoped(
+                            worker(delivery).pipe(
+                                // allow-silent: The worker reports handler failures itself, so only interruption reaches this point
+                                Effect.catchCause(() => Effect.void),
+                            ),
+                        )
+                        const selectedKey = key
+                        invocation.addObserver(() => finished(invocation.id, selectedKey))
+                    }
+                }).pipe(
+                    Effect.onExit(() =>
+                        Effect.sync(() => {
                             source.stop()
-                            if (source.failure) yield* report("overflow", Cause.fail(source.failure))
-                            source.finish(exit)
+                            closing.abort()
                         }),
                     ),
-                    // allow-silent: The source.finish call retains the subscription outcome for waitForClose
-                    Effect.catchCause(() => Effect.void),
-                )
-                // Effect 4.0.6 and later never start work forked into a closed scope, so close the subscription here
-                if (scope.state._tag === "Closed") {
-                    source.stop()
-                    source.finish(Exit.interrupt())
-                    return source
-                }
-                // Effect.forkIn retains the registration caller's context, with no hidden native runPromise or detached runtime
-                // Install closure before enabling interruption, including cancellation before the first fiber turn
-                const fiber = yield* Effect.forkIn(program, scope, { uninterruptible: true })
-                source.manage(() => fiber.interruptUnsafe())
+                ),
+            ).pipe(
+                Effect.interruptible,
+                Effect.onExit((exit) =>
+                    Effect.gen(function* () {
+                        source.stop()
+                        if (source.failure)
+                            yield* report(
+                                "overflow",
+                                Cause.fail(source.failure),
+                                source.overflowEvent ?? source.meta.event,
+                            )
+                        source.finish(exit)
+                    }),
+                ),
+                // allow-silent: The source.finish call retains the subscription outcome for waitForClose
+                Effect.catchCause(() => Effect.void),
+            )
+            // Effect 4.0.6 and later never start work forked into a closed scope, so close the subscription here
+            if (scope.state._tag === "Closed") {
+                source.stop()
+                source.finish(Exit.interrupt())
                 return source
-            }),
-        )
+            }
+            // Effect.forkIn retains the registration caller's context, with no hidden native runPromise or detached runtime
+            // Install closure before enabling interruption, including cancellation before the first fiber turn
+            const fiber = yield* Effect.forkIn(program, scope, { uninterruptible: true })
+            source.manage(() => fiber.interruptUnsafe())
+            return source
+        })
     }
 }
 

@@ -25,7 +25,7 @@ import { nativeMiddleware, waitForEvent } from "#sdk/internal/events"
 import { sharedReportQueue } from "#sdk/internal/failures"
 import { EventOverflowError, type EventWaitFailure } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
-import type { EventBufferOptions, EventContext, EventWaitOptions, EventMap, EventName } from "#sdk/events"
+import type { EventBufferOptions, EventContext, EventEntry, EventWaitOptions, EventMap, EventName } from "#sdk/events"
 import { type Instance } from "./instance.js"
 import { type FailureReport } from "./failures.js"
 import {
@@ -348,6 +348,59 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
         event: K,
         handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
         options?: EventHandlerOptions<E2, R2, EventMap<M>[K]>,
+    ): Effect.Effect<Subscription, never, R | R2 | Scope.Scope>
+    /**
+     * Register one handler for future events of several types on a single shared queue and ordering boundary, before or after connecting the client.
+     * Use the returned Subscription to close all listed event listeners atomically and observe waitForClose.
+     * Each listed event counts as subscribed for automatic gateway filtering, no history is replayed and HTTP operations do not create events locally.
+     * Enabled cache updates happen before the handler runs and do not depend on the subscription succeeding, including its overflow
+     *
+     * Every event in the list enters the same bounded queue in arrival order.
+     * With a partition, events of different types that share a partition key run strictly one at a time in arrival order, while events for other keys can run side by side up to concurrency.
+     * A partition function receives the same frozen `{ event, payload }` entry as the handler, while `"guild"` and `"channel"` read each event's own community or channel ID.
+     * Handlers run one at a time by default, except when `partition` is set or `events` includes `messageCreate`, which default to concurrency 8.
+     * Default pending limits are 256 payloads or 4 MiB of full source JSON across the shared queue, with overflow dropOldest by default
+     *
+     * A failed handler is isolated and not retried.
+     * Its original failure, with the arriving event's name, subscription ID and message IDs, goes to this subscription's onError, else the client-level onError, else an Error log record.
+     * Registration misuse, such as an empty array, a duplicate event name or an unknown event name, fails with ConfigurationError
+     *
+     * Each invocation also receives an EventContext with the receiving shard, its session epoch, its receipt, the received frame size and, for an event that changes or removes a cached entity, the previous snapshot of the enabled cache.
+     * Event middleware registered with use runs around every handler invocation with the arriving event's own name and payload
+     *
+     * @remarks
+     * The handler receives the frozen `{ event, payload }` entry and the EventContext, and returns the Effect to run.
+     * The subscription belongs to the Scope and context that execute this Effect, without a separate SDK runtime.
+     * Registration misuse is a defect carrying ConfigurationError.
+     * Registration after shutdown began, such as from a handler still being interrupted by shutdown, is not misuse: It
+     * returns an already-closed Subscription whose handler never runs and whose waitForClose succeeds, and writes a Warn
+     * log record with code events.registeredAfterShutdown.
+     * Handler failures are reported with their complete Cause through the Effect logger.
+     * Client or registration-scope closure interrupts handlers and awaits handler cleanup
+     *
+     * @example
+     * ```ts
+     * import { Effect } from "effect"
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export function reactionRoleListener(client: Client, roleId: string) {
+     *     return client.onMany(
+     *         ["messageReactionAdd", "messageReactionRemove"],
+     *         ({ event, payload }) => {
+     *             if (!payload.guildId) return Effect.void
+     *             const member = { guildId: payload.guildId, userId: payload.userId }
+     *             return event === "messageReactionAdd"
+     *                 ? client.members.addRole(member, roleId)
+     *                 : client.members.removeRole(member, roleId)
+     *         },
+     *         { partition: ({ payload }) => payload.userId },
+     *     )
+     * }
+     * ```
+     */
+    onMany<E, R, E2 = never, R2 = never, const K extends EventName = EventName>(
+        events: readonly [K, ...K[]],
+        handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
+        options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,
     ): Effect.Effect<Subscription, never, R | R2 | Scope.Scope>
     /**
      * Add event middleware that runs around every later on handler invocation, for every event and subscription, including
@@ -762,6 +815,25 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                         const callerScope = yield* Effect.scope
                         const source = yield* owner.events
                             .on(event, {
+                                handler,
+                                options,
+                                onError: options?.onError,
+                                scope: callerScope,
+                                partitionReady: options?.partitionReady,
+                                reports: sharedReportQueue(options),
+                            })
+                            .pipe(Effect.orDie)
+                        return nativeSubscription(source)
+                    }),
+                onMany: <E, R, E2 = never, R2 = never, const K extends EventName = EventName>(
+                    events: readonly [K, ...K[]],
+                    handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
+                    options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,
+                ) =>
+                    Effect.gen(function* () {
+                        const callerScope = yield* Effect.scope
+                        const source = yield* owner.events
+                            .onMany(events, {
                                 handler,
                                 options,
                                 onError: options?.onError,

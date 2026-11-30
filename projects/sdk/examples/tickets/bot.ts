@@ -1,4 +1,4 @@
-import { ChannelType, Permissions, defineBot, format, guards, orThrow, runBot } from "@neontechspace/fluxerly"
+import { ChannelType, defineBot, format, guards, orThrow, permissionBits, runBot } from "@neontechspace/fluxerly"
 
 function requiredEnv(name: string) {
     const value = process.env[name]
@@ -6,7 +6,7 @@ function requiredEnv(name: string) {
     return value
 }
 
-const access = Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory
+const access = permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"])
 // Setup reads the required settings, so a test can import this file without them
 let categoryId = ""
 let staffRoleId = ""
@@ -27,8 +27,7 @@ export const bot = defineBot({
                 // One attempt per member per minute, and the name check below keeps one open ticket per member
                 cooldown: { durationMs: 60_000, per: "user" },
                 execute: async ({ client, message, reply }) => {
-                    const guildId = message.guildId
-                    if (guildId === undefined) return
+                    const { guildId } = message
                     const name = `ticket-${message.author.id}`
                     const channels = orThrow(await client.channels.fetchAll(guildId))
                     const open = channels.find((channel) => channel.parentId === categoryId && channel.name === name)
@@ -44,10 +43,10 @@ export const bot = defineBot({
                             parentId: categoryId,
                             // Hide the channel from other members. The member, the staff role and the bot can see it, as can the owner and Administrators
                             permissionOverwrites: [
-                                { id: guildId, type: "role", allow: 0n, deny: Permissions.ViewChannel },
-                                { id: staffRoleId, type: "role", allow: access, deny: 0n },
-                                { id: message.author.id, type: "member", allow: access, deny: 0n },
-                                { id: bot.id, type: "member", allow: access, deny: 0n },
+                                permissionBits.overwrite({ id: guildId, type: "role", deny: ["ViewChannel"] }),
+                                permissionBits.overwrite({ id: staffRoleId, type: "role", allow: access }),
+                                permissionBits.overwrite({ id: message.author.id, type: "member", allow: access }),
+                                permissionBits.overwrite({ id: bot.id, type: "member", allow: access }),
                             ],
                         }),
                     )
