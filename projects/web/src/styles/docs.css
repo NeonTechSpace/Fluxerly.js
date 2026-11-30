@@ -1411,7 +1411,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 @media (hover: none) {
     .docs-prose .entry-mark {
         display: inline-block;
-        opacity: 0.55;
+        opacity: 0.9;
     }
 
     .docs-prose .entry-mark::after {

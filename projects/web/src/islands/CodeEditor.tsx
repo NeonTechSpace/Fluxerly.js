@@ -69,7 +69,7 @@ const fluxerlyEditorTheme = EditorView.theme(
         },
         ".cm-gutters": {
             backgroundColor: "#050820",
-            color: "rgb(195 200 230 / 0.42)",
+            color: "rgb(195 200 230 / 0.62)",
             borderRight: "1px solid rgb(160 190 255 / 0.1)",
             paddingRight: "6px",
             zIndex: "2",

@@ -426,6 +426,18 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         font-weight: var(--weight-medium);
     }
 
+    @media (max-width: 899px), (any-pointer: coarse) {
+        .more {
+            row-gap: 0;
+        }
+
+        .more a {
+            display: inline-flex;
+            align-items: center;
+            min-height: 44px;
+        }
+    }
+
     :global(.night[data-still]) .item,
     :global(.night[data-still]) .item::details-content,
     :global(.night[data-still]) .mark,

@@ -100,6 +100,8 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         --shown: min(var(--size), var(--companion-cap, var(--size)));
         --tx: 0px;
         --ty: 0px;
+        --rx: 0deg;
+        --ry: 0deg;
         --lit: 0;
         --depth: var(--depth-companion);
         --anchor: 0px;
@@ -113,12 +115,12 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         pointer-events: none;
         user-select: none;
 
-        /* The reader's light pulls it a little. It floats a little nearer than the reading: the page's scroll
-           timeline drifts it by its share of the scroll from its anchor, which the night's script sets with the
-           other layers of space, so it moves in step with the page instead of a frame behind it. Longhands
-           only: the build's CSS minifier folds a following animation-timeline into an animation shorthand,
+        /* The reader's light pulls and turns it a little in 3D space. It floats a little nearer than the reading:
+           the page's scroll timeline drifts it by its share of the scroll from its anchor, which the night's script
+           sets with the other layers of space, so it moves in step with the page instead of a frame behind it.
+           Longhands only: the build's CSS minifier folds a following animation-timeline into an animation shorthand,
            which the browser then rejects whole */
-        transform: translate3d(var(--tx), var(--ty), 0);
+        transform: perspective(820px) translate3d(var(--tx), var(--ty), 0) rotateX(var(--rx)) rotateY(var(--ry));
         transition: transform 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
         will-change: transform;
         animation-name: depth-drift;
@@ -286,8 +288,13 @@ const place = (piece: IconPartSet["pieces"][number]) => {
     }
 
     :global(.night[data-still]) .companion,
+    :global(html[data-still]) .companion {
+        animation: none;
+        transition: none;
+        transform: none;
+    }
+
     :global(.night[data-still]) .float,
-    :global(html[data-still]) .companion,
     :global(html[data-still]) .float,
     :global(html[data-still]) .companion[data-live] .part[data-move] {
         animation: none;

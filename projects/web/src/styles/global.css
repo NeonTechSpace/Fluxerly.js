@@ -26,6 +26,15 @@
     line-gap-override: 0%;
 }
 
+/* Self-hosted JetBrains Mono variable font for code blocks, command chips and inline code */
+@font-face {
+    font-family: "JetBrains Mono";
+    font-style: normal;
+    font-weight: 100 800;
+    font-display: swap;
+    src: url("/fonts/jetbrains-mono.woff2") format("woff2");
+}
+
 @theme {
     --color-night: #04051a;
     --color-night-2: #070a26;
@@ -47,7 +56,7 @@
     /* The hairlines between a section's parts: quiet, but there on every screen */
     --color-divider: rgb(160 190 255 / 0.3);
     --font-sans: "Outfit Variable", "Outfit Fallback", system-ui, sans-serif;
-    --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+    --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
 }
 
 /* The site's small design choices, each named once. Art keeps its own colors, and the sky keeps its
@@ -818,7 +827,7 @@ section[id] {
 }
 
 .tk-comment {
-    color: rgb(195 200 230 / 0.58);
+    color: rgb(195 200 230 / 0.66);
     font-style: italic;
 }
 

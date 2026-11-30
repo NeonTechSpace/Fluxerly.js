@@ -417,20 +417,20 @@
 }
 
 .pg-channel-btn[aria-disabled="true"] {
-    color: rgb(195 200 230 / 0.36);
+    color: rgb(195 200 230 / 0.64);
     background: transparent;
     border-color: transparent;
     cursor: not-allowed;
 }
 
 .pg-channel-btn[aria-disabled="true"] .pg-channel-label {
-    color: rgb(195 200 230 / 0.36);
+    color: rgb(195 200 230 / 0.64);
 }
 
 .pg-channel-info-icon {
     display: inline-flex;
     align-items: center;
-    color: rgb(195 200 230 / 0.54);
+    color: rgb(195 200 230 / 0.68);
     flex: none;
     transition: color var(--speed-fast) ease;
 }
@@ -726,7 +726,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
 .pg-hash {
     font-family: var(--font-mono);
     font-size: var(--type-body);
-    color: rgb(195 200 230 / 0.56);
+    color: rgb(195 200 230 / 0.66);
 }
 
 .pg-vtab[aria-selected="true"] .pg-hash {
@@ -1389,6 +1389,16 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
         padding: 0 10px;
     }
 
+    .pg-actions .pg-btn {
+        flex: 1 1 0;
+        gap: 5px;
+        padding: 0 8px;
+    }
+
+    .pg-btn-share {
+        min-width: 0;
+    }
+
     .pg-editor-pane {
         height: 320px;
     }
@@ -1409,5 +1419,35 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
     .pg-composer .pg-btn {
         flex: none;
         padding: 0 12px;
+    }
+}
+
+@media (max-width: 420px) {
+    .pg-right-head {
+        padding: 6px;
+    }
+
+    .pg-view-tabs {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 2px;
+        gap: 1px;
+    }
+
+    .pg-vtab {
+        flex: 1 1 auto;
+        justify-content: center;
+        gap: 3px;
+        padding: 0 5px;
+    }
+
+    .pg-vtab-count {
+        padding: 0 4px;
+    }
+}
+
+@media (max-width: 374px) {
+    .pg-hash {
+        display: none;
     }
 }

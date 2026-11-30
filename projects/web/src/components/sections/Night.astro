@@ -526,7 +526,7 @@ const { stops } = Astro.props
         // Companions turn a little toward the reader's light. Their centers on the page, measured with the line
         const floats = Array.from(night.querySelectorAll<HTMLElement>("[data-float]"))
         let floatBox = new Float32Array(0)
-        const floatWritten: { tx: number; ty: number; lit: number }[] = floats.map(() => ({ tx: 0, ty: 0, lit: 0 }))
+        const floatWritten: { tx: number; ty: number; rx: number; ry: number; lit: number }[] = floats.map(() => ({ tx: 0, ty: 0, rx: 0, ry: 0, lit: 0 }))
         const measureFloats = () => {
             floatBox = new Float32Array(floats.length * 3)
             floats.forEach((element, index) => {
@@ -542,26 +542,48 @@ const { stops } = Astro.props
             })
         }
 
-        // The reader's own light: a soft glow under the content that follows the pointer through space. Its
-        // frame keeps the screen's top left corner as the page scrolls, so the light is placed in screen pixels
+        // The reader's own light and subtle 2.5D camera shift across space planes. The light's frame keeps
+        // the screen's top left corner as the page scrolls, so the light is placed in screen pixels
         const torch = night.querySelector<HTMLElement>("[data-torch]")
         let torchTarget = { x: 0, y: 0 }
         let torchNow = { x: 0, y: 0 }
+        let camTarget = { x: 0, y: 0 }
+        let camNow = { x: 0, y: 0 }
+        let camWritten = { x: 0, y: 0 }
         let torchOn = false
         let torchFrame = 0
+        const writeCam = (x: number, y: number) => {
+            if (Math.abs(x - camWritten.x) < 0.002 && Math.abs(y - camWritten.y) < 0.002) return
+            night.style.setProperty("--cam-x", x.toFixed(3))
+            night.style.setProperty("--cam-y", y.toFixed(3))
+            camWritten = { x, y }
+        }
         const torchStep = () => {
             torchFrame = 0
             if (!torch) return
-            torchNow = { x: torchNow.x + (torchTarget.x - torchNow.x) * 0.12, y: torchNow.y + (torchTarget.y - torchNow.y) * 0.12 }
-            torch.style.transform = `translate3d(${torchNow.x.toFixed(1)}px, ${torchNow.y.toFixed(1)}px, 0)`
-            lightStep()
-            if (Math.abs(torchTarget.x - torchNow.x) + Math.abs(torchTarget.y - torchNow.y) > 0.5) torchFrame = requestAnimationFrame(torchStep)
+            if (torchOn) {
+                torchNow = { x: torchNow.x + (torchTarget.x - torchNow.x) * 0.12, y: torchNow.y + (torchTarget.y - torchNow.y) * 0.12 }
+                torch.style.transform = `translate3d(${torchNow.x.toFixed(1)}px, ${torchNow.y.toFixed(1)}px, 0)`
+            }
+            const goalX = torchOn ? camTarget.x : 0
+            const goalY = torchOn ? camTarget.y : 0
+            camNow = { x: camNow.x + (goalX - camNow.x) * 0.1, y: camNow.y + (goalY - camNow.y) * 0.1 }
+            if (!torchOn && Math.abs(camNow.x) < 0.002 && Math.abs(camNow.y) < 0.002) camNow = { x: 0, y: 0 }
+            writeCam(camNow.x, camNow.y)
+            const tiltMoving = lightStep()
+            const torchMoving = torchOn && Math.abs(torchTarget.x - torchNow.x) + Math.abs(torchTarget.y - torchNow.y) > 0.5
+            const camMoving = Math.abs(goalX - camNow.x) + Math.abs(goalY - camNow.y) > 0.003
+            if (torchMoving || camMoving || tiltMoving) torchFrame = requestAnimationFrame(torchStep)
         }
         night.addEventListener(
             "pointermove",
             (event) => {
                 if (event.pointerType === "touch" || night.hasAttribute("data-still")) return
                 torchTarget = { x: (event.clientX - nightLeft) / zoom, y: event.clientY / zoom }
+                camTarget = {
+                    x: Math.max(-1, Math.min(1, (event.clientX / Math.max(1, window.innerWidth) - 0.5) * 2)),
+                    y: Math.max(-1, Math.min(1, (event.clientY / Math.max(1, viewport) - 0.5) * 2)),
+                }
                 if (!torchOn) {
                     torchOn = true
                     torchNow = torchTarget
@@ -573,8 +595,9 @@ const { stops } = Astro.props
         )
         night.addEventListener("pointerleave", () => {
             torchOn = false
+            camTarget = { x: 0, y: 0 }
             night.toggleAttribute("data-torch-on", false)
-            wakeLight()
+            if (!torchFrame) torchFrame = requestAnimationFrame(torchStep)
         })
 
         // Panels catch the signal: a bead passing a glass panel lights the panel's edge nearest it in the
@@ -593,6 +616,9 @@ const { stops } = Astro.props
         const lightFade = 0.6
         let panels: HTMLElement[] = []
         let panelBox = new Float32Array(0)
+        let panelTiltRx = new Float32Array(0)
+        let panelTiltRy = new Float32Array(0)
+        let panelTilted = new Uint8Array(0)
         let panelNear = new Uint8Array(0)
         let nearCount = 0
         let slotTarget = new Float32Array(0)
@@ -635,6 +661,9 @@ const { stops } = Astro.props
             panels = found
             const count = panels.length
             panelBox = new Float32Array(count * 4)
+            panelTiltRx = new Float32Array(count)
+            panelTiltRy = new Float32Array(count)
+            panelTilted = new Uint8Array(count)
             panelNear = new Uint8Array(count)
             nearCount = 0
             lights = panels.map(() => null)
@@ -652,6 +681,15 @@ const { stops } = Astro.props
         const measurePanels = () => {
             const box = night.getBoundingClientRect()
             panels.forEach((panel, index) => {
+                if (panelTilted[index]) {
+                    panel.style.transform = ""
+                    delete panel.dataset.tilt
+                    panelTiltRx[index] = 0
+                    panelTiltRy[index] = 0
+                    panelTilted[index] = 0
+                    const light = lights[index]
+                    if (light) light.holder.style.transform = ""
+                }
                 const rect = settledRect(panel)
                 panelBox[index * 4] = rect.left - box.left
                 panelBox[index * 4 + 1] = rect.top - box.top
@@ -838,56 +876,126 @@ const { stops } = Astro.props
             if (!signalFrame && built) signalFrame = requestAnimationFrame(signalStep)
         }
 
-        // Companions turn a little toward the reader's light, and the glass panels catch it. Runs on the
-        // frames the light moves or the page scrolls under it, from stored positions only
+        // Companions turn a little toward the reader's light, and the glass panels catch it with subtle
+        // 2.5D perspective tilt. Runs on the frames the light moves or the page scrolls under it, from stored positions only
         let lightFrame = 0
+        const clearPanelTilts = () => {
+            panels.forEach((panel, index) => {
+                if (!panelTilted[index]) return
+                panelTiltRx[index] = 0
+                panelTiltRy[index] = 0
+                panelTilted[index] = 0
+                panel.style.transform = ""
+                delete panel.dataset.tilt
+                const light = lights[index]
+                if (light) light.holder.style.transform = ""
+            })
+        }
         const lightStep = () => {
             lightFrame = 0
-            if (!built) return
+            if (!built) return false
+            const still = night.hasAttribute("data-still")
             const scrollY = scrollTop
             const lx = nightLeft + torchNow.x * zoom
             const ly = torchNow.y * zoom
+            const px = nightLeft + torchTarget.x * zoom
+            const py = torchTarget.y * zoom
             floats.forEach((element, index) => {
                 const cx = floatBox[index * 3]
                 const cy = floatBox[index * 3 + 1] - scrollY
                 const half = floatBox[index * 3 + 2]
                 // Far companions keep their pose while the light is on, and all of them settle once it goes out
-                if (torchOn && (cy + half < -200 || cy - half > viewport + 200)) return
+                if (torchOn && !still && (cy + half < -200 || cy - half > viewport + 200)) return
                 const dx = lx - cx
                 const dy = ly - cy
                 const distance = Math.hypot(dx, dy)
-                const pull = torchOn ? Math.max(0, 1 - distance / 520) : 0
+                const pull = torchOn && !still ? Math.max(0, 1 - distance / 520) : 0
                 const tx = (dx / (distance || 1)) * 10 * pull
                 const ty = (dy / (distance || 1)) * 10 * pull
+                const rx = Math.max(-8.5, Math.min(8.5, (-dy / 360) * 8.5 * pull))
+                const ry = Math.max(-8.5, Math.min(8.5, (dx / 360) * 8.5 * pull))
                 const written = floatWritten[index]
-                if (Math.abs(tx - written.tx) < 0.05 && Math.abs(ty - written.ty) < 0.05 && Math.abs(pull - written.lit) < 0.005) return
+                if (
+                    Math.abs(tx - written.tx) < 0.05 &&
+                    Math.abs(ty - written.ty) < 0.05 &&
+                    Math.abs(rx - written.rx) < 0.08 &&
+                    Math.abs(ry - written.ry) < 0.08 &&
+                    Math.abs(pull - written.lit) < 0.005
+                ) {
+                    return
+                }
                 element.style.setProperty("--tx", `${tx.toFixed(2)}px`)
                 element.style.setProperty("--ty", `${ty.toFixed(2)}px`)
+                element.style.setProperty("--rx", `${rx.toFixed(2)}deg`)
+                element.style.setProperty("--ry", `${ry.toFixed(2)}deg`)
                 element.style.setProperty("--lit", pull.toFixed(2))
                 // Brightening is a filter on the moving layer, which costs a pass on every frame, so it is on only while lit
                 element.toggleAttribute("data-lit", pull > 0.005)
-                floatWritten[index] = { tx, ty, lit: pull }
+                floatWritten[index] = { tx, ty, rx, ry, lit: pull }
             })
-            panels.forEach((_, index) => {
+            let tiltMoving = false
+            panels.forEach((panel, index) => {
                 const left = nightLeft + panelBox[index * 4]
+                const right = nightLeft + panelBox[index * 4 + 2]
                 const top = nightTop + panelBox[index * 4 + 1] - scrollY
                 const bottom = nightTop + panelBox[index * 4 + 3] - scrollY
-                const on = torchOn && bottom > -100 && top < viewport + 100
+                const on = torchOn && !still && bottom > -100 && top < viewport + 100
                 let light = lights[index]
-                if (!on && !light?.torchLit) return
-                light ??= makeLight(index)
-                if (on) {
-                    light.torch.style.transform = `translate3d(${((lx - left) / zoom).toFixed(1)}px, ${((ly - top) / zoom).toFixed(1)}px, 0)`
+                if (on || light?.torchLit) {
+                    light ??= makeLight(index)
+                    if (on) {
+                        light.torch.style.transform = `translate3d(${((lx - left) / zoom).toFixed(1)}px, ${((ly - top) / zoom).toFixed(1)}px, 0)`
+                    }
+                    if (light.torchLit !== on) {
+                        light.torchLit = on
+                        light.torchLayer.hidden = !on
+                        showLight(light)
+                    }
                 }
-                if (light.torchLit !== on) {
-                    light.torchLit = on
-                    light.torchLayer.hidden = !on
-                    showLight(light)
+                const hovered =
+                    on &&
+                    px >= left &&
+                    px <= right &&
+                    py >= top &&
+                    py <= bottom &&
+                    (!panel.hasAttribute("data-rise") || panel.classList.contains("is-in"))
+                let targetRx = 0
+                let targetRy = 0
+                if (hovered) {
+                    const width = Math.max(1, right - left)
+                    const height = Math.max(1, bottom - top)
+                    const nx = Math.max(-1, Math.min(1, ((px - left) / width - 0.5) * 2))
+                    const ny = Math.max(-1, Math.min(1, ((py - top) / height - 0.5) * 2))
+                    const maxTilt = Math.min(2.6, Math.max(1.2, 820 / Math.max(width, height)))
+                    targetRx = -ny * maxTilt
+                    targetRy = nx * maxTilt
+                }
+                const rx = panelTiltRx[index] + (targetRx - panelTiltRx[index]) * 0.22
+                const ry = panelTiltRy[index] + (targetRy - panelTiltRy[index]) * 0.22
+                panelTiltRx[index] = rx
+                panelTiltRy[index] = ry
+                if (Math.abs(rx) > 0.015 || Math.abs(ry) > 0.015) {
+                    const tilt = `perspective(1200px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
+                    panel.style.transform = tilt
+                    panel.dataset.tilt = ""
+                    panelTilted[index] = 1
+                    if (light) light.holder.style.transform = tilt
+                    if (Math.abs(targetRx - rx) > 0.015 || Math.abs(targetRy - ry) > 0.015) tiltMoving = true
+                } else if (panelTilted[index]) {
+                    panelTiltRx[index] = 0
+                    panelTiltRy[index] = 0
+                    panelTilted[index] = 0
+                    panel.style.transform = ""
+                    delete panel.dataset.tilt
+                    if (light) light.holder.style.transform = ""
                 }
             })
+            return tiltMoving
         }
         const wakeLight = () => {
-            if (!lightFrame) lightFrame = requestAnimationFrame(lightStep)
+            if (!lightFrame) lightFrame = requestAnimationFrame(() => {
+                if (lightStep() && !torchFrame) torchFrame = requestAnimationFrame(torchStep)
+            })
         }
 
         let settle = 0
@@ -966,9 +1074,13 @@ const { stops } = Astro.props
         })
         // Time stopping or starting again changes the beads and the reader's light
         const onTimeChange = () => {
-            if (night.hasAttribute("data-still") && torchOn) {
+            if (night.hasAttribute("data-still")) {
                 torchOn = false
+                camTarget = { x: 0, y: 0 }
+                camNow = { x: 0, y: 0 }
+                writeCam(0, 0)
                 night.toggleAttribute("data-torch-on", false)
+                clearPanelTilts()
                 wakeLight()
             }
             if (isStill() && !built) ensureBuilt()
@@ -1025,6 +1137,34 @@ const { stops } = Astro.props
     .night > :global(.field),
     .night :global(.far) {
         z-index: 0;
+    }
+
+    /* Extra horizontal bleed lets the star fields shift with the 2.5D pointer parallax without showing an edge */
+    .night > :global(.field) {
+        inset-inline: -24px;
+    }
+
+    /* Three-plane 2.5D camera shift: far stars drift opposite the pointer, foreground lights drift with it */
+    .night:not([data-still]) > :global(.field-far) {
+        translate: calc(var(--cam-x, 0) * -8px) calc(var(--cam-y, 0) * -5px);
+    }
+
+    .night:not([data-still]) > :global(.field-near) {
+        translate: calc(var(--cam-x, 0) * -18px) calc(var(--cam-y, 0) * -11px);
+    }
+
+    .night:not([data-still]) > .nebula {
+        translate: calc(var(--cam-x, 0) * -12px) calc(var(--cam-y, 0) * -8px);
+    }
+
+    .night:not([data-still]) > :global(.near) {
+        translate: calc(var(--cam-x, 0) * 22px) calc(var(--cam-y, 0) * 14px);
+    }
+
+    .night[data-still] > :global(.field),
+    .night[data-still] > .nebula,
+    .night[data-still] > :global(.near) {
+        translate: none;
     }
 
     .night > :global(section) > :global(:is(.page-grid, .split)) {
@@ -1232,6 +1372,13 @@ const { stops } = Astro.props
         background-image:
             radial-gradient(220px 160px at 50% -100%, rgb(70 227 239 / 0.1), transparent 70%),
             var(--glass-fill);
+    }
+
+    .night:not([data-still]) :global(.glass[data-tilt]) {
+        box-shadow:
+            var(--glass-highlight),
+            0 30px 68px -32px rgb(0 0 0 / 0.94),
+            0 0 0 1px rgb(160 190 255 / 0.12);
     }
 
     /* Glass catches the reader's light where it passes. The light moves over the glass in its own layer,
@@ -1516,7 +1663,7 @@ const { stops } = Astro.props
         justify-content: flex-end;
         gap: 10px;
         height: 30px;
-        color: rgb(195 200 230 / 0.6);
+        color: rgb(195 200 230 / 0.68);
         text-decoration: none;
     }
 
@@ -1541,7 +1688,7 @@ const { stops } = Astro.props
         font-size: var(--type-micro);
         font-weight: var(--weight-semibold);
         line-height: 1;
-        color: rgb(195 200 230 / 0.55);
+        color: rgb(195 200 230 / 0.66);
         transition: color var(--speed-slow) ease;
     }
 
@@ -1673,6 +1820,16 @@ const { stops } = Astro.props
     @media (any-pointer: coarse) {
         .torch-frame {
             display: none;
+        }
+
+        .night > :global(.field),
+        .night > .nebula,
+        .night > :global(.near) {
+            translate: none;
+        }
+
+        .night > :global(.field) {
+            inset-inline: auto;
         }
 
         .rays {

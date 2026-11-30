@@ -569,6 +569,37 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
     }
 }
 
+/* Narrow phones tighten tab padding so the filename stays inside the header instead of clipping off the edge */
+@media (max-width: 420px) {
+    .fr-code-head {
+        gap: 8px;
+        padding-inline: 8px 12px;
+    }
+
+    .fr-tab {
+        padding-inline: 8px;
+    }
+
+    .fr-tab[aria-selected="true"]::after {
+        left: 8px;
+        right: 8px;
+    }
+}
+
+@media (max-width: 359px) {
+    .fr-code-head {
+        flex-wrap: wrap;
+        height: auto;
+        min-height: 50px;
+        padding: 8px 10px;
+        gap: 6px 10px;
+    }
+
+    .fr-tab[aria-selected="true"]::after {
+        bottom: -2px;
+    }
+}
+
 /* The bot is typing: three dots that rise in turn */
 .fr-dots {
     display: inline-flex;
