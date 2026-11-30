@@ -512,7 +512,8 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     }
 
     const trackedBots: DefaultTestBot[] = []
-    let usedEffectImport = mode === "effect"
+    let usedEffectImport = false
+    let usedDefaultImport = false
 
     const sandboxTesting = Object.freeze({
         ...fluxerlyTesting,
@@ -548,6 +549,8 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     const sandboxRequire = (specifier: string): unknown => {
         if (specifier === "@neontechspace/fluxerly/effect" || specifier === "@neontechspace/fluxerly/effect/testing" || specifier === "effect" || specifier.startsWith("effect/")) {
             usedEffectImport = true
+        } else if (specifier === "@neontechspace/fluxerly" || specifier === "@neontechspace/fluxerly/testing") {
+            usedDefaultImport = true
         }
         if (moduleMap.has(specifier)) return moduleMap.get(specifier)
         throw new Error(
@@ -587,7 +590,10 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
             await candidate.ready()
             nextHandle = wrapDefaultTestBot(candidate as DefaultTestBot)
         } else if (isBotConfigLike(candidate)) {
-            if (usedEffectImport) {
+            const hasEffectSourceImport = /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/.test(prepared)
+            const hasDefaultSourceImport = /\b(?:from\s*|import\s*\()["']@neontechspace\/fluxerly(?:\/testing)?["']/.test(prepared)
+            const shouldBootEffect = usedEffectImport || (!usedDefaultImport && (hasEffectSourceImport ? true : hasDefaultSourceImport ? false : mode === "effect"))
+            if (shouldBootEffect) {
                 nextHandle = await bootEffectBot(candidate)
             } else {
                 const bot = fluxerlyTesting.createTestBot({

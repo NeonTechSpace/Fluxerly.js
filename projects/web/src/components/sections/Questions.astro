@@ -101,7 +101,7 @@ export const questions: Question[] = [
     {
         id: "rate-limits",
         question: "What About Rate Limits?",
-        answer: 'Usually. When Fluxer answers with HTTP 429 and names a delay, the SDK waits and sends again if the wait fits the request\'s deadline. A webhook message, or a message on an instance without direct uploads, that carries a Blob, File or stream attachment fails instead, because its body cannot be sent twice. Waits of a second or more are logged as warnings with the code <code class="inline-code">ratelimit.wait</code>',
+        answer: 'Fluxerly handles them automatically. When Fluxer answers with HTTP 429 and names a delay, the SDK waits and sends again if the wait fits the request\'s deadline. A webhook message, or a message on an instance without direct uploads, that carries a Blob, File or stream attachment fails instead, because its body cannot be sent twice. Waits of a second or more are logged as warnings with the code <code class="inline-code">ratelimit.wait</code>',
         href: guide("reliability", "limits-and-retry-rules"),
         link: "Limits and Retry Rules",
     },

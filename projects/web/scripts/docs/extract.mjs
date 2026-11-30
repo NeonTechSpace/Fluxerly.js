@@ -18,7 +18,7 @@ const entryPoints = [
     { module: "index", key: "js-ts", old: "js-ts", title: "JavaScript & TypeScript", importPath: "@neontechspace/fluxerly" },
     { module: "effect", key: "effect", old: "Effect", title: "Effect API", importPath: "@neontechspace/fluxerly/effect" },
     { module: "testing", key: "testing", old: "testing", title: "Testing", importPath: "@neontechspace/fluxerly/testing" },
-    { module: "effect-testing", key: "effect-testing", old: "Effect-testing", title: "Effect testing", importPath: "@neontechspace/fluxerly/effect/testing" },
+    { module: "effect-testing", key: "effect-testing", old: "Effect-testing", title: "Effect Testing", importPath: "@neontechspace/fluxerly/effect/testing" },
 ]
 
 // Effect modules whose types link to Effect's own reference

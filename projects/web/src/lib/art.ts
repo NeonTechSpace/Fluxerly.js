@@ -116,6 +116,7 @@ export const docsIcons: Readonly<Record<string, IconName>> = {
     "quick-start": "first-reply-radio",
     "small-bot": "neonflux-bot",
     examples: "toolbox",
+    cli: "toolbox",
     messages: "messages-plane",
     "announcement-channels": "announce-megaphone",
     commands: "commands-key",

@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { mock, test } from "node:test"
 import ts from "typescript"
 import { endpointView } from "../src/lib/endpoint-view.ts"
-import { botSurface, docsPage, docsPagePath, endpointMap, fallbackOf, readDocs, referenceResolver, routeCallers, routeKey, sidebarPages, specOperations } from "../scripts/docs/endpoints.mjs"
+import { botSurface, docsPage, docsPagePath, endpointMap, fallbackOf, readDocs, referenceResolver, routeCallers, routeKey, sidebarPages, specOperations, typedRestRoutes } from "../scripts/docs/endpoints.mjs"
 import { download, fluxerSource } from "../scripts/docs/fluxer-source.mjs"
 import { RouteAnalyzer, objectMembers, returnedObject, routeTemplate, tableEntries, HOLE_ANY, HOLE_SEGMENT } from "../scripts/docs/sdk-routes.mjs"
 
@@ -189,7 +189,7 @@ test("builds areas in the docs' order with linked methods and fallbacks", () => 
     assert.deepEqual(messages[1].methods, [{ name: "client.messages.send", url: "/docs/api/js-ts/x/#client.messages.send" }])
     assert.equal(messages[1].docs, "https://docs.fluxer.com/http-api/messages/#create-message")
     assert.deepEqual(map.areas[1].routes[0].methods.map((method: { name: string }) => method.name), ["OAuthClient.fetchIdentity"])
-    assert.deepEqual(map.counts, { routes: 5, withMethod: 2, rest: 1, noToken: 1, oauth2: 0, webhookToken: 1 })
+    assert.deepEqual(map.counts, { routes: 5, withMethod: 2, typedCall: 0, rest: 1, noToken: 1, oauth2: 0, webhookToken: 1 })
     assert.deepEqual(missingDocs.sort(), ["POST /auth/login", "POST /webhooks/{}/{}/slack"])
     // The discovery route is not among the kept ones, so the check reports it instead of dropping it silently
     assert.deepEqual(unknownRoutes, ["GET /.well-known/fluxer"])
@@ -345,7 +345,7 @@ test("the page shows only routes a bot can send, areas with the most methods fir
         ["Messages", "Roles"],
     )
     assert.equal(shown[0].routes.length, 2)
-    assert.deepEqual(counts, { routes: 4, withMethod: 3, rest: 1, hidden: 3 })
+    assert.deepEqual(counts, { routes: 4, withMethod: 3, typedCall: 0, rest: 1, ownerOnly: 0, hidden: 3 })
 })
 
 test("Downloads wait out rate limits and server errors, and stop at a real answer", async () => {
@@ -542,6 +542,45 @@ test("every bot route on the generated map without a method says why a bot doesn
     // Read from the map the build generates, so a route Fluxer adds after a pin move fails here until it gets a method or a note
     const generated = JSON.parse(readFileSync(new URL("../content/reference/endpoints.json", import.meta.url), "utf8"))
     const rows = (generated.areas as { routes: { method: string; path: string; methods: unknown[]; fallback?: string; note?: string }[] }[]).flatMap((area) => area.routes)
-    const unexplained = rows.filter((route) => !route.methods.length && route.fallback === "rest" && !route.note).map((route) => `${route.method} ${route.path}`)
+    const unexplained = rows
+        .filter((route) => !route.methods.length && (route.fallback === "rest" || route.fallback === "typedCall") && !route.note)
+        .map((route) => `${route.method} ${route.path}`)
     assert.deepEqual(unexplained, [])
+})
+
+test("sidebarPages rejects unclosed quotes without looping infinitely", () => {
+    assert.throws(() => sidebarPages("starlight({ sidebar: ['http-api/messages })"), /unclosed string/)
+    assert.throws(() => sidebarPages('starlight({ sidebar: ["http-api/messages })'), /unclosed string/)
+    assert.throws(() => sidebarPages("starlight({ sidebar: {} })"), /no array/)
+    // Escaped quotes inside a label do not end the string early
+    const escaped = `starlight({ sidebar: [{ label: 'Bot\\'s HTTP API', items: ['http-api/messages'] }] })`
+    assert.deepEqual(sidebarPages(escaped), ["/http-api/messages/"])
+})
+
+test("routes without a dedicated method that appear in RestRoutes map to Typed Call and client.rest.call", () => {
+    const restRoutesSource = `export interface RestRoutes {
+    readonly "GET /channels/{channel_id}/messages": Route<{}, unknown>
+    readonly "POST /channels/{channel_id}/messages": Route<{}, unknown>
+}
+`
+    const typedRoutes = typedRestRoutes(restRoutesSource)
+    assert.equal(typedRoutes.has("GET /channels/{}/messages"), true)
+    const { kept } = botSurface(specOperations(spec))
+    const reference = (path: string) => `/docs/api/js-ts/x/#${path.toLowerCase()}`
+    const { map } = endpointMap({
+        kept,
+        docs: { sections: new Map(), pages: [], titles: new Map() },
+        operations: [{ name: "client.messages.send", routes: ["POST /channels/{}/messages"] }],
+        reference,
+        typedRoutes,
+    })
+    assert.deepEqual(map.restCall, { name: "client.rest.call", url: "/docs/api/js-ts/x/#client.rest.call" })
+    const rows = (map.areas as { routes: { method: string; path: string; fallback?: string; methods: unknown[] }[] }[]).flatMap((area) => area.routes)
+    const listMessages = rows.find((route) => route.method === "GET" && route.path === "/channels/{channel_id}/messages")!
+    assert.equal(listMessages.fallback, "typedCall")
+    assert.equal(map.counts.typedCall, 1)
+    assert.equal(map.counts.rest, 0)
+    const view = endpointView(map.areas as { routes: { methods: unknown[]; fallback?: string }[] }[])
+    assert.equal(view.counts.typedCall, 1)
+    assert.equal(view.counts.rest, 0)
 })

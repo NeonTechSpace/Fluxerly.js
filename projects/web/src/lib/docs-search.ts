@@ -36,13 +36,15 @@ export interface PagefindData {
     anchors: PagefindAnchor[]
     // search holds other names for the page's topic, joined with commas: A guide's sidebar label and its search front
     // matter
-    meta: { title?: string; group?: string; search?: string }
+    meta: { title?: string; group?: string; kind?: string; search?: string }
 }
+export type SearchHitKind = "guide" | "reference" | "codes"
 export interface Hit {
     url: string
     title: string
     section?: string
     group?: string
+    kind?: SearchHitKind
     excerpt: string
 }
 
@@ -414,8 +416,15 @@ async function toHit(result: PagefindResult, query: Query): Promise<Omit<Ranked,
     const url = section.anchor ? `${data.url.split("#")[0]}#${section.anchor.id}` : data.url
     const titleCovered = coverage(title, query)
     const untitled = { ...query, keys: query.keys.filter((key) => coverage(title, { ...query, keys: [key] }) === 0) }
+    const kindOf = (meta: PagefindData["meta"]): SearchHitKind | undefined => {
+        if (meta.kind === "guide" || meta.kind === "reference" || meta.kind === "codes") return meta.kind
+        if (!meta.group) return undefined
+        if (meta.group === "API reference") return "reference"
+        if (meta.group === "Error and log codes") return "codes"
+        return "guide"
+    }
     return {
-        hit: { url, title, section: heading && heading !== title ? heading : undefined, group: data.meta.group, excerpt: lead + text + tail },
+        hit: { url, title, section: heading && heading !== title ? heading : undefined, group: data.meta.group, kind: kindOf(data.meta), excerpt: lead + text + tail },
         named: Math.max(titled, chosen.named),
         titled,
         // The title and the heading shown with it name the query together, as Configure a Bot and Options at a Glance
@@ -427,7 +436,7 @@ async function toHit(result: PagefindResult, query: Query): Promise<Omit<Ranked,
 }
 
 // The API reference has a page of the same name for each entry point. Its address names the entry point
-const entryNames: Record<string, string> = { "js-ts": "JavaScript & TypeScript", effect: "Effect", testing: "Testing", "effect-testing": "Effect testing" }
+const entryNames: Record<string, string> = { "js-ts": "JavaScript & TypeScript", effect: "Effect", testing: "Testing", "effect-testing": "Effect Testing" }
 
 // One result per place, at most eight. Shown pages of the same name are told apart by their entry point
 function distinct(hits: Hit[]) {

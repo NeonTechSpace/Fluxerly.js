@@ -35,7 +35,7 @@ const accent = "cyan"
         <Fragment slot="title">Arguments Arrive Typed</Fragment>
         <Fragment slot="text">
             <p>Describe each argument once, and the router converts the words after the name before <code class="inline-code">execute</code> runs. With <code class="inline-code">parseQuoted</code> a quoted name counts as one argument, and a duration such as <code class="inline-code">10m</code> arrives as milliseconds</p>
-            <p>A missing or invalid argument never reaches your code. The bot answers with the reason and the command's usage instead</p>
+            <p>A missing or invalid argument never reaches the handler. The bot answers with the reason and the command's usage instead</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Commands with typed arguments" code={typedArguments} />
     </Scene>

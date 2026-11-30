@@ -3,7 +3,7 @@
 import endpointsSource from "@content/reference/endpoints.json?raw"
 
 /** What a reader can use when no Fluxerly method sends a route */
-export type EndpointFallback = "rest" | "noToken" | "oauth2" | "webhookToken" | "ownerOnly" | "voiceServer"
+export type EndpointFallback = "typedCall" | "rest" | "noToken" | "oauth2" | "webhookToken" | "ownerOnly" | "voiceServer"
 
 export interface EndpointRoute {
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
@@ -32,7 +32,8 @@ export interface Endpoints {
     }
     leftOut: { userSession: number; admin: number }
     rest: { name: string; url: string }
-    counts: { routes: number; withMethod: number; rest: number; noToken: number; oauth2: number; webhookToken: number }
+    restCall?: { name: string; url: string }
+    counts: { routes: number; withMethod: number; typedCall?: number; rest: number; noToken: number; oauth2: number; webhookToken: number }
     areas: EndpointArea[]
 }
 

@@ -1,20 +1,23 @@
 ---
 import { CheckIcon, CopyIcon } from "@phosphor-icons/react/ssr"
 import { breakableHtml } from "../../../scripts/docs/code-breaks.mjs"
+import type { PackageManagerCommands } from "../../lib/links"
 
 interface Props {
-    command: string
+    command?: string
+    commands?: PackageManagerCommands
     class?: string
 }
 
-const { command, class: className } = Astro.props
-const [tool, ...rest] = command.split(" ")
+const { command, commands, class: className } = Astro.props
+const initial = commands?.npm ?? command ?? ""
+const [tool, ...rest] = initial.split(" ")
 ---
 
 <!-- On a phone the command may turn at a space or after a slash in the package name, never inside a word -->
-<div class:list={["cmd-chip", className]}>
-    <code><span class="cmd-tool">{tool}</span> <Fragment set:html={breakableHtml(rest.join(" "))} /></code>
-    <button class="copy-button" type="button" aria-label={`Copy ${command}`} data-chip-copy={command}>
+<div class:list={["cmd-chip", className]} data-pm-chip={commands ? JSON.stringify(commands) : undefined}>
+    <code data-chip-code><span class="cmd-tool">{tool}</span> <Fragment set:html={breakableHtml(rest.join(" "))} /></code>
+    <button class="copy-button" type="button" aria-label={`Copy ${initial}`} data-chip-copy={initial}>
         <CopyIcon className="icon-copy" size={17} aria-hidden="true" />
         <CheckIcon className="icon-done" size={17} weight="bold" aria-hidden="true" />
     </button>
@@ -22,7 +25,66 @@ const [tool, ...rest] = command.split(" ")
 </div>
 
 <script>
+    import { segments } from "../../../scripts/docs/code-breaks.mjs"
     import { reportCopyFailed } from "../../lib/copy-failed"
+    import type { PackageManager, PackageManagerCommands } from "../../lib/links"
+
+    const pmKey = "fluxerly.pm.v1"
+    const isManager = (value: unknown): value is PackageManager => value === "npm" || value === "pnpm" || value === "bun"
+
+    const readManager = (): PackageManager => {
+        try {
+            const stored = window.localStorage.getItem(pmKey)
+            return isManager(stored) ? stored : "npm"
+        } catch {
+            return "npm"
+        }
+    }
+
+    const renderCommand = (code: HTMLElement, command: string) => {
+        const [tool, ...rest] = command.split(" ")
+        code.replaceChildren()
+        const toolSpan = document.createElement("span")
+        toolSpan.className = "cmd-tool"
+        toolSpan.textContent = tool ?? ""
+        code.append(toolSpan, document.createTextNode(" "))
+        const tail = rest.join(" ")
+        segments(tail).forEach((part, index) => {
+            if (index > 0) code.append(document.createElement("wbr"))
+            code.append(document.createTextNode(part))
+        })
+    }
+
+    const syncChips = (pm: PackageManager) => {
+        for (const chip of document.querySelectorAll<HTMLElement>("[data-pm-chip]")) {
+            let variants: PackageManagerCommands
+            try {
+                variants = JSON.parse(chip.dataset.pmChip ?? "{}") as PackageManagerCommands
+            } catch {
+                continue
+            }
+            const next = variants[pm] ?? variants.npm
+            if (!next) continue
+            const code = chip.querySelector<HTMLElement>("[data-chip-code]")
+            const button = chip.querySelector<HTMLButtonElement>("[data-chip-copy]")
+            if (code) renderCommand(code, next)
+            if (button) {
+                button.dataset.chipCopy = next
+                button.setAttribute("aria-label", `Copy ${next}`)
+            }
+        }
+    }
+
+    syncChips(readManager())
+    window.addEventListener("fluxerly:pm", (event) => {
+        const next = (event as CustomEvent).detail
+        if (isManager(next)) syncChips(next)
+    })
+    window.addEventListener("pagereveal", () => syncChips(readManager()))
+    window.addEventListener("storage", (event) => {
+        if (event.key === pmKey) syncChips(isManager(event.newValue) ? event.newValue : "npm")
+    })
+
     // Same behavior as the hero's npm chip: copy, show a check for a moment and announce it
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-chip-copy]")) {
         const status = button.parentElement?.querySelector<HTMLElement>("[data-chip-status]")

@@ -37,6 +37,8 @@ function command(metadata, manager) {
             return `${forms.list} ${metadata.package}`
         case "agents":
             return `${forms.exec} fluxerly agents`
+        case "exec":
+            return `${forms.exec} ${metadata.command}`
         default:
             throw new Error(`Unknown command block kind: ${metadata.kind}`)
     }
@@ -218,7 +220,7 @@ export function guideAsMarkdown(source) {
         .replace(/^\{\{init\}\}$/gm, () => "```sh\n" + command({ kind: "init" }, "npm") + "\n```")
         .replace(/```command\n([\s\S]*?)\n```/g, (_, value) => {
             const metadata = JSON.parse(value)
-            return "```sh\n" + (metadata.command ?? command(metadata, "npm")) + "\n```"
+            return "```sh\n" + (metadata.kind === "run" ? metadata.command : command(metadata, "npm")) + "\n```"
         })
         .replace(/\{\{starter:([\w.-]+)\}\}/g, (_, file) => readExample(`starter/${file}`))
         .replace(/\{\{example:([\w-]+\/[\w.-]+)\}\}/g, (_, file) => readExample(file))

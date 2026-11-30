@@ -22,7 +22,7 @@ const items: Item[] = [
     {
         icon: "results-signpost",
         title: "Failures You Can Read",
-        text: "Network calls return a Result, a success or a failure, instead of throwing, so your code handles expected errors where they happen. Every SDK error carries a code, an actionable hint, typo suggestions on unknown options and <code class=\"inline-code\">describeError</code> output, while logs mask tokens and recognized credentials automatically",
+        text: "Network calls return a Result, a success or a failure, instead of throwing, so application code handles expected errors where they happen. Every SDK error carries a code, an actionable hint, typo suggestions on unknown options and <code class=\"inline-code\">describeError</code> output, while logs mask tokens and recognized credentials automatically",
         code: "if (sent.isErr()) throw sent.error",
         href: guide("reliability"),
         link: "Reliability Guide",
@@ -38,7 +38,7 @@ const items: Item[] = [
     {
         icon: "testing-flask",
         title: "Tests Without a Token",
-        text: "<code class=\"inline-code\">createTestBot</code> runs the bot's own options against an in-memory Fluxer, so tests need no network or account",
+        text: "The <code class=\"inline-code\">createTestBot</code> helper runs the bot's own options against an in-memory Fluxer, so tests need no network or account",
         code: 'const replies = await bot.say("!ping")',
         href: guide("testing"),
         link: "Testing Guide",

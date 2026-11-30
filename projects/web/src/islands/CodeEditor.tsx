@@ -22,6 +22,7 @@ import {
     autocompletion,
     closeBrackets,
     closeBracketsKeymap,
+    completionStatus,
     type Completion,
     type CompletionContext,
     type CompletionResult,
@@ -469,6 +470,9 @@ export default function CodeEditor({
             }
         }
 
+        // WCAG 2.1.2: Escape releases Tab indentation so the next Tab or Shift+Tab moves focus out of the editor
+        let tabReleased = false
+
         const state = EditorState.create({
             doc: valueRef.current,
             extensions: [
@@ -493,10 +497,36 @@ export default function CodeEditor({
                 }),
                 hoverTooltip(hoverSource, { hoverTime: 180 }),
                 placeholder("Write @neontechspace/fluxerly TypeScript, JavaScript or Effect code"),
-                EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+                EditorView.contentAttributes.of({
+                    "aria-label": ariaLabel,
+                    "aria-description": "Press Escape then Tab to move focus out of the editor",
+                }),
                 EditorView.domEventHandlers({
                     focus: () => {
+                        tabReleased = false
                         void playgroundTsClient.ensureStarted(filenameRef.current, viewRef.current?.state.doc.toString() ?? valueRef.current)
+                        return false
+                    },
+                    blur: () => {
+                        tabReleased = false
+                        return false
+                    },
+                    pointerdown: () => {
+                        tabReleased = false
+                        return false
+                    },
+                    keydown: (event) => {
+                        if (
+                            tabReleased &&
+                            event.key !== "Tab" &&
+                            event.key !== "Escape" &&
+                            event.key !== "Shift" &&
+                            event.key !== "Control" &&
+                            event.key !== "Alt" &&
+                            event.key !== "Meta"
+                        ) {
+                            tabReleased = false
+                        }
                         return false
                     },
                 }),
@@ -508,13 +538,38 @@ export default function CodeEditor({
                             return true
                         },
                     },
-                    indentWithTab,
+                    {
+                        key: "Escape",
+                        run: (view) => {
+                            if (completionStatus(view.state) !== null) return false
+                            tabReleased = true
+                            return true
+                        },
+                    },
+                    {
+                        key: "Tab",
+                        run: (view) => {
+                            if (tabReleased) {
+                                tabReleased = false
+                                return false
+                            }
+                            return indentWithTab.run ? indentWithTab.run(view) : false
+                        },
+                        shift: (view) => {
+                            if (tabReleased) {
+                                tabReleased = false
+                                return false
+                            }
+                            return indentWithTab.shift ? indentWithTab.shift(view) : false
+                        },
+                    },
                     ...closeBracketsKeymap,
                     ...defaultKeymap,
                     ...historyKeymap,
                 ]),
                 EditorView.updateListener.of((update) => {
                     if (update.docChanged) {
+                        tabReleased = false
                         const nextText = update.state.doc.toString()
                         onChangeRef.current(nextText)
                         playgroundTsClient.updateDocument(filenameRef.current, nextText, false)

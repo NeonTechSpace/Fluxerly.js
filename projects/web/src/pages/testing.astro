@@ -37,8 +37,8 @@ const accent = "violet"
     <Scene id="first-test" step={2} side="right" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="The First Test in the Testing Guide">
         <Fragment slot="title">A First Test with Say</Fragment>
         <Fragment slot="text">
-            <p>The test client is a real client connected to an in-memory Fluxer. <code class="inline-code">say</code> sends a message as a fake user, waits until the bot has finished and returns what it sent</p>
-            <p>The message goes through the SDK's own decoding and handlers, as a real one would. <code class="inline-code">node:test</code> is the runner built into Node.js, so there is nothing else to install</p>
+            <p>The test client is a real client connected to an in-memory Fluxer. The <code class="inline-code">say</code> helper sends a message as a fake user, waits until the bot has finished and returns what it sent</p>
+            <p>The message goes through the SDK's own decoding and handlers, as a real one would. Node.js ships <code class="inline-code">node:test</code> as its built-in runner, so there is nothing else to install</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A first test" code={firstTest} />
         <CommandChip command="node --test --test-timeout=30000 --test-force-exit" />
@@ -56,7 +56,7 @@ const accent = "violet"
     <Scene id="respond" step={4} side="right" {accent} guide={guide("testing", "test-handlers-registered-with-clienton")} guideLabel="Test client.on Handlers">
         <Fragment slot="title">Answer as the API Would</Fragment>
         <Fragment slot="text">
-            <p><code class="inline-code">rest.respond</code> tells the in-memory Fluxer how to answer a request, and returns a route whose <code class="inline-code">next()</code> waits for the request it answered</p>
+            <p>The <code class="inline-code">rest.respond</code> helper tells the in-memory Fluxer how to answer a request, and returns a route whose <code class="inline-code">next()</code> waits for the request it answered</p>
             <p>Code that registers handlers with <code class="inline-code">client.on</code> instead of <code class="inline-code">runBot</code> is tested with <code class="inline-code">createTestClient</code>, the same test client without bot options</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A test with a fake API answer" code={restRespond} />
@@ -66,7 +66,7 @@ const accent = "violet"
         <Fragment slot="title">Skip the Wait with a Test Clock</Fragment>
         <Fragment slot="text">
             <p>With <code class="inline-code">clock: "manual"</code>, the SDK's own timers follow a test clock that moves only when the test calls <code class="inline-code">advance</code>. Scheduled tasks, <code class="inline-code">waitFor</code> and collector timeouts and cache expiry then take no real time, so a ten-minute reminder is tested at once</p>
-            <p><code class="inline-code">advance</code> stops at each deadline on the way and waits for the work due there. Timers in the bot's own code and <code class="inline-code">Date.now()</code> keep real time</p>
+            <p>Calling <code class="inline-code">advance</code> stops at each deadline on the way and waits for the work due there. Timers in the bot's own code and <code class="inline-code">Date.now()</code> keep real time</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A test that moves the clock ten minutes" code={clockTest} />
     </Scene>

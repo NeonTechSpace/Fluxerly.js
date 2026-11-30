@@ -14,6 +14,7 @@ import {
     WarningCircleIcon,
 } from "@phosphor-icons/react"
 import { getExperience, subscribeExperience } from "../lib/experience"
+import { decodeShareState, encodeShareState } from "../lib/playground-share"
 import type {
     ParentToSandboxMessage,
     SandboxBotReply,
@@ -60,8 +61,6 @@ const emptyTelemetry: SandboxTelemetry = {
 }
 
 const runtimeScriptPromises = new Map<string, Promise<string>>()
-const maxShareTokenChars = 65_536
-const maxSharePayloadBytes = 65_536
 const maxChatItems = 120
 const runTimeoutMs = 8_000
 
@@ -128,95 +127,6 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
         `<script>${bootstrap}</script>`,
         "</body></html>",
     ].join("")
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-    let binary = ""
-    for (let index = 0; index < bytes.length; index++) binary += String.fromCharCode(bytes[index]!)
-    return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
-}
-
-function fromBase64Url(value: string): Uint8Array {
-    const normalized = value.replaceAll("-", "+").replaceAll("_", "/")
-    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
-    const binary = atob(padded)
-    const bytes = new Uint8Array(binary.length)
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-    return bytes
-}
-
-async function encodeShareState(payload: { preset: string; mode: SandboxMode; code: string }): Promise<string | null> {
-    const raw = new TextEncoder().encode(JSON.stringify(payload))
-    if (raw.byteLength > maxSharePayloadBytes) return null
-    let token: string
-    if (typeof CompressionStream === "function") {
-        const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate-raw"))
-        const compressed = new Uint8Array(await new Response(stream).arrayBuffer())
-        token = `z.${toBase64Url(compressed)}`
-    } else {
-        token = `r.${toBase64Url(raw)}`
-    }
-    if (token.length > maxShareTokenChars) return null
-    return token
-}
-
-async function readStreamWithByteCap(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | null> {
-    const reader = stream.getReader()
-    const chunks: Uint8Array[] = []
-    let total = 0
-    try {
-        while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            if (!value) continue
-            total += value.byteLength
-            if (total > maxBytes) {
-                await reader.cancel().catch(() => {})
-                return null
-            }
-            chunks.push(value)
-        }
-    } finally {
-        reader.releaseLock()
-    }
-    const merged = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of chunks) {
-        merged.set(chunk, offset)
-        offset += chunk.byteLength
-    }
-    return merged
-}
-
-function parseSharePayload(value: unknown): { preset?: string; mode?: SandboxMode; code: string } | null {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return null
-    const record = value as Record<string, unknown>
-    if (typeof record.code !== "string") return null
-    const preset = typeof record.preset === "string" ? record.preset : undefined
-    const mode = record.mode === "default" || record.mode === "effect" ? record.mode : undefined
-    return { code: record.code, ...(preset ? { preset } : {}), ...(mode ? { mode } : {}) }
-}
-
-async function decodeShareState(token: string): Promise<{ preset?: string; mode?: SandboxMode; code: string } | null> {
-    if (token.length > maxShareTokenChars) return null
-    try {
-        if (token.startsWith("z.") && typeof DecompressionStream === "function") {
-            const bytes = new Uint8Array(fromBase64Url(token.slice(2)))
-            if (bytes.byteLength > maxSharePayloadBytes) return null
-            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-            const raw = await readStreamWithByteCap(stream, maxSharePayloadBytes)
-            if (!raw) return null
-            return parseSharePayload(JSON.parse(new TextDecoder().decode(raw)))
-        }
-        if (token.startsWith("r.")) {
-            const bytes = fromBase64Url(token.slice(2))
-            if (bytes.byteLength > maxSharePayloadBytes) return null
-            return parseSharePayload(JSON.parse(new TextDecoder().decode(bytes)))
-        }
-    } catch {
-        return null
-    }
-    return null
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -415,6 +325,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         setMode(decoded.mode)
                         latestModeRef.current = decoded.mode
                     }
+                    const targetChannel: TsChannel = decoded.sdkChannel === "nightly" && nightlyVersion ? "nightly" : "stable"
+                    if (targetChannel !== "stable") {
+                        setSdkChannel(targetChannel)
+                        void playgroundTsClient.setChannel(targetChannel, (matchedPreset ?? playgroundPresets[0]!).filename, decoded.code)
+                    }
                     setCode(decoded.code)
                     latestCodeRef.current = decoded.code
                     setAutoRun(false)
@@ -450,7 +365,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         return () => {
             active = false
         }
-    }, [])
+    }, [nightlyVersion])
 
     // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click)
     useEffect(() => {
@@ -845,7 +760,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
     const shareLink = async () => {
         if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
-        const token = await encodeShareState({ preset: presetId, mode, code })
+        const token = await encodeShareState({ preset: presetId, mode, sdkChannel, code })
         if (token === null) {
             setShareStatus("too-large")
             appendChat([
@@ -1006,9 +921,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         {shareStatus === "copied"
                             ? "Copied"
                             : shareStatus === "ready"
-                              ? "Link updated"
+                              ? "Link Updated"
                               : shareStatus === "too-large"
-                                ? "Too large"
+                                ? "Too Large"
                                 : "Share"}
                     </button>
                 </div>
@@ -1288,7 +1203,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 disabled={!interactive}
                                 placeholder={
                                     interactive
-                                        ? "Send a message to your running bot, e.g. !ping"
+                                        ? "Send a message to the running bot, e.g. !ping"
                                         : sharedPendingRun
                                           ? "Review the shared snippet and click Run to connect"
                                           : bootState === "loading"

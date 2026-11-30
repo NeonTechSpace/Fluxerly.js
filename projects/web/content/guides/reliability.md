@@ -41,7 +41,7 @@ The bot itself follows the same rule. When a failure stops it, such as a rejecte
 
 Some failures have no caller to return to: A throwing event handler or one that returns an Err, a failed command, a failing [collector](/docs/glossary/#collector) callback or filter, a message cache callback that throws or a subscription closed by a full queue with `overflow: "stop"`
 
-The SDK sends each of them to the client's `onError` option with the original error and the IDs of the message involved. The SDK adds no message content itself, but your own error can contain some. Without a hook it logs them at Error with the full message, stack and cause chain
+The SDK sends each of them to the client's `onError` option with the original error and the IDs of the message involved. The SDK adds no message content itself, though application errors can still contain some. Without a hook it logs them at Error with the full message, stack and cause chain
 
 ```ts
 import { createClient, type FailureReport } from "@neontechspace/fluxerly"

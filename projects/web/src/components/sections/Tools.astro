@@ -2,12 +2,20 @@
 import { ArrowRightIcon } from "@phosphor-icons/react/ssr"
 import CommandChip from "./CommandChip.astro"
 import Companion from "./Companion.astro"
-import { links } from "../../lib/links"
+import { execCommands, links, type PackageManagerCommands } from "../../lib/links"
 
 const code = (text: string) => `<code class="inline-code">${text}</code>`
 
+interface ToolItem {
+    title: string
+    text: string
+    href?: string
+    link?: string
+    commands?: PackageManagerCommands
+}
+
 // Each tool ends in the page it is read about, or the command that runs it
-const items = [
+const items: ToolItem[] = [
     {
         title: "Browser SDK Playground",
         text: `Write and run real JavaScript, TypeScript and Effect bots in the browser on an in-memory Fluxer gateway with live 429, 403 and WebSocket fault injection, plus REST and WebSocket inspection`,
@@ -17,12 +25,12 @@ const items = [
     {
         title: "Offline Setup Checks",
         text: `Run ${code("fluxerly doctor")} offline before a bot connects to catch Node.js, ESM, ${code("tsconfig.json")}, TypeScript 7, Effect peer, ${code(".gitignore")} and ${code(".env")} token prefix mistakes without printing secrets`,
-        command: "npx --no fluxerly doctor",
+        commands: execCommands("fluxerly doctor"),
     },
     {
         title: "Agent-Powered Triage",
         text: `Run ${code("fluxerly triage")} to bundle redacted project facts, the pinned Fluxer server commit and optional live traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other coding agent`,
-        command: "npx --no fluxerly triage",
+        commands: execCommands("fluxerly triage"),
     },
     {
         title: "Docs, Source and Test Helpers",
@@ -33,7 +41,7 @@ const items = [
     {
         title: "Agent Rules and Invite CLI",
         text: `Sync SDK rules into ${code("AGENTS.md")}, ${code("SKILL.md")}, Cursor, Claude and Gemini files with ${code("fluxerly agents")}, or generate bot invite URLs offline with ${code("fluxerly invite")}`,
-        command: "npx --no fluxerly agents",
+        commands: execCommands("fluxerly agents"),
     },
 ]
 
@@ -45,7 +53,7 @@ const facts = ["Browser playground with fault injection", "Offline doctor setup 
     <div class="split" data-side="right">
         <div class="intro" data-rise>
             <h2 class="section-title" id="tools-title"><span class="station" data-station="tools" aria-hidden="true"></span>Tools That Come <span class="hi">with the SDK</span></h2>
-            <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the package you install</p>
+            <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
             <ul class="facts">
                 {
                     facts.map((fact) => (
@@ -67,7 +75,7 @@ const facts = ["Browser playground with fault injection", "Offline doctor setup 
                             <h3>{item.title}</h3>
                             <p class="text" set:html={item.text} />
                             <div class="row">
-                                {item.command && <CommandChip class="chip" command={item.command} />}
+                                {item.commands && <CommandChip class="chip" commands={item.commands} />}
                                 {item.href && (
                                     <a class="prose-link go-link" href={item.href}>
                                         {item.link}

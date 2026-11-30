@@ -20,7 +20,7 @@ Before production use, check how the application handles failures, restarts and 
 | Operating systems | Hosted CI uses Ubuntu. A passing Ubuntu run does not qualify every operating system or container |
 | License           | Free and open source under the Apache License 2.0                                                |
 
-Check the installed package's manifest for its Node.js and Effect requirements. The default API needs Effect internally, and npm or pnpm normally installs that dependency automatically. Native Effect code must use a version within the Effect range listed there, not Effect 3 or an Effect 4 prerelease. Since SDK 1001.0.0 the range starts at Effect 4.1.2, because Effect 4.1.0 fails to type-check in a TypeScript project that has the Node.js types but no `DOM` library, and 4.1.2 is the newest Effect release
+Check the installed package's manifest for its Node.js and Effect requirements. The default API needs Effect internally, and npm, pnpm or Bun normally installs that dependency automatically. Native Effect code must use a version within the Effect peer range listed there (`^4.1.2`), not Effect 3 or an Effect 4 prerelease. Since SDK 1001.0.0 the range starts at Effect 4.1.2, because Effect 4.1.0 fails to type-check in a TypeScript project that has the Node.js types but no `DOM` library
 
 Stable releases follow Epoch Semantic Versioning, so only a new major version or epoch can break existing code, and minor and patch releases are safe to take. Nightly builds can include breaking changes at any time
 

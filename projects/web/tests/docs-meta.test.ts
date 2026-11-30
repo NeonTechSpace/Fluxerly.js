@@ -20,11 +20,11 @@ test("a step that repeats the title is skipped, and steps still clashing go one 
     const qualifiers = titleQualifiers([
         { href: "/docs/api/testing/", title: "Testing", context: ["Overview"] },
         { href: "/docs/api/testing/testing/", title: "Testing", context: ["Testing", "Symbols"] },
-        { href: "/docs/api/effect-testing/testing/", title: "Testing", context: ["Effect testing", "Symbols"] },
+        { href: "/docs/api/effect-testing/testing/", title: "Testing", context: ["Effect Testing", "Symbols"] },
         { href: "/a/", title: "Options", context: ["Effect API", "Client"] },
         { href: "/b/", title: "Options", context: ["Effect API", "Commands"] },
     ])
-    assert.deepEqual([...qualifiers.values()].slice(0, 3), ["Overview", "Symbols", "Effect testing"])
+    assert.deepEqual([...qualifiers.values()].slice(0, 3), ["Overview", "Symbols", "Effect Testing"])
     assert.equal(qualifiers.get("/a/"), "Effect API · Client")
     assert.equal(qualifiers.get("/b/"), "Effect API · Commands")
 })

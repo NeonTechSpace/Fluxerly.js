@@ -1,4 +1,6 @@
 ---
+import { XIcon } from "@phosphor-icons/react/ssr"
+
 // The first visit's one tip, on whichever page the visit starts: the page dims around the header's motion switch and one
 // short line points at it. It shows once and only while the site is moving, since a visitor who has it still has found the
 // switch or asked their system for less motion. Any press, Escape or a scroll puts it away and the page goes on as usual
@@ -7,8 +9,11 @@
 <div class="tour" popover="manual" data-tour>
     <div class="tour-catch" data-tour-catch></div>
     <div class="tour-light"></div>
-    <div class="tour-card" role="dialog" aria-labelledby="tour-words" tabindex="-1" data-tour-card>
+    <div class="tour-card" role="dialog" aria-labelledby="tour-words" data-tour-card>
         <p class="tour-words" id="tour-words">Prefer it still? Press here</p>
+        <button class="tour-dismiss" type="button" aria-label="Dismiss tip" data-tour-dismiss>
+            <XIcon size={15} weight="bold" aria-hidden="true" />
+        </button>
     </div>
 </div>
 
@@ -43,6 +48,7 @@
     function start(tour: HTMLElement, toggle: HTMLElement, header: HTMLElement) {
         const catcher = tour.querySelector<HTMLElement>("[data-tour-catch]")!
         const card = tour.querySelector<HTMLElement>("[data-tour-card]")!
+        const dismiss = tour.querySelector<HTMLButtonElement>("[data-tour-dismiss]")!
         let open = false
         let done = false
         let timer = 0
@@ -90,21 +96,15 @@
 
         const onKey = (event: KeyboardEvent) => {
             if (event.key === "Escape") {
-                close()
-                return
-            }
-            if (event.key === "Tab") {
                 event.preventDefault()
-                const focusables = [...card.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])')]
-                if (focusables.length === 0) {
-                    card.focus({ preventScroll: true })
-                    return
-                }
-                const first = focusables[0]!
-                const last = focusables[focusables.length - 1]!
-                if (event.shiftKey) (document.activeElement === first || !card.contains(document.activeElement) ? last : first).focus({ preventScroll: true })
-                else (document.activeElement === last || !card.contains(document.activeElement) ? first : last).focus({ preventScroll: true })
+                close()
             }
+        }
+        // Moving focus past the switch and the tip closes the non-modal dialog without trapping Tab
+        const onFocusIn = (event: FocusEvent) => {
+            const target = event.target as Node | null
+            if (!target || card.contains(target) || toggle.contains(target)) return
+            close(false)
         }
         const onScroll = () => {
             if (Math.abs(window.scrollY - fromY) > scrollAway) close()
@@ -138,6 +138,7 @@
             window.removeEventListener("resize", place)
             window.removeEventListener("scroll", onScroll)
             document.removeEventListener("keydown", onKey)
+            document.removeEventListener("focusin", onFocusIn)
             tour.removeAttribute("data-on")
             if (tour.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
             if (restoreFocus && before instanceof HTMLElement && before !== document.body) before.focus({ preventScroll: true })
@@ -184,7 +185,8 @@
                 requestAnimationFrame(() => {
                     if (!open) return
                     tour.setAttribute("data-on", "")
-                    card.focus({ preventScroll: true })
+                    dismiss.focus({ preventScroll: true })
+                    document.addEventListener("focusin", onFocusIn)
                 })
             })
             window.addEventListener("resize", place)
@@ -204,6 +206,10 @@
 
         catcher.addEventListener("click", () => close())
         card.addEventListener("click", () => close())
+        dismiss.addEventListener("click", (event) => {
+            event.stopPropagation()
+            close()
+        })
         const interaction = new AbortController()
         let interacted = false
         let moveOrigin: [number, number] | null = null
@@ -239,6 +245,7 @@
             window.removeEventListener("load", arm)
             window.removeEventListener("scroll", wait)
             document.removeEventListener("keydown", onKey)
+            document.removeEventListener("focusin", onFocusIn)
             document.removeEventListener("close", onDialogClose, true)
             document.removeEventListener("focusout", onEditorBlur, true)
             if (open) close()
@@ -300,8 +307,12 @@
     /* The look of the header's own tooltips, with the same notch pointing up at the switch */
     .tour-card {
         position: absolute;
+        display: flex;
+        align-items: center;
+        gap: 8px;
         width: max-content;
-        padding: 7px 12px;
+        max-width: calc(100vw - 24px);
+        padding: 7px 8px 7px 12px;
         cursor: pointer;
         background: rgb(8 11 40 / 0.96);
         border: 1px solid rgb(160 190 255 / 0.24);
@@ -314,6 +325,45 @@
         transition:
             opacity var(--speed-normal) ease-out,
             transform var(--speed-normal) ease-out;
+    }
+
+    .tour-dismiss {
+        position: relative;
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        color: var(--color-muted);
+        background: none;
+        border: 0;
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        cursor: pointer;
+        transition:
+            color var(--speed-fast) ease,
+            background-color var(--speed-fast) ease;
+    }
+
+    /* Invisible hit area keeps a 44x44 px touch target without widening the tip card */
+    .tour-dismiss::before {
+        content: "";
+        position: absolute;
+        inset: -10px;
+    }
+
+    .tour-dismiss:hover,
+    .tour-dismiss:focus-visible {
+        color: var(--color-ink);
+        background: rgb(195 200 230 / 0.14);
+    }
+
+    /* Hide the switch's own tooltip while the first-visit tip is open over the same spot */
+    :global(body:has(.tour[data-on]) .modes .mode-tip),
+    :global(body:has(.tour[data-on]) .modes .mode-control::after) {
+        visibility: hidden;
+        opacity: 0;
     }
 
     .tour-card::before {

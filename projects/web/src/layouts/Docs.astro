@@ -75,6 +75,7 @@ const slug = current.replace(/^\/docs\/|\/$/g, "") || "index"
 // The page's icon beside its title. Every page of the API reference shares the book
 const icon = docsIcons[slug] ?? (section === "reference" ? docsIcons.api : undefined)
 const searchGroup = section === "guides" ? (guideGroup(slug) ?? "Guides") : section === "codes" ? "Error and log codes" : "API reference"
+const searchKind = section === "guides" ? "guide" : section
 // Search asks the codes page alone for a pasted code, which other pages that use the same words may push out of its results
 const searchFilter = section === "codes" ? "page:codes" : undefined
 // The Effect reference repeats the JavaScript & TypeScript reference entry for entry, so its words weigh less, and an Effect
@@ -335,6 +336,7 @@ const graph =
                 }
 
                 <article class="docs-article" data-pagefind-body={unsearchable ? undefined : ""} data-pagefind-meta={`group:${searchGroup}`} data-pagefind-filter={searchFilter} data-pagefind-weight={searchWeight}>
+                    <span hidden data-pagefind-meta="kind[data-kind]" data-kind={searchKind} />
                     {searchTerms?.length ? <span hidden data-pagefind-meta="search[data-search]" data-search={searchTerms.join(", ")} /> : null}
                     {aliases.map((term) => <span hidden data-pagefind-filter="alias[data-alias]" data-alias={aliasKey(term)} />)}
                     {

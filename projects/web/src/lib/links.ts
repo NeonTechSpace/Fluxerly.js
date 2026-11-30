@@ -5,6 +5,7 @@ export const docsBase = "/docs/"
 // Guide pages of the documentation website, by slug
 export type GuideSlug =
     | "changelog"
+    | "cli"
     | "commands"
     | "core-concepts"
     | "effect-first-bot"
@@ -62,6 +63,33 @@ export const packageManagers = [
 ] as const
 
 export type PackageManager = (typeof packageManagers)[number]["id"]
+export type PackageManagerCommands = Record<PackageManager, string>
+
+export const installCommands: PackageManagerCommands = {
+    npm: packageManagers[0].install,
+    pnpm: packageManagers[1].install,
+    bun: packageManagers[2].install,
+}
+
+export const nightlyInstallCommands: PackageManagerCommands = {
+    npm: installCommandFor("npm", "@neontechspace/fluxerly@nightly"),
+    pnpm: installCommandFor("pnpm", "@neontechspace/fluxerly@nightly"),
+    bun: installCommandFor("bun", "@neontechspace/fluxerly@nightly"),
+}
+
+export const initCommands: PackageManagerCommands = {
+    npm: packageManagers[0].init,
+    pnpm: packageManagers[1].init,
+    bun: packageManagers[2].init,
+}
+
+export function execCommands(command: string): PackageManagerCommands {
+    return {
+        npm: `npx --no ${command}`,
+        pnpm: `pnpm exec ${command}`,
+        bun: `bunx --no-install ${command}`,
+    }
+}
 
 // The feature pages, in the order the Discover menu lists them. Each summary is the page's one line of what it is
 // for, while seoTitle and seoDescription carry Fluxer-native search metadata. Cyan is what you do, violet is what the SDK knows

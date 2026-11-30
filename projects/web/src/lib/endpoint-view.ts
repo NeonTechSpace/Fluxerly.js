@@ -15,7 +15,7 @@ export interface ViewArea<Route extends ViewRoute> {
 }
 
 export function endpointView<Route extends ViewRoute, Area extends ViewArea<Route>>(areas: Area[]) {
-    const sendable = (route: Route) => route.methods.length > 0 || route.fallback === "rest" || route.fallback === "ownerOnly"
+    const sendable = (route: Route) => route.methods.length > 0 || route.fallback === "typedCall" || route.fallback === "rest" || route.fallback === "ownerOnly"
     const shown = areas
         .map((area, index) => ({ area: { ...area, routes: area.routes.filter(sendable) }, index }))
         .filter(({ area }) => area.routes.length > 0)
@@ -28,7 +28,9 @@ export function endpointView<Route extends ViewRoute, Area extends ViewArea<Rout
         counts: {
             routes: rows.length,
             withMethod: rows.filter((route) => route.methods.length > 0).length,
+            typedCall: rows.filter((route) => route.methods.length === 0 && route.fallback === "typedCall").length,
             rest: rows.filter((route) => route.methods.length === 0 && route.fallback === "rest").length,
+            ownerOnly: rows.filter((route) => route.methods.length === 0 && route.fallback === "ownerOnly").length,
             hidden: total - rows.length,
         },
     }

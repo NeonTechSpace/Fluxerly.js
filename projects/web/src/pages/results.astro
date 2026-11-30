@@ -36,7 +36,7 @@ const accent = "violet"
         <Fragment slot="title">Retry Only When It Is Safe</Fragment>
         <Fragment slot="text">
             <p>A send that failed may still have been posted, for example when the answer was lost on its way back. Sending again would reply twice</p>
-            <p><code class="inline-code">errors.isRetryable</code> says yes only when repeating the call is safe, such as when the first attempt never left the bot. Any other failure is returned, and the SDK reports it with its message and suggested fix</p>
+            <p>The <code class="inline-code">errors.isRetryable</code> helper says yes only when repeating the call is safe, such as when the first attempt never left the bot. Any other failure is returned, and the SDK reports it with its message and suggested fix</p>
             <p>The SDK keeps the same rule for itself. It sends a write again only after Fluxer asks it to wait for a rate limit, never a write whose outcome is unknown</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Retry a reply only when it is safe" code={retryReply} />
@@ -45,7 +45,7 @@ const accent = "violet"
     <Scene id="on-error" step={3} side="left" {accent} guide={guide("logging", "handle-failures-in-one-place")} guideLabel="Handle Failures in One Place">
         <Fragment slot="title">Failures with No Caller Go to onError</Fragment>
         <Fragment slot="text">
-            <p>A handler or command that throws, or that returns a failed Result, has no caller to hand the failure to. The SDK sends it to <code class="inline-code">onError</code>, a hook you pass to <code class="inline-code">runBot</code>, with the original error and the IDs of the message involved. The SDK adds no message content itself, but your own error can contain some</p>
+            <p>A handler or command that throws, or that returns a failed Result, has no caller to hand the failure to. The SDK sends it to <code class="inline-code">onError</code>, a hook passed to <code class="inline-code">runBot</code>, with the original error and the IDs of the message involved. The SDK adds no message content itself, though application errors can still contain some</p>
             <p>Without a hook, the SDK logs the failure in full. Reports wait their turn while the hook is busy, and any that cannot wait are logged instead and counted, so none disappear</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Send every failure to one hook" code={onError} />
@@ -54,8 +54,8 @@ const accent = "violet"
     <Scene id="read-error" step={4} side="right" {accent} guide={guide("reliability", "read-an-sdk-error")} guideLabel="Read an SDK Error">
         <Fragment slot="title">Errors with a Code and a Hint</Fragment>
         <Fragment slot="text">
-            <p>Every SDK error has a fixed <code class="inline-code">code</code>, a <code class="inline-code">hint</code> with the next step when there is one, and <code class="inline-code">details</code> that are safe to log. <code class="inline-code">errors.apiCode</code> names Fluxer's own reason, such as <code class="inline-code">missingPermissions</code></p>
-            <p><code class="inline-code">describeError</code> prints all of it with the chain of causes, and masks recognized credentials on the way</p>
+            <p>Every SDK error has a fixed <code class="inline-code">code</code>, a <code class="inline-code">hint</code> with the next step when there is one, and <code class="inline-code">details</code> that are safe to log. The <code class="inline-code">errors.apiCode</code> helper names Fluxer's own reason, such as <code class="inline-code">missingPermissions</code></p>
+            <p>The <code class="inline-code">describeError</code> helper prints all of it with the chain of causes, and masks recognized credentials on the way</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Read the code, hint and details of a failed reply" code={readError} />
     </Scene>

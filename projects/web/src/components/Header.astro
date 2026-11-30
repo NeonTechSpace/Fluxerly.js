@@ -547,6 +547,14 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             .nav :global(.trigger) {
                 min-width: 36px;
             }
+
+            /* Clear hit-area layer keeps a 44 px touch target without widening narrow-phone header controls */
+            .nav-item::before,
+            .nav :global(.trigger)::before {
+                content: "";
+                position: absolute;
+                inset: 0 -4px;
+            }
         }
 
         @media (max-width: 340px) {
@@ -557,6 +565,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             .nav-item,
             .nav :global(.trigger) {
                 min-width: 32px;
+            }
+
+            .nav-item::before,
+            .nav :global(.trigger)::before {
+                inset: 0 -6px;
             }
         }
     }

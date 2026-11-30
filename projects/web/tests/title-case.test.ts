@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { titleCase } from "../src/lib/title-case.ts"
 
@@ -34,4 +35,16 @@ test("a split heading lowers its joining words where inline code touches them", 
 test("is stable when applied twice", () => {
     const once = titleCase("read every failure in the log")
     assert.equal(titleCase(once), once)
+})
+
+test("UI control labels and reference entry-point titles stay in Title Case", () => {
+    for (const label of ["Search the Docs", "Effect Testing", "Link Updated", "Too Large", "Typed Call"]) {
+        assert.equal(titleCase(label), label)
+    }
+    const extract = readFileSync("scripts/docs/extract.mjs", "utf8")
+    const block = /const entryPoints = \[([\s\S]*?)\]/.exec(extract)
+    assert.ok(block, "Could not find entryPoints in scripts/docs/extract.mjs")
+    const titles = [...block[1]!.matchAll(/title:\s*"([^"]+)"/g)].map((match) => match[1]!)
+    assert.ok(titles.length > 0)
+    for (const title of titles) assert.equal(titleCase(title), title)
 })

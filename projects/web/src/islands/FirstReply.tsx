@@ -3,8 +3,11 @@ import { getExperience, subscribeExperience } from "../lib/experience"
 import CodeLines from "./CodeLines"
 import { CommandChip } from "./CopyButton"
 import { lineOf, starterSamples } from "./samples"
-import { initCommand } from "../lib/links"
+import { initCommands, packageManagers, type PackageManager } from "../lib/links"
 import "./first-reply.css"
+
+const pmKey = "fluxerly.pm.v1"
+const isPackageManager = (value: unknown): value is PackageManager => packageManagers.some((item) => item.id === value)
 
 interface ChatMessage {
     id: number
@@ -91,6 +94,7 @@ export default function FirstReply() {
     } | null>(null)
     const [run, setRun] = useState(0)
     const [still, setStill] = useState(false)
+    const [pm, setPm] = useState<PackageManager>("npm")
 
     const rootRef = useRef<HTMLDivElement>(null)
     const windowRef = useRef<HTMLDivElement>(null)
@@ -120,6 +124,33 @@ export default function FirstReply() {
         }
         update()
         return subscribeExperience(update)
+    }, [])
+
+    useEffect(() => {
+        const read = () => {
+            try {
+                const stored = window.localStorage.getItem(pmKey)
+                setPm(isPackageManager(stored) ? stored : "npm")
+            } catch {
+                // Storage is blocked, npm stays selected
+            }
+        }
+        const onChange = (event: Event) => {
+            const next = (event as CustomEvent).detail
+            if (isPackageManager(next)) setPm(next)
+        }
+        const onStorage = (event: StorageEvent) => {
+            if (event.key === pmKey) setPm(isPackageManager(event.newValue) ? event.newValue : "npm")
+        }
+        read()
+        window.addEventListener("fluxerly:pm", onChange)
+        window.addEventListener("pagereveal", read)
+        window.addEventListener("storage", onStorage)
+        return () => {
+            window.removeEventListener("fluxerly:pm", onChange)
+            window.removeEventListener("pagereveal", read)
+            window.removeEventListener("storage", onStorage)
+        }
     }, [])
 
     useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), [])
@@ -399,7 +430,7 @@ export default function FirstReply() {
             </div>
 
             <div className="fr-chips">
-                <CommandChip command={initCommand} />
+                <CommandChip command={initCommands[pm]} />
                 <CommandChip command={`node --env-file=.env ${sample.filename}`} />
             </div>
         </div>

@@ -2,7 +2,7 @@
 import { ArrowRightIcon } from "@phosphor-icons/react/ssr"
 import CommandChip from "./CommandChip.astro"
 import Companion from "./Companion.astro"
-import { links } from "../../lib/links"
+import { links, nightlyInstallCommands, type PackageManagerCommands } from "../../lib/links"
 import { endpointsUrl } from "../../lib/reference"
 
 interface Item {
@@ -10,7 +10,7 @@ interface Item {
     text: string
     href?: string
     link?: string
-    command?: string
+    commands?: PackageManagerCommands
 }
 
 // Each part ends in the page where it can be checked, or the command that installs it
@@ -25,7 +25,7 @@ const items: Item[] = [
         title: "Fixes Don't Wait for a Release",
         text: "Fluxer moves fast, so Fluxerly ships Stable releases verified end to end alongside twice-daily nightly builds when main changes. Automated checks track Fluxer's server source and OpenAPI schemas three times a week so fixes land fast",
         // Exact, because a nightly can change between installs
-        command: "npm install --save-exact @neontechspace/fluxerly@nightly",
+        commands: nightlyInstallCommands,
     },
     {
         title: "Security Reviewed with Frontier AI",
@@ -65,7 +65,7 @@ const facts = ["A way to every route a bot can use", "Tracked against Fluxer's s
                             <h3>{item.title}</h3>
                             <p class="text">{item.text}</p>
                             <div class="row">
-                                {item.command && <CommandChip class="chip" command={item.command} />}
+                                {item.commands && <CommandChip class="chip" commands={item.commands} />}
                                 {item.href && (
                                     <a class="prose-link go-link" href={item.href} target={item.href.startsWith("/") ? undefined : "_blank"} rel={item.href.startsWith("/") ? undefined : "noopener"}>
                                         {item.link}

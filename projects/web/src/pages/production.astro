@@ -38,7 +38,7 @@ const accent = "cyan"
         <Fragment slot="title">A Stop That Finishes the Work</Fragment>
         <Fragment slot="text">
             <p>Ctrl+C, or the SIGTERM a process manager sends, asks the bot to stop. It stops taking new events, lets running handlers and their requests finish for up to five seconds, a time <code class="inline-code">drainMs</code> changes, then cancels what is left and closes the connection</p>
-            <p><code class="inline-code">runBot</code> never exits the process. Once it resolves, the application closes what it opened, and Node.js ends on its own</p>
+            <p>The <code class="inline-code">runBot</code> function never exits the process. Once it resolves, the application closes what it opened, and Node.js ends on its own</p>
         </Fragment>
         <CodePanel file="bot.js" label="A bot with a longer drain and its own cleanup" code={productionStop} />
     </Scene>
@@ -65,7 +65,7 @@ const accent = "cyan"
         <Fragment slot="title">Deploy with the Token in the Environment</Fragment>
         <Fragment slot="text">
             <p>A deployed bot is an ordinary Node.js process. Here systemd reads the token from a file that only root can read, so the bot's own account never needs access to it, and the token never sits in the code</p>
-            <p>A stop sends SIGTERM and waits 30 seconds before forcing it, which leaves the drain and cleanup room to finish. systemd restarts the bot after a crash or a failing exit code, but not after a clean stop</p>
+            <p>A stop sends SIGTERM and waits 30 seconds before forcing it, which leaves the drain and cleanup room to finish. The systemd service restarts the bot after a crash or a failing exit code, but not after a clean stop</p>
         </Fragment>
         <CodePanel file="fluxer-bot.service" label="A systemd unit for the bot" code={unit} language="ini" />
     </Scene>

@@ -320,9 +320,11 @@ export default function DocsSearch() {
             ? "Search could not load. Check the connection and try again"
             : state === "loading"
               ? "Opening the index"
-              : searchable(trimmed) && answered === trimmed && !hits.length && !reading.suggestion
-                ? `Nothing found for “${trimmed}”`
-                : ""
+              : trimmed && !searchable(trimmed)
+                ? "Type at least 2 characters to search"
+                : searchable(trimmed) && answered === trimmed && !hits.length && !reading.suggestion
+                  ? `Nothing found for “${trimmed}”`
+                  : ""
     // The note above the results, where a phone's keyboard does not hide it: A corrected typo with a way back to the
     // query as typed, or a correction search only suggests
     const shown = answered === trimmed && state === "ready"
@@ -355,13 +357,13 @@ export default function DocsSearch() {
         <>
             <button className="search-open" type="button" onClick={open} aria-haspopup="dialog">
                 <MagnifyingGlassIcon size={19} aria-hidden="true" />
-                <span className="search-open-label">Search the docs</span>
+                <span className="search-open-label">Search the Docs</span>
                 <kbd>{mac ? "⌘ K" : "Ctrl K"}</kbd>
             </button>
             <dialog
                 ref={dialog}
                 className="search-dialog"
-                aria-label="Search the docs"
+                aria-label="Search the Docs"
                 onKeyDown={onDialogKeyDown}
                 onCancel={(event) => {
                     event.preventDefault()
@@ -450,9 +452,15 @@ export default function DocsSearch() {
                                         {hit.title}
                                         {hit.section && <span className="search-hit-section"> › {hit.section}</span>}
                                     </span>
-                                    {hit.group && <span className="search-hit-group" data-group={hit.group}>
+                                    {hit.group && (
+                                        <span
+                                            className="search-hit-group"
+                                            data-group={hit.group}
+                                            data-kind={hit.kind ?? (hit.group === "API reference" ? "reference" : hit.group === "Error and log codes" ? "codes" : "guide")}
+                                        >
                                             {hit.group}
-                                        </span>}
+                                        </span>
+                                    )}
                                 </span>
                                 {/* The page text as Pagefind escaped it, with the matched words marked */}
                                 <span className="search-hit-excerpt" dangerouslySetInnerHTML={{ __html: hit.excerpt }} />

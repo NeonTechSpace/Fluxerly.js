@@ -250,6 +250,41 @@ export default defineBot({ commands: { prefix: "!", commands: { ping: { execute:
         const freshReply = await sandbox.nextMessage("sayResult")
         assert.equal(freshReply.ok, true)
         assert.equal((freshReply.replies as { content: string }[])[0]?.content, "Fresh bot")
+
+        // Editing an Effect preset's imports back to @neontechspace/fluxerly runs as a default bot instead of locking into Effect
+        const switchedToDefaultRunId = runSeq++
+        sandbox.send({
+            type: "run",
+            runId: switchedToDefaultRunId,
+            mode: "effect",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Back to default") } } } })`,
+        })
+        const switchedDefault = await sandbox.nextMessage("runResult")
+        assert.equal(switchedDefault.runId, switchedToDefaultRunId)
+        assert.equal(switchedDefault.ok, true, `Switched default run failed: ${JSON.stringify(switchedDefault.error)}`)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
+        const switchedDefaultReply = await sandbox.nextMessage("sayResult")
+        assert.equal(switchedDefaultReply.ok, true)
+        assert.equal((switchedDefaultReply.replies as { content: string }[])[0]?.content, "Back to default")
+
+        // Importing @neontechspace/fluxerly/effect from a default preset boots as an Effect bot
+        const switchedToEffectRunId = runSeq++
+        sandbox.send({
+            type: "run",
+            runId: switchedToEffectRunId,
+            mode: "default",
+            code: `import { Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => Effect.asVoid(reply("Switched to Effect")) } } } })`,
+        })
+        const switchedEffect = await sandbox.nextMessage("runResult")
+        assert.equal(switchedEffect.runId, switchedToEffectRunId)
+        assert.equal(switchedEffect.ok, true, `Switched Effect run failed: ${JSON.stringify(switchedEffect.error)}`)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
+        const switchedEffectReply = await sandbox.nextMessage("sayResult")
+        assert.equal(switchedEffectReply.ok, true)
+        assert.equal((switchedEffectReply.replies as { content: string }[])[0]?.content, "Switched to Effect")
     } finally {
         await sandbox.close()
     }

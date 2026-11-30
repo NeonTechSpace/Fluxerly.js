@@ -89,3 +89,53 @@ test("scroll-driven animations stay in longhand properties", () => {
     )
     assert.deepEqual(raw, [])
 })
+
+// Removes @supports (...) { ... } blocks with balanced braces so static fallback rules can be inspected directly
+function stripSupportsBlocks(css: string, predicate: (header: string) => boolean): string {
+    let out = ""
+    let index = 0
+    while (index < css.length) {
+        const at = css.indexOf("@supports", index)
+        if (at < 0) {
+            out += css.slice(index)
+            break
+        }
+        out += css.slice(index, at)
+        const open = css.indexOf("{", at)
+        if (open < 0) {
+            out += css.slice(at)
+            break
+        }
+        const header = css.slice(at, open)
+        let depth = 1
+        let cursor = open + 1
+        while (cursor < css.length && depth > 0) {
+            if (css[cursor] === "{") depth++
+            else if (css[cursor] === "}") depth--
+            cursor++
+        }
+        if (!predicate(header)) out += css.slice(at, cursor)
+        index = cursor
+    }
+    return out
+}
+
+test("docs.css has no dead [data-group] selectors and styles guide search badges via data-kind", () => {
+    const docsCss = readFileSync("src/styles/docs.css", "utf8")
+    const meta = JSON.parse(readFileSync("content/guides/meta.json", "utf8")) as { groups: { title: string }[] }
+    const emittedGroups = new Set([...meta.groups.map((group) => group.title), "API reference", "Error and log codes"])
+    const deadGroups = [...docsCss.matchAll(/\[data-group="([^"]+)"\]/g)]
+        .map((match) => match[1]!)
+        .filter((group) => !emittedGroups.has(group))
+    assert.deepEqual(deadGroups, [])
+    assert.match(docsCss, /\.search-hit-group\[data-kind="guide"\]\s*\{[^}]*color:\s*var\(--cyan\)/)
+})
+
+test("Still mode and non-scroll-timeline browsers keep static feature signal rail and station rings", () => {
+    const immersionCss = readFileSync("src/styles/immersion.css", "utf8")
+    const staticCss = stripSupportsBlocks(immersionCss, (header) => header.includes("animation-timeline"))
+    // Neither the rail nor the station ring may be gated behind html:not([data-still])
+    assert.match(staticCss, /(?<!html:not\(\[data-still\]\)\s*)\.scene\s+\.split::before\s*\{[^}]*content:\s*""/)
+    assert.match(staticCss, /(?<!html:not\(\[data-still\]\)\s*)\.scene\s+\.split::after\s*\{[^}]*content:\s*""/)
+    assert.doesNotMatch(staticCss, /html:not\(\[data-still\]\)\s*\.scene\s+\.split::(?:before|after)/)
+})

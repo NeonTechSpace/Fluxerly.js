@@ -9,7 +9,8 @@
                 "small-bot",
                 "core-concepts",
                 "different-patterns",
-                "examples"
+                "examples",
+                "cli"
             ]
         },
         {

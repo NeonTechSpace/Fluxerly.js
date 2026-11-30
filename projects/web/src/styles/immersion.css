@@ -102,56 +102,15 @@ html:not([data-still]) .night section[data-reached] .section-title .hi {
         }
     }
 
-    /* A feature page's scenes hang from one line of its light, which draws down from the page's arrival as they come
-       into view. Only where the page's margin holds it */
+    /* A feature page's signal rail draws down from the page's arrival as each scene comes into view */
     @media (min-width: 1280px) {
-        html:not([data-still]) .scene .split {
-            position: relative;
-        }
-
         html:not([data-still]) .scene .split::before {
-            content: "";
-            position: absolute;
-            top: -40px;
-            bottom: calc(-1 * var(--section-gap, 120px));
-            left: calc(var(--page-margin) - var(--station-reach));
-            width: 1px;
-            pointer-events: none;
-            background: color-mix(in srgb, var(--accent, var(--color-cyan)) 46%, transparent);
-            transform-origin: top;
             animation-name: line-draws;
             animation-duration: auto;
             animation-timing-function: linear;
             animation-fill-mode: both;
             animation-timeline: view();
             animation-range: entry 0% cover 55%;
-        }
-    }
-
-    /* The first scene's stretch reaches back up to the page's arrival, and the last one ends at its own scene */
-    @media (min-width: 1280px) {
-        html:not([data-still]) .feature-hero + .scene .split::before {
-            top: -300px;
-        }
-
-        html:not([data-still]) .scene:has(+ .next) .split::before {
-            bottom: 0;
-        }
-
-        /* Each scene's number sits on the line as a lit ring */
-        html:not([data-still]) .scene .split::after {
-            content: "";
-            position: absolute;
-            top: 2px;
-            left: calc(var(--page-margin) - var(--station-reach) - 5px);
-            width: 11px;
-            height: 11px;
-            box-sizing: border-box;
-            pointer-events: none;
-            background: var(--color-night);
-            border: 1.5px solid var(--accent, var(--color-cyan));
-            border-radius: 50%;
-            box-shadow: 0 0 12px color-mix(in srgb, var(--accent, var(--color-cyan)) 60%, transparent);
         }
     }
 
@@ -182,6 +141,51 @@ html:not([data-still]) .night section[data-reached] .section-title .hi {
         animation-fill-mode: both;
         animation-timeline: view();
         animation-range: entry 0% cover 28%;
+    }
+}
+
+/* A feature page's scenes hang from one line of its light, and each scene sits on the line as a lit ring.
+   Still mode and browsers without scroll timelines show the settled rail and rings */
+@media (min-width: 1280px) {
+    .scene .split {
+        position: relative;
+    }
+
+    .scene .split::before {
+        content: "";
+        position: absolute;
+        top: -40px;
+        bottom: calc(-1 * var(--section-gap, 120px));
+        left: calc(var(--page-margin) - var(--station-reach));
+        width: 1px;
+        pointer-events: none;
+        background: color-mix(in srgb, var(--accent, var(--color-cyan)) 46%, transparent);
+        transform-origin: top;
+    }
+
+    /* The first scene's stretch reaches back up to the page's arrival, and the last one ends at its own scene */
+    .feature-hero + .scene .split::before {
+        top: -300px;
+    }
+
+    .scene:has(+ .next) .split::before {
+        bottom: 0;
+    }
+
+    /* Each scene's number sits on the line as a lit ring */
+    .scene .split::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: calc(var(--page-margin) - var(--station-reach) - 5px);
+        width: 11px;
+        height: 11px;
+        box-sizing: border-box;
+        pointer-events: none;
+        background: var(--color-night);
+        border: 1.5px solid var(--accent, var(--color-cyan));
+        border-radius: 50%;
+        box-shadow: 0 0 12px color-mix(in srgb, var(--accent, var(--color-cyan)) 60%, transparent);
     }
 }
 

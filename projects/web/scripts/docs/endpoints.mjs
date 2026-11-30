@@ -88,13 +88,34 @@ export function sidebarPages(config) {
     if (start < 0) throw new Error("The Fluxer docs config has no sidebar")
     let depth = 0
     let end = config.indexOf("[", start)
+    if (end < 0) throw new Error("The Fluxer docs sidebar has no array")
     for (; end < config.length; end++) {
-        if (config[end] === "'" || config[end] === '"') end = config.indexOf(config[end], end + 1)
-        else if (config[end] === "[") depth++
+        if (config[end] === "'" || config[end] === '"') {
+            const quote = config[end]
+            let close = end + 1
+            while (close < config.length) {
+                if (config[close] === "\\") close += 2
+                else if (config[close] === quote) break
+                else close++
+            }
+            if (close >= config.length) throw new Error("The Fluxer docs sidebar has an unclosed string")
+            end = close
+        } else if (config[end] === "[") depth++
         else if (config[end] === "]" && --depth === 0) break
     }
     const pages = [...config.slice(start, end).matchAll(/['"](\/?http-api(?:\/[^'"]*)?)['"]/g)].map((match) => `/${match[1].replace(/^\/|\/$/g, "")}/`)
     return [...new Set(pages)].filter((page) => page !== "/http-api/")
+}
+
+/** Normalized route keys from the SDK's RestRoutes interface, which client.rest.call checks at compile time */
+export function typedRestRoutes(source) {
+    const block = /export interface RestRoutes \{([\s\S]*?)\n\}/.exec(source)
+    if (!block) throw new Error("The SDK rest-routes.ts source has no RestRoutes interface")
+    const routes = new Set()
+    for (const match of block[1].matchAll(/readonly\s+"([A-Z]+)\s+(\/[^"]+)":/g)) {
+        routes.add(routeKey(match[1], match[2]))
+    }
+    return routes
 }
 
 // Heading text the docs site would change before slugging: code, emphasis, links, tags, expressions, escapes and entities
@@ -206,10 +227,10 @@ export function fallbackOf(operation) {
 export const routeExceptions = new Map([
     // Fluxer's documents list no security for this route, but fluxer_api/src/api/gateway/GatewayRequestService.ts requires a bot
     // token, divides the bot's guild count by 2,500 (rounded up, minimum 1) for shards and answers with fixed session-start numbers
-    ["GET /gateway/bot", { fallback: "rest", note: "Use client.rest.request. The shard count divides the bot's communities by 2,500, rounded up with a minimum of one, while the session-start numbers remain fixed values rather than measured capacity" }],
+    ["GET /gateway/bot", { fallback: "rest", note: "Use client.rest.call. The shard count divides the bot's communities by 2,500, rounded up with a minimum of one, while the session-start numbers remain fixed values rather than measured capacity" }],
     // The SDK calls these two itself when it sends attachments
-    ["POST /channels/{}/attachments", { fallback: "rest", note: "Used automatically when sending attachments. Use client.rest.request for a standalone upload plan" }],
-    ["POST /channels/{}/attachments/complete", { fallback: "rest", note: "Used automatically for multipart uploads. Use client.rest.request for a standalone completion" }],
+    ["POST /channels/{}/attachments", { fallback: "rest", note: "Used automatically when sending attachments. Use client.rest.call for a standalone upload plan" }],
+    ["POST /channels/{}/attachments/complete", { fallback: "rest", note: "Used automatically for multipart uploads. Use client.rest.call for a standalone completion" }],
     // fluxer_api/src/api/channel/controllers/MessageInteractionController.ts serves the reaction list at this address and, with
     // pagination details, at /users after it
     ["GET /channels/{}/messages/{}/reactions/{}", { fallback: "rest", note: "An older form of the list client.messages.fetchReactionUsers reads through the newer route" }],
@@ -225,13 +246,13 @@ export const routeExceptions = new Map([
         { fallback: "rest", note: "Only for people's chat apps. A bot has no use for it" },
     ]),
     ["POST /channels/{}/messages/purge", { fallback: "rest", note: "Only for the caller's personal notes channel. A bot has no use for it" }],
-    // Usernames are chosen in people's chat apps. Fluxer documents the route for bots, so the raw request stays available
-    ["GET /users/check-tag", { fallback: "rest", note: "Used by people's chat apps to check a new username. Use client.rest.request if a bot needs it" }],
+    // Usernames are chosen in people's chat apps. Fluxer documents the route for bots, so the typed raw call stays available
+    ["GET /users/check-tag", { fallback: "rest", note: "Used by people's chat apps to check a new username. Use client.rest.call if a bot needs it" }],
     // fluxer_api/src/api/channel/controllers/ChannelController.ts guards it with a captcha check that has no bot exemption, and
     // GroupDmOperationsService.ts requires a friendship, which a bot cannot ask for
-    ["PUT /channels/{}/recipients/{}", { fallback: "rest", note: "Needs a friendship with the person, and a solved captcha where Fluxer turns captcha on, which the SDK cannot send. Otherwise use client.rest.request" }],
+    ["PUT /channels/{}/recipients/{}", { fallback: "rest", note: "Needs a friendship with the person, and a solved captcha where Fluxer turns captcha on, which the SDK cannot send. Otherwise use client.rest.call" }],
     // fluxer_api/src/api/oauth/OAuth2Controller.ts serves it without a token check, so the bot token a raw request sends does no harm
-    ["GET /oauth2/applications/{}/public", { fallback: "rest", note: "Reads another application's public name, icon, scopes and bot. No method sends it. Use client.rest.request" }],
+    ["GET /oauth2/applications/{}/public", { fallback: "rest", note: "Reads another application's public name, icon, scopes and bot. No method sends it. Use client.rest.call" }],
     // fluxer_api/src/api/webhook/WebhookController.ts turns a GitHub, Slack, Instatus or LibreDesk notification into a message.
     // The service posts to the webhook's URL itself, and client.rest.request refuses webhook token paths
     ...["POST /webhooks/{}/{}/github", "POST /webhooks/{}/{}/slack", "POST /webhooks/{}/{}/instatus", "POST /webhooks/{}/{}/libredesk"].map((route) => [
@@ -279,7 +300,7 @@ const slugOf = (title) =>
         .replace(/^-|-$/g, "")
 
 /** Route rows grouped by documentation page, with the operations that send each route */
-export function endpointMap({ kept, docs, operations, reference }) {
+export function endpointMap({ kept, docs, operations, reference, typedRoutes = new Set() }) {
     // Every client reads the instance discovery document before its first request. Only instance.resolve exists to read it
     const discovery = routeKey("GET", "/.well-known/fluxer")
     const sending = operations
@@ -300,13 +321,18 @@ export function endpointMap({ kept, docs, operations, reference }) {
             if (!url) throw new Error(`The reference model has no page for ${name}`)
             return { name, url }
         })
+        const fallbackEntry = () => {
+            const base = routeExceptions.get(operation.key) ?? { fallback: fallbackOf(operation) }
+            if (base.fallback === "rest" && typedRoutes.has(operation.key)) return { ...base, fallback: "typedCall" }
+            return base
+        }
         areas.get(page).push({
             method: operation.method,
             path: operation.path,
             summary: operation.summary,
             docs: section ? `${docsOrigin}${page}#${section.anchor}` : null,
             methods,
-            ...(methods.length ? {} : (routeExceptions.get(operation.key) ?? { fallback: fallbackOf(operation) })),
+            ...(methods.length ? {} : fallbackEntry()),
         })
     }
     const order = (page) => {
@@ -315,6 +341,7 @@ export function endpointMap({ kept, docs, operations, reference }) {
     }
     const rest = reference("Client.rest.request")
     if (!rest) throw new Error("The reference model has no page for client.rest.request")
+    const restCall = reference("Client.rest.call")
     const groups = [...areas]
         .sort(([a], [b]) => order(a) - order(b) || compare(a, b))
         .map(([page, routes]) => {
@@ -330,9 +357,11 @@ export function endpointMap({ kept, docs, operations, reference }) {
     return {
         map: {
             rest: { name: "client.rest.request", url: rest },
+            ...(restCall ? { restCall: { name: "client.rest.call", url: restCall } } : {}),
             counts: {
                 routes: rows.length,
                 withMethod: rows.filter((row) => row.methods.length).length,
+                typedCall: rows.filter((row) => row.fallback === "typedCall").length,
                 rest: rows.filter((row) => row.fallback === "rest").length,
                 noToken: rows.filter((row) => row.fallback === "noToken").length,
                 oauth2: rows.filter((row) => row.fallback === "oauth2").length,
@@ -388,12 +417,15 @@ async function main() {
     const effectGaps = operations.filter((operation) => operation.routes.length && !effect(referencePath(operation.name))).map((operation) => operation.name)
     if (effectGaps.length) throw new Error(`The Effect reference lacks ${effectGaps.join(", ")}`)
 
-    const escapeHatch = "client.rest.request"
-    const mapped = operations.filter((operation) => operation.name !== escapeHatch)
-    const { map, missingDocs, unknownRoutes } = endpointMap({ kept, docs, operations: mapped, reference })
+    const escapeHatches = new Set(["client.rest.request", "client.rest.call"])
+    const mapped = operations.filter((operation) => !escapeHatches.has(operation.name))
+    const typedRoutes = typedRestRoutes(await readFile(join(sdk, "src/rest-routes.ts"), "utf8"))
+    const { map, missingDocs, unknownRoutes } = endpointMap({ kept, docs, operations: mapped, reference, typedRoutes })
     if (missingDocs.length) console.warn(`Routes without a Fluxer docs section (${missingDocs.length}):\n  ${missingDocs.join("\n  ")}`)
     // tests/endpoints.test.ts fails on these. A warning here keeps the build going while a method for one is being written
-    const unexplained = map.areas.flatMap((area) => area.routes).filter((route) => !route.methods.length && route.fallback === "rest" && !route.note)
+    const unexplained = map.areas
+        .flatMap((area) => area.routes)
+        .filter((route) => !route.methods.length && (route.fallback === "rest" || route.fallback === "typedCall") && !route.note)
     if (unexplained.length) console.warn(`Bot routes with no method and no note in routeExceptions saying why:\n  ${unexplained.map((route) => `${route.method} ${route.path}`).join("\n  ")}`)
     if (unknownRoutes.length) throw new Error(`The SDK sends routes the pinned OpenAPI document does not list for bots:\n  ${unknownRoutes.join("\n  ")}`)
 
@@ -414,7 +446,7 @@ async function main() {
     const partial = mapped.filter((operation) => operation.routes.length && operation.unresolved.length)
     const { counts } = map
     console.log(
-        `Endpoint map: ${counts.routes} routes, ${counts.withMethod} with a Fluxerly method, ${counts.rest} through ${escapeHatch}, ` +
+        `Endpoint map: ${counts.routes} routes, ${counts.withMethod} with a Fluxerly method, ${counts.typedCall} through client.rest.call, ${counts.rest} through client.rest.request, ` +
             `${counts.noToken + counts.oauth2 + counts.webhookToken} without either. Left out: ${leftOut.userSession} user session, ${leftOut.admin} admin`,
     )
     if (silent.length) console.warn(`Operations whose requests could not be read:\n  ${silent.map((operation) => `${operation.name}: ${operation.unresolved.join("; ")}`).join("\n  ")}`)

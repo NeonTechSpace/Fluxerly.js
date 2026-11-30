@@ -59,7 +59,7 @@ const accent = "violet"
     </Scene>
 
     <Scene id="sink" step={5} side="left" {accent} guide={guide("logging", "send-records-to-an-existing-logger")} guideLabel="Send Records to a Logger">
-        <Fragment slot="title">Into the Logger You Already Use</Fragment>
+        <Fragment slot="title">Into an Existing Logger</Fragment>
         <Fragment slot="text">
             <p>The <code class="inline-code">sink</code> option replaces the console output. It receives each record as an object with a level, a fixed code, a readable message and safe facts</p>
             <p>A sink that throws is counted and reported once, and the bot keeps working. Match on the code, because the wording of a message can change</p>
@@ -70,7 +70,7 @@ const accent = "violet"
     <Scene id="counters" step={6} side="right" {accent} guide={guide("logging", "count-what-happened")} guideLabel="Counters in the Logging Guide">
         <Fragment slot="title">Count What Happened</Fragment>
         <Fragment slot="text">
-            <p><Code class="inline-code" text="client.diagnostics().counters" /> keeps running totals since the client was created: Handler failures, dropped events by reason, reconnects, retries, rate-limit waits and more</p>
+            <p>The <Code class="inline-code" text="client.diagnostics().counters" /> object keeps running totals since the client was created: Handler failures, dropped events by reason, reconnects, retries, rate-limit waits and more</p>
             <p>Identical warnings and errors within a minute print once, then say how many were hidden. The counters still include every occurrence, hidden repeats too</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A health snapshot from the counters" code={healthSnapshot} />

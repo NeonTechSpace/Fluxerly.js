@@ -12,7 +12,7 @@ import { endpoints, routeId, type EndpointRoute } from "../../../lib/endpoints"
 import { endpointView } from "../../../lib/endpoint-view"
 import { endpointsUrl, referenceUrl, type TocItem } from "../../../lib/reference"
 
-const { rest } = endpoints
+const { rest, restCall } = endpoints
 const { areas, counts } = endpointView(endpoints.areas)
 const toc: TocItem[] = areas.map((area) => ({ depth: 2, text: titleCase(area.title), id: area.slug }))
 
@@ -20,9 +20,37 @@ const ids = areas.flatMap((area) => area.routes.map(routeId))
 const repeated = ids.find((id, index) => ids.indexOf(id) !== index)
 if (repeated) throw new Error(`Two routes share the anchor ${repeated}`)
 
+const routeKind = (route: EndpointRoute) => (route.methods.length ? "method" : route.fallback ?? "rest")
+
+const fallbackTargets = new Map<string, string>([
+    ...(restCall ? [[restCall.name, restCall.url] as const] : []),
+    [rest.name, rest.url] as const,
+])
+const fallbackPattern = restCall
+    ? new RegExp(`(${restCall.name.replaceAll(".", "\\.")}|${rest.name.replaceAll(".", "\\.")})`, "g")
+    : new RegExp(`(${rest.name.replaceAll(".", "\\.")})`, "g")
+const fallbackText = (route: EndpointRoute) =>
+    route.note ?? (route.fallback === "typedCall" && restCall ? `Use ${restCall.name}` : `Use ${rest.name}`)
+
+const kindPills = [
+    { value: "", label: "All" },
+    { value: "method", label: "Method" },
+    ...(counts.typedCall > 0 || restCall ? [{ value: "typedCall", label: "Typed Call" }] : []),
+    ...(counts.rest > 0 ? [{ value: "rest", label: "Raw Request" }] : []),
+    ...(counts.ownerOnly > 0 ? [{ value: "ownerOnly", label: "Owner Only" }] : []),
+]
+
 // What the search reads for a row: the route, its summary and the names a reader may know it by
 const searchText = (route: EndpointRoute) =>
-    [route.method, route.path, route.summary, ...route.methods.map((method) => method.name), route.fallback === "rest" ? rest.name : ""].join(" ").toLowerCase()
+    [
+        route.method,
+        route.path,
+        route.summary,
+        ...route.methods.map((method) => method.name),
+        route.fallback === "typedCall" && restCall ? `${restCall.name} typed call` : route.fallback === "rest" ? rest.name : "",
+    ]
+        .join(" ")
+        .toLowerCase()
 ---
 
 <Docs
@@ -35,10 +63,28 @@ const searchText = (route: EndpointRoute) =>
 >
     <div class="ref ep">
         <p class="ep-coverage">
-            <strong>{counts.withMethod}</strong> of {counts.routes} routes have a Fluxerly method. <strong>{counts.rest}</strong> more work through{" "}
-            <a href={rest.url}><Code text={rest.name} /></a>
+            <strong>{counts.withMethod}</strong> of {counts.routes} routes have a Fluxerly method.{" "}
+            {
+                counts.typedCall > 0 && restCall ? (
+                    <>
+                        <strong>{counts.typedCall}</strong> more work through{" "}
+                        <a href={restCall.url}><Code text={restCall.name} /></a>
+                        {counts.rest > 0 && (
+                            <>
+                                , and <strong>{counts.rest}</strong> through{" "}
+                                <a href={rest.url}><Code text={rest.name} /></a>
+                            </>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <strong>{counts.rest}</strong> more work through{" "}
+                        <a href={rest.url}><Code text={rest.name} /></a>
+                    </>
+                )
+            }
         </p>
-        <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though client.rest.request can still send them</p>
+        <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through client.rest.call or client.rest.request and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though client.rest.request can still send them</p>
 
         <form class="ep-tools" role="search" aria-label="Filter the routes" hidden data-ep-tools data-pagefind-ignore>
             <label class="ep-field ep-find">
@@ -52,6 +98,20 @@ const searchText = (route: EndpointRoute) =>
                     {areas.map((area) => <option value={area.slug}>{titleCase(area.title)}</option>)}
                 </select>
             </label>
+            <div class="ep-pills" role="group" aria-label="Filter by Coverage" data-ep-pills>
+                {
+                    kindPills.map((pill) => (
+                        <button
+                            class="ep-pill"
+                            type="button"
+                            data-ep-kind-pick={pill.value}
+                            aria-pressed={pill.value === "" ? "true" : "false"}
+                        >
+                            {pill.label}
+                        </button>
+                    ))
+                }
+            </div>
             <div class="ep-status-row">
                 <p class="ep-status" aria-live="polite" data-ep-status></p>
                 <button class="ep-clear" type="button" hidden data-ep-clear>Clear Filters</button>
@@ -76,7 +136,7 @@ const searchText = (route: EndpointRoute) =>
                             </thead>
                             <tbody role="rowgroup">
                                 {area.routes.map((route) => (
-                                    <tr class="ep-row" id={routeId(route)} role="row" data-ep-row data-ep-method={route.method} data-ep-path={route.path} data-ep-text={searchText(route)}>
+                                    <tr class="ep-row" id={routeId(route)} role="row" data-ep-row data-ep-method={route.method} data-ep-path={route.path} data-ep-kind={routeKind(route)} data-ep-text={searchText(route)}>
                                         <td class="ep-route" role="cell">
                                             <span class="ep-line">
                                                 <span class="ep-verb" data-verb={route.method.toLowerCase()}>{route.method}</span>
@@ -100,16 +160,16 @@ const searchText = (route: EndpointRoute) =>
                                                 </ul>
                                             ) : (
                                                 <span class="ep-fallback">
-                                                    {(route.note ?? `Use ${rest.name}`).split(rest.name).map((words, index) => (
-                                                        <>
-                                                            {index > 0 && (
-                                                                <a href={rest.url}>
-                                                                    <Code text={rest.name} />
-                                                                </a>
-                                                            )}
-                                                            {words}
-                                                        </>
-                                                    ))}
+                                                    {fallbackText(route).split(fallbackPattern).map((part) => {
+                                                        const targetUrl = fallbackTargets.get(part)
+                                                        return targetUrl ? (
+                                                            <a href={targetUrl}>
+                                                                <Code text={part} />
+                                                            </a>
+                                                        ) : (
+                                                            part
+                                                        )
+                                                    })}
                                                 </span>
                                             )}
                                         </td>
@@ -126,12 +186,13 @@ const searchText = (route: EndpointRoute) =>
 </Docs>
 
 <script>
-    // Filters the rows as the reader types or picks an area. A pasted request URL or path, such as
+    // Filters the rows as the reader types or picks an area or coverage kind. A pasted request URL or path, such as
     // https://fluxer.com/api/v1/channels/123/messages, finds the route template it calls. The filter lives in the
     // address, so a filtered view can be shared and survives a reload
     const tools = document.querySelector<HTMLFormElement>("[data-ep-tools]")
     const query = document.querySelector<HTMLInputElement>("[data-ep-query]")
     const pick = document.querySelector<HTMLSelectElement>("[data-ep-area-pick]")
+    const kindPills = [...document.querySelectorAll<HTMLButtonElement>("[data-ep-kind-pick]")]
     const status = document.querySelector<HTMLElement>("[data-ep-status]")
     const clear = document.querySelector<HTMLButtonElement>("[data-ep-clear]")
     const empty = document.querySelector<HTMLElement>("[data-ep-empty]")
@@ -143,10 +204,18 @@ const searchText = (route: EndpointRoute) =>
                 row,
                 area,
                 method: row.dataset.epMethod ?? "",
+                kind: row.dataset.epKind ?? "",
                 segments: (row.dataset.epPath ?? "").split("/").filter(Boolean),
                 text: row.dataset.epText ?? "",
             })),
         )
+        let activeKind = ""
+
+        const syncPills = () => {
+            for (const pill of kindPills) {
+                pill.setAttribute("aria-pressed", String((pill.dataset.epKindPick ?? "") === activeKind))
+            }
+        }
 
         // A query that reads as a request, an optional method and then a path, matches routes segment by segment. A
         // parameter such as {channel_id} takes any value, and the last segment may still be half typed
@@ -172,7 +241,7 @@ const searchText = (route: EndpointRoute) =>
             window.clearTimeout(historyTimer)
             historyTimer = window.setTimeout(() => {
                 const params = new URLSearchParams(location.search)
-                for (const [key, current] of [["q", query.value.trim()], ["area", pick.value]] as const) {
+                for (const [key, current] of [["q", query.value.trim()], ["area", pick.value], ["kind", activeKind]] as const) {
                     if (current) params.set(key, current)
                     else params.delete(key)
                 }
@@ -192,15 +261,17 @@ const searchText = (route: EndpointRoute) =>
             let shown = 0
             for (const item of rows) {
                 const inArea = !area || item.area.dataset.epArea === area
+                const inKind = !activeKind || item.kind === activeKind
                 const matches = route ? fits(route, item, exact) : terms.every((term) => item.text.includes(term))
-                item.row.hidden = !(inArea && matches)
+                item.row.hidden = !(inArea && inKind && matches)
                 if (!item.row.hidden) shown++
             }
             for (const section of areas) section.hidden = !section.querySelector("[data-ep-row]:not([hidden])")
-            const filtering = Boolean(value || area)
+            const filtering = Boolean(value || area || activeKind)
             status.textContent = filtering ? `${shown} of ${rows.length} routes` : ""
             clear.hidden = !filtering && shown > 0
             empty.hidden = shown > 0
+            syncPills()
             if (sync) syncHistory()
         }
 
@@ -208,18 +279,28 @@ const searchText = (route: EndpointRoute) =>
         query.value = params.get("q") ?? ""
         const area = params.get("area")
         if (area && [...pick.options].some((option) => option.value === area)) pick.value = area
+        const kind = params.get("kind")
+        if (kind && kindPills.some((pill) => (pill.dataset.epKindPick ?? "") === kind)) activeKind = kind
+        syncPills()
         tools.hidden = false
         query.addEventListener("input", () => apply())
         pick.addEventListener("change", () => apply())
+        for (const pill of kindPills) {
+            pill.addEventListener("click", () => {
+                activeKind = pill.dataset.epKindPick ?? ""
+                apply()
+            })
+        }
         clear.addEventListener("click", () => {
             query.value = ""
             pick.value = ""
+            activeKind = ""
             apply()
             query.focus()
         })
         // Enter keeps the reader on the page instead of submitting the form
         tools.addEventListener("submit", (event) => event.preventDefault())
-        if (query.value || pick.value) apply(false)
+        if (query.value || pick.value || activeKind) apply(false)
     }
 </script>
 

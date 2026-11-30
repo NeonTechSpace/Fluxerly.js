@@ -2639,15 +2639,12 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     color: var(--ink-faint);
 }
 
-.search-hit-group[data-group="Guides"] {
+.search-hit-group[data-kind="guide"] {
     color: var(--cyan);
 }
 
-.search-hit-group[data-group="API reference"] {
-    color: var(--violet-bright);
-}
-
-.search-hit-group[data-group="Error and log codes"] {
+.search-hit-group[data-kind="reference"],
+.search-hit-group[data-kind="codes"] {
     color: var(--violet-bright);
 }
 
