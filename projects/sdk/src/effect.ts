@@ -139,6 +139,7 @@ export type {
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
+    GuardCacheOptions,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -154,6 +155,7 @@ export type {
     PrefixCommandPrefix,
     PrefixCommandRejection,
     PrefixCommandUnmatched,
+    RequireRolesOptions,
 } from "./commands.js"
 export type {
     BatchRequirements,
@@ -431,6 +433,7 @@ export type {
     PaginateOptions,
     PaginateResult,
 } from "./reaction-pages.js"
+export type { ChannelConfirmOptions, ConfirmFailure, ConfirmOptions, ConfirmResult } from "./reaction-confirm.js"
 
 // ---------------------------------------------------------------------------
 // Channels, threads, forums and counts

@@ -14,7 +14,7 @@ import type { EditMessageInput, MessageCore, MessageInput } from "#sdk/messages"
 import type { MessageReaction } from "#sdk/reactions"
 import type { PageInput, PageTurners, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
 import type { ClientOwner } from "./client.js"
-import { collectorBudgetMessage } from "./collector.js"
+import { collectorBudgetMessage } from "./collector-engine.js"
 import { inputGatewayId, record } from "./decode/primitives.js"
 import { readInput } from "./defects.js"
 import { collectReactions, type ReactionCollector } from "./reaction-collector.js"
@@ -42,7 +42,7 @@ interface Settings {
 const optionKeys = ["users", "idleMs", "timeoutMs", "removeClicks", "signal"]
 
 /** A frozen copy of a list of user IDs, each trimmed, nonzero and no greater than the largest ID Fluxer issues */
-function pageUsers(users: unknown): readonly string[] | undefined {
+export function pageUsers(users: unknown): readonly string[] | undefined {
     if (!Array.isArray(users)) return undefined
     const ids: string[] = []
     for (const item of users as unknown[]) {
@@ -119,7 +119,7 @@ function settings(pages: unknown, options: unknown): Settings | ConfigurationErr
     return { pages: copied, users: turners, idleMs, timeoutMs, removeClicks }
 }
 
-const milliseconds = (value: unknown): value is number =>
+export const milliseconds = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
 
 const sendInput = (page: Page) => page as MessageInput | string
@@ -192,12 +192,12 @@ function listen<M extends MessageCore>(
                     maxReactions: Number.MAX_SAFE_INTEGER,
                     idleMs: config.idleMs,
                     timeoutMs: config.timeoutMs,
+                    includeRemovals: !config.removeClicks,
                     filter,
                     ...(first.guildId === undefined ? {} : { guildId: first.guildId }),
                 },
                 false,
                 turn,
-                !config.removeClicks,
             )
             collector = registered
             const exit = yield* Effect.exit(

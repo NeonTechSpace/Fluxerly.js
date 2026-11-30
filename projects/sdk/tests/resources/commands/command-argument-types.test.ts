@@ -1,7 +1,8 @@
 import { Effect } from "effect"
 import { err } from "neverthrow"
-import { afterEach, describe, expect, test, vi } from "vitest"
-import { ConfigurationError, type PrefixCommandRejection } from "../../../src/index.js"
+import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest"
+import { commands, ConfigurationError, type PrefixCommandRejection } from "../../../src/index.js"
+import { commands as nativeCommands } from "../../../src/effect.js"
 import { modes } from "../../support/both-apis.js"
 import { act, attach, commandFixture, configurationError, connect, createRouter } from "./command-fixture.js"
 
@@ -192,4 +193,76 @@ describe.each(modes)("%s bounded, duration, member and custom arguments", (mode)
         expect(hint(undefined)).toMatch(/^Set type to one of text, /)
         expect(router.commands).toEqual([])
     })
+
+    test("text length bounds, case-insensitive choices and defaults work across dispatch and rejection replies", async () => {
+        const remote = await commandFixture()
+        const connected = await connect(mode)
+        const received: unknown[] = []
+        const execute = ({ values }: { values: unknown }) => act(mode, () => void received.push(values))
+        const router = createRouter(mode, { prefix: "!", onReject: "reply" }).registerMany({
+            announce: {
+                arguments: {
+                    mode: { type: "choice", choices: ["Fast", "Slow"], caseInsensitive: true, default: "Fast" },
+                    silent: { type: "boolean", default: false },
+                    color: { type: "custom", parse: hex, default: 0x00ff00 },
+                    note: { type: "text", minLength: 3, maxLength: 10, default: "ready", rest: true },
+                },
+                execute,
+            },
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        remote.deliver("!announce")
+        remote.deliver("!announce SLOW true #ff0000 hello")
+        remote.deliver("!announce fast false #ff0000 hi")
+        await vi.waitFor(() => expect(received.length + remote.replies().length).toBe(3))
+
+        expect(received).toEqual([
+            { mode: "Fast", silent: false, color: 0x00ff00, note: "ready" },
+            { mode: "Slow", silent: true, color: 0xff0000, note: "hello" },
+        ])
+        expect(remote.replies()).toHaveLength(1)
+        expect(remote.replies()[0]).toContain("3 to 10 characters")
+        expect(reports).toEqual([])
+    })
+})
+
+test("inferred argument values omit undefined when default is provided on text, boolean, choice and custom", () => {
+    const defaultRouter = commands.create({ prefix: "!" }).register({
+        name: "configure",
+        arguments: {
+            mode: { type: "choice", choices: ["Fast", "Slow"], caseInsensitive: true, default: "Fast" },
+            quiet: { type: "boolean", default: false },
+            note: { type: "text", minLength: 1, default: "ok" },
+            color: { type: "custom", parse: hex, default: 0 },
+            extra: { type: "text", optional: true },
+        },
+        execute: ({ values }) => {
+            expectTypeOf(values.mode).toEqualTypeOf<"Fast" | "Slow">()
+            expectTypeOf(values.quiet).toEqualTypeOf<boolean>()
+            expectTypeOf(values.note).toEqualTypeOf<string>()
+            expectTypeOf(values.color).toEqualTypeOf<number>()
+            expectTypeOf(values.extra).toEqualTypeOf<string | undefined>()
+        },
+    })
+    const nativeRouter = nativeCommands.create({ prefix: "!" }).register({
+        name: "configure",
+        arguments: {
+            mode: { type: "choice", choices: ["Fast", "Slow"], caseInsensitive: true, default: "Fast" },
+            quiet: { type: "boolean", default: false },
+            note: { type: "text", minLength: 1, default: "ok" },
+            color: { type: "custom", parse: hex, default: 0 },
+            extra: { type: "text", optional: true },
+        },
+        execute: ({ values }) => {
+            expectTypeOf(values.mode).toEqualTypeOf<"Fast" | "Slow">()
+            expectTypeOf(values.quiet).toEqualTypeOf<boolean>()
+            expectTypeOf(values.note).toEqualTypeOf<string>()
+            expectTypeOf(values.color).toEqualTypeOf<number>()
+            expectTypeOf(values.extra).toEqualTypeOf<string | undefined>()
+            return Effect.void
+        },
+    })
+    expect(defaultRouter.commands).toHaveLength(1)
+    expect(nativeRouter.commands).toHaveLength(1)
 })

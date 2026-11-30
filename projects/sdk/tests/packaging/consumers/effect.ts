@@ -461,7 +461,7 @@ export function optionalCommandTypes(client: Client) {
     // @ts-expect-error Empty builders cannot build a message payload
     empty.build()
     // @ts-expect-error Empty variadic calls do not select a message body
-    empty.addEmbeds()
+    empty.addEmbeds().build()
     // @ts-expect-error Empty variadic calls do not select a message body
     empty.addAttachments()
     // @ts-expect-error Empty variadic calls do not select a message body

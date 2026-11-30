@@ -119,6 +119,12 @@ export interface MessageReaction extends ReactionTarget {
     /** Emoji whose reaction changed */
     readonly emoji: ReactionEmoji
     /**
+     * Whether this observation was a reaction addition or removal.
+     * Present on observations collected by `messages.collectReactions` with `includeRemovals: true`, and absent on
+     * addition-only collectors and direct gateway events where the event name already carries the direction
+     */
+    readonly action?: "add" | "remove"
+    /**
      * Community membership of the user whose reaction changed, as Fluxer attached it to the event from the community's
      * current state at dispatch time. It is a frozen observation, omitted in direct messages, for users who left the
      * community, and when the member Fluxer sent does not decode or comes without the user's name, which never costs the

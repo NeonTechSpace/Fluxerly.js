@@ -5,8 +5,10 @@ import {
     ConfigurationError,
     createClient,
     createWebhookClient,
+    EmbedBuilder,
     HelperError,
     MessageBuilder,
+    MessageFlags,
     type AllowedMentions,
     type MissingMessageBody,
     type AttachmentInput,
@@ -666,4 +668,168 @@ test.each(modes)("%s accepts ready MessageBuilder directly in bot event and comm
     await Effect.runPromise(bot.ready())
     expect((await Effect.runPromise(bot.say("hi"))).map((entry) => entry.content)).toEqual(["Event reply"])
     expect((await Effect.runPromise(bot.say("!ping"))).map((entry) => entry.content)).toEqual(["Command reply"])
+})
+
+test("MessageBuilder tts, nonce, suppressEmbeds and suppressNotifications set and clear delivery options", () => {
+    expect(builders.message().content("hi").tts().build()).toEqual({ content: "hi", tts: true })
+    expect(builders.message().content("hi").tts(false).build()).toEqual({ content: "hi", tts: false })
+    expect(builders.message().content("hi").tts(undefined).build()).toEqual({ content: "hi", tts: true })
+    for (const invalid of ["yes", 1, null, {}]) {
+        expect(() => builders.message().tts(invalid as never)).toThrow(
+            expect.objectContaining({ _tag: "ConfigurationError", field: "tts" }),
+        )
+    }
+
+    expect(builders.message().content("hi").nonce("req-1").build()).toEqual({ content: "hi", nonce: "req-1" })
+    expect(builders.message().content("hi").nonce(42).build()).toEqual({ content: "hi", nonce: 42 })
+
+    expect(builders.message().content("hi").suppressEmbeds().build()).toEqual({
+        content: "hi",
+        flags: MessageFlags.SuppressEmbeds,
+    })
+    expect(builders.message().content("hi").suppressNotifications().build()).toEqual({
+        content: "hi",
+        flags: MessageFlags.SuppressNotifications,
+    })
+    expect(builders.message().content("hi").suppressEmbeds().suppressNotifications().build()).toEqual({
+        content: "hi",
+        flags: MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications,
+    })
+    expect(
+        builders.message().content("hi").suppressEmbeds().suppressNotifications().suppressEmbeds(false).build(),
+    ).toEqual({
+        content: "hi",
+        flags: MessageFlags.SuppressNotifications,
+    })
+    expect(
+        builders.message().content("hi").suppressEmbeds().suppressNotifications().suppressNotifications(false).build(),
+    ).toEqual({
+        content: "hi",
+        flags: MessageFlags.SuppressEmbeds,
+    })
+    expect(builders.message().content("hi").suppressEmbeds().suppressEmbeds(false).build()).toEqual({
+        content: "hi",
+        flags: 0,
+    })
+    expect(builders.message().content("hi").suppressEmbeds(false).build()).toEqual({ content: "hi", flags: 0 })
+    expect(builders.message().content("hi").flags(MessageFlags.SuppressEmbeds).suppressNotifications().build()).toEqual(
+        {
+            content: "hi",
+            flags: MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications,
+        },
+    )
+    for (const invalid of ["yes", 1, null, {}]) {
+        expect(() => builders.message().suppressEmbeds(invalid as never)).toThrow(
+            expect.objectContaining({ _tag: "ConfigurationError", field: "flags" }),
+        )
+        expect(() => builders.message().suppressNotifications(invalid as never)).toThrow(
+            expect.objectContaining({ _tag: "ConfigurationError", field: "flags" }),
+        )
+    }
+})
+
+test("MessageBuilder.addEmbeds accepts dynamic arrays while keeping body state accurate", () => {
+    const dynamic: EmbedBuilder[] = [builders.embed().title("One"), builders.embed().title("Two")]
+    const emptyList: EmbedInput[] = []
+    const nonEmptyTuple: readonly [EmbedBuilder, ...EmbedBuilder[]] = [builders.embed().title("Tuple")]
+
+    // Dynamic arrays compile after body selection, and empty dynamic arrays add nothing
+    expect(
+        builders
+            .message()
+            .content("hi")
+            .addEmbeds(...dynamic)
+            .build(),
+    ).toEqual({
+        content: "hi",
+        embeds: [{ title: "One" }, { title: "Two" }],
+    })
+    expect(
+        builders
+            .message()
+            .content("hi")
+            .addEmbeds(...emptyList)
+            .build(),
+    ).toEqual({ content: "hi" })
+
+    // Static non-empty arguments and tuples make the builder buildable
+    expect(builders.message().addEmbeds(builders.embed().title("Single")).build()).toEqual({
+        embeds: [{ title: "Single" }],
+    })
+    expect(
+        builders
+            .message()
+            .addEmbeds(...nonEmptyTuple)
+            .build(),
+    ).toEqual({ embeds: [{ title: "Tuple" }] })
+
+    // Dynamic spread on an empty builder compiles, but cannot build until a guaranteed body is selected
+    const maybeBody = builders.message().addEmbeds(...dynamic)
+    // @ts-expect-error A dynamic array might be empty, so build still requires a guaranteed body
+    if (false) maybeBody.build()
+    expect(maybeBody.content("now buildable").build()).toEqual({
+        content: "now buildable",
+        embeds: [{ title: "One" }, { title: "Two" }],
+    })
+})
+
+test("EmbedBuilder.from, clone and string shorthands copy independently", () => {
+    const source: EmbedInput = {
+        title: "Original",
+        description: "Body",
+        url: "https://example.com",
+        color: 0x336699,
+        timestamp: "2026-09-08T12:00:00.000Z",
+        author: { name: "Author", url: "https://example.com/a", iconUrl: "https://example.com/ai.png" },
+        footer: { text: "Footer", iconUrl: "https://example.com/fi.png" },
+        image: { url: "https://example.com/img.png", description: "Img" },
+        thumbnail: { url: "https://example.com/thumb.png", description: "Thumb" },
+        fields: [{ name: "Status", value: "Ok", inline: true }],
+    }
+    const fromPlain = EmbedBuilder.from(source)
+    ;(source.author as { name: string }).name = "Mutated"
+    ;(source.footer as { text: string }).text = "Mutated"
+    ;(source.image as { url: string }).url = "https://example.com/mutated.png"
+    ;(source.thumbnail as { url: string }).url = "https://example.com/mutated.png"
+    ;(source.fields as unknown as { value: string }[])[0]!.value = "Mutated"
+
+    const cloned = fromPlain.clone()
+    const fromBuilder = EmbedBuilder.from(fromPlain)
+    fromPlain.title("Changed").field("Extra", "Value")
+
+    const expectedOriginal: EmbedInput = {
+        title: "Original",
+        description: "Body",
+        url: "https://example.com",
+        color: 0x336699,
+        timestamp: "2026-09-08T12:00:00.000Z",
+        author: { name: "Author", url: "https://example.com/a", iconUrl: "https://example.com/ai.png" },
+        footer: { text: "Footer", iconUrl: "https://example.com/fi.png" },
+        image: { url: "https://example.com/img.png", description: "Img" },
+        thumbnail: { url: "https://example.com/thumb.png", description: "Thumb" },
+        fields: [{ name: "Status", value: "Ok", inline: true }],
+    }
+    expect(cloned.build()).toEqual(expectedOriginal)
+    expect(fromBuilder.build()).toEqual(expectedOriginal)
+    expect(fromPlain.build().title).toBe("Changed")
+    expect(fromPlain.build().fields).toHaveLength(2)
+
+    for (const invalid of [null, undefined, "text", 42, [], { fields: "not-array" }]) {
+        expect(() => EmbedBuilder.from(invalid as never)).toThrow(
+            expect.objectContaining({ _tag: "ConfigurationError", field: "embed" }),
+        )
+    }
+
+    expect(
+        builders
+            .embed()
+            .image("https://example.com/banner.png")
+            .thumbnail("https://example.com/icon.png")
+            .footer("Page 1 of 3")
+            .build(),
+    ).toEqual({
+        image: { url: "https://example.com/banner.png" },
+        thumbnail: { url: "https://example.com/icon.png" },
+        footer: { text: "Page 1 of 3" },
+    })
 })

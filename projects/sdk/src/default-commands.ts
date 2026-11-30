@@ -55,7 +55,7 @@ import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/com
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
 import type { MessageBuilder } from "#sdk/builders"
-import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
+import type { Message, MessageCore, MessageInput, ReplyInput } from "#sdk/messages"
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
@@ -72,9 +72,10 @@ import type { ClientLogger } from "#sdk/internal/logging"
 import { recordCommandFailure } from "#sdk/internal/events"
 import { errAsync, type ResultAsync } from "neverthrow"
 import { askerPageOptions } from "#sdk/internal/reaction-pages"
+import type { ConfirmFailure, ConfirmResult } from "#sdk/reaction-confirm"
 import type { PageInput, PaginateFailure, PaginateResult } from "#sdk/reaction-pages"
 import type { Client, EventHandlerOptions, FailureReport, Subscription } from "./index.js"
-import type { RequestOptions, PaginateOptions } from "./api/default/options.js"
+import type { RequestOptions, ConfirmOptions, PaginateOptions } from "./api/default/options.js"
 
 /**
  * Frozen command information copied for a matched message and passed to its guards, middleware and rejection callback.
@@ -127,6 +128,19 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options?: PaginateOptions,
     ) => ResultAsync<PaginateResult<M>, PaginateFailure | CancelledError>
+    /**
+     * Send a confirmation prompt in this message's channel and wait for the command's author to confirm or cancel with
+     * reactions, such as `({ confirm }) => confirm("Reset settings?")`.
+     * Delegates to `client.messages.confirm` with users defaulting to this message's author and this handler's
+     * cancellation signal applied, combined with any supplied signal.
+     * Pass users to let other people answer, such as `() => true` for anyone. The other options, defaults, permissions,
+     * cleanup and failures are those of `client.messages.confirm`.
+     * The result settles when listening ends, so the handler stays active until then. Returning it from a command callback reports an Err like a thrown error
+     */
+    readonly confirm: (
+        input: MessageInput | MessageBuilder<true> | string,
+        options?: ConfirmOptions,
+    ) => ResultAsync<ConfirmResult<M>, ConfirmFailure | CancelledError>
     /**
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
      * Takes the same optional settings as `help`. One page is sent as a plain message, and several pages use `paginate`
@@ -394,9 +408,10 @@ export interface PrefixCommandRouter<M extends MessageCore = Message> {
      *
      * Root help lists immediate commands and groups in sibling registration order.
      * Selecting a group by its registered names shows that group and its immediate children, including empty groups, unless include rejects an ancestor.
+     * Selecting one command with `command` shows focused help for that executable command, including its description, aliases, usage and detailed argument breakdown with bounds, choices and defaults.
      * Entries show full registered-name paths, aliases and descriptions, with `(Group)` marking groups.
-     * Commands and groups registered with `hidden: true` never appear, nor does anything inside a hidden group,
-     * and selecting a hidden group throws ConfigurationError as for a missing one
+     * Commands and groups registered with `hidden: true` never appear, nor does anything inside a hidden group.
+     * Selecting a hidden group throws ConfigurationError as for a missing one, and selecting an unknown or hidden command, a group or an excluded command with `command` returns `[]`
      *
      * Arguments generate `<required>`, `[optional]` and `<rest...>` or `[rest...]` syntax unless explicit `usage` overrides it.
      * No schema means no inferred argument syntax, and an explicit empty usage suppresses it.
@@ -599,7 +614,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
     }
 
     help(options: CommandHelpOptions): readonly string[] {
-        return localSetup(() => commandHelp(this.#registry.visibleEntries, options))
+        return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
     }
 
     register<const S extends CommandArgumentSchema = {}>(
@@ -732,6 +747,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                     reply: boundDefaultReply(client, message, signal),
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundDefaultPaginate(client, message, signal),
+                    confirm: boundDefaultConfirm(client, message, signal),
                     sendHelp: (options?: CommandContextHelpOptions) => {
                         let pages: readonly string[]
                         try {
@@ -1086,6 +1102,15 @@ function boundDefaultPaginate<M extends MessageCore>(
 ): PrefixCommandContext<M>["paginate"] {
     return (pages, options) =>
         client.messages.paginate(message.channelId, pages, askerPageOptions(options, message.author.id, signal))
+}
+
+function boundDefaultConfirm<M extends MessageCore>(
+    client: Client<M>,
+    message: M,
+    signal: AbortSignal,
+): PrefixCommandContext<M>["confirm"] {
+    return (input, options) =>
+        client.messages.confirm(message.channelId, input, askerPageOptions(options, message.author.id, signal))
 }
 
 function bindDefaultReplyOptions(

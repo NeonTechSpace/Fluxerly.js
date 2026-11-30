@@ -1,9 +1,10 @@
-import { Effect } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import { err } from "neverthrow"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { guards, Permissions, type PermissionName, type PrefixCommandRejection } from "../../../src/index.js"
 import { guards as nativeGuards } from "../../../src/effect.js"
-import { fixtures } from "../../../src/testing.js"
+import { createTestClient as createDefaultTestClient, fixtures } from "../../../src/testing.js"
+import { createTestClient as createNativeTestClient } from "../../../src/effect-testing.js"
 import { guardDenials } from "../../../src/internal/command-guards.js"
 import { modes } from "../../support/both-apis.js"
 import { settle } from "../../support/settle.js"
@@ -336,8 +337,20 @@ describe.each(modes)("%s built-in guards", (mode) => {
     test("guard settings are validated when the guard is created", () => {
         for (const owners of [undefined, [], "", "abc", ["01"], [30]])
             expect(configurationError(() => guardSet.ownerOnly(owners as never)).field).toBe("command")
-        for (const names of [[], ["NotAPermission"], "BanMembers"])
+        for (const names of [[], ["NotAPermission"], "BanMembers"]) {
             expect(configurationError(() => guardSet.requirePermissions(names as never)).field).toBe("command")
+            expect(configurationError(() => guardSet.requireBotPermissions(names as never)).field).toBe("command")
+        }
+        for (const options of [null, [], { preferCache: "yes" }, { extra: true }]) {
+            expect(
+                configurationError(() => guardSet.requireBotPermissions(["ManageMessages"], options as never)).field,
+            ).toBe("command")
+            expect(configurationError(() => guardSet.guildOwnerOnly(options as never)).field).toBe("command")
+        }
+        for (const roleIds of [[], "", "41", ["abc"], ["01"], [41], new Array(1)])
+            expect(configurationError(() => guardSet.requireRoles(roleIds as never)).field).toBe("command")
+        for (const options of [null, [], { mode: "some" }, { preferCache: 1 }, { extra: true }])
+            expect(configurationError(() => guardSet.requireRoles(["41"], options as never)).field).toBe("command")
     })
 
     test("requirePermissions fetches only uncached resources, then decides from the cache without requests", async () => {
@@ -634,6 +647,319 @@ describe.each(modes)("%s built-in guards", (mode) => {
         await vi.waitFor(() => expect(reports).toHaveLength(1))
         expect(reports[0]).toMatchObject({ kind: "handler", command: "purge" })
         expect(executed).toEqual([])
+    })
+
+    test("requireBotPermissions checks the bot account rather than the author and caches the fetched self ID per client", async () => {
+        // Bot ID 98 is distinct from guildWire.owner_id (99) and author 30 so permissions depend on the bot's own roles
+        const botId = "98"
+        const botMemberWire = {
+            user: { id: botId, username: "bot", bot: true },
+            roles: ["42"],
+            joined_at: "2026-09-08T12:00:00Z",
+            nick: null,
+            avatar: null,
+        }
+        const remote = await commandFixture((call) => {
+            if (call.method !== "GET") return undefined
+            if (call.path === "/api/v1/users/@me")
+                return Response.json(fixtures.user({ id: botId, username: "bot", bot: true }))
+            if (call.path === `/api/v1/guilds/${guildId}/members/${botId}`) return Response.json(botMemberWire)
+            if (call.path === `/api/v1/guilds/${guildId}/roles`)
+                return Response.json([
+                    roleWire(guildId, "0"),
+                    // Author has role 41 (ManageMessages | SendMessages); bot has role 42 (SendMessages only)
+                    roleWire("41", moderator),
+                    roleWire("42", String(Permissions.SendMessages)),
+                ])
+            return permissionRoutes(call)
+        })
+        const connected = await connect(mode, { cache: { guilds: true, members: true, roles: true, channels: true } })
+        const executed: string[] = []
+        const rejected: { name: string; rejection: PrefixCommandRejection }[] = []
+        const router = createRouter(mode, { prefix: "!" }).registerMany({
+            speak: {
+                guard: guardSet.requireBotPermissions(["SendMessages"]),
+                onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                    act(mode, () => void rejected.push({ name, rejection })),
+                execute: () => act(mode, () => void executed.push("speak")),
+            },
+            purge: {
+                guard: guardSet.requireBotPermissions(["ManageMessages", "SendMessages"]),
+                onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                    act(mode, () => void rejected.push({ name, rejection })),
+                execute: () => act(mode, () => void executed.push("purge")),
+            },
+            fresh: {
+                guard: guardSet.requireBotPermissions(["SendMessages"], { preferCache: false }),
+                execute: () => act(mode, () => void executed.push("fresh")),
+            },
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        // Direct messages are denied before looking up self or permissions
+        remote.deliver("!speak")
+        await vi.waitFor(() => expect(rejected).toHaveLength(1))
+        expect(rejected[0]).toEqual({
+            name: "speak",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.guildOnly },
+        })
+        expect(remote.calls).toEqual([])
+
+        // First guild invocation fetches @me once and fills caches; second reuses cached self ID and cached resources
+        remote.deliver("!speak", { guildId })
+        remote.deliver("!purge", { guildId })
+        await vi.waitFor(() => expect(executed.length + rejected.length).toBe(3))
+        expect(executed).toEqual(["speak"])
+        expect(rejected[1]).toEqual({
+            name: "purge",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.botMissing(["ManageMessages"]) },
+        })
+        expect(remote.calls.filter((call) => call.path === "/api/v1/users/@me")).toHaveLength(1)
+        expect(remote.calls.filter((call) => call.path === `/api/v1/guilds/${guildId}/members/${botId}`)).toHaveLength(
+            1,
+        )
+        // Never reads the invoking author's member record
+        expect(remote.calls.filter((call) => call.path === `/api/v1/guilds/${guildId}/members/30`)).toHaveLength(0)
+
+        // preferCache: false fetches permissions remotely again while still reusing the cached bot ID
+        const callsBeforeFresh = remote.calls.length
+        remote.deliver("!fresh", { guildId })
+        await vi.waitFor(() => expect(executed).toEqual(["speak", "fresh"]))
+        expect(remote.calls.slice(callsBeforeFresh).map((call) => call.path)).toContain(
+            `/api/v1/guilds/${guildId}/members/${botId}`,
+        )
+        expect(remote.calls.filter((call) => call.path === "/api/v1/users/@me")).toHaveLength(1)
+        expect(reports).toEqual([])
+    })
+
+    test("requireBotPermissions retries failed fetchSelf, denies unconfirmed channels, checks threads and uses READY self user", async () => {
+        const botId = "98"
+        let selfAvailable = false
+        const remote = await commandFixture((call) => {
+            if (call.method !== "GET") return undefined
+            if (call.path === "/api/v1/users/@me")
+                return selfAvailable
+                    ? Response.json(fixtures.user({ id: botId, username: "bot", bot: true }))
+                    : Response.json({ message: "Unavailable", code: 0 }, { status: 403 })
+            if (call.path === `/api/v1/guilds/${guildId}/members/${botId}`)
+                return Response.json({
+                    user: { id: botId, username: "bot", bot: true },
+                    roles: ["41"],
+                    joined_at: "2026-09-08T12:00:00Z",
+                    nick: null,
+                    avatar: null,
+                })
+            if (call.path === "/api/v1/channels/28") return Response.json({ ...channelWithoutOverwrites, id: "28" })
+            return threadRoutes(call) ?? permissionRoutes(call)
+        })
+        const connected = await connect(mode)
+        const executed: string[] = []
+        const rejected: PrefixCommandRejection[] = []
+        const router = createRouter(mode, { prefix: "!" }).register({
+            name: "send",
+            guard: guardSet.requireBotPermissions(["SendMessages"]),
+            onReject: (_context: unknown, rejection: PrefixCommandRejection) =>
+                act(mode, () => void rejected.push(rejection)),
+            execute: ({ message }: { message: { channelId: string } }) =>
+                act(mode, () => void executed.push(message.channelId)),
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        // Failed users.fetchSelf fails the command without caching anything
+        remote.deliver("!send", { guildId })
+        await vi.waitFor(() => expect(reports).toHaveLength(1))
+        expect(reports[0]).toMatchObject({ kind: "handler", command: "send" })
+        expect(executed).toEqual([])
+
+        // Once self becomes available, the next invocation retries fetchSelf and caches the ID
+        selfAvailable = true
+        // Thread 25 allows SendMessages, thread 27 denies SendMessagesInThreads on its parent, channel 28 lacks overwrites
+        remote.deliver("!send", { guildId, channelId: "25" })
+        remote.deliver("!send", { guildId, channelId: "27" })
+        remote.deliver("!send", { guildId, channelId: "28" })
+        await vi.waitFor(() => expect(executed.length + rejected.length).toBe(3))
+        expect(executed).toEqual(["25"])
+        expect(rejected).toEqual([
+            { _tag: "CommandGuardRejected", reason: guardDenials.botMissing(["SendMessages"]) },
+            { _tag: "CommandGuardRejected", reason: guardDenials.unconfirmedChannel },
+        ])
+        expect(remote.calls.filter((call) => call.path === "/api/v1/users/@me")).toHaveLength(2)
+
+        // When READY carries the bot user, users.getSelf avoids calling /users/@me altogether
+        const readyExecuted: string[] = []
+        const readyRouter = createRouter(mode, { prefix: "!" }).register({
+            name: "send",
+            guard: guardSet.requireBotPermissions(["SendMessages"]),
+            execute: () => act(mode, () => void readyExecuted.push("ok")),
+        })
+        if (mode === "default") {
+            const harness = createDefaultTestClient()
+            onTestFinished(() => harness.shutdown())
+            const readyBotId = harness.fixtures.botUser().id
+            harness.rest.respond(`GET /guilds/${guildId}`, { body: guildWire })
+            harness.rest.respond(`GET /guilds/${guildId}/members/${readyBotId}`, {
+                body: { ...memberWire, user: harness.fixtures.botUser() },
+            })
+            harness.rest.respond(`GET /guilds/${guildId}/roles`, {
+                body: [roleWire(guildId, "0"), roleWire("41", moderator)],
+            })
+            harness.rest.respond("GET /channels/20", { body: channelWire })
+            await harness.ready()
+            ;(readyRouter as unknown as { attach: (c: unknown) => void }).attach(harness.client)
+            harness.emit(
+                "MESSAGE_CREATE",
+                harness.fixtures.message({ content: "!send", guild_id: guildId, channel_id: "20" }),
+            )
+            await vi.waitFor(() => expect(readyExecuted).toEqual(["ok"]))
+            expect(harness.requests().filter((request) => request.path === "/api/v1/users/@me")).toEqual([])
+        } else {
+            const scope = Scope.makeUnsafe()
+            onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+            const harness = await Effect.runPromise(createNativeTestClient().pipe(Scope.provide(scope)))
+            const readyBotId = harness.fixtures.botUser().id
+            harness.rest.respond(`GET /guilds/${guildId}`, { body: guildWire })
+            harness.rest.respond(`GET /guilds/${guildId}/members/${readyBotId}`, {
+                body: { ...memberWire, user: harness.fixtures.botUser() },
+            })
+            harness.rest.respond(`GET /guilds/${guildId}/roles`, {
+                body: [roleWire(guildId, "0"), roleWire("41", moderator)],
+            })
+            harness.rest.respond("GET /channels/20", { body: channelWire })
+            await Effect.runPromise(harness.ready())
+            await Effect.runPromise(
+                (readyRouter as unknown as { attach: (c: unknown) => Effect.Effect<void, never, Scope.Scope> })
+                    .attach(harness.client)
+                    .pipe(Scope.provide(scope)),
+            )
+            await Effect.runPromise(
+                harness.emit(
+                    "MESSAGE_CREATE",
+                    harness.fixtures.message({ content: "!send", guild_id: guildId, channel_id: "20" }),
+                ),
+            )
+            await vi.waitFor(() => expect(readyExecuted).toEqual(["ok"]))
+            expect(harness.requests().filter((request) => request.path === "/api/v1/users/@me")).toEqual([])
+        }
+    })
+
+    test("requireRoles checks any or all role IDs, honors preferCache, denies DMs and reports fetch failures", async () => {
+        let failMember = false
+        const remote = await commandFixture((call) => {
+            if (call.method !== "GET") return undefined
+            if (call.path === `/api/v1/guilds/${guildId}/members/30`)
+                return failMember
+                    ? Response.json({ message: "Missing", code: 0 }, { status: 403 })
+                    : Response.json({ ...memberWire, roles: ["41", "42"] })
+            return undefined
+        })
+        const connected = await connect(mode, { cache: { members: true } })
+        const executed: string[] = []
+        const rejected: { name: string; rejection: PrefixCommandRejection }[] = []
+        const make = (guard: unknown) => ({
+            guard,
+            onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                act(mode, () => void rejected.push({ name, rejection })),
+            execute: ({ name }: { name: string }) => act(mode, () => void executed.push(name)),
+        })
+        const router = createRouter(mode, { prefix: "!" }).registerMany({
+            anyHit: make(guardSet.requireRoles(["42", "99"])),
+            anyMiss: make(guardSet.requireRoles(["88", "99"])),
+            allHit: make(guardSet.requireRoles(["41", "42"], { mode: "all" })),
+            allMiss: make(guardSet.requireRoles(["41", "99"], { mode: "all" })),
+            fresh: make(guardSet.requireRoles(["41"], { preferCache: false })),
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        // Direct messages are denied without any HTTP request
+        remote.deliver("!anyHit")
+        await vi.waitFor(() => expect(rejected).toHaveLength(1))
+        expect(rejected[0]).toEqual({
+            name: "anyHit",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.guildOnly },
+        })
+        expect(remote.calls).toEqual([])
+
+        // First guild call fetches the member once and populates cache; subsequent preferCache: true calls make no requests
+        remote.deliver("!anyHit", { guildId })
+        remote.deliver("!anyMiss", { guildId })
+        remote.deliver("!allHit", { guildId })
+        remote.deliver("!allMiss", { guildId })
+        await vi.waitFor(() => expect(executed.length + rejected.length).toBe(5))
+        expect(executed).toEqual(["anyHit", "allHit"])
+        expect(rejected.slice(1)).toEqual([
+            { name: "anyMiss", rejection: { _tag: "CommandGuardRejected", reason: guardDenials.missingRoles("any") } },
+            { name: "allMiss", rejection: { _tag: "CommandGuardRejected", reason: guardDenials.missingRoles("all") } },
+        ])
+        expect(remote.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+            `GET /api/v1/guilds/${guildId}/members/30`,
+        ])
+
+        // preferCache: false bypasses the member cache and fetches remotely again
+        remote.deliver("!fresh", { guildId })
+        await vi.waitFor(() => expect(executed).toEqual(["anyHit", "allHit", "fresh"]))
+        expect(remote.calls).toHaveLength(2)
+
+        // A failed remote fetch fails the command rather than denying it
+        failMember = true
+        remote.deliver("!fresh", { guildId })
+        await vi.waitFor(() => expect(reports).toHaveLength(1))
+        expect(reports[0]).toMatchObject({ kind: "handler", command: "fresh" })
+    })
+
+    test("guildOwnerOnly allows only the guild owner, honors preferCache, denies DMs and reports fetch failures", async () => {
+        let failGuild = false
+        const remote = await commandFixture((call) => {
+            if (call.method !== "GET" || call.path !== `/api/v1/guilds/${guildId}`) return undefined
+            return failGuild
+                ? Response.json({ message: "Unavailable", code: 0 }, { status: 403 })
+                : Response.json({ ...guildWire, owner_id: "30" })
+        })
+        const connected = await connect(mode, { cache: { guilds: true } })
+        const executed: string[] = []
+        const rejected: { name: string; rejection: PrefixCommandRejection }[] = []
+        const make = (guard: unknown) => ({
+            guard,
+            onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                act(mode, () => void rejected.push({ name, rejection })),
+            execute: ({ name, message }: { name: string; message: { author: { id: string } } }) =>
+                act(mode, () => void executed.push(`${name}:${message.author.id}`)),
+        })
+        const router = createRouter(mode, { prefix: "!" }).registerMany({
+            own: make(guardSet.guildOwnerOnly()),
+            fresh: make(guardSet.guildOwnerOnly({ preferCache: false })),
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        // Direct messages are denied without requests
+        remote.deliver("!own")
+        await vi.waitFor(() => expect(rejected).toHaveLength(1))
+        expect(rejected[0]).toEqual({
+            name: "own",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.guildOnly },
+        })
+        expect(remote.calls).toEqual([])
+
+        // First guild check fetches the guild and caches it; second call with non-owner reuses cache
+        remote.deliver("!own", { guildId, authorId: "30" })
+        remote.deliver("!own", { guildId, authorId: "31" })
+        await vi.waitFor(() => expect(executed.length + rejected.length).toBe(3))
+        expect(executed).toEqual(["own:30"])
+        expect(rejected[1]).toEqual({
+            name: "own",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.guildOwnerOnly },
+        })
+        expect(remote.calls.map((call) => `${call.method} ${call.path}`)).toEqual([`GET /api/v1/guilds/${guildId}`])
+
+        // preferCache: false fetches remotely even with the guild cached
+        remote.deliver("!fresh", { guildId, authorId: "30" })
+        await vi.waitFor(() => expect(executed).toEqual(["own:30", "fresh:30"]))
+        expect(remote.calls).toHaveLength(2)
+
+        // A failed remote fetch fails the command rather than denying it
+        failGuild = true
+        remote.deliver("!fresh", { guildId, authorId: "30" })
+        await vi.waitFor(() => expect(reports).toHaveLength(1))
+        expect(reports[0]).toMatchObject({ kind: "handler", command: "fresh" })
     })
 })
 

@@ -11,17 +11,24 @@ import { Permissions } from "#sdk/guilds"
 import type { PermissionName } from "#sdk/helpers"
 import type { MessageCore } from "#sdk/messages"
 import { UserOperationError } from "#sdk/users"
-import { inputId } from "./decode/primitives.js"
+import { inputGatewayId, inputId, record } from "./decode/primitives.js"
 import { permissionLabel } from "./permission-labels.js"
-import { suggestName } from "./suggest.js"
+import { suggestName, unsupportedKeyHint } from "./suggest.js"
 
 /** Deny reasons the built-in guards return, written for a reply to the invoking user */
 export const guardDenials = Object.freeze({
     guildOnly: "This command works only in a community",
     dmOnly: "This command works only in direct messages",
     ownerOnly: "This command is restricted to the bot owner",
+    guildOwnerOnly: "This command is restricted to the community owner",
     missing: (names: readonly PermissionName[]) =>
         `Using this command requires these permissions: ${names.map((name) => permissionLabel(name)).join(", ")}`,
+    botMissing: (names: readonly PermissionName[]) =>
+        `The bot needs these permissions for this command: ${names.map((name) => permissionLabel(name)).join(", ")}`,
+    missingRoles: (mode: "any" | "all") =>
+        mode === "all"
+            ? "Using this command requires all of the required roles"
+            : "Using this command requires one of the required roles",
     unconfirmedChannel: "This command cannot confirm this channel's permissions",
 })
 
@@ -50,20 +57,32 @@ export function ownerIds(value: unknown): ReadonlySet<string> {
  */
 export const applicationOwners = new WeakMap<object, string>()
 
+/**
+ * Bot user IDs read through users.fetchSelf by requireBotPermissions when READY did not supply a complete user.
+ * Keyed by public client object, and failed reads are never stored
+ */
+export const botSelfIds = new WeakMap<object, string>()
+
 /** Validate permission names when the guard is created */
-export function permissionNames(value: unknown): readonly PermissionName[] {
+export function permissionNames(
+    value: unknown,
+    guardName: "requirePermissions" | "requireBotPermissions" = "requirePermissions",
+): readonly PermissionName[] {
     if (!Array.isArray(value) || value.length === 0)
-        throw new ConfigurationError("command", "The requirePermissions guard needs one or more permission names")
+        throw new ConfigurationError("command", `The ${guardName} guard needs one or more permission names`)
     const knownPermissions = Object.keys(Permissions)
-    for (const name of value)
+    for (let index = 0; index < value.length; index += 1) {
+        if (!Object.hasOwn(value, index))
+            throw new ConfigurationError("command", `The ${guardName} guard needs permission names as strings`)
+        const name: unknown = value[index]
         if (typeof name !== "string" || !Object.hasOwn(Permissions, name)) {
             const suggestion =
                 typeof name === "string" && name.length <= 64 ? suggestName(name, knownPermissions) : undefined
             throw new ConfigurationError(
                 "command",
                 typeof name === "string" && name.length <= 64
-                    ? `The requirePermissions guard got an unknown permission name ${JSON.stringify(name)}`
-                    : "The requirePermissions guard needs permission names as strings",
+                    ? `The ${guardName} guard got an unknown permission name ${JSON.stringify(name)}`
+                    : `The ${guardName} guard needs permission names as strings`,
                 {
                     hint:
                         suggestion === undefined
@@ -72,7 +91,85 @@ export function permissionNames(value: unknown): readonly PermissionName[] {
                 },
             )
         }
+    }
     return Object.freeze([...(value as PermissionName[])])
+}
+
+/** Validate required role IDs when the requireRoles guard is created */
+export function requiredRoleIds(value: unknown): readonly string[] {
+    if (!Array.isArray(value) || value.length === 0)
+        throw new ConfigurationError("command", "The requireRoles guard needs one or more role IDs in an array")
+    const ids: string[] = []
+    const seen = new Set<string>()
+    for (let index = 0; index < value.length; index += 1) {
+        if (!Object.hasOwn(value, index))
+            throw new ConfigurationError("command", "The requireRoles guard role IDs cannot be sparse")
+        const id = inputGatewayId(value[index])
+        if (id === undefined)
+            throw new ConfigurationError(
+                "command",
+                "The requireRoles guard needs each role ID as a positive decimal string, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+        if (!seen.has(id)) {
+            seen.add(id)
+            ids.push(id)
+        }
+    }
+    return Object.freeze(ids)
+}
+
+/** Validate optional cache settings shared by guards */
+export function guardCacheOptions(
+    value: unknown,
+    guardName: "requireBotPermissions" | "guildOwnerOnly",
+): { readonly preferCache: boolean } {
+    if (value === undefined) return { preferCache: true }
+    if (!record(value)) throw new ConfigurationError("command", `The ${guardName} guard options must be an object`)
+    for (const key of Reflect.ownKeys(value))
+        if (key !== "preferCache")
+            throw new ConfigurationError(
+                "command",
+                typeof key === "string"
+                    ? `Unsupported ${guardName} guard option ${JSON.stringify(key)}`
+                    : `The ${guardName} guard options must not have symbol keys`,
+                { hint: unsupportedKeyHint(typeof key === "string" ? key : "", ["preferCache"]) },
+            )
+    const preferCache = value.preferCache
+    if (preferCache !== undefined && typeof preferCache !== "boolean")
+        throw new ConfigurationError("command", `The ${guardName} guard option "preferCache" must be a boolean`)
+    return { preferCache: preferCache ?? true }
+}
+
+/** Validate optional mode and cache settings for requireRoles */
+export function requireRolesOptions(value: unknown): { readonly mode: "any" | "all"; readonly preferCache: boolean } {
+    if (value === undefined) return { mode: "any", preferCache: true }
+    if (!record(value)) throw new ConfigurationError("command", "The requireRoles guard options must be an object")
+    const supported = ["mode", "preferCache"]
+    for (const key of Reflect.ownKeys(value))
+        if (typeof key !== "string" || !supported.includes(key))
+            throw new ConfigurationError(
+                "command",
+                typeof key === "string"
+                    ? `Unsupported requireRoles guard option ${JSON.stringify(key)}`
+                    : "The requireRoles guard options must not have symbol keys",
+                { hint: unsupportedKeyHint(typeof key === "string" ? key : "", supported) },
+            )
+    const { mode, preferCache } = value
+    if (mode !== undefined && mode !== "any" && mode !== "all")
+        throw new ConfigurationError("command", 'The requireRoles guard option "mode" must be "any" or "all"')
+    if (preferCache !== undefined && typeof preferCache !== "boolean")
+        throw new ConfigurationError("command", 'The requireRoles guard option "preferCache" must be a boolean')
+    return { mode: mode ?? "any", preferCache: preferCache ?? true }
+}
+
+/** Whether a member's held role IDs satisfy the required role list under mode */
+export function hasRequiredRoles(
+    memberRoleIds: readonly string[],
+    required: readonly string[],
+    mode: "any" | "all",
+): boolean {
+    const held = new Set(memberRoleIds)
+    return mode === "all" ? required.every((id) => held.has(id)) : required.some((id) => held.has(id))
 }
 
 /** Permission names absent from calculated bits, in the order they were required */

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
 import type { PrefixCommandGuard } from "#sdk/native-commands"
-import type { PrefixCommandGuardResult } from "#sdk/commands"
+import type { GuardCacheOptions, PrefixCommandGuardResult, RequireRolesOptions } from "#sdk/commands"
 import type { PermissionName } from "#sdk/helpers"
 import type { Message, MessageCore } from "#sdk/messages"
 import type { ChannelOperationFailure } from "#sdk/channels"
@@ -9,12 +9,17 @@ import type { UserOperationFailure } from "#sdk/users"
 import type { BotApplicationOperationFailure } from "#sdk/application"
 import {
     applicationOwners,
+    botSelfIds,
+    guardCacheOptions,
     guardDenials,
+    hasRequiredRoles,
     inGuild,
     missingPermissions,
     notPrivateChannel,
     ownerIds as validOwnerIds,
     permissionNames,
+    requiredRoleIds,
+    requireRolesOptions,
 } from "#sdk/internal/command-guards"
 import { isUnconfirmedPermissions } from "#sdk/internal/permissions"
 
@@ -84,10 +89,51 @@ export interface Guards {
     requirePermissions<M extends MessageCore = Message>(
         names: readonly PermissionName[],
     ): PrefixCommandGuard<GuildOperationFailure | ChannelOperationFailure, never, M>
+    /**
+     * Allow the command only when the bot itself has every named permission in the message's channel, and deny it in
+     * direct messages. The bot's account ID comes from users.getSelf when READY supplied it, otherwise users.fetchSelf
+     * once per client, and a failed fetch is never kept. The guard then decides with permissions.fetch, using enabled
+     * caches first by default (`options.preferCache`, default true) and fetching only missing resources under one
+     * deadline, rest.defaultTimeoutMs.
+     * In a thread, the guard evaluates the parent channel's permissions with SendMessages following
+     * SendMessagesInThreads, matching Fluxer. When Fluxer sent a non-thread channel without its permission overwrite
+     * list, the guard denies the command rather than guessing.
+     * Every other failed read fails the guard's Effect, which is reported with the command name.
+     * The denial names each permission the bot is missing by Fluxer's label, such as Manage messages
+     */
+    requireBotPermissions<M extends MessageCore = Message>(
+        names: readonly PermissionName[],
+        options?: GuardCacheOptions,
+    ): PrefixCommandGuard<GuildOperationFailure | ChannelOperationFailure | UserOperationFailure, never, M>
+    /**
+     * Allow the command only when the invoking member holds required community roles, and deny it in direct messages.
+     * Pass one or more positive decimal role IDs in an array. By default (`options.mode: "any"`), holding at least one
+     * listed role allows the command. Set `options.mode: "all"` to require every listed role.
+     * By default (`options.preferCache: true`), the guard checks the enabled member cache with members.get first and
+     * falls back to members.fetch when absent. Set `options.preferCache: false` to fetch the member remotely on every
+     * invocation. A failed member fetch fails the guard's Effect with GuildOperationFailure, which is reported with the
+     * command name
+     */
+    requireRoles<M extends MessageCore = Message>(
+        roleIds: readonly string[],
+        options?: RequireRolesOptions,
+    ): PrefixCommandGuard<GuildOperationFailure, never, M>
+    /**
+     * Allow the command only when the invoking user is the community's owner (`guild.ownerId === message.author.id`),
+     * and deny it in direct messages.
+     * By default (`options.preferCache: true`), the guard checks the enabled community cache with guilds.get first and
+     * falls back to guilds.fetch when absent. Set `options.preferCache: false` to fetch the community remotely on every
+     * invocation. A failed community fetch fails the guard's Effect with GuildOperationFailure, which is reported with
+     * the command name
+     */
+    guildOwnerOnly<M extends MessageCore = Message>(
+        options?: GuardCacheOptions,
+    ): PrefixCommandGuard<GuildOperationFailure, never, M>
 }
 
 /**
- * Built-in native command guards, namely guildOnly, dmOnly, ownerOnly and requirePermissions
+ * Built-in native command guards, namely guildOnly, dmOnly, ownerOnly, guildOwnerOnly, requirePermissions,
+ * requireBotPermissions and requireRoles
  *
  * @example
  * ```ts
@@ -170,6 +216,71 @@ export const guards: Guards = Object.freeze({
                               Effect.succeed<PrefixCommandGuardResult>({ deny: guardDenials.unconfirmedChannel }),
                           ),
                       )
+                : Effect.succeed({ deny: guardDenials.guildOnly })
+    },
+    requireBotPermissions: <M extends MessageCore>(
+        names: readonly PermissionName[],
+        options?: GuardCacheOptions,
+    ): PrefixCommandGuard<GuildOperationFailure | ChannelOperationFailure | UserOperationFailure, never, M> => {
+        const required = permissionNames(names, "requireBotPermissions")
+        const { preferCache } = guardCacheOptions(options, "requireBotPermissions")
+        return ({ client, message }) =>
+            inGuild(message)
+                ? Effect.gen(function* () {
+                      const selfUser = yield* client.users.getSelf()
+                      let botId = selfUser?.id ?? botSelfIds.get(client)
+                      if (botId === undefined) {
+                          const fetched = yield* client.users.fetchSelf()
+                          botId = fetched.id
+                          botSelfIds.set(client, botId)
+                      }
+                      return yield* client.permissions
+                          .fetch(
+                              { guildId: message.guildId, userId: botId, channelId: message.channelId },
+                              { preferCache },
+                          )
+                          .pipe(
+                              Effect.map((bits): PrefixCommandGuardResult => {
+                                  const missing = missingPermissions(bits, required)
+                                  return missing.length === 0 || { deny: guardDenials.botMissing(missing) }
+                              }),
+                              // The unconfirmed channel is an expected denial, any other failure fails the command
+                              Effect.catchIf(isUnconfirmedPermissions, () =>
+                                  Effect.succeed<PrefixCommandGuardResult>({ deny: guardDenials.unconfirmedChannel }),
+                              ),
+                          )
+                  })
+                : Effect.succeed({ deny: guardDenials.guildOnly })
+    },
+    requireRoles: <M extends MessageCore>(
+        roleIds: readonly string[],
+        options?: RequireRolesOptions,
+    ): PrefixCommandGuard<GuildOperationFailure, never, M> => {
+        const required = requiredRoleIds(roleIds)
+        const { mode, preferCache } = requireRolesOptions(options)
+        const denied: PrefixCommandGuardResult = { deny: guardDenials.missingRoles(mode) }
+        return ({ client, message }) =>
+            inGuild(message)
+                ? Effect.gen(function* () {
+                      const target = { guildId: message.guildId, userId: message.author.id }
+                      const cached = preferCache ? yield* client.members.get(target) : undefined
+                      const member = cached ?? (yield* client.members.fetch(target))
+                      return hasRequiredRoles(member.roleIds, required, mode) || denied
+                  })
+                : Effect.succeed({ deny: guardDenials.guildOnly })
+    },
+    guildOwnerOnly: <M extends MessageCore>(
+        options?: GuardCacheOptions,
+    ): PrefixCommandGuard<GuildOperationFailure, never, M> => {
+        const { preferCache } = guardCacheOptions(options, "guildOwnerOnly")
+        const denied: PrefixCommandGuardResult = { deny: guardDenials.guildOwnerOnly }
+        return ({ client, message }) =>
+            inGuild(message)
+                ? Effect.gen(function* () {
+                      const cached = preferCache ? yield* client.guilds.get(message.guildId) : undefined
+                      const guild = cached ?? (yield* client.guilds.fetch(message.guildId))
+                      return guild.ownerId === message.author.id || denied
+                  })
                 : Effect.succeed({ deny: guardDenials.guildOnly })
     },
 })

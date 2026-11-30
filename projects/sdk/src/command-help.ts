@@ -18,6 +18,12 @@ export interface CommandHelpOptions {
      * Missing groups fail with ConfigurationError, and so do hidden groups and groups inside them, so help does not reveal them
      */
     readonly group?: readonly string[]
+    /** Choose one executable command for focused help, by name, alias or path such as `"deploy"`, `"admin inspect"` or `["admin", "inspect"]`.
+     * Matching follows the router's `caseSensitive` setting. Focused help includes the command's invocation, aliases, description and detailed argument breakdown with bounds, choices and defaults.
+     * Unknown commands, hidden commands, commands inside hidden groups and groups return `[]` so help does not reveal hidden commands.
+     * Cannot be combined with `group`. Malformed or empty values fail with ConfigurationError
+     */
+    readonly command?: string | readonly string[]
     /**
      * Return true to show an entry or false to exclude it, for example `(entry) => entry.name !== "internal"`.
      * Omitted means show each considered entry. Receives frozen metadata, with `kind: "group"` identifying groups.
@@ -50,6 +56,12 @@ export interface CommandContextHelpOptions {
     readonly maxLength?: number
     /** Registered names of the group to describe, such as `["admin"]`. Omit for root entries, as in `router.help` */
     readonly group?: readonly string[]
+    /** Choose one executable command for focused help, by name, alias or path such as `"deploy"`, `"admin inspect"` or `["admin", "inspect"]`.
+     * Matching follows the router's `caseSensitive` setting. Focused help includes the command's invocation, aliases, description and detailed argument breakdown with bounds, choices and defaults.
+     * Unknown commands, hidden commands, commands inside hidden groups and groups return `[]` so help does not reveal hidden commands.
+     * Cannot be combined with `group`. Malformed or empty values fail with ConfigurationError
+     */
+    readonly command?: string | readonly string[]
     /** Return false to leave an entry out, as in `router.help`. Hidden entries never appear */
     readonly include?: (command: PrefixCommandMetadata) => boolean
 }

@@ -76,9 +76,18 @@ export function commandArgumentMetadata(
             rest: hasRest(descriptor) && descriptor.rest === true,
             ...(descriptor.type === "id" && descriptor.mention !== undefined ? { mention: descriptor.mention } : {}),
             ...(descriptor.type === "choice" ? { choices: Object.freeze([...descriptor.choices]) } : {}),
+            ...(descriptor.type === "choice" && descriptor.caseInsensitive === true
+                ? { caseInsensitive: true as const }
+                : {}),
             ...(hasBounds(descriptor) && descriptor.min !== undefined ? { min: descriptor.min } : {}),
             ...(hasBounds(descriptor) && descriptor.max !== undefined ? { max: descriptor.max } : {}),
-            ...(hasBounds(descriptor) && descriptor.default !== undefined ? { default: descriptor.default } : {}),
+            ...(descriptor.type === "text" && descriptor.minLength !== undefined
+                ? { minLength: descriptor.minLength }
+                : {}),
+            ...(descriptor.type === "text" && descriptor.maxLength !== undefined
+                ? { maxLength: descriptor.maxLength }
+                : {}),
+            ...(hasDefault(descriptor) && descriptor.default !== undefined ? { default: descriptor.default } : {}),
             ...(descriptor.type === "duration" && descriptor.wholeSeconds === true
                 ? { wholeSeconds: true as const }
                 : {}),
@@ -118,7 +127,7 @@ export function convertCommandArguments(
                     : args.slice(position).join(" ")
                 : args[position]
         if (raw === undefined) {
-            if (hasBounds(descriptor) && descriptor.default !== undefined) {
+            if (hasDefault(descriptor) && descriptor.default !== undefined) {
                 values[name] = descriptor.default
                 continue
             }
@@ -156,7 +165,7 @@ export function parseCommandArgument(descriptor: unknown, token: unknown, option
             })
         return copy
     })
-    if (token === undefined) return hasBounds(snapshot) ? snapshot.default : undefined
+    if (token === undefined) return hasDefault(snapshot) ? snapshot.default : undefined
     const result = convertDescriptor(snapshot, token, context)
     return result._tag === "Converted" ? result.value : undefined
 }
@@ -203,42 +212,58 @@ function snapshotDescriptor(value: unknown): CommandArgumentDescriptor {
         })
     switch (type) {
         case "text":
-            validateShape(value, ["type", "optional", "rest"])
-            return Object.freeze({ type, ...optional(value), ...rest(value) })
+            return textDescriptor(value)
         case "integer":
         case "number":
             validateShape(value, ["type", "optional", "min", "max", "default"])
             return Object.freeze({ type, ...optional(value), ...bounds(type, value) })
         case "duration":
             return durationDescriptor(value)
-        case "boolean":
+        case "boolean": {
+            validateShape(value, ["type", "optional", "default"])
+            const fallback = value.default
+            if (fallback !== undefined && typeof fallback !== "boolean")
+                throw new ConfigurationError("command", 'The option "default" must be a boolean')
+            if (fallback !== undefined && value.optional !== undefined)
+                throw new ConfigurationError(
+                    "command",
+                    'An argument with a default is already optional, so omit "optional"',
+                )
+            return Object.freeze({
+                type,
+                ...optional(value),
+                ...(fallback === undefined ? {} : { default: fallback }),
+            })
+        }
         case "member":
             validateShape(value, ["type", "optional"])
             return Object.freeze({ type, ...optional(value) })
         case "custom": {
-            validateShape(value, ["type", "parse", "expected", "optional", "rest"])
+            validateShape(value, ["type", "parse", "expected", "optional", "default", "rest"])
             if (typeof value.parse !== "function")
                 throw new ConfigurationError("command", "A custom argument requires a parse function")
             if (value.expected !== undefined && (typeof value.expected !== "string" || value.expected.length === 0))
                 throw new ConfigurationError("command", "A custom argument's expected text must be a nonempty string")
+            const fallback = value.default
+            if (fallback !== undefined && value.optional !== undefined)
+                throw new ConfigurationError(
+                    "command",
+                    'An argument with a default is already optional, so omit "optional"',
+                )
             return Object.freeze({
                 type,
                 parse: value.parse as (token: string) => unknown,
                 ...(value.expected === undefined ? {} : { expected: value.expected as string }),
                 ...optional(value),
+                ...(fallback === undefined ? {} : { default: fallback }),
                 ...rest(value),
             })
         }
         case "id":
             validateShape(value, ["type", "mention", "optional"])
             return Object.freeze({ type, ...mention(value), ...optional(value) })
-        case "choice": {
-            validateShape(value, ["type", "choices", "optional"])
-            const choices = copyStrings(value.choices, "Choice arguments require one to 100 unique nonempty choices")
-            if (new Set(choices).size !== choices.length)
-                throw new ConfigurationError("command", "Choice arguments require unique bounded choices")
-            return Object.freeze({ type, choices, ...optional(value) })
-        }
+        case "choice":
+            return choiceDescriptor(value)
         case "userChoice":
             validateShape(value, ["type", "candidates", "optional"])
             return Object.freeze({
@@ -311,6 +336,68 @@ function argumentTypeHint(type: string): string {
     return guess === undefined
         ? unsupportedKeyHint(type, argumentTypes, "types")
         : `Did you mean ${JSON.stringify(guess)}? Supported types are ${argumentTypes.join(", ")}`
+}
+
+function textDescriptor(value: Record<string, unknown>): CommandArgumentDescriptor {
+    validateShape(value, ["type", "optional", "minLength", "maxLength", "default", "rest"])
+    const minLength = value.minLength
+    const maxLength = value.maxLength
+    const fallback = value.default
+    const isLength = (entry: unknown): entry is number =>
+        typeof entry === "number" && Number.isSafeInteger(entry) && entry >= 0
+    if (minLength !== undefined && !isLength(minLength))
+        throw new ConfigurationError("command", 'The option "minLength" must be a nonnegative safe integer')
+    if (maxLength !== undefined && !isLength(maxLength))
+        throw new ConfigurationError("command", 'The option "maxLength" must be a nonnegative safe integer')
+    if (minLength !== undefined && maxLength !== undefined && minLength > maxLength)
+        throw new ConfigurationError("command", 'The option "minLength" must not be greater than "maxLength"')
+    if (fallback !== undefined && typeof fallback !== "string")
+        throw new ConfigurationError("command", 'The option "default" must be a string')
+    if (
+        fallback !== undefined &&
+        ((minLength !== undefined && fallback.length < minLength) ||
+            (maxLength !== undefined && fallback.length > maxLength))
+    )
+        throw new ConfigurationError("command", 'The option "default" must be within "minLength" and "maxLength"')
+    const optionalSetting = optional(value)
+    if (fallback !== undefined && optionalSetting.optional !== undefined)
+        throw new ConfigurationError("command", 'An argument with a default is already optional, so omit "optional"')
+    return Object.freeze({
+        type: "text",
+        ...optionalSetting,
+        ...(minLength === undefined ? {} : { minLength }),
+        ...(maxLength === undefined ? {} : { maxLength }),
+        ...(fallback === undefined ? {} : { default: fallback }),
+        ...rest(value),
+    })
+}
+
+function choiceDescriptor(value: Record<string, unknown>): CommandArgumentDescriptor {
+    validateShape(value, ["type", "choices", "optional", "default", "caseInsensitive"])
+    const choices = copyStrings(value.choices, "Choice arguments require one to 100 unique nonempty choices")
+    if (new Set(choices).size !== choices.length)
+        throw new ConfigurationError("command", "Choice arguments require unique bounded choices")
+    const caseInsensitive = value.caseInsensitive
+    if (caseInsensitive !== undefined && typeof caseInsensitive !== "boolean")
+        throw new ConfigurationError("command", 'The option "caseInsensitive" must be a boolean when supplied')
+    if (caseInsensitive === true && new Set(choices.map((entry) => entry.toLowerCase())).size !== choices.length)
+        throw new ConfigurationError(
+            "command",
+            "Case-insensitive choice arguments require choices that stay unique without letter case",
+        )
+    const fallback = value.default
+    if (fallback !== undefined && (typeof fallback !== "string" || !choices.includes(fallback)))
+        throw new ConfigurationError("command", 'The option "default" must be one of the configured choices')
+    const optionalSetting = optional(value)
+    if (fallback !== undefined && optionalSetting.optional !== undefined)
+        throw new ConfigurationError("command", 'An argument with a default is already optional, so omit "optional"')
+    return Object.freeze({
+        type: "choice",
+        choices,
+        ...optionalSetting,
+        ...(fallback === undefined ? {} : { default: fallback }),
+        ...(caseInsensitive === true ? { caseInsensitive: true } : {}),
+    })
 }
 
 function durationDescriptor(value: Record<string, unknown>): CommandArgumentDescriptor {
@@ -472,7 +559,10 @@ function convertDescriptor(
     | { readonly _tag: "Rejected"; readonly reason: CommandArgumentRejectionReason } {
     switch (descriptor.type) {
         case "text":
-            return raw.length === 0 ? invalid() : converted(raw)
+            if (raw.length === 0) return invalid()
+            if (descriptor.minLength !== undefined && raw.length < descriptor.minLength) return invalid()
+            if (descriptor.maxLength !== undefined && raw.length > descriptor.maxLength) return invalid()
+            return converted(raw)
         case "integer": {
             if (!integer.test(raw)) return invalid()
             const value = Number(raw)
@@ -501,8 +591,14 @@ function convertDescriptor(
             const id = argumentId(raw)
             return id !== undefined ? converted(id) : selectIdMention(raw, descriptor.mention)
         }
-        case "choice":
+        case "choice": {
+            if (descriptor.caseInsensitive === true) {
+                const folded = raw.toLowerCase()
+                const matched = descriptor.choices.find((choice) => choice.toLowerCase() === folded)
+                return matched === undefined ? invalid() : converted(matched)
+            }
             return descriptor.choices.includes(raw) ? converted(raw) : invalid()
+        }
         case "userChoice":
             return selectResource(descriptor.candidates, raw, "username", /^<@!?([1-9]\d*)>$/)
         case "channelChoice":
@@ -638,7 +734,24 @@ function hasBounds(
     return descriptor.type === "integer" || descriptor.type === "number" || descriptor.type === "duration"
 }
 
+function hasDefault(
+    descriptor: CommandArgumentDescriptor,
+): descriptor is Extract<
+    CommandArgumentDescriptor,
+    { readonly type: "text" | "integer" | "number" | "duration" | "boolean" | "choice" | "custom" }
+> {
+    return (
+        descriptor.type === "text" ||
+        descriptor.type === "integer" ||
+        descriptor.type === "number" ||
+        descriptor.type === "duration" ||
+        descriptor.type === "boolean" ||
+        descriptor.type === "choice" ||
+        descriptor.type === "custom"
+    )
+}
+
 /** Whether a missing token is accepted, through optional or a default */
 function omittable(descriptor: CommandArgumentDescriptor): boolean {
-    return descriptor.optional === true || (hasBounds(descriptor) && descriptor.default !== undefined)
+    return descriptor.optional === true || (hasDefault(descriptor) && descriptor.default !== undefined)
 }

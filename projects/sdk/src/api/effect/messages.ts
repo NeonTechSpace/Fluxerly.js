@@ -32,6 +32,7 @@ import type {
     ReplyInput,
 } from "#sdk/messages"
 import type { ReactionCollectorOptions, CollectorOptions, Collector, ReactionCollector } from "./collectors.js"
+import type { ChannelConfirmOptions, ConfirmFailure, ConfirmResult } from "#sdk/reaction-confirm"
 import type { ChannelPaginateOptions, PageInput, PaginateFailure, PaginateResult } from "#sdk/reaction-pages"
 import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 
@@ -571,17 +572,18 @@ export interface Messages<M extends MessageCore = Message> {
      * With guildId, only that community's ready shard assigned to this client feeds the collector, and known conflicting event communities are discarded without a membership lookup.
      * Without guildId, the client must be Connected and any gateway gap ends collection with connectionLost, without restarting it
      *
-     * Defaults are one accepted addition, a 30,000 ms lifetime and 4 MiB of retained reaction JSON.
+     * Defaults are one accepted observation, a 30,000 ms lifetime and 4 MiB of retained reaction JSON.
      * The target and options are copied at registration.
      * After message selection, the pending queue allows 256 payloads or 4 MiB of full source JSON.
-     * Optional emoji uses addReaction's input shape and is checked after queueing, before the synchronous filter.
+     * Optional emoji accepts a single ReactionEmojiInput or a nonempty array of them and is checked after queueing, before the synchronous filter.
      * Unicode emoji match the exact text left by Fluxer's normalization without a custom ID, and custom emoji match by ID, ignoring name changes.
-     * An invalid emoji selector fails with ConfigurationError for emoji
+     * An empty array or invalid emoji selector fails with ConfigurationError for emoji
      *
      * Single events and batch entries follow receive order.
      * A batch uses one pending slot and its entries count individually.
      * Repeated user and emoji pairs count again, and no batching flag is enabled.
-     * Removals, clears and message deletion neither undo additions nor stop collection, so this is not a vote tally
+     * By default only additions are collected, and removals, clears and message deletion neither undo additions nor stop collection, so this is not a vote tally.
+     * Set `includeRemovals: true` to also collect single reaction removals, tagging every collected observation with `action: "add" | "remove"`. Bulk clears are never collected
      *
      * The total timeout starts at registration and never resets, and excludes additions processed at or after it, including slow filter returns.
      * Optional idleMs starts then too and resets after each accepted addition, before its callback.
@@ -670,6 +672,39 @@ export interface Messages<M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options: ChannelPaginateOptions,
     ): Effect.Effect<PaginateResult<M>, PaginateFailure>
+    /**
+     * Send a prompt message and wait for an allowed user to confirm or cancel it with reactions, because Fluxer has no buttons.
+     * Validates options and gateway readiness before sending, posts the prompt, registers a reaction collector before adding
+     * approveEmoji (default `"✅"`) and cancelEmoji (default `"❌"`), and resolves on the first matching reaction addition
+     * from an allowed user or when timeoutMs expires (default 60,000 ms).
+     * A plain string sends text content, a ready MessageBuilder is built automatically, and MessageInput supports full send options
+     *
+     * The users option is required here, because no message identifies an asker. Pass account IDs, or a check such as `() => true` to let anyone answer.
+     * A command context's confirm defaults to the command's author instead.
+     * Reactions by the bot itself are ignored. Only Add Reactions and Read Message History are needed.
+     * Listening uses messages.collectReactions machinery, with its connection requirement, pending-event budget and gateway-loss behavior
+     *
+     * However listening ends, the bot removes both of its own reactions and leaves the prompt message in place.
+     * A failed reaction addition stops listening and returns that failure after both bot reactions are removed.
+     * A users check that throws or returns a non-boolean fails with CollectorError reason filter and is reported to the client-level onError.
+     * A failure to remove the bot's reactions is returned after an otherwise normal end, while an earlier failure or cancellation wins over it
+     *
+     * @remarks
+     * Interrupting the Effect stops listening, and interruption completes once the bot's reactions are removed.
+     * The Effect completes only after that cleanup. Defects keep their Cause
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export const confirmExample = (client: Client, channelId: string, userId: string) =>
+     *     client.messages.confirm(channelId, "Delete every draft?", { users: [userId], timeoutMs: 30_000 })
+     * ```
+     */
+    confirm(
+        channelId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options: ChannelConfirmOptions,
+    ): Effect.Effect<ConfirmResult<M>, ConfirmFailure>
     /**
      * Look up a message in this client's cache, without an HTTP request.
      * Pass decimal id and channelId, or an existing message with those fields.

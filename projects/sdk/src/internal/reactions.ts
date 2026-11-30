@@ -89,9 +89,10 @@ const unicodeName = (value: unknown): string | undefined => {
     return name(normalized) && normalized.length <= 64 && !/[%/:<>]/.test(normalized) ? normalized : undefined
 }
 
-export function resolveReactionEmoji(
-    value: ReactionEmojiInput,
-): string | { readonly name: string; readonly id: string } | undefined {
+/** Normalized reaction emoji identity: A Unicode string or a custom emoji name and decimal ID */
+export type ResolvedReactionEmoji = string | { readonly name: string; readonly id: string }
+
+export function resolveReactionEmoji(value: ReactionEmojiInput): ResolvedReactionEmoji | undefined {
     if (typeof value === "string") {
         if (!value.startsWith("<")) return unicodeName(value)
         const parsed = format.tryParseCustomEmoji(value)
@@ -135,6 +136,20 @@ export function encodeReactionEmoji(value: ReactionEmojiInput): string | undefin
     return emoji === undefined
         ? undefined
         : encodeURIComponent(typeof emoji === "string" ? emoji : `${emoji.name}:${emoji.id}`)
+}
+
+/** True when a received reaction emoji matches a resolved selector (Unicode by exact text, custom by ID) */
+export function matchesResolvedEmoji(received: ReactionEmoji, target: ResolvedReactionEmoji): boolean {
+    return typeof target === "string"
+        ? received.id === undefined && received.name === target
+        : received.id === target.id
+}
+
+/** True when two resolved reaction emojis refer to the same reaction identity */
+export function sameResolvedEmoji(left: ResolvedReactionEmoji, right: ResolvedReactionEmoji): boolean {
+    return typeof left === "string"
+        ? typeof right === "string" && left === right
+        : typeof right !== "string" && left.id === right.id
 }
 
 function emoji(value: unknown): ReactionEmoji | undefined {

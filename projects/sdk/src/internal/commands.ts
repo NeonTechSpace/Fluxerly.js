@@ -111,6 +111,11 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         return this.#options.mentionPrefix === true
     }
 
+    /** Whether command and group names and aliases require matching letter case */
+    get caseSensitive(): boolean {
+        return this.#options.caseSensitive === true
+    }
+
     /**
      * Whether the router skips a message before any prefix work: One from a bot unless `ignoreBots` is false, or one a person did not type.
      * Only Default and Reply messages carry typed text. Every other type is a notice Fluxer posts itself, such as a new thread's name, so an allow-list keeps future types out too.
@@ -1081,8 +1086,17 @@ function expectation(argument: NonNullable<PrefixCommandMetadata["arguments"]>[n
             return "a listed role"
         case "custom":
             return argument.expected ?? "a valid value"
-        case "text":
-            return "text"
+        case "text": {
+            const length =
+                argument.minLength !== undefined && argument.maxLength !== undefined
+                    ? ` of ${argument.minLength} to ${argument.maxLength} characters`
+                    : argument.minLength !== undefined
+                      ? ` of at least ${argument.minLength} characters`
+                      : argument.maxLength !== undefined
+                        ? ` of at most ${argument.maxLength} characters`
+                        : ""
+            return `text${length}`
+        }
     }
 }
 

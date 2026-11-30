@@ -55,8 +55,9 @@ import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/com
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
 import type { MessageBuilder } from "#sdk/builders"
-import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
+import type { Message, MessageCore, MessageInput, ReplyInput } from "#sdk/messages"
 import { askerPageOptions } from "#sdk/internal/reaction-pages"
+import type { ConfirmFailure, ConfirmOptions, ConfirmResult } from "#sdk/reaction-confirm"
 import type { PageInput, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
@@ -121,6 +122,18 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options?: PaginateOptions,
     ) => Effect.Effect<PaginateResult<M>, PaginateFailure>
+    /**
+     * Send a confirmation prompt in this message's channel and wait for the command's author to confirm or cancel with
+     * reactions, such as `({ confirm }) => confirm("Reset settings?")`.
+     * Delegates to `client.messages.confirm` with users defaulting to this message's author.
+     * Pass users to let other people answer, such as `() => true` for anyone. The other options, defaults, permissions,
+     * cleanup and failures are those of `client.messages.confirm`.
+     * The Effect completes when listening ends, so the handler stays active until then
+     */
+    readonly confirm: (
+        input: MessageInput | MessageBuilder<true> | string,
+        options?: ConfirmOptions,
+    ) => Effect.Effect<ConfirmResult<M>, ConfirmFailure>
     /**
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
      * Takes the same optional settings as `help`. One page is sent as a plain message, and several pages use `paginate`
@@ -483,9 +496,10 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
      *
      * Root help lists immediate commands and groups in sibling registration order.
      * A canonical group selection shows the group and its immediate children, including empty groups, unless include rejects an ancestor.
+     * Selecting one command with `command` shows focused help for that executable command, including its description, aliases, usage and detailed argument breakdown with bounds, choices and defaults.
      * Entries show full canonical paths, aliases and descriptions, with `(Group)` marking groups.
-     * Commands and groups registered with `hidden: true` never appear, nor does anything inside a hidden group,
-     * and selecting a hidden group throws ConfigurationError as for a missing one
+     * Commands and groups registered with `hidden: true` never appear, nor does anything inside a hidden group.
+     * Selecting a hidden group throws ConfigurationError as for a missing one, and selecting an unknown or hidden command, a group or an excluded command with `command` returns `[]`
      *
      * Schemas generate `<required>`, `[optional]` and `<rest...>` or `[rest...]` syntax unless explicit `usage` overrides it.
      * An empty usage suppresses inferred syntax, and an absent schema adds no argument syntax.
@@ -757,7 +771,7 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
     }
 
     help(options: CommandHelpOptions): readonly string[] {
-        return localSetup(() => commandHelp(this.#registry.visibleEntries, options))
+        return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
     }
 
     register<
@@ -954,6 +968,7 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                     reply: boundNativeReply(client, message),
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundNativePaginate(client, message),
+                    confirm: boundNativeConfirm(client, message),
                     sendHelp: (options?: CommandContextHelpOptions) =>
                         Effect.suspend(() => {
                             let pages: readonly string[]
@@ -1239,6 +1254,11 @@ function boundNativePaginate<M extends MessageCore>(
 ): PrefixCommandContext<M>["paginate"] {
     return (pages, options) =>
         client.messages.paginate(message.channelId, pages, askerPageOptions(options, message.author.id))
+}
+
+function boundNativeConfirm<M extends MessageCore>(client: Client<M>, message: M): PrefixCommandContext<M>["confirm"] {
+    return (input, options) =>
+        client.messages.confirm(message.channelId, input, askerPageOptions(options, message.author.id))
 }
 
 function nativeCooldown<M extends MessageCore>(

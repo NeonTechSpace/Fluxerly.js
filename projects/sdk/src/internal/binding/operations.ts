@@ -26,6 +26,8 @@ import type { MessageCleanupOptions, MessageCleanupPlan, MessageCleanupSelection
 import { cleanup, previewCleanup } from "#sdk/internal/message-cleanup"
 import { configureLogging } from "#sdk/internal/logging"
 import type { LogLevelSettings } from "#sdk/logging"
+import { confirm } from "#sdk/internal/reaction-confirm"
+import type { ChannelConfirmOptions } from "#sdk/reaction-confirm"
 import { paginate } from "#sdk/internal/reaction-pages"
 import type { ChannelPaginateOptions, PageInput } from "#sdk/reaction-pages"
 import { searchMessagePagination } from "#sdk/internal/message-search-workflow"
@@ -1029,6 +1031,18 @@ function defineOperations<M extends MessageCore>() {
                 "paginate",
                 op(2, (owner: Owner, channelId: string, pages: readonly PageInput[], options: ChannelPaginateOptions) =>
                     paginate(owner, channelId, pages, options),
+                ),
+            ),
+            confirm: named(
+                "confirm",
+                op(
+                    2,
+                    (
+                        owner: Owner,
+                        channelId: string,
+                        input: MessageInput | MessageBuilder<true> | string,
+                        options: ChannelConfirmOptions,
+                    ) => confirm(owner, channelId, input, options),
                 ),
             ),
             get: get((owner: Owner, message: MessageReference) => owner.get(message)),

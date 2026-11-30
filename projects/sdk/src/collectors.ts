@@ -31,7 +31,8 @@ export interface CollectorResult<M extends MessageCore = Message> {
 /** Reaction collector limits shared by both entry points' collector options, which document each field. Not exported by an entry point */
 export interface ReactionCollectorLimits extends EventBufferOptions {
     readonly guildId?: string
-    readonly emoji?: ReactionEmojiInput
+    readonly emoji?: ReactionEmojiInput | readonly ReactionEmojiInput[]
+    readonly includeRemovals?: boolean
     readonly maxReactions?: number
     readonly timeoutMs?: number
     readonly idleMs?: number
@@ -39,16 +40,18 @@ export interface ReactionCollectorLimits extends EventBufferOptions {
     readonly filter?: (reaction: MessageReaction) => boolean
 }
 
-/** Successful observations of reaction additions, not a final vote count.
- * Later removals, clears and message deletion do not change this frozen result
+/** Successful observations of collected reaction events, not a final vote count.
+ * Later removals, clears and message deletion do not revise earlier entries in this frozen result
  *
  * @category Events and collectors
  */
 export interface ReactionCollectorResult {
-    /** Additions in receive order, then batch order. Repeated user and emoji pairs appear separately */
+    /** Accepted observations in receive order, then batch order. Repeated user and emoji pairs appear separately.
+     * Each entry carries `action: "add" | "remove"` when `includeRemovals: true` was enabled
+     */
     readonly reactions: readonly MessageReaction[]
     /** Successful stop condition: Accepted count, total deadline, idle deadline, or an explicit stop.
-     * The reason limit waits for the last callback. Other reasons may return no additions or include an addition whose callback was cancelled
+     * The reason limit waits for the last callback. Other reasons may return no observations or include one whose callback was cancelled
      */
     readonly reason: "limit" | "timeout" | "idle" | "stopped"
 }

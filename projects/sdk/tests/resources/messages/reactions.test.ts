@@ -2069,3 +2069,125 @@ test.each(modes)("%s a failing reaction filter is reported with its message IDs"
     await closed
     expect(reports[0]).toMatchObject({ kind: "filter", error: filterFailure, message: target })
 })
+
+test.each(modes)(
+    "%s reaction collector accepts an array of Unicode and custom emoji and rejects invalid emoji arrays",
+    async (mode) => {
+        await gateway()
+        mockRest(async () => new Response(null, { status: 204 }))
+        const api = await setup(mode)
+        await api.connect()
+        const list: ReactionEmojiInput[] = ["✅", "<:party:45>"]
+        const collector = await api.collect({ emoji: list, maxReactions: 3 })
+        // Mutating the caller's array after registration must not affect matching
+        list.push("🔥")
+        deliverReaction(addition("30", "🔥")).deliver()
+        deliverReaction(addition("31", "✅")).deliver()
+        deliverReaction(
+            {
+                message_id: "10",
+                channel_id: "20",
+                reactions: [
+                    { user_id: "32", emoji: { name: "nope" } },
+                    // Custom emoji match by ID even after renaming
+                    { user_id: "33", emoji: { name: "renamed", id: "45" } },
+                    { user_id: "34", emoji: { name: "✅" } },
+                ],
+            },
+            "MESSAGE_REACTION_ADD_MANY",
+        ).deliver()
+        expect(await collector.wait()).toEqual({
+            reason: "limit",
+            reactions: [
+                observed("31", "✅"),
+                { ...target, userId: "33", emoji: { name: "renamed", id: "45" } },
+                observed("34", "✅"),
+            ],
+        })
+
+        for (const bad of [[], new Array(1), ["✅", ":bad:"], Object.assign(["✅"], { extra: true })])
+            expect(await api.collectMisuse({ emoji: bad })).toMatchObject({
+                _tag: "ConfigurationError",
+                field: "emoji",
+            })
+    },
+)
+
+test.each(modes)(
+    "%s reaction collector with includeRemovals collects single removals with action tags and ignores bulk clears",
+    async (mode) => {
+        const clock = sdkClock()
+        await gateway()
+        mockRest(async () => new Response(null, { status: 204 }))
+        const api = await setup(mode)
+        await api.connect()
+
+        // Default includeRemovals: false ignores single removals and omits action
+        const addOnly = await api.collect({ maxReactions: 1 })
+        deliverReaction(addition("30", "✅"), "MESSAGE_REACTION_REMOVE").deliver()
+        deliverReaction(addition("31", "✅"), "MESSAGE_REACTION_ADD").deliver()
+        const addOnlyResult = await addOnly.wait()
+        expect(addOnlyResult).toEqual({ reason: "limit", reactions: [observed("31", "✅")] })
+        expect("action" in addOnlyResult.reactions[0]!).toBe(false)
+
+        // includeRemovals: true tags single additions, batch additions and single removals, resets idleMs, and ignores clears
+        const seenInFilter: (string | undefined)[] = []
+        const seenInHandler: (string | undefined)[] = []
+        const withRemovals = await progress(
+            api,
+            (reaction) => void seenInHandler.push(`${reaction.userId}:${reaction.action}`),
+            (reaction) => Effect.sync(() => void seenInHandler.push(`${reaction.userId}:${reaction.action}`)),
+            {
+                emoji: ["✅", "❌"],
+                includeRemovals: true,
+                maxReactions: 3,
+                idleMs: 100,
+                filter: (reaction) => {
+                    seenInFilter.push(`${reaction.userId}:${reaction.action}`)
+                    return true
+                },
+            },
+        )
+        deliverReaction(addition("30", "✅"), "MESSAGE_REACTION_ADD").deliver()
+        await vi.waitFor(() => expect(seenInHandler).toEqual(["30:add"]))
+        await clock.advance(60)
+        // Unrelated emoji removal and bulk clears are ignored and do not reset idleMs or fill the result
+        deliverReaction(addition("31", "🔥"), "MESSAGE_REACTION_REMOVE").deliver()
+        deliverReaction({ message_id: "10", channel_id: "20" }, "MESSAGE_REACTION_REMOVE_ALL").deliver()
+        deliverReaction(
+            { message_id: "10", channel_id: "20", emoji: { name: "✅" } },
+            "MESSAGE_REACTION_REMOVE_EMOJI",
+        ).deliver()
+        // Accepted removal resets idleMs before the original 100 ms deadline expires
+        deliverReaction(addition("30", "✅"), "MESSAGE_REACTION_REMOVE").deliver()
+        await vi.waitFor(() => expect(seenInHandler).toEqual(["30:add", "30:remove"]))
+        await clock.advance(60)
+        // Batch additions also receive action: "add"
+        deliverReaction(
+            {
+                message_id: "10",
+                channel_id: "20",
+                reactions: [{ user_id: "32", emoji: { name: "❌" } }],
+            },
+            "MESSAGE_REACTION_ADD_MANY",
+        ).deliver()
+        const result = await withRemovals.wait()
+        expect(seenInFilter).toEqual(["30:add", "30:remove", "32:add"])
+        expect(seenInHandler).toEqual(["30:add", "30:remove", "32:add"])
+        expect(result).toEqual({
+            reason: "limit",
+            reactions: [
+                { ...observed("30", "✅"), action: "add" },
+                { ...observed("30", "✅"), action: "remove" },
+                { ...observed("32", "❌"), action: "add" },
+            ],
+        })
+
+        // Non-boolean includeRemovals fails registration locally with ConfigurationError("includeRemovals")
+        for (const bad of ["true", 1, null])
+            expect(await api.collectMisuse({ includeRemovals: bad as never })).toMatchObject({
+                _tag: "ConfigurationError",
+                field: "includeRemovals",
+            })
+    },
+)

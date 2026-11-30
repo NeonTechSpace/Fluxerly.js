@@ -1,8 +1,22 @@
 import { Effect } from "effect"
-import { expect, test } from "vitest"
+import { afterEach, expect, test, vi } from "vitest"
 import { commands } from "../../../src/index.js"
 import { commands as nativeCommands } from "../../../src/effect.js"
-import { configurationError as helpError } from "./command-fixture.js"
+import {
+    act,
+    attach,
+    commandFixture,
+    configurationError as helpError,
+    connect,
+    createRouter,
+} from "./command-fixture.js"
+
+vi.mock("ws", (original) => import("../../support/ws-redirect.js").then((ws) => ws.redirectWebSocket(original)))
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+})
 
 /** One help entry: the invocation it starts with, whether it is marked as a group, and its remaining text */
 interface HelpEntry {
@@ -424,5 +438,219 @@ test.each(["default", "native"] as const)(
             "trace",
         ])
         expect(router.groups.find((group) => group.name === "secret")?.hidden).toBe(true)
+    },
+)
+
+test.each(["default", "native"] as const)(
+    "%s help({ command }) renders focused single-command help with aliases, description and argument details",
+    (mode) => {
+        const execute = mode === "default" ? () => undefined : () => Effect.void
+        const created = mode === "default" ? commands.create({ prefix: "!" }) : nativeCommands.create({ prefix: "!" })
+        const router = (created as unknown as ReturnType<typeof commands.create>)
+            .register({
+                name: "deploy",
+                aliases: ["d", "ship"],
+                description: "Deploys a build",
+                arguments: {
+                    service: { type: "text", minLength: 2, maxLength: 16 },
+                    env: {
+                        type: "choice",
+                        choices: ["Staging", "Production"] as const,
+                        caseInsensitive: true,
+                        default: "Staging",
+                    },
+                    retries: { type: "integer", min: 0, max: 5, default: 2 },
+                    timeout: { type: "duration", wholeSeconds: true, min: 1_000, max: 60_000, default: 5_000 },
+                    dryRun: { type: "boolean", default: false },
+                    tag: { type: "custom", expected: "semver tag", parse: (raw: string) => raw, default: "latest" },
+                    note: { type: "text", rest: true, default: "auto" },
+                } as const,
+                execute,
+            })
+            .registerGroup({ name: "admin", aliases: ["a"], description: "Administration tools" })
+            .register(
+                {
+                    name: "inspect",
+                    aliases: ["i"],
+                    description: "Inspects a member",
+                    arguments: { user: { type: "id", mention: "user" } } as const,
+                    execute,
+                },
+                { group: ["admin"] },
+            )
+
+        const byName = router.help({ prefix: "!", maxLength: 1_000, command: "deploy" })
+        const byAlias = router.help({ prefix: "!", maxLength: 1_000, command: "d" })
+        const byCaseFold = router.help({ prefix: "!", maxLength: 1_000, command: "DEPLOY" })
+        expect(byAlias).toEqual(byName)
+        expect(byCaseFold).toEqual(byName)
+        expect(byName).toHaveLength(1)
+        expect(byName[0]).toEqual(
+            mentions(
+                "!deploy <service> [env] [retries] [timeout] [dryRun] [tag] [note...]",
+                "!d",
+                "!ship",
+                "Deploys a build",
+                "service",
+                "2",
+                "16",
+                "env",
+                "Staging",
+                "Production",
+                "case-insensitive",
+                "retries",
+                "0",
+                "5",
+                "timeout",
+                "5s",
+                "dryRun",
+                "false",
+                "tag",
+                "semver tag",
+                "latest",
+                "note",
+                "auto",
+            ),
+        )
+
+        const nestedByString = router.help({ prefix: "!", maxLength: 1_000, command: "admin inspect" })
+        const nestedByAliasString = router.help({ prefix: "!", maxLength: 1_000, command: "a i" })
+        const nestedByArray = router.help({ prefix: "!", maxLength: 1_000, command: ["admin", "inspect"] })
+        const nestedByAliasArray = router.help({ prefix: "!", maxLength: 1_000, command: ["a", "i"] })
+        expect(nestedByAliasString).toEqual(nestedByString)
+        expect(nestedByArray).toEqual(nestedByString)
+        expect(nestedByAliasArray).toEqual(nestedByString)
+        expect(nestedByString[0]).toEqual(mentions("!admin inspect <user>", "!admin i", "Inspects a member", "user"))
+    },
+)
+
+test.each(["default", "native"] as const)(
+    "%s help({ command }) respects caseSensitive, hidden entries, group targets, include checks and option validation",
+    (mode) => {
+        const execute = mode === "default" ? () => undefined : () => Effect.void
+        const created =
+            mode === "default"
+                ? commands.create({ prefix: "!", caseSensitive: true })
+                : nativeCommands.create({ prefix: "!", caseSensitive: true })
+        const router = (created as unknown as ReturnType<typeof commands.create>)
+            .register({ name: "Deploy", execute })
+            .register({ name: "secret", hidden: true, execute })
+            .registerGroup({ name: "admin" })
+            .register({ name: "audit", execute }, { group: ["admin"] })
+            .registerGroup({ name: "hiddenGroup", hidden: true })
+            .register({ name: "deep", execute }, { group: ["hiddenGroup"] })
+
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "Deploy" })).toEqual(["!Deploy"])
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "deploy" })).toEqual([])
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "missing" })).toEqual([])
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "admin" })).toEqual([])
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "secret" })).toEqual([])
+        expect(router.help({ prefix: "!", maxLength: 1_000, command: "hiddenGroup deep" })).toEqual([])
+
+        const seen: string[] = []
+        expect(
+            router.help({
+                prefix: "!",
+                maxLength: 1_000,
+                command: ["admin", "audit"],
+                include: (entry) => {
+                    seen.push(entry.name)
+                    return true
+                },
+            }),
+        ).toEqual(["!admin audit"])
+        expect(seen).toEqual(["admin", "audit"])
+
+        // Excluding an ancestor stops before checking the command and returns no pages
+        seen.length = 0
+        expect(
+            router.help({
+                prefix: "!",
+                maxLength: 1_000,
+                command: ["admin", "audit"],
+                include: (entry) => {
+                    seen.push(entry.name)
+                    return entry.name !== "admin"
+                },
+            }),
+        ).toEqual([])
+        expect(seen).toEqual(["admin"])
+
+        // Excluding the leaf returns no pages
+        expect(
+            router.help({
+                prefix: "!",
+                maxLength: 1_000,
+                command: ["admin", "audit"],
+                include: (entry) => entry.name !== "audit",
+            }),
+        ).toEqual([])
+
+        // Hidden targets never reach include
+        seen.length = 0
+        expect(
+            router.help({
+                prefix: "!",
+                maxLength: 1_000,
+                command: "secret",
+                include: (entry) => {
+                    seen.push(entry.name)
+                    return true
+                },
+            }),
+        ).toEqual([])
+        expect(seen).toEqual([])
+
+        // Invalid command selectors and combining command with group fail with ConfigurationError("help")
+        const invalid = [
+            { prefix: "!", maxLength: 100, command: "" },
+            { prefix: "!", maxLength: 100, command: "   " },
+            { prefix: "!", maxLength: 100, command: [] },
+            { prefix: "!", maxLength: 100, command: new Array(1) },
+            { prefix: "!", maxLength: 100, command: ["admin", "bad name"] },
+            { prefix: "!", maxLength: 100, command: 42 },
+            { prefix: "!", maxLength: 100, command: Object.assign(["Deploy"], { extra: true }) },
+            { prefix: "!", maxLength: 100, command: "audit", group: ["admin"] },
+        ]
+        for (const options of invalid) expect(helpError(() => router.help(options as never)).field).toBe("help")
+    },
+)
+
+test.each(["default", "native"] as const)(
+    "%s command context help({ command }) uses the matched prefix and delegates single-command lookup",
+    async (mode) => {
+        const remote = await commandFixture()
+        const connected = await connect(mode)
+        const pages: (readonly string[])[] = []
+        const router = createRouter(mode, { prefix: "!" })
+            .register({
+                name: "help",
+                arguments: { topic: { type: "text", rest: true, optional: true } } as const,
+                execute: ({
+                    values,
+                    help,
+                }: {
+                    values: { topic?: string }
+                    help: (options?: { command?: string }) => readonly string[]
+                }) =>
+                    act(
+                        mode,
+                        () => void pages.push(help(values.topic === undefined ? undefined : { command: values.topic })),
+                    ),
+            })
+            .register({
+                name: "ping",
+                description: "Replies with latency",
+                arguments: { count: { type: "integer", min: 1, max: 3, default: 1 } } as const,
+                execute: () => act(mode, () => undefined),
+            })
+        await attach(connected, router, { concurrency: 1 })
+
+        remote.deliver("!help ping")
+        remote.deliver("!help unknown")
+        await vi.waitFor(() => expect(pages).toHaveLength(2))
+        expect(pages[0]).toHaveLength(1)
+        expect(pages[0]![0]).toEqual(mentions("!ping [count]", "Replies with latency", "count", "1", "3"))
+        expect(pages[1]).toEqual([])
     },
 )

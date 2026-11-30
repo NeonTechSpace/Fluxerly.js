@@ -324,7 +324,11 @@ export class ConfigurationError extends FluxerlyError {
             | "onMessage"
             | "pages"
             | "paginateOptions"
+            | "confirmOptions"
+            | "approveEmoji"
+            | "cancelEmoji"
             | "removeClicks"
+            | "includeRemovals"
             | "emoji"
             | "signal"
             | "maxMessages"
@@ -382,7 +386,9 @@ export class ConfigurationError extends FluxerlyError {
             | "delayMs"
             | "intervalMs"
             | "name"
-            | "embedField",
+            | "embed"
+            | "embedField"
+            | "tts",
         /** Explanation of the accepted setting, without its rejected value */
         message: string,
         /** Optional suggested fix and underlying cause */
@@ -481,6 +487,7 @@ export type Operation =
     | "collectReactions"
     | "reactionCollector.result"
     | "paginate"
+    | "confirm"
 
 const rejectedTokenHint =
     "Check the whole bot token and the application owner's account standing. A valid token can be rejected if that account is closed, disabled or limited (ACCOUNT_LIMITED), which a new token cannot fix. The rejection alone does not identify the cause. The SDK does not retry it"

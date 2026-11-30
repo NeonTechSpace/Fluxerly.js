@@ -4,9 +4,10 @@ import type { EventBufferOptions } from "#sdk/events"
 import type { Message, MessageCore } from "#sdk/messages"
 import type { MessageReaction, ReactionEmojiInput } from "#sdk/reactions"
 
-/** Choose which new reaction additions to collect on one message and when to stop.
- * This listens to single additions and server batches, not existing reactions, removals or current vote totals.
- * Repeated user and emoji pairs count as separate additions. No unique-user count is maintained.
+/** Choose which new reaction events to collect on one message and when to stop.
+ * By default this listens to single additions and server batches, not existing reactions, removals or current vote totals.
+ * Set `includeRemovals: true` to also collect single removals with `action: "add" | "remove"` on each collected item.
+ * Repeated user and emoji pairs count as separate observations. No unique-user count is maintained.
  * Connect before registering. Registration does not fetch the message, check existing reactors or connect automatically.
  * A shard is one gateway connection assigned to a group of communities, and guildId can restrict collection to its owning shard
  *
@@ -23,13 +24,20 @@ export interface ReactionCollectorOptions<E = never, R = never> extends EventBuf
      * Omit for private or unknown scope, requiring a connected whole gateway and ending collection on any shard recovery
      */
     readonly guildId?: string
-    /** Collect only this emoji, or omit to accept any emoji.
-     * Use any ReactionEmojiInput, including Unicode, custom markup and parsed or received emoji. The SDK normalizes and copies it at registration.
+    /** Collect only one emoji or any emoji in a nonempty array, or omit to accept any emoji.
+     * Use any ReactionEmojiInput, including Unicode, custom markup and parsed or received emoji, or a nonempty array of them.
+     * The SDK normalizes and copies the selector at registration.
      * Unicode text must match exactly after Fluxer's normalization, which removes U+000C and U+202E and trims whitespace, including skin tone and variation selectors. Custom emoji match by ID even after renaming.
-     * A custom input still needs a valid name. Invalid input fails registration with ConfigurationError field emoji, without a request.
+     * A custom input still needs a valid name. An empty array or invalid entry fails registration with ConfigurationError field emoji, without a request.
      * Matching runs before filter and onReaction, but after the event enters the queue, so other emoji can still fill the pending queue
      */
-    readonly emoji?: ReactionEmojiInput
+    readonly emoji?: ReactionEmojiInput | readonly ReactionEmojiInput[]
+    /** Also collect single reaction removals alongside additions. Default false, which collects only additions and omits `action`.
+     * When true, every collected MessageReaction (including single additions, batch entries and single removals) carries
+     * `action: "add"` or `"remove"`, and removals count toward maxReactions, maxBytes and idleMs just like additions.
+     * Bulk clears (messageReactionRemoveAll and messageReactionRemoveEmoji) are never collected
+     */
+    readonly includeRemovals?: boolean
     /** Stop successfully after this many accepted additions and their callbacks. Repeated pairs count, positive safe integer, default 1 */
     readonly maxReactions?: number
     /** Stop successfully after this many milliseconds from registration. Activity does not extend it, integer 1 through 2,147,483,647, default 30,000 */

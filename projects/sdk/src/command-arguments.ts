@@ -32,12 +32,18 @@ export interface CommandArgumentMetadata {
     readonly mention?: CommandArgumentMention
     /** Frozen accepted strings for a `choice` descriptor. Absent for other types */
     readonly choices?: readonly string[]
+    /** True for a `choice` descriptor that matches tokens without letter case. Absent otherwise */
+    readonly caseInsensitive?: true
     /** Inclusive lower bound of an `integer`, `number` or `duration` descriptor, in milliseconds for a duration. Absent without a bound */
     readonly min?: number
     /** Inclusive upper bound of an `integer`, `number` or `duration` descriptor, in milliseconds for a duration. Absent without a bound */
     readonly max?: number
+    /** Inclusive minimum length in UTF-16 code units of a `text` descriptor. Absent without a bound */
+    readonly minLength?: number
+    /** Inclusive maximum length in UTF-16 code units of a `text` descriptor. Absent without a bound */
+    readonly maxLength?: number
     /** Value used when the argument is omitted, for descriptors that declare one */
-    readonly default?: number
+    readonly default?: unknown
     /** True for a `duration` descriptor that rejects a millisecond part. Absent otherwise */
     readonly wholeSeconds?: true
     /** Short description of the expected value for a `custom` descriptor, used in rejection replies. Absent for other types */
@@ -152,6 +158,12 @@ export interface CommandArgumentText {
     readonly type: "text"
     /** Set to true to produce undefined when no token remains. Omitted means required, and false is not a supported option */
     readonly optional?: true
+    /** Minimum accepted string length in UTF-16 code units, inclusive, a nonnegative safe integer */
+    readonly minLength?: number
+    /** Maximum accepted string length in UTF-16 code units, inclusive, a nonnegative safe integer */
+    readonly maxLength?: number
+    /** String used when the argument is omitted, which makes it optional without adding undefined to its value. Checked against minLength and maxLength */
+    readonly default?: string
     /** Set to true to join remaining tokens with single spaces. This descriptor must be last. Omitted means consume one token */
     readonly rest?: true
 }
@@ -255,6 +267,8 @@ export interface CommandArgumentCustom<T = unknown> {
     readonly expected?: string
     /** Set to true to produce undefined when omitted */
     readonly optional?: true
+    /** Value used when the argument is omitted, which makes it optional without adding undefined to its value */
+    readonly default?: T
     /** Set to true to pass the remaining tokens joined with single spaces. This descriptor must be last */
     readonly rest?: true
 }
@@ -269,6 +283,8 @@ export interface CommandArgumentBoolean {
     readonly type: "boolean"
     /** Set to true to permit omission and return undefined. A supplied invalid token still rejects */
     readonly optional?: true
+    /** Boolean used when the argument is omitted, which makes it optional without adding undefined to its value */
+    readonly default?: boolean
 }
 
 /**
@@ -290,17 +306,22 @@ export interface CommandArgumentId {
 }
 
 /**
- * Match one of the configured nonempty strings exactly, returning that string rather than its list position
+ * Match one of the configured nonempty strings, returning its configured string rather than its list position.
+ * Matching is exact by default, or case-insensitive when `caseInsensitive` is true
  *
  * @category Commands
  */
 export interface CommandArgumentChoice<C extends readonly string[] = readonly string[]> {
-    /** Compare the token to the configured strings without case folding */
+    /** Match the token against the configured strings, returning the canonical choice string */
     readonly type: "choice"
     /** One to 100 unique nonempty strings, copied at registration. A literal tuple preserves the allowed-string union in `values` */
     readonly choices: C
     /** Set to true to allow omission and produce undefined. An unlisted supplied token is invalid */
     readonly optional?: true
+    /** Choice string used when the argument is omitted, which makes it optional without adding undefined to its value. Must equal one of `choices` */
+    readonly default?: NoInfer<C>[number]
+    /** Set to true to match tokens without letter case while returning the configured string from `choices`. Defaults to false. Choices must stay unique after case folding */
+    readonly caseInsensitive?: boolean
 }
 
 /**
@@ -364,13 +385,13 @@ export interface CommandArgumentRoleSelection<
 }
 
 /**
- * The converted value type V, with undefined added when descriptor D sets `optional: true`
+ * The converted value type V, with undefined added when descriptor D sets `optional: true` without a `default`
  *
  * @category Commands
  */
 export type CommandArgumentOptionalValue<D extends CommandArgumentDescriptor, V> = D extends {
     /** A value used when the argument is omitted, so the value is never undefined */
-    readonly default: number
+    readonly default: NonNullable<unknown> | null
 }
     ? V
     : D extends {

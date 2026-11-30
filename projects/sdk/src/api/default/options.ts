@@ -1,5 +1,6 @@
 import type { OperationOptions } from "#sdk/client"
 import type { PageTurners } from "#sdk/reaction-pages"
+import type { ReactionEmojiInput } from "#sdk/reactions"
 import type { MessageCleanupProgress } from "#sdk/message-cleanup"
 
 /** Settings for one remote operation: Its deadline and an optional AbortSignal.
@@ -205,6 +206,38 @@ export interface PaginateOptions extends OperationOptions {
  */
 export interface ChannelPaginateOptions extends PaginateOptions {
     /** Who may turn pages, such as `[userId]`, or `() => true` for anyone */
+    readonly users: PageTurners
+}
+
+/** Choose who may confirm or cancel a reaction prompt, which emoji represent each choice and how long it listens.
+ * The bot sends the prompt, adds both emoji as the bot, waits for the first allowed reaction addition, and removes both
+ * of its own reactions once listening ends. Only Add Reactions and Read Message History are needed.
+ * Registration needs a connected gateway, like messages.collectReactions
+ *
+ * Aborting the signal stops listening, removes the bot's reactions and returns CancelledError, leaving the prompt shown
+ *
+ * @category Messages
+ */
+export interface ConfirmOptions extends OperationOptions {
+    /**
+     * Who may confirm or cancel.
+     * Required by messages.confirm, while a command context defaults to the command's author
+     */
+    readonly users?: PageTurners
+    /** Emoji that confirms the prompt, default `"✅"`. Accepts any ReactionEmojiInput, must differ from cancelEmoji */
+    readonly approveEmoji?: ReactionEmojiInput
+    /** Emoji that cancels the prompt, default `"❌"`. Accepts any ReactionEmojiInput, must differ from approveEmoji */
+    readonly cancelEmoji?: ReactionEmojiInput
+    /** Stop with reason timeout after this many milliseconds from registration. Integer 1 through 2,147,483,647, default 60,000 */
+    readonly timeoutMs?: number
+}
+
+/** Reaction confirmation settings for messages.confirm, where no message identifies an asker, so users is required
+ *
+ * @category Messages
+ */
+export interface ChannelConfirmOptions extends ConfirmOptions {
+    /** Who may confirm or cancel, such as `[userId]`, or `() => true` for anyone */
     readonly users: PageTurners
 }
 

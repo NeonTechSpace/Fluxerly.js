@@ -101,7 +101,9 @@ export type {
     AttachmentStreamOptions,
     AuditedRequestOptions,
     CanManageOptions,
+    ChannelConfirmOptions,
     ChannelPaginateOptions,
+    ConfirmOptions,
     ExpressionDeleteOptions,
     MemberChunkOptions,
     MessageCleanupOptions,
@@ -160,6 +162,7 @@ export type {
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
+    GuardCacheOptions,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -175,6 +178,7 @@ export type {
     PrefixCommandPrefix,
     PrefixCommandRejection,
     PrefixCommandUnmatched,
+    RequireRolesOptions,
 } from "./commands.js"
 export type {
     Commands,
@@ -446,6 +450,7 @@ export type {
 export { CollectorError } from "./collectors.js"
 export type { CollectorResult, CollectorFailure, ReactionCollectorResult } from "./collectors.js"
 export type { PageInput, PageTurners, PaginateResult, PaginateFailure } from "./reaction-pages.js"
+export type { ConfirmResult, ConfirmFailure } from "./reaction-confirm.js"
 
 // ---------------------------------------------------------------------------
 // Channels, threads, forums and counts

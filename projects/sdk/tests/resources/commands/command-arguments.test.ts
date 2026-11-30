@@ -343,3 +343,119 @@ test("an argument schema with a non-enumerable or symbol key is refused, and inh
         "text",
     ])
 })
+
+test("text supports minLength, maxLength and default with registration validation and metadata", () => {
+    const schema = snapshotCommandArguments({
+        title: { type: "text", minLength: 2, maxLength: 5 },
+        note: { type: "text", minLength: 1, maxLength: 20, default: "none", rest: true },
+    })
+    expect(commandArgumentMetadata(schema)).toEqual([
+        { name: "title", type: "text", optional: false, rest: false, minLength: 2, maxLength: 5 },
+        { name: "note", type: "text", optional: true, rest: true, minLength: 1, maxLength: 20, default: "none" },
+    ])
+    expect(convertCommandArguments(schema, ["ok"])).toEqual({
+        _tag: "Converted",
+        values: { title: "ok", note: "none" },
+    })
+    expect(convertCommandArguments(schema, ["hello", "two", "words"])).toEqual({
+        _tag: "Converted",
+        values: { title: "hello", note: "two words" },
+    })
+    expect(convertCommandArguments(schema, ["a"])).toEqual({
+        _tag: "Rejected",
+        argument: "title",
+        reason: "Invalid",
+    })
+    expect(convertCommandArguments(schema, ["toolong"])).toEqual({
+        _tag: "Rejected",
+        argument: "title",
+        reason: "Invalid",
+    })
+    expect(convertCommandArguments(schema, ["ok", "1234567890", "12345678901"])).toEqual({
+        _tag: "Rejected",
+        argument: "note",
+        reason: "Invalid",
+    })
+
+    const emptyDefault = snapshotCommandArguments({ note: { type: "text", minLength: 0, default: "" } })
+    expect(convertCommandArguments(emptyDefault, [])).toEqual({ _tag: "Converted", values: { note: "" } })
+
+    for (const bad of [
+        { type: "text", minLength: -1 },
+        { type: "text", maxLength: 1.5 },
+        { type: "text", minLength: 5, maxLength: 2 },
+        { type: "text", default: "a", minLength: 2 },
+        { type: "text", default: "abcdef", maxLength: 3 },
+        { type: "text", default: "ok", optional: true },
+        { type: "text", default: 123 },
+    ])
+        expect(() => snapshotCommandArguments({ value: bad as CommandArgumentDescriptor })).toThrow(ConfigurationError)
+    expect(() => snapshotCommandArguments({ first: { type: "text", default: "a" }, second: { type: "text" } })).toThrow(
+        ConfigurationError,
+    )
+})
+
+test("boolean, choice and custom support defaults, and choice supports caseInsensitive matching", () => {
+    const schema = snapshotCommandArguments({
+        mode: { type: "choice", choices: ["Fast", "Slow"], caseInsensitive: true, default: "Fast" },
+        quiet: { type: "boolean", default: false },
+        tag: {
+            type: "custom",
+            parse: (token: string) => (token.startsWith("#") ? token : undefined),
+            default: "#none",
+        },
+    })
+    expect(commandArgumentMetadata(schema)).toEqual([
+        {
+            name: "mode",
+            type: "choice",
+            optional: true,
+            rest: false,
+            choices: ["Fast", "Slow"],
+            caseInsensitive: true,
+            default: "Fast",
+        },
+        { name: "quiet", type: "boolean", optional: true, rest: false, default: false },
+        { name: "tag", type: "custom", optional: true, rest: false, default: "#none" },
+    ])
+    expect(convertCommandArguments(schema, [])).toEqual({
+        _tag: "Converted",
+        values: { mode: "Fast", quiet: false, tag: "#none" },
+    })
+    // Case-insensitive choice returns the canonical configured string from choices
+    expect(convertCommandArguments(schema, ["sLoW", "true", "#v1"])).toEqual({
+        _tag: "Converted",
+        values: { mode: "Slow", quiet: true, tag: "#v1" },
+    })
+    expect(convertCommandArguments(schema, ["other"])).toEqual({
+        _tag: "Rejected",
+        argument: "mode",
+        reason: "Invalid",
+    })
+
+    const exact = snapshotCommandArguments({
+        mode: { type: "choice", choices: ["Fast", "fast"], caseInsensitive: false },
+    })
+    expect(convertCommandArguments(exact, ["fast"])).toEqual({ _tag: "Converted", values: { mode: "fast" } })
+    expect(convertCommandArguments(exact, ["FAST"])).toEqual({
+        _tag: "Rejected",
+        argument: "mode",
+        reason: "Invalid",
+    })
+
+    const nullDefault = snapshotCommandArguments({
+        value: { type: "custom", parse: (token: string) => token, default: null },
+    })
+    expect(convertCommandArguments(nullDefault, [])).toEqual({ _tag: "Converted", values: { value: null } })
+
+    for (const bad of [
+        { type: "boolean", default: "true" },
+        { type: "boolean", default: true, optional: true },
+        { type: "choice", choices: ["Fast", "Slow"], default: "fast" },
+        { type: "choice", choices: ["Fast", "Slow"], default: "Fast", optional: true },
+        { type: "choice", choices: ["Fast", "fast"], caseInsensitive: true },
+        { type: "choice", choices: ["Fast", "Slow"], caseInsensitive: "yes" },
+        { type: "custom", parse: (token: string) => token, default: "x", optional: true },
+    ])
+        expect(() => snapshotCommandArguments({ value: bad as CommandArgumentDescriptor })).toThrow(ConfigurationError)
+})

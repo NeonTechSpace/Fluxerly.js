@@ -431,3 +431,28 @@ export interface MemoryCooldownOptions {
      */
     readonly maxEntries?: number
 }
+
+/**
+ * Cache preference shared by built-in command guards that read community, member or permission state
+ *
+ * @category Commands
+ */
+export interface GuardCacheOptions {
+    /**
+     * Read enabled caches before fetching missing observations remotely. Defaults to true.
+     * Set to false to fetch fresh state from Fluxer on every invocation
+     */
+    readonly preferCache?: boolean
+}
+
+/**
+ * Role-matching and cache settings for `guards.requireRoles`
+ *
+ * @category Commands
+ */
+export interface RequireRolesOptions extends GuardCacheOptions {
+    /**
+     * Whether the invoking member needs at least one listed role (`"any"`, default) or every listed role (`"all"`)
+     */
+    readonly mode?: "any" | "all"
+}
