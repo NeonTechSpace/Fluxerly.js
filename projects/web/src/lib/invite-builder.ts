@@ -6,6 +6,8 @@ import type { PermissionEntry } from "./permissions-data"
 export const defaultHostedInstance = "https://fluxer.com"
 export const exampleApplicationId = "1234567890123456789"
 const largestSnowflake = "9223372036854775807"
+const validOriginHostname =
+    /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?|\[[0-9a-f:.]+\])$/i
 
 export type ApplicationIdValidation =
     | { readonly kind: "empty"; readonly effectiveId: string }
@@ -70,6 +72,7 @@ export function validateInstanceUrl(raw: string): InstanceUrlValidation {
         const parsed = new URL(trimmed)
         if (
             (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+            !validOriginHostname.test(parsed.hostname) ||
             parsed.username !== "" ||
             parsed.password !== "" ||
             parsed.search !== "" ||
@@ -78,7 +81,7 @@ export function validateInstanceUrl(raw: string): InstanceUrlValidation {
         ) {
             return {
                 kind: "invalid",
-                message: "Use an http or https origin without a path, query or credentials, such as https://chat.example.com",
+                message: "Use an http or https origin with a valid hostname and no path, query or credentials, such as https://chat.example.com",
                 origin: defaultHostedInstance,
             }
         }
@@ -132,6 +135,11 @@ export function buildInstallationUrl({
     return `${instanceOrigin}/oauth2/authorize?${query.toString()}`
 }
 
+function quoteShellArgument(value: string): string {
+    if (!/[$`"!\\]/.test(value)) return `"${value}"`
+    return `'${value.replaceAll("'", "'\\''")}'`
+}
+
 /** Formats the `fluxerly invite` CLI command synced with the active package manager */
 export function buildInviteCliCommand({
     applicationId,
@@ -146,7 +154,7 @@ export function buildInviteCliCommand({
 }): string {
     const parts = [pmExecPrefix[packageManager], "fluxerly", "invite", applicationId]
     if (orderedNames.length > 0) parts.push("--permissions", orderedNames.join(","))
-    if (instanceOrigin !== defaultHostedInstance) parts.push("--instance", JSON.stringify(instanceOrigin))
+    if (instanceOrigin !== defaultHostedInstance) parts.push("--instance", quoteShellArgument(instanceOrigin))
     return parts.join(" ")
 }
 

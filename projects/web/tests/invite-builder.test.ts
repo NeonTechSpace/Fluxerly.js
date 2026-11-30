@@ -129,12 +129,16 @@ test("validateInstanceUrl handles hosted default, self-hosted origins and invali
     assert.deepEqual(validateInstanceUrl("https://fluxer.com/"), { kind: "default", origin: defaultHostedInstance })
     assert.deepEqual(validateInstanceUrl("https://chat.example.com/"), { kind: "custom", origin: "https://chat.example.com" })
     assert.deepEqual(validateInstanceUrl("http://localhost:3000"), { kind: "custom", origin: "http://localhost:3000" })
+    assert.deepEqual(validateInstanceUrl("http://[::1]:3000"), { kind: "custom", origin: "http://[::1]:3000" })
 
     for (const invalid of [
         "https://chat.example.com/app",
         "https://chat.example.com?x=1",
         "https://chat.example.com#frag",
         "https://user:pass@chat.example.com",
+        "https://a$HOME.example.com",
+        "https://a`id`.example.com",
+        "https://a!b.example.com",
         "ftp://chat.example.com",
         "chat.example.com",
     ]) {
@@ -215,6 +219,15 @@ test("CLI command and TypeScript snippet sync with package manager and self-host
             packageManager: "npm",
         }),
         'npx --no fluxerly invite 42 --instance "http://[::1]:3000"',
+    )
+    assert.equal(
+        buildInviteCliCommand({
+            applicationId: "42",
+            orderedNames: [],
+            instanceOrigin: "https://a$HOME.example.com",
+            packageManager: "npm",
+        }),
+        "npx --no fluxerly invite 42 --instance 'https://a$HOME.example.com'",
     )
 
     const hostedUrl = buildInstallationUrl({
