@@ -12,7 +12,7 @@
 
 Run shared pnpm commands from [projects/](/projects/), and website commands from `projects/web/` or with `pnpm --filter fluxerly-docs`. Follow the AGENTS.md of each edited folder and its parents
 
-AGENTS.md files and the docs they link are guides, not proof. Check a claim against the source before relying on it, and fix a stale guide in the same change. An AGENTS.md file changes only after a maintainer approves the exact edit
+AGENTS.md files and the docs they link are guides, not proof. Check a claim against the source before relying on it, and fix a stale guide in the same change. When an AGENTS.md file changes, inform the user in the reply and note the AGENTS.md change in the commit message
 
 Apply the [documentation placement check](/docs/DOCUMENTATION.md#documentation-placement) before adding or reviewing Markdown, and the [public API documentation gate](/docs/DOCUMENTATION.md#public-api-documentation-completion-gate) before changing or reviewing SDK public API or behavior
 
