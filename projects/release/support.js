@@ -20,7 +20,9 @@ export function validateReleaseSupport(sdk) {
         compareVersions(tested, lowest) < 0 ||
         sdk.peerDependenciesMeta?.effect?.optional === true
     )
-        throw new Error("Release requires a required stable Effect peer range and an exact Effect development version within it")
+        throw new Error(
+            "Release requires a required stable Effect peer range and an exact Effect development version within it",
+        )
 }
 
 export function assertReleaseSupport(action) {

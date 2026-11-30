@@ -37,7 +37,10 @@ async function candidateFixture({ nightly = false } = {}) {
         ...(nightly ? { channel: "nightly", date: "20261019", number: 2 } : {}),
         registries: {
             inventory: async () => ({ npmVersions: nightly ? [] : ["1000.0.0-nightly.1"] }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
         },
         stage: stageFixture(),
     })
@@ -119,7 +122,18 @@ function preload({ trace, published, different, tarball, version, superseding, s
     `
 }
 
-function runCli(candidate, args, { published = false, different = false, oidc = true, superseding, supersedingTarball, trace = join(candidate.root, "trace.json") } = {}) {
+function runCli(
+    candidate,
+    args,
+    {
+        published = false,
+        different = false,
+        oidc = true,
+        superseding,
+        supersedingTarball,
+        trace = join(candidate.root, "trace.json"),
+    } = {},
+) {
     const environment = {
         ...process.env,
         RUNNER_TEMP: tmpdir(),
@@ -129,11 +143,12 @@ function runCli(candidate, args, { published = false, different = false, oidc = 
         npm_execpath: "fake-pnpm",
         GITHUB_OUTPUT: join(candidate.root, "output.txt"),
     }
-    if (oidc) Object.assign(environment, {
-        GITHUB_ACTIONS: "true",
-        ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid/oidc",
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "test-oidc-token",
-    })
+    if (oidc)
+        Object.assign(environment, {
+            GITHUB_ACTIONS: "true",
+            ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid/oidc",
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "test-oidc-token",
+        })
     else {
         delete environment.GITHUB_ACTIONS
         delete environment.ACTIONS_ID_TOKEN_REQUEST_URL
@@ -141,10 +156,22 @@ function runCli(candidate, args, { published = false, different = false, oidc = 
     }
     const result = spawnSync(
         process.execPath,
-        ["--import", `data:text/javascript,${encodeURIComponent(preload({
-            trace, published, different, superseding, supersedingTarball, version: candidate.version ?? version,
-            tarball: join(candidate.directory, "sdk.tgz"),
-        }))}`, cli, ...args],
+        [
+            "--import",
+            `data:text/javascript,${encodeURIComponent(
+                preload({
+                    trace,
+                    published,
+                    different,
+                    superseding,
+                    supersedingTarball,
+                    version: candidate.version ?? version,
+                    tarball: join(candidate.directory, "sdk.tgz"),
+                }),
+            )}`,
+            cli,
+            ...args,
+        ],
         { encoding: "utf8", timeout: 10_000, windowsHide: true, env: environment },
     )
     assert.ifError(result.error)
@@ -153,7 +180,10 @@ function runCli(candidate, args, { published = false, different = false, oidc = 
 
 function assertNpmOnly(trace) {
     assert.ok(trace.requests.length > 0)
-    assert.ok(trace.requests.every(request => new URL(request).origin === "https://registry.npmjs.org"), trace.requests.join("\n"))
+    assert.ok(
+        trace.requests.every((request) => new URL(request).origin === "https://registry.npmjs.org"),
+        trace.requests.join("\n"),
+    )
 }
 
 test("npm publication passes only OIDC authentication to its publisher and surfaces redacted output", async () => {
@@ -164,7 +194,10 @@ test("npm publication passes only OIDC authentication to its publisher and surfa
         const output = JSON.parse(result.stdout)
         assert.equal(output.directory, candidate.directory)
         assert.equal(output.checksum, candidate.checksum)
-        assert.deepEqual([output.npm, output.complete, output.tag, output.published], ["published", true, "latest", "now"])
+        assert.deepEqual(
+            [output.npm, output.complete, output.tag, output.published],
+            ["published", true, "latest", "now"],
+        )
         assert.equal(readFileSync(join(candidate.root, "output.txt"), "utf8"), "superseded=false\n")
         assert.deepEqual(result.trace.spawns.length, 1)
         assertNpmOnly(result.trace)
@@ -191,8 +224,16 @@ test("A nightly whose content matches a nightly published after preparation succ
         })
         assert.equal(result.status, 0, result.stderr)
         const output = JSON.parse(result.stdout)
-        assert.deepEqual([output.version, output.outcome, output.supersededBy], [nightlyVersion, "superseded", supersedingVersion])
-        assert.match(result.stderr, new RegExp(`Nightly content matches ${supersedingVersion}, published after preparation, so nothing is published`))
+        assert.deepEqual(
+            [output.version, output.outcome, output.supersededBy],
+            [nightlyVersion, "superseded", supersedingVersion],
+        )
+        assert.match(
+            result.stderr,
+            new RegExp(
+                `Nightly content matches ${supersedingVersion}, published after preparation, so nothing is published`,
+            ),
+        )
         assert.deepEqual(result.trace.spawns, [])
         assert.equal(
             readFileSync(join(candidate.root, "output.txt"), "utf8"),
@@ -276,9 +317,13 @@ test("Publication input and authentication failures stop before registry effects
         assert.deepEqual(missingOidc.trace.requests, [])
         assert.deepEqual(missingOidc.trace.spawns, [])
 
-        const unsupportedOption = runCli(candidate, ["publish", candidate.directory, "--checksum", candidate.checksum, "--registry", "npm"], {
-            trace: join(candidate.root, "unsupported-option-trace.json"),
-        })
+        const unsupportedOption = runCli(
+            candidate,
+            ["publish", candidate.directory, "--checksum", candidate.checksum, "--registry", "npm"],
+            {
+                trace: join(candidate.root, "unsupported-option-trace.json"),
+            },
+        )
         assert.equal(unsupportedOption.status, 1)
         assert.match(unsupportedOption.stderr, /Unknown or duplicate release option/)
         assert.deepEqual(unsupportedOption.trace.requests, [])

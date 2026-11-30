@@ -13,7 +13,10 @@ const fluxerDomains = ["fluxer.app", "fluxer.com", "fluxer.gg", "fluxeruserconte
 
 /** Whether a host name is Fluxer's or one of its subdomains */
 export function isFluxerHost(host) {
-    const name = String(host ?? "").toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "")
+    const name = String(host ?? "")
+        .toLowerCase()
+        .replace(/\.$/, "")
+        .replace(/^\[|\]$/g, "")
     return fluxerDomains.some((domain) => name === domain || name.endsWith(`.${domain}`))
 }
 

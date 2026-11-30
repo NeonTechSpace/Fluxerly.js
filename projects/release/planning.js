@@ -35,11 +35,16 @@ export function nightlyDateOf(timestamp) {
 // Canary and RC are retired channels. They still parse, because npm and old tags can hold those versions, and nothing plans or serves them
 export function parseVersion(version) {
     const match =
-        /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(canary|nightly|rc)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?$/.exec(version)
+        /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(canary|nightly|rc)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?$/.exec(
+            version,
+        )
     if (!match) throw new Error("Release version must use numeric SemVer with a nightly, rc or canary suffix")
     const [major, minor, patch] = match.slice(1, 4).map(Number)
     const channel = match[4] ?? "stable"
-    const identifiers = match.slice(5).filter((value) => value !== undefined).map(Number)
+    const identifiers = match
+        .slice(5)
+        .filter((value) => value !== undefined)
+        .map(Number)
     if (identifiers.length > 1) {
         if (channel !== "nightly") throw new Error("Only a nightly version carries a build date")
         assertNightlyDate(match[5])
@@ -102,8 +107,7 @@ function selectCore({ current, base, epoch, bump, cycleBump, allowNoChanges }) {
         if (base === null) throw new Error("The initial release cycle targets Epoch 1 at 1000.0.0")
         if (!Number.isSafeInteger(epoch) || epoch < 1000 || epoch % 1000 !== 0 || epoch <= current.major)
             throw new Error("An explicit epoch must be a higher multiple of 1000")
-        if (bump !== "major")
-            throw new Error("An epoch transition requires a major Changesets fragment")
+        if (bump !== "major") throw new Error("An epoch transition requires a major Changesets fragment")
         return `${epoch}.0.0`
     }
     if (base === null) return "1000.0.0"
@@ -235,7 +239,9 @@ export function selectBaseline({ npmVersions, version, channel }) {
     if (channel !== "stable") return newest((item) => item.line === target.line && item.channel === channel)
     const checkpoint = newest((item) => item.core === target.core && item.channel === "nightly")
     if (checkpoint === null)
-        throw new Error(`No nightly of ${target.core} is published. Stable only ships what a nightly already shipped, so publish a nightly first`)
+        throw new Error(
+            `No nightly of ${target.core} is published. Stable only ships what a nightly already shipped, so publish a nightly first`,
+        )
     return checkpoint
 }
 
@@ -248,7 +254,9 @@ export function selectBaseline({ npmVersions, version, channel }) {
  */
 export function assertStablePromotion(channel, baseline, fingerprint, baselineFingerprint) {
     if (channel === "stable" && fingerprint !== baselineFingerprint)
-        throw new Error(`Stable content differs from ${baseline}, the newest nightly of this version. Publish a nightly of this content first`)
+        throw new Error(
+            `Stable content differs from ${baseline}, the newest nightly of this version. Publish a nightly of this content first`,
+        )
 }
 
 export function npmChannelTag(candidate, tags) {

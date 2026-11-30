@@ -13,11 +13,15 @@ import { fixture, note, write } from "./helpers.js"
 const cli = fileURLToPath(new URL("../version-change.js", import.meta.url))
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
 const git = (cwd, ...args) =>
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], {
-        cwd,
-        encoding: "utf8",
-        env: gitEnv,
-    }).trim()
+    execFileSync(
+        "git",
+        ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args],
+        {
+            cwd,
+            encoding: "utf8",
+            env: gitEnv,
+        },
+    ).trim()
 
 const manifest = (version, extra = "") =>
     `{\n    "name": "@neontechspace/fluxerly",\n    "version": "${version}",\n    "private": true,${extra}\n    "type": "module"\n}\n`
@@ -105,13 +109,25 @@ test("A new epoch that moves notes unchanged into pre/ and writes the prerelease
 
 test("Any other change runs every check, including another manifest line or a different changelog edit", async () => {
     const cases = {
-        "another manifest field": { ...stable, "projects/sdk/package.json": manifest("1000.0.1", '\n    "sideEffects": false,') },
-        "a reformatted manifest": { ...stable, "projects/sdk/package.json": manifest("1000.0.1").replace('"version": ', '"version":  ') },
+        "another manifest field": {
+            ...stable,
+            "projects/sdk/package.json": manifest("1000.0.1", '\n    "sideEffects": false,'),
+        },
+        "a reformatted manifest": {
+            ...stable,
+            "projects/sdk/package.json": manifest("1000.0.1").replace('"version": ', '"version":  '),
+        },
         "a lower version": { ...stable, "projects/sdk/package.json": manifest("999.0.0") },
-        "no version change": { "projects/sdk/CHANGELOG.md": withSection("1000.0.1"), "projects/.changeset/fix-a-thing.md": null },
+        "no version change": {
+            "projects/sdk/CHANGELOG.md": withSection("1000.0.1"),
+            "projects/.changeset/fix-a-thing.md": null,
+        },
         "no changelog section": { ...stable, "projects/sdk/CHANGELOG.md": null },
         "a section for another version": { ...stable, "projects/sdk/CHANGELOG.md": withSection("1000.0.2") },
-        "an edited older section": { ...stable, "projects/sdk/CHANGELOG.md": withSection("1000.0.1").replace("First release", "First") },
+        "an edited older section": {
+            ...stable,
+            "projects/sdk/CHANGELOG.md": withSection("1000.0.1").replace("First release", "First"),
+        },
         "a source file": { ...stable, "projects/sdk/src/index.ts": "export const value = 2\n" },
         "the lockfile": { ...stable, "projects/pnpm-lock.yaml": "lockfileVersion: '9.1'\n" },
         "the Changesets config": { ...stable, "projects/.changeset/config.json": '{ "commit": true }\n' },
@@ -128,7 +144,8 @@ test("Any other change runs every check, including another manifest line or a di
         assert.equal(typeof result.reason, "string", name)
     }
     // Only a nested version line changes, so the top-level version stays where it was
-    const nested = (version) => manifest("1000.0.0", `\n    "publishConfig": {\n        "version": "${version}"\n    },`)
+    const nested = (version) =>
+        manifest("1000.0.0", `\n    "publishConfig": {\n        "version": "${version}"\n    },`)
     const result = await classify(
         { ...stable, "projects/sdk/package.json": nested("1.0.1") },
         { ...base, "projects/sdk/package.json": nested("1.0.0") },

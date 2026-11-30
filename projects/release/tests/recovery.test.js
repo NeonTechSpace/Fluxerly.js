@@ -184,7 +184,10 @@ function publishedMeanwhile(state, tags) {
         state.published = true
         Object.assign(state.tags, tags)
         const inventory = await state.registries.inventory(state.candidate.name, { allowMissing: true })
-        return { inventory: { ...inventory, npmVersions: ["1000.0.0-nightly.1", ...inventory.npmVersions] }, superseded: "1000.0.0-nightly.1" }
+        return {
+            inventory: { ...inventory, npmVersions: ["1000.0.0-nightly.1", ...inventory.npmVersions] },
+            superseded: "1000.0.0-nightly.1",
+        }
     }
 }
 
@@ -225,7 +228,11 @@ test("A superseded release on the same line recovers without republishing or res
 })
 
 test("A superseded channel tag never bypasses verification of the candidate's served bytes", async () => {
-    const state = setup({ version: "1000.0.0-nightly.20261001.1", channel: "nightly", tags: { nightly: "1000.0.0-nightly.20261001.2" } })
+    const state = setup({
+        version: "1000.0.0-nightly.20261001.1",
+        channel: "nightly",
+        tags: { nightly: "1000.0.0-nightly.20261001.2" },
+    })
     state.published = true
     state.served = Buffer.from("Unreviewed bytes")
     await assert.rejects(publishCandidate(state.candidate, state), /different bytes/)
@@ -233,7 +240,11 @@ test("A superseded channel tag never bypasses verification of the candidate's se
 })
 
 test("An older published line still requires its staging tag for recovery", async () => {
-    const state = setup({ version: "1000.0.0-nightly.20261001.1", channel: "nightly", tags: { nightly: "1000.1.0-nightly.20261001.2" } })
+    const state = setup({
+        version: "1000.0.0-nightly.20261001.1",
+        channel: "nightly",
+        tags: { nightly: "1000.1.0-nightly.20261001.2" },
+    })
     state.published = true
     await assert.rejects(publishCandidate(state.candidate, state), /nightly-1000-0 tag does not point to it/)
     assert.equal(state.calls, 0)
@@ -315,7 +326,10 @@ test("Unsupported versions, inconsistent channels and unbound tarballs fail befo
         assert.equal(state.reads, 0)
         assert.equal(state.calls, 0)
     }
-    for (const [version, channel] of [["1000.0.0-nightly.20261001.1", "nightly"], ["1000.0.0", "stable"]]) {
+    for (const [version, channel] of [
+        ["1000.0.0-nightly.20261001.1", "nightly"],
+        ["1000.0.0", "stable"],
+    ]) {
         const state = setup({ version, channel })
         assert.equal((await publishCandidate(state.candidate, state)).complete, true)
     }
@@ -335,7 +349,10 @@ test("Final npm version readback must still confirm publication", async () => {
 test("Missing, different or unavailable npm publication prevents GitHub release effects", async () => {
     const state = setup()
     const github = new Proxy({}, { get: () => assert.fail("GitHub must not be called") })
-    await assert.rejects(announceRelease(state.candidate, "unused", github, state.registries), /npm version must be published/)
+    await assert.rejects(
+        announceRelease(state.candidate, "unused", github, state.registries),
+        /npm version must be published/,
+    )
     state.published = true
     state.served = Buffer.from("Unreviewed bytes")
     await assert.rejects(announceRelease(state.candidate, "unused", github, state.registries), /different bytes/)

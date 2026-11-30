@@ -3,8 +3,11 @@
     "private": true,
     "type": "module",
     "scripts": {
+        "format": "pnpm --dir ../sdk exec prettier --config .prettierrc.json --cache --cache-location node_modules/.cache/prettier/.release-cache --write \"../release/*.js\" \"../release/upstream/*.js\" \"../release/tests/*.js\"",
+        "format:check": "pnpm --dir ../sdk exec prettier --config .prettierrc.json --cache --cache-location node_modules/.cache/prettier/.release-cache --check \"../release/*.js\" \"../release/upstream/*.js\" \"../release/tests/*.js\"",
         "typecheck": "tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/release.tsbuildinfo",
-        "lint": "oxlint -c ../.oxlintrc.json .",
+        "lint": "oxlint -c ../.oxlintrc.json . && node ../scripts/em-dashes.mjs .",
+        "lint:unused": "knip --directory .. --workspace release --no-progress",
         "test": "pnpm run typecheck && pnpm run lint && node --import ../scripts/no-fluxer-network.mjs --test tests/*.test.js"
     },
     "dependencies": {

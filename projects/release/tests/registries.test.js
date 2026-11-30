@@ -10,17 +10,23 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 test("npm inventory requests only the official package metadata", async () => {
     const calls = []
     const dist = { tarball: "https://registry.npmjs.org/sdk.tgz", integrity: "sha512-AAAA" }
-    const registries = createRegistries({ fetchImpl: async url => {
-        calls.push(String(url))
-        assert.equal(url.origin, "https://registry.npmjs.org")
-        assert.equal(url.pathname, "/%40neontechspace%2Ffluxerly")
-        return json({
-            name,
-            versions: { "1000.0.0": { dist } },
-            time: { created: "2026-01-01T00:00:00.000Z", "1000.0.0": "2026-01-02T00:00:00.000Z", "999.0.0": "2025-01-01T00:00:00.000Z" },
-            "dist-tags": { latest: "1000.0.0" },
-        })
-    } })
+    const registries = createRegistries({
+        fetchImpl: async (url) => {
+            calls.push(String(url))
+            assert.equal(url.origin, "https://registry.npmjs.org")
+            assert.equal(url.pathname, "/%40neontechspace%2Ffluxerly")
+            return json({
+                name,
+                versions: { "1000.0.0": { dist } },
+                time: {
+                    created: "2026-01-01T00:00:00.000Z",
+                    "1000.0.0": "2026-01-02T00:00:00.000Z",
+                    "999.0.0": "2025-01-01T00:00:00.000Z",
+                },
+                "dist-tags": { latest: "1000.0.0" },
+            })
+        },
+    })
     // Publication times are kept only for listed versions
     assert.deepEqual(await registries.inventory(name), {
         npmVersions: ["1000.0.0"],

@@ -68,7 +68,10 @@ export async function findReusableCheck({
         const kept = settled.get(key)
         if (kept) return kept
         const evidence = await readCertificate(run, deadline)
-        if (evidence.attempt === run.run_attempt && (evidence.job?.status === "completed" || evidence.runStatus === "completed"))
+        if (
+            evidence.attempt === run.run_attempt &&
+            (evidence.job?.status === "completed" || evidence.runStatus === "completed")
+        )
             settled.set(key, evidence)
         return evidence
     }
@@ -105,20 +108,30 @@ export async function findReusableCheck({
         })
         if (unfinished.length) {
             if (now() >= deadline) return null
-            progress(`Waiting for the ${certificate} job of Check run ${unfinished[0].run.id}, which checks identical content`)
+            progress(
+                `Waiting for the ${certificate} job of Check run ${unfinished[0].run.id}, which checks identical content`,
+            )
             await sleep(Math.min(30_000, Math.max(1, deadline - now())))
             continue
         }
         const completed = read
-            .filter(({ evidence }) => evidence.job?.status === "completed" && !inconclusive.has(evidence.job.conclusion))
+            .filter(
+                ({ evidence }) => evidence.job?.status === "completed" && !inconclusive.has(evidence.job.conclusion),
+            )
             .map(({ run, evidence }) => {
                 const completion = Date.parse(evidence.job.completed_at)
-                if (!Number.isFinite(completion)) throw new Error(`A completed ${certificate} job has no verified completion time`)
+                if (!Number.isFinite(completion))
+                    throw new Error(`A completed ${certificate} job has no verified completion time`)
                 return { run, evidence, completion }
             })
             .sort((a, b) => b.completion - a.completion || b.run.id - a.run.id)
         const decisive = completed[0]
-        if (!decisive || completed.some((item) => item.completion === decisive.completion && item.evidence.job.conclusion !== "success"))
+        if (
+            !decisive ||
+            completed.some(
+                (item) => item.completion === decisive.completion && item.evidence.job.conclusion !== "success",
+            )
+        )
             return null
         return {
             runId: decisive.run.id,
@@ -217,7 +230,9 @@ async function main() {
             }
         }
     } catch (error) {
-        console.log(`Reuse lookup for the ${certificate} job failed, running its checks: ${error instanceof Error ? error.message : "Unknown error"}`)
+        console.log(
+            `Reuse lookup for the ${certificate} job failed, running its checks: ${error instanceof Error ? error.message : "Unknown error"}`,
+        )
     }
     console.log(
         result

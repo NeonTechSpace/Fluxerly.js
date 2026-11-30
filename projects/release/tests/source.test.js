@@ -4,7 +4,14 @@ import { join } from "node:path"
 import test from "node:test"
 import { contentFingerprint, exactFiles, readDirectory } from "../content.js"
 import { selectBaseline } from "../planning.js"
-import { applySourcePlan, changelogSection, readNightlyPlan, readSourcePlan, unreleasedNotes, versionSource } from "../source.js"
+import {
+    applySourcePlan,
+    changelogSection,
+    readNightlyPlan,
+    readSourcePlan,
+    unreleasedNotes,
+    versionSource,
+} from "../source.js"
 import { fixture, note, packages, stageFixture, write } from "./helpers.js"
 
 test("A pending note added or edited during registry inspection leaves source and changelog unconsumed", async () => {
@@ -25,7 +32,9 @@ test("A pending note added or edited during registry inspection leaves source an
                             await note(root, concurrent.id, "patch", concurrent.text)
                             return { npmVersions: ["1000.0.0-nightly.1"] }
                         },
-                        baseline: async () => ({ contentFingerprint: contentFingerprint(packages("1000.0.0-nightly.1")) }),
+                        baseline: async () => ({
+                            contentFingerprint: contentFingerprint(packages("1000.0.0-nightly.1")),
+                        }),
                     },
                     stage: stageFixture(),
                 }),
@@ -34,7 +43,10 @@ test("A pending note added or edited during registry inspection leaves source an
             )
             assert.deepEqual(await readFile(join(root, "sdk/package.json")), manifest)
             await assert.rejects(access(join(root, "sdk/CHANGELOG.md")), { code: "ENOENT" })
-            assert.match(await readFile(join(root, ".changeset", `${concurrent.id}.md`), "utf8"), new RegExp(concurrent.text))
+            assert.match(
+                await readFile(join(root, ".changeset", `${concurrent.id}.md`), "utf8"),
+                new RegExp(concurrent.text),
+            )
             await access(join(root, ".changeset", "reviewed.md"))
         } finally {
             await rm(root, { recursive: true })
@@ -122,11 +134,16 @@ test("Later cycles retain their stable base, escalate once and preserve every cy
             await note(root, id, type, `Migration instructions for ${id}`)
             assert.equal((await applySourcePlan(root, { channel })).version, version)
             assert.deepEqual(JSON.parse(await readFile(join(root, ".changeset/pre.json"), "utf8")), {
-                mode: "pre", tag: channel, releaseBase: "1000.2.3",
+                mode: "pre",
+                tag: channel,
+                releaseBase: "1000.2.3",
             })
             const section = changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), version)
             assert.match(section, new RegExp(`Migration instructions for ${id}`))
-            for (const [previous] of changes.slice(0, changes.findIndex(([name]) => name === id)))
+            for (const [previous] of changes.slice(
+                0,
+                changes.findIndex(([name]) => name === id),
+            ))
                 assert.equal(section.includes(`Migration instructions for ${previous}`), false)
         }
         assert.equal((await applySourcePlan(root, { channel: "stable" })).version, "1001.0.0")
@@ -161,8 +178,6 @@ test("Missing, invalid or changed cycle state fails before consuming release inp
         await rm(root, { recursive: true })
     }
 })
-
-
 
 test("Removed channels cannot consume source versions or Changesets notes", async () => {
     const root = await fixture()
@@ -206,7 +221,10 @@ test("Reintroduced Changeset IDs cannot overwrite archived prerelease notes duri
             const before = exactFiles(await readDirectory(root))
             await assert.rejects(applySourcePlan(root, { channel: "nightly" }), /Changeset ID collision.*same-id/)
             assert.deepEqual(exactFiles(await readDirectory(root)), before)
-            assert.equal(JSON.parse(await readFile(join(root, "sdk/package.json"), "utf8")).version, "1000.0.0-nightly.1")
+            assert.equal(
+                JSON.parse(await readFile(join(root, "sdk/package.json"), "utf8")).version,
+                "1000.0.0-nightly.1",
+            )
         } finally {
             await rm(root, { recursive: true })
         }
@@ -218,13 +236,20 @@ test("Version source refuses Nightly without an epoch before consuming inputs", 
     try {
         await note(root, "fix", "patch", "Fix cancellation")
         const before = exactFiles(await readDirectory(root))
-        await assert.rejects(versionSource({ workspace: root, options: { channel: "nightly" }, registries: {}, stage: () => assert.fail("Must not stage") }), /Only a new epoch/)
+        await assert.rejects(
+            versionSource({
+                workspace: root,
+                options: { channel: "nightly" },
+                registries: {},
+                stage: () => assert.fail("Must not stage"),
+            }),
+            /Only a new epoch/,
+        )
         assert.deepEqual(exactFiles(await readDirectory(root)), before)
     } finally {
         await rm(root, { recursive: true })
     }
 })
-
 
 test("Partial source preparation cannot silently discard or consume leftover prerelease notes", async () => {
     const root = await fixture("1000.0.0")
@@ -238,8 +263,6 @@ test("Partial source preparation cannot silently discard or consume leftover pre
         await rm(root, { recursive: true })
     }
 })
-
-
 
 test("An absent source publication safeguard is rejected before source versioning", async () => {
     const root = await fixture()
@@ -266,7 +289,10 @@ test("Stable versioning promotes only the newest nightly bytes and never consume
         await applySourcePlan(root, { channel: "nightly" })
         const registries = {
             inventory: async () => ({ npmVersions: ["1000.0.0-nightly.1", "1000.0.0-nightly.2"] }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
         }
         const before = exactFiles(await readDirectory(root))
         await assert.rejects(
@@ -288,9 +314,17 @@ test("Stable versioning promotes only the newest nightly bytes and never consume
             /No nightly of 1000.0.0/,
         )
         assert.deepEqual(exactFiles(await readDirectory(root)), before)
-        const promoted = await versionSource({ workspace: root, options: { channel: "stable" }, registries, stage: stageFixture() })
+        const promoted = await versionSource({
+            workspace: root,
+            options: { channel: "stable" },
+            registries,
+            stage: stageFixture(),
+        })
         assert.equal(promoted.version, "1000.0.0")
-        assert.match(changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.0.0"), /first public SDK/)
+        assert.match(
+            changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.0.0"),
+            /first public SDK/,
+        )
         await note(root, "stable-fix", "patch", "Fix cancellation")
         const pending = exactFiles(await readDirectory(root))
         await assert.rejects(
@@ -299,7 +333,12 @@ test("Stable versioning promotes only the newest nightly bytes and never consume
         )
         assert.deepEqual(exactFiles(await readDirectory(root)), pending)
         // A patch also needs its own published nightly with matching content
-        const released = { ...registries, inventory: async () => ({ npmVersions: ["1000.0.0-nightly.1", "1000.0.0-nightly.2", "1000.0.0", "1000.0.1-nightly.1"] }) }
+        const released = {
+            ...registries,
+            inventory: async () => ({
+                npmVersions: ["1000.0.0-nightly.1", "1000.0.0-nightly.2", "1000.0.0", "1000.0.1-nightly.1"],
+            }),
+        }
         const direct = await versionSource({
             workspace: root,
             options: { channel: "stable" },
@@ -307,11 +346,19 @@ test("Stable versioning promotes only the newest nightly bytes and never consume
             stage: stageFixture(),
         })
         assert.equal(direct.version, "1000.0.1")
-        assert.match(changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.0.1"), /Fix cancellation/)
+        assert.match(
+            changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.0.1"),
+            /Fix cancellation/,
+        )
         await assert.rejects(access(join(root, ".changeset/stable-fix.md")), { code: "ENOENT" })
         await note(root, "stable-break", "major", "Change the stable API")
         await assert.rejects(
-            versionSource({ workspace: root, options: { channel: "stable" }, registries: released, stage: stageFixture() }),
+            versionSource({
+                workspace: root,
+                options: { channel: "stable" },
+                registries: released,
+                stage: stageFixture(),
+            }),
             /No nightly of 1001.0.0/,
         )
     } finally {
@@ -325,7 +372,10 @@ test("A nightly plans without changing source and qualifies matching Stable cont
         let npmVersions = ["1000.2.3", "1000.2.4-nightly.0"]
         const registries = {
             inventory: async () => ({ npmVersions }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
         }
         await note(root, "feature", "minor", "Add a feature")
         const before = exactFiles(await readDirectory(root))
@@ -353,7 +403,10 @@ test("A nightly plans without changing source and qualifies matching Stable cont
             stage: stageFixture(),
         })
         assert.equal(stable.version, "1000.3.0")
-        assert.match(changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.3.0"), /Add a feature/)
+        assert.match(
+            changelogSection(await readFile(join(root, "sdk/CHANGELOG.md"), "utf8"), "1000.3.0"),
+            /Add a feature/,
+        )
         await assert.rejects(access(join(root, ".changeset/pre.json")), { code: "ENOENT" })
     } finally {
         await rm(root, { recursive: true })
@@ -363,10 +416,19 @@ test("A nightly plans without changing source and qualifies matching Stable cont
 test("A nightly plan reads the source's release state without changing it and rejects inconsistent sources", async () => {
     const root = await fixture("1000.0.0-nightly.1")
     try {
-        await write(join(root, ".changeset/pre/first-generation.md"), '---\n"@neontechspace/fluxerly": major\n---\n\nIntroduce the SDK\n')
+        await write(
+            join(root, ".changeset/pre/first-generation.md"),
+            '---\n"@neontechspace/fluxerly": major\n---\n\nIntroduce the SDK\n',
+        )
         await note(root, "preview-fix", "patch", "Fix cancellation")
         const before = exactFiles(await readDirectory(root))
-        const npmVersions = ["1000.0.0-nightly.0", "1000.0.0-nightly.1", "1000.0.0-nightly.3", "1000.0.0-nightly.20261018.7", "1000.0.0-canary.9"]
+        const npmVersions = [
+            "1000.0.0-nightly.0",
+            "1000.0.0-nightly.1",
+            "1000.0.0-nightly.3",
+            "1000.0.0-nightly.20261018.7",
+            "1000.0.0-canary.9",
+        ]
         assert.deepEqual(await readNightlyPlan(root, npmVersions, "20261019", 4), {
             currentVersion: "1000.0.0-nightly.1",
             version: "1000.0.0-nightly.20261019.4",
@@ -423,7 +485,10 @@ test("Unreleased notes format pending fragments as changelog sections and omit a
     }
     const cycle = await fixture("1000.0.0-nightly.1")
     try {
-        await write(join(cycle, ".changeset/pre/released.md"), '---\n"@neontechspace/fluxerly": minor\n---\n\nArchived target notes\n')
+        await write(
+            join(cycle, ".changeset/pre/released.md"),
+            '---\n"@neontechspace/fluxerly": minor\n---\n\nArchived target notes\n',
+        )
         assert.equal(await unreleasedNotes(cycle), "")
         await note(cycle, "fix", "patch", "Fix cancellation")
         assert.equal(await unreleasedNotes(cycle), "### Patch Changes\n\n- Fix cancellation\n")
@@ -439,13 +504,18 @@ test("Version source selects a new epoch as a nightly target only with a major n
     const options = { channel: "nightly", epoch: 2000 }
     const registries = { inventory: async () => ({ npmVersions: [] }) }
     const before = exactFiles(await readDirectory(root))
-    await assert.rejects(versionSource({ workspace: root, options, registries, stage: stageFixture() }), /major Changesets/)
+    await assert.rejects(
+        versionSource({ workspace: root, options, registries, stage: stageFixture() }),
+        /major Changesets/,
+    )
     assert.deepEqual(exactFiles(await readDirectory(root)), before)
     await note(root, "epoch", "major", "Introduce the next epoch")
     const result = await versionSource({ workspace: root, options, registries, stage: stageFixture() })
     assert.equal(result.version, "2000.0.0-nightly.0")
     assert.equal(JSON.parse(await readFile(join(root, "sdk/package.json"), "utf8")).version, result.version)
     assert.deepEqual(JSON.parse(await readFile(join(root, ".changeset/pre.json"), "utf8")), {
-        mode: "pre", tag: "nightly", releaseBase: "1001.4.2",
+        mode: "pre",
+        tag: "nightly",
+        releaseBase: "1001.4.2",
     })
 })

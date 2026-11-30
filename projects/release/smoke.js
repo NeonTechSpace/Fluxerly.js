@@ -94,7 +94,9 @@ export async function smokeRegistryInstall({
                 break
             } catch {
                 if (attempt >= attempts)
-                    throw new Error(`npm could not install ${name}@${version} from the registry after ${attempts} attempts`)
+                    throw new Error(
+                        `npm could not install ${name}@${version} from the registry after ${attempts} attempts`,
+                    )
                 progress(`npm install attempt ${attempt} failed, retrying in ${Math.round(delay / 1000)} seconds`)
                 await wait(delay)
             }

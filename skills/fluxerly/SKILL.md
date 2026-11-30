@@ -115,10 +115,10 @@ export const bot = defineBot({
 if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot })
 ```
 
-- Guards: `guards.guildOnly()`, `guards.dmOnly()`, `guards.ownerOnly()`, `guards.ownerOnly(ids)` and `guards.requirePermissions(names)`
-- Cooldowns: `{ durationMs, per: "user" | "channel" | "guild" }`. Marking `hidden: true` hides a command from help without blocking execution. Command context also provides `help()`, `sendHelp()`, `paginate(pages)`, `client` and `signal`
-- Lifecycle: `runBot` skips bot messages (`ignoreBots: false` disables), stops cleanly on SIGINT and SIGTERM (`processSignals: false` disables), logs fatal startup failures once and sets exit code 1
-- Helpers and attachments: `EmbedBuilder`, `MessageBuilder`, `format`, `links`, `snowflakes`, `display`, `assets`, `text` and `colors`. Keep IDs as decimal strings. Download attachments with `client.attachments.download(attachment, { maxBytes })` or stream large files with `client.attachments.stream(attachment, { maxBytes })`. Wait for replies or reactions with `client.messages.collect` and `client.messages.collectReactions`
+- Guards and stages: `guards.guildOnly()`, `guards.dmOnly()`, `guards.ownerOnly()`, `guards.ownerOnly(ids)`, `guards.guildOwnerOnly()`, `guards.requirePermissions(names)`, `guards.requireBotPermissions(names)`, `guards.requireRoles(roleIds, options?)` and post-parse `guards.canManage(argumentName, options?)` under `afterParse`. Built-in community guards narrow `context.message.guildId` to `string` across `afterParse`, `cooldown.key` and `execute`
+- Arguments and help: Argument schemas support `default` on `text`, `boolean`, `choice` and `custom`, `minLength`/`maxLength` on `text`, and `caseInsensitive` on `choice`. Cooldowns are `{ durationMs, per: "user" | "channel" | "guild" }`. Marking `hidden: true` hides a command from help without blocking execution. Command context provides `help()` (including focused `help({ command })`), `sendHelp()`, `confirm(prompt, options?)`, `paginate(pages)`, `client` and `signal`
+- Lifecycle and multi-event queues: `runBot` skips bot messages (`ignoreBots: false` disables), stops cleanly on SIGINT and SIGTERM (`processSignals: false` disables), logs fatal startup failures once and sets exit code 1. Use `client.onMany(events, handler, { partition })` for one shared per-key ordered queue across multiple event types (including typed `threadMemberUpdate`), and release `ScheduledTask` handles with `using` (`Symbol.dispose`) or `close()`
+- Builders, helpers, collectors and lookups: Pass ready `MessageBuilder` instances (with `.tts()`, `.nonce()`, `.suppressEmbeds()`, `.suppressNotifications()`, dynamic `addEmbeds`) directly to sends and replies, and use `EmbedBuilder.from`, `.clone()` and string shorthands `.image(url)`, `.thumbnail(url)` and `.footer(text)`. Helpers include `permissionBits.overwrite({ id, type, allow?, deny? })`, `format`, `links`, `snowflakes`, `display`, `assets`, `text` and `colors` (keep IDs as decimal strings). Download or stream attachments with `client.attachments.download(attachment, { maxBytes })` or `client.attachments.stream(attachment, { maxBytes })`, wait for replies, reactions or confirmations with `client.messages.collect`, `client.messages.collectReactions` (supports emoji arrays and opt-in `includeRemovals`) and `client.messages.confirm`, check hierarchy with `client.roles.fetchCanManage` and `client.members.fetchCanManage` (both accepting `preferCache`), inspect gateway/public app metadata with `client.gateway.fetchBot` and `client.application.fetchPublic`, and run OAuth2 flows with `oauth.createState()` and `oauthClient.request(accessToken, input)`
 
 ## Zero-network bot test
 
@@ -153,7 +153,7 @@ export async function sendAndInspect(channelId: string, attachment: Attachment) 
     await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
 
     client.on("raw", (dispatch) => {
-        if (dispatch.documented && dispatch.t === "THREAD_MEMBER_UPDATE") void dispatch.d.id
+        if (dispatch.documented && dispatch.t === "FORUM_UNREADS") void dispatch.d.channel_id
     })
 
     const sent = await client.messages.send(channelId, "Hello")
@@ -176,7 +176,7 @@ export async function sendAndInspect(channelId: string, attachment: Attachment) 
 }
 ```
 
-- Inspect failures with `errors.apiCode(error)`, `errors.isNotFound(error, resource?)` (Fluxer also returns HTTP 404 `UNKNOWN_CHANNEL` for channels hidden from the bot), `errors.isRetryable(error)`, `errors.retryAfterMs(error)`, `errors.outcome(error)` and `errors.match(error, handlers)`
+- Inspect failures with `errors.apiCode(error)`, `errors.isNotFound(error, resource?)` (including `"ban"` for `UNKNOWN_BAN`, noting Fluxer also returns HTTP 404 `UNKNOWN_CHANNEL` for channels hidden from the bot, and both `apiCode` and `isNotFound` unwrap Effect `Cause` values), `errors.isRetryable(error)`, `errors.retryAfterMs(error)`, `errors.outcome(error)` and `errors.match(error, handlers)` (returns a non-undefined value when `_` is provided)
 - Check `errors.outcome(error)` (`"notDispatched"`, `"rejected"`, `"unknown"` or `undefined`): Never repeat a write whose outcome is `"unknown"` or `undefined` without reconciling Fluxer's current state first, because the change may already have applied
 - Print any failure with `describeError(error)` and read `error.hint`, `error.inputValidation` (`path`, `constraint`, `explanation`), `error.apiError` (`code`, `providerCode`, `validationErrors`), `error.details.requiredPermissions` and `error.details.streamUsed` (needs a fresh stream or bytes)
 - Wait `errors.retryAfterMs(error)` milliseconds before retrying when it returns a number, and create a new client after a failed `client.run()` because `run()` permanently closes its client

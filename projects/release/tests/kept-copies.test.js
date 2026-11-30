@@ -12,7 +12,11 @@ import { readGuildSources } from "../../sdk/tests/contract/upstream-guild-featur
 
 const commit = "a".repeat(40)
 const sha256 = (text) => createHash("sha256").update(text).digest("hex")
-const objectId = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex")
+const objectId = (text) =>
+    createHash("sha1")
+        .update(`blob ${Buffer.byteLength(text)}\0`)
+        .update(text)
+        .digest("hex")
 // A copy no generator reads, which must stay, since only the drift check prunes the shared folder
 const unrelated = "f".repeat(40)
 
@@ -79,7 +83,11 @@ for (const { name, run, paths } of [
         const requests = fakeGitHub(t, files)
         // Pins that no fake file matches, so each run stops at the pin check right after reading. A kept copy must not
         // get past it
-        const options = { copiesFolder: copies, manifestFile: manifest(directory, {}), fixtureFile: join(directory, "fixture.json") }
+        const options = {
+            copiesFolder: copies,
+            manifestFile: manifest(directory, {}),
+            fixtureFile: join(directory, "fixture.json"),
+        }
         const downloads = () => requests.filter((request) => request.startsWith("file "))
 
         await assert.rejects(run(options), /pinned hash/)
@@ -108,13 +116,20 @@ test("The OpenAPI example generator reads a kept copy that matches the pin like 
     const text = JSON.stringify({ openapi: "3.1.0" })
     const files = { current: { "fluxer_api/openapi.json": text } }
     const requests = fakeGitHub(t, files)
-    const options = { copiesFolder: copies, manifestFile: manifest(directory, { openapi: sha256(text) }), fixtureFile: join(directory, "fixture.json") }
+    const options = {
+        copiesFolder: copies,
+        manifestFile: manifest(directory, { openapi: sha256(text) }),
+        fixtureFile: join(directory, "fixture.json"),
+    }
     // Past the pin check, the made-up document lacks the schemas the SDK decodes, which fails generation the same way
     // whether the document was downloaded or kept
     const first = await run(options)
     requests.length = 0
     assert.deepEqual(await run(options), first)
-    assert.deepEqual(requests.filter((request) => request.startsWith("file ")), [])
+    assert.deepEqual(
+        requests.filter((request) => request.startsWith("file ")),
+        [],
+    )
 
     async function run(settings) {
         return writeExamples(settings).then(
@@ -129,7 +144,8 @@ test("The guild feature check reads the head fresh and downloads only guild file
     const { copies } = folders(t)
     const revision = "c".repeat(40)
     const files = {
-        "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts": "const USER_TOGGLEABLE_GUILD_FEATURES = new Set([])",
+        "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts":
+            "const USER_TOGGLEABLE_GUILD_FEATURES = new Set([])",
         "fluxer_api/src/api/guild/services/data/Other.ts": "other",
         "fluxer_api/src/api/guild/services/content/EmojiService.ts": "emoji",
         "fluxer_api/src/api/guild/services/content/StickerService.ts": "sticker",
@@ -164,6 +180,8 @@ test("The guild feature check reads the head fresh and downloads only guild file
     files["fluxer_api/src/api/guild/services/content/EmojiService.ts"] = "emoji changed"
     calls.length = 0
     assert.equal((await readGuildSources({ github, copiesFolder: copies })).services.Emoji, "emoji changed")
-    assert.deepEqual(downloads(), [`contents/fluxer_api/src/api/guild/services/content/EmojiService.ts?ref=${revision}`])
+    assert.deepEqual(downloads(), [
+        `contents/fluxer_api/src/api/guild/services/content/EmojiService.ts?ref=${revision}`,
+    ])
     assert.ok(existsSync(join(copies, unrelated)), "The check never prunes the shared copies")
 })

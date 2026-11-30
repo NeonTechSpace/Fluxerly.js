@@ -1,8 +1,27 @@
 {
     "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-    // Only the SDK is in scope. The website and release tooling are reported separately, not gated here
-    "ignoreWorkspaces": [".", "web", "release"],
     "workspaces": {
+        ".": {
+            "entry": [
+                "scripts/*.mjs",
+            ],
+            "project": [
+                "scripts/*.mjs",
+            ],
+            "ignoreFiles": [
+                // Type declarations paired with workspace scripts for checkJs/TypeScript consumers
+                "scripts/*.d.mts",
+            ],
+            "ignoreDependencies": [
+                // Shared workspace lint tools invoked by child package scripts and oxlint type-aware linting
+                "cspell",
+                "knip",
+                "oxlint",
+                "oxlint-tsgolint",
+            ],
+            // Prettier is owned by sdk/package.json and invoked through pnpm --dir sdk exec prettier
+            "ignoreBinaries": ["prettier"],
+        },
         "sdk": {
             // src/index.ts and src/effect.ts come from the package exports map
             "entry": [
@@ -41,6 +60,56 @@
                 // Copied into isolated packed consumers and resolved against the packed SDK and their compiled out/ files
                 "tests/packaging/consumers/**",
             ],
+        },
+        "release": {
+            "entry": [
+                "dependency-changeset.js",
+                "github.js",
+                "reuse.js",
+                "upstream.js",
+                "version-change.js",
+                "tests/*.test.js",
+            ],
+            "project": [
+                "*.js",
+                "upstream/*.js",
+                "tests/*.js",
+            ],
+            "ignoreExportsUsedInFile": true,
+            // Prettier is owned by sdk/package.json and invoked through pnpm --dir ../sdk exec prettier
+            "ignoreBinaries": ["prettier"],
+        },
+        "web": {
+            "entry": [
+                "functions/**/*.{ts,js}",
+                "scripts/**/*.{js,mjs}",
+                // Bundled by esbuild in scripts/playground-runtime.mjs and scripts/playground-ts-assets.mjs
+                "src/playground-runtime/entry.ts",
+                "src/playground-runtime/shims/*.ts",
+                "src/playground-ts/worker.ts",
+                "tests/**/*.{ts,js}",
+            ],
+            "project": [
+                "src/**/*.{astro,ts,tsx,js,mjs,css}",
+                "functions/**/*.{ts,js}",
+                "scripts/**/*.{js,mjs}",
+                "tests/**/*.{ts,js}",
+            ],
+            "ignoreExportsUsedInFile": true,
+            // Generated SDK output, generated reference data and the built Pagefind index may not exist yet before a build
+            "ignoreUnresolved": [
+                "^(\\.\\./)+sdk/dist/",
+                "^@content/reference/",
+                "^/docs/nightly/pagefind/pagefind\\.js$",
+            ],
+            "ignoreIssues": {
+                // Mirrors node:events by providing both named and default EventEmitter exports
+                "src/playground-runtime/shims/node-events.ts": ["duplicates"],
+                // Used inside CopyButton.tsx by CommandChip while kept as a default React island export
+                "src/islands/CopyButton.tsx": ["exports"],
+                // Loads generated reference/links.json into the website reference module
+                "src/lib/reference.ts": ["exports"],
+            },
         },
     },
 }

@@ -15,13 +15,22 @@ const run = {
     total: 95_400,
     checks: [
         check("format", "passed", 3_100),
-        check("lint", "failed", 9_400, { error: "x no-unused-vars: 'a' is never used (src/a.ts:1)", command: "pnpm --dir sdk run lint" }),
+        check("lint", "failed", 9_400, {
+            error: "x no-unused-vars: 'a' is never used (src/a.ts:1)",
+            command: "pnpm --dir sdk run lint",
+        }),
         check("build", "failed", 31_000, { error: "error TS2322: Type 'a' is not assignable (src/b.ts:4)" }),
         check("types", "skipped", 0, { blockedBy: "build" }),
     ],
 }
 const render = (overrides = {}) =>
-    renderSummary({ title: "SDK checks", steps: { sdk: { outcome: "failure" } }, checks: { "SDK checks": "sdk" }, results: { sdk: run }, ...overrides })
+    renderSummary({
+        title: "SDK checks",
+        steps: { sdk: { outcome: "failure" } },
+        checks: { "SDK checks": "sdk" },
+        results: { sdk: run },
+        ...overrides,
+    })
 
 test("A runner's checks become rows with their times, and failures name the first error and the command that reproduces it", () => {
     const summary = render({ failure: "Fix the failed checks and push" })
@@ -76,7 +85,15 @@ test("A step without a readable result file stays one row, and any other failed 
 })
 
 test("Result files, labels and details cannot inject Markdown, and a command with shell characters is never shown", () => {
-    const hostile = { total: 1000, checks: [check("a|b", "failed", 1000, { error: "<script>x</script> `code` [link](https://example.invalid)\n| row", command: "pnpm run a; curl https://example.invalid" })] }
+    const hostile = {
+        total: 1000,
+        checks: [
+            check("a|b", "failed", 1000, {
+                error: "<script>x</script> `code` [link](https://example.invalid)\n| row",
+                command: "pnpm run a; curl https://example.invalid",
+            }),
+        ],
+    }
     const summary = renderSummary({
         title: "Checks",
         steps: { one: { outcome: "failure" } },
@@ -108,11 +125,30 @@ test("Skipped checks are counted without being treated as passes", () => {
 test("The first useful error line of a failed step skips exit reports, colors and passed lines", () => {
     const color = (text) => `\u001b[31m${text}\u001b[39m`
     const cases = [
-        [["> pkg@1 test", "> vitest run", "✓ tests/error-mapping.test.ts 12ms", color(" FAIL  tests/a.test.ts > reconnects"), "AssertionError: expected 1 to be 2", " ELIFECYCLE  Command failed with exit code 1."], "FAIL  tests/a.test.ts > reconnects"],
-        [["src/a.ts(3,5): error TS2322: Type 'x' is not assignable", "Found 1 error"], "src/a.ts(3,5): error TS2322: Type 'x' is not assignable"],
-        [["", "  x eslint(no-unused-vars): Variable 'a' is never used", "Found 0 warnings and 1 error."], "x eslint(no-unused-vars): Variable 'a' is never used"],
+        [
+            [
+                "> pkg@1 test",
+                "> vitest run",
+                "✓ tests/error-mapping.test.ts 12ms",
+                color(" FAIL  tests/a.test.ts > reconnects"),
+                "AssertionError: expected 1 to be 2",
+                " ELIFECYCLE  Command failed with exit code 1.",
+            ],
+            "FAIL  tests/a.test.ts > reconnects",
+        ],
+        [
+            ["src/a.ts(3,5): error TS2322: Type 'x' is not assignable", "Found 1 error"],
+            "src/a.ts(3,5): error TS2322: Type 'x' is not assignable",
+        ],
+        [
+            ["", "  x eslint(no-unused-vars): Variable 'a' is never used", "Found 0 warnings and 1 error."],
+            "x eslint(no-unused-vars): Variable 'a' is never used",
+        ],
         [["not ok 3 - parses a file", "# fail 1"], "not ok 3 - parses a file"],
-        [["Building", "Something stopped the build", " ELIFECYCLE  Command failed with exit code 1."], "Something stopped the build"],
+        [
+            ["Building", "Something stopped the build", " ELIFECYCLE  Command failed with exit code 1."],
+            "Something stopped the build",
+        ],
         [[""], "No output"],
     ]
     for (const [lines, expected] of cases) assert.equal(failureLine(lines.join("\n")), expected)
@@ -126,17 +162,28 @@ test("Every summary step names real step ids, and each result file is the one it
         const workflow = parse(readFileSync(join(repository, ".github/workflows", file), "utf8"))
         for (const [id, job] of Object.entries(workflow.jobs)) {
             const ids = new Set((job.steps ?? []).map((step) => step.id).filter(Boolean))
-            for (const step of (job.steps ?? []).filter((candidate) => candidate.uses === "$/.github/actions/summary")) {
+            for (const step of (job.steps ?? []).filter(
+                (candidate) => candidate.uses === "$/.github/actions/summary",
+            )) {
                 summaries++
                 const where = `${file}/${id}`
                 // The checks input may be a JSON literal or an expression that picks between literals
-                const listed = [...String(step.with.checks ?? "").matchAll(/"[^"]+": "([a-z_]+)"/g)].map((match) => match[1])
+                const listed = [...String(step.with.checks ?? "").matchAll(/"[^"]+": "([a-z_]+)"/g)].map(
+                    (match) => match[1],
+                )
                 assert.ok(listed.length > 0, `${where} lists the checks it ran`)
                 for (const stepId of listed) assert.ok(ids.has(stepId), `${where} lists the unknown step ${stepId}`)
-                assert.ok(String(step.with.next).length > 0 && String(step.with.failure).length > 0, `${where} has a next action for both results`)
+                assert.ok(
+                    String(step.with.next).length > 0 && String(step.with.failure).length > 0,
+                    `${where} has a next action for both results`,
+                )
                 for (const [stepId, path] of Object.entries(JSON.parse(step.with.results ?? "{}"))) {
                     assert.ok(listed.includes(stepId), `${where} lists the step whose results it reads`)
-                    assert.equal(job.steps.find((candidate) => candidate.id === stepId).env.CHECK_RESULTS_FILE, path, where)
+                    assert.equal(
+                        job.steps.find((candidate) => candidate.id === stepId).env.CHECK_RESULTS_FILE,
+                        path,
+                        where,
+                    )
                 }
             }
         }

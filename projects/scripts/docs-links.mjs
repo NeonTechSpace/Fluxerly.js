@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url"
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url))
 // Repository-owned Markdown documents (website guides use site-root /docs/ routes checked by website tests)
-const targetPattern = /^(?:AGENTS\.md|REVIEW\.md|docs\/[^/]+\.md|projects\/(?:sdk|web|release)\/(?:AGENTS|README)\.md|projects\/sdk\/tests\/live\/README\.md)$/
+const targetPattern =
+    /^(?:AGENTS\.md|REVIEW\.md|docs\/[^/]+\.md|projects\/(?:sdk|web|release)\/(?:AGENTS|README)\.md|projects\/sdk\/agents\/(?:AGENTS|SKILL)\.md|projects\/sdk\/tests\/live\/README\.md|skills\/fluxerly\/SKILL\.md)$/
+const externalScheme = /^(?:https?:\/\/|mailto:)/i
 
 /**
  * GitHub-compatible heading anchor slug
@@ -53,7 +55,7 @@ export function headingSlugs(text) {
 }
 
 /**
- * Every root-relative or bare-fragment Markdown link target in one document, ignoring fenced and inline code
+ * Every non-external Markdown link target in one document, ignoring fenced and inline code
  * @param {string} text
  */
 export function extractRootLinks(text) {
@@ -71,8 +73,11 @@ export function extractRootLinks(text) {
         }
         if (fence) continue
         const withoutInlineCode = line.replace(/`[^`]*`/g, "")
-        for (const match of withoutInlineCode.matchAll(/!?\[[^\]]*\]\((\/[^)\s]+|#[^)\s]*)\)/g))
-            links.push({ line: index + 1, target: match[1] })
+        for (const match of withoutInlineCode.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+            const target = match[1]
+            if (externalScheme.test(target)) continue
+            links.push({ line: index + 1, target })
+        }
     }
     return links
 }
@@ -89,7 +94,13 @@ export function checkDocument(file, text, hasPath, readDoc) {
     for (const { line, target } of extractRootLinks(text)) {
         if (target.startsWith("#")) {
             const rootPath = file.replace(/^\/+/, "")
-            problems.push(`${file}:${line} relative fragment ${target} must include the root-relative document path (/${rootPath}${target})`)
+            problems.push(
+                `${file}:${line} relative fragment ${target} must include the root-relative document path (/${rootPath}${target})`,
+            )
+            continue
+        }
+        if (!target.startsWith("/")) {
+            problems.push(`${file}:${line} relative link ${target} must use a root-relative path starting with /`)
             continue
         }
         const hash = target.indexOf("#")
@@ -122,16 +133,22 @@ function selfTest() {
         "[dir anchor](/projects/sdk/#nope)",
         "[bare anchor](#sub-section)",
         "[empty anchor](#)",
+        "[relative dot](./SAMPLE.md)",
+        "[relative parent](../docs/SAMPLE.md)",
+        "[relative plain](SAMPLE.md#sub-section)",
     ]
     const good = [
         "[ok](/docs/SAMPLE.md)",
         "[ok anchor](/docs/SAMPLE.md#sub-section)",
         "[ok duplicate anchor](/docs/SAMPLE.md#sub-section-1)",
         "[ok dir](/projects/sdk/)",
+        "[external](https://fluxerly.neontechspace.com/docs/where-do-i.md)",
         "[external anchor](https://example.com/docs#section)",
+        "[mailto](mailto:security@example.com)",
         "`[code](/docs/NOT-A-LINK.md)`",
         "`[code](#not-a-link)`",
-        "```md\n[fenced](/docs/NOT-A-LINK.md)\n[fenced anchor](#not-a-link)\n```",
+        "`[code](./not-a-link.md)`",
+        "```md\n[fenced](/docs/NOT-A-LINK.md)\n[fenced anchor](#not-a-link)\n[fenced relative](./not-a-link.md)\n```",
     ]
     const errors = []
     for (const sample of bad)
@@ -158,7 +175,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const readDoc = (/** @type {string} */ p) => {
         if (cache.has(p)) return cache.get(p)
         const full = resolve(repoRoot, p)
-        const content = existsSync(full) && statSync(full).isFile() && p.endsWith(".md") ? readFileSync(full, "utf8") : undefined
+        const content =
+            existsSync(full) && statSync(full).isFile() && p.endsWith(".md") ? readFileSync(full, "utf8") : undefined
         cache.set(p, content)
         return content
     }

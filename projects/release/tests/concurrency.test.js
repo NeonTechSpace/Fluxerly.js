@@ -53,7 +53,10 @@ test("cpuBudget stays gentle on low-core local hosts, caps near 65% on multi-cor
     assert.equal(cpuBudget({ ...ci, cores: 4 }), 4)
     assert.equal(cpuBudget({ ...ci, cores: 8 }), 8)
 
-    assert.equal(cpuBudget({ cores: 20, ci: false, env: { FLUXERLY_CHECK_SLOTS: "6" }, envVar: "FLUXERLY_CHECK_SLOTS" }), 6)
+    assert.equal(
+        cpuBudget({ cores: 20, ci: false, env: { FLUXERLY_CHECK_SLOTS: "6" }, envVar: "FLUXERLY_CHECK_SLOTS" }),
+        6,
+    )
     assert.equal(cpuBudget({ cores: 20, ci: false, env: {}, max: 8 }), 8)
 })
 
@@ -72,7 +75,12 @@ test("parallelLanes keeps 2 to 4 core local hosts at 1 lane and scales cleanly o
     assert.equal(parallelLanes({ ...ci, cores: 4, perLaneCores: 1, max: 4 }), 4)
 
     assert.equal(
-        parallelLanes({ cores: 2, ci: false, env: { FLUXERLY_LINT_CONCURRENCY: "3" }, envVar: "FLUXERLY_LINT_CONCURRENCY" }),
+        parallelLanes({
+            cores: 2,
+            ci: false,
+            env: { FLUXERLY_LINT_CONCURRENCY: "3" },
+            envVar: "FLUXERLY_LINT_CONCURRENCY",
+        }),
         3,
     )
 })

@@ -15,7 +15,8 @@ function validateVersion(candidate) {
     const version = parseVersion(candidate.version)
     if (version.major < 1000 || version.channel !== candidate.channel || version.line !== candidate.line)
         throw new Error("Candidate version must match its public release channel and line")
-    if (!["nightly", "stable"].includes(version.channel)) throw new Error(`The ${version.channel} channel is retired and takes no new releases`)
+    if (!["nightly", "stable"].includes(version.channel))
+        throw new Error(`The ${version.channel} channel is retired and takes no new releases`)
 }
 
 function reviewedTarballChecksum(candidate) {
@@ -145,7 +146,9 @@ export async function publishCandidate(
     {
         registries,
         publisher,
-        assertBaseline = async () => ({ inventory: await registries.inventory(candidate.name, { allowMissing: true }) }),
+        assertBaseline = async () => ({
+            inventory: await registries.inventory(candidate.name, { allowMissing: true }),
+        }),
         wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
         now = () => performance.now(),
         timeout = 20 * 60_000,

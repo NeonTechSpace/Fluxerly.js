@@ -55,7 +55,11 @@ function arguments_(args, allowed) {
  * @param {{ cwd?: string, interactive?: boolean, timeout?: number, env?: NodeJS.ProcessEnv }} [options]
  * @returns {Promise<void>}
  */
-function command(executable, args, { cwd = workspace, interactive = false, timeout = 300_000, env = process.env } = {}) {
+function command(
+    executable,
+    args,
+    { cwd = workspace, interactive = false, timeout = 300_000, env = process.env } = {},
+) {
     return new Promise((resolve_, reject) => {
         const child = spawn(executable, args, {
             cwd,
@@ -142,7 +146,9 @@ async function publish(directory, candidate, env) {
     console.log(JSON.stringify({ ...summary(directory, candidate), ...result }))
     const superseded = result.outcome === "superseded"
     if (superseded)
-        console.error(`Nightly content matches ${result.supersededBy}, published after preparation, so nothing is published`)
+        console.error(
+            `Nightly content matches ${result.supersededBy}, published after preparation, so nothing is published`,
+        )
     await writeOutputs(superseded ? { superseded: true, superseded_by: result.supersededBy } : { superseded: false })
 }
 
@@ -175,7 +181,9 @@ async function main() {
     const [action, ...args] = process.argv.slice(2)
     assertReleaseSupport(action)
     if (action === "check-support") {
-        console.log("Release prerequisite passed: The exact Effect development version is within the required stable peer range")
+        console.log(
+            "Release prerequisite passed: The exact Effect development version is within the required stable peer range",
+        )
     } else if (action === "changeset") {
         if (args[0] && !["add", "status", "--help", "-h", "--version", "-v"].includes(args[0]))
             throw new Error(
@@ -214,10 +222,13 @@ async function main() {
         if (!args[0] || args[0].startsWith("--")) throw new Error("Candidate command needs a candidate directory")
         const options = arguments_(args.slice(1), ["checksum"])
         if (action !== "inspect" && !options.checksum)
-            throw new Error("Status, verify and publish require --checksum with the externally reviewed candidate SHA256")
+            throw new Error(
+                "Status, verify and publish require --checksum with the externally reviewed candidate SHA256",
+            )
         const directory = resolve(args[0])
         const candidate = await readCandidate(directory, options)
-        if (action === "publish") await withReleaseAuthentication(process.env, (env) => publish(directory, candidate, env))
+        if (action === "publish")
+            await withReleaseAuthentication(process.env, (env) => publish(directory, candidate, env))
         else if (action === "inspect")
             console.log(JSON.stringify({ ...summary(directory, candidate), scope: "local-candidate-only" }))
         else {

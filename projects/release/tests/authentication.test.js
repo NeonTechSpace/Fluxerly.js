@@ -5,7 +5,11 @@ import test from "node:test"
 import { withReleaseAuthentication } from "../authentication.js"
 
 const tokens = { RUNNER_TEMP: tmpdir(), NPM_TOKEN: "npm-test", NODE_AUTH_TOKEN: "other-test" }
-const oidc = { GITHUB_ACTIONS: "true", ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid/oidc", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-test" }
+const oidc = {
+    GITHUB_ACTIONS: "true",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid/oidc",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-test",
+}
 
 test("GitHub OIDC publishers receive an isolated configuration with no fallback tokens", () => {
     const source = {
@@ -42,7 +46,13 @@ test("Missing or incomplete GitHub OIDC stops before a publisher can run", () =>
     for (const source of sources) {
         const snapshot = { ...source }
         let called = false
-        assert.throws(() => withReleaseAuthentication(source, () => { called = true }), /GitHub OIDC/)
+        assert.throws(
+            () =>
+                withReleaseAuthentication(source, () => {
+                    called = true
+                }),
+            /GitHub OIDC/,
+        )
         assert.equal(called, false)
         assert.deepEqual(source, snapshot)
     }
@@ -54,7 +64,9 @@ test("Async OIDC publishers retain the isolated configuration until publication 
     const result = withReleaseAuthentication({ ...tokens, ...oidc }, async (env) => {
         config = env.NPM_CONFIG_USERCONFIG
         assert.equal(existsSync(config), true)
-        await new Promise((resolve) => { complete = resolve })
+        await new Promise((resolve) => {
+            complete = resolve
+        })
         assert.equal(existsSync(config), true)
         return "published"
     })

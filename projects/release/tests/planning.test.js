@@ -38,9 +38,14 @@ test("Epoch versions separate compatibility changes from readiness", () => {
 })
 
 test("Later prereleases use the stable base rather than repeatedly bumping the preview", () => {
-    const plan = (currentVersion, channel, pendingTypes, extra = {}) => planVersion({
-        currentVersion, channel, pendingTypes, releaseBase: "1000.2.3", ...extra,
-    }).version
+    const plan = (currentVersion, channel, pendingTypes, extra = {}) =>
+        planVersion({
+            currentVersion,
+            channel,
+            pendingTypes,
+            releaseBase: "1000.2.3",
+            ...extra,
+        }).version
     assert.equal(plan("1000.2.4-nightly.0", "nightly", ["patch"]), "1000.2.4-nightly.1")
     assert.equal(plan("1000.2.4-nightly.1", "nightly", ["minor"]), "1000.3.0-nightly.0")
     assert.equal(plan("1000.3.0-nightly.0", "nightly", ["minor"]), "1000.3.0-nightly.1")
@@ -50,7 +55,10 @@ test("Later prereleases use the stable base rather than repeatedly bumping the p
     // An explicit epoch selected earlier in the cycle survives later notes
     assert.equal(plan("2000.0.0-nightly.0", "nightly", ["major"]), "2000.0.0-nightly.1")
     assert.equal(plan("1000.3.0-nightly.0", "stable", ["major"]), "1001.0.0")
-    assert.equal(plan("1000.3.0-nightly.0", "stable", [], { releaseTypes: ["major"], allowNoChanges: true }), "1001.0.0")
+    assert.equal(
+        plan("1000.3.0-nightly.0", "stable", [], { releaseTypes: ["major"], allowNoChanges: true }),
+        "1001.0.0",
+    )
     for (const releaseBase of [undefined, null, "1000.3.0", "1001.0.0", "1000.2.3-nightly.0", "0.0.0"])
         assert.throws(() => plan("1000.3.0-nightly.0", "nightly", [], { releaseBase }), /releaseBase/)
 })
@@ -58,7 +66,10 @@ test("Later prereleases use the stable base rather than repeatedly bumping the p
 test("Only Nightly and Stable are selectable, while retired channels remain readable", () => {
     assert.deepEqual(channels, ["nightly", "stable"])
     for (const channel of ["alpha", "beta", "rc", "canary"])
-        assert.throws(() => planVersion({ currentVersion: "1000.0.0", channel, pendingTypes: ["patch"] }), /Channel must be nightly or stable/)
+        assert.throws(
+            () => planVersion({ currentVersion: "1000.0.0", channel, pendingTypes: ["patch"] }),
+            /Channel must be nightly or stable/,
+        )
     for (const channel of ["alpha", "beta"]) {
         const version = `1000.0.0-${channel}.1`
         assert.throws(() => parseVersion(version), /numeric SemVer/)
@@ -146,7 +157,18 @@ test("A dated nightly parses its date and run number, and only a real date can n
     ])
         assert.throws(() => parseVersion(version), /numeric SemVer|calendar date|build date/, version)
     assert.equal(assertNightlyDate("20240229"), "20240229")
-    for (const date of [undefined, 20261019, "2026-10-19", "20261019 ", "20250229", "20260001", "20260100", "00000101", "00010101", "09991231"])
+    for (const date of [
+        undefined,
+        20261019,
+        "2026-10-19",
+        "20261019 ",
+        "20250229",
+        "20260001",
+        "20260100",
+        "00000101",
+        "00010101",
+        "09991231",
+    ])
         assert.throws(() => assertNightlyDate(date), /YYYYMMDD|calendar date/, String(date))
     assert.equal(nightlyDateOf("2026-10-19T23:59:59Z"), "20261019")
     assert.equal(nightlyDateOf("2026-10-20T01:30:00+02:00"), "20261019")
@@ -170,7 +192,6 @@ test("A published legacy Canary still parses and sorts below nightly builds of i
     // Legacy Canary inventory entries never become a nightly baseline or block one
     const npmVersions = ["1000.0.0", "1000.1.0-canary.7", "1000.1.0-canary.8"]
     assert.equal(selectBaseline({ npmVersions, version: "1000.1.0-nightly.0", channel: "nightly" }), null)
-
 })
 
 test("Preview baselines are isolated by major.minor line and channel, and a first preview has none", () => {
@@ -179,12 +200,16 @@ test("Preview baselines are isolated by major.minor line and channel, and a firs
     assert.equal(select("1000.1.0-nightly.2", "nightly"), "1000.1.0-nightly.1")
     assert.equal(select("1000.2.0-nightly.0", "nightly"), null)
     assert.throws(() => select("1000.1.0-nightly.0", "nightly"), /newer version/)
-    assert.throws(() => selectBaseline({ npmVersions: null, version: "1000.1.0-nightly.0", channel: "nightly" }), /unavailable/)
+    assert.throws(
+        () => selectBaseline({ npmVersions: null, version: "1000.1.0-nightly.0", channel: "nightly" }),
+        /unavailable/,
+    )
 })
 
 test("A nightly targets the core the next Stable would and follows the newest published nightly of that core", () => {
     const date = "20261019"
-    const nightly = (currentVersion, extra = {}) => planNightly({ currentVersion, npmVersions: [], date, number: 1, ...extra })
+    const nightly = (currentVersion, extra = {}) =>
+        planNightly({ currentVersion, npmVersions: [], date, number: 1, ...extra })
     // A stable source with no pending notes still builds toward the next patch, never the published Stable
     assert.deepEqual(nightly("1000.2.3"), {
         currentVersion: "1000.2.3",
@@ -227,13 +252,18 @@ test("A nightly targets the core the next Stable would and follows the newest pu
     ])
         assert.throws(
             () => planned(extra),
-            new RegExp(`Nightly 1000.3.0-nightly.${extra.date}.${extra.number} must be above the published ${newest.replaceAll(".", "\\.")}`),
+            new RegExp(
+                `Nightly 1000.3.0-nightly.${extra.date}.${extra.number} must be above the published ${newest.replaceAll(".", "\\.")}`,
+            ),
         )
     // Older numbered nightlies alone still guard the next one, so a dated nightly passes them whatever their number
     const legacy = ["1000.3.0-nightly.13", "1000.3.0-nightly.15"]
     assert.equal(planned({ npmVersions: legacy, number: 16 }), "1000.3.0-nightly.20261019.16")
     assert.equal(planned({ npmVersions: legacy, number: 1 }), "1000.3.0-nightly.20261019.1")
-    assert.throws(() => planned({ npmVersions: ["1000.3.0-nightly.20270101.1"] }), /must be above the published 1000\.3\.0-nightly\.20270101\.1/)
+    assert.throws(
+        () => planned({ npmVersions: ["1000.3.0-nightly.20270101.1"] }),
+        /must be above the published 1000\.3\.0-nightly\.20270101\.1/,
+    )
     for (const number of [undefined, 0, -1, 1.5, "3"])
         assert.throws(() => nightly("1000.2.3", { number }), /positive whole run number/, String(number))
     for (const badDate of [undefined, 20261019, "2026-10-19", "202610", "20261319", "20260230"])
@@ -253,25 +283,59 @@ test("A stable baseline is the newest published nightly of the same version, nev
         /newer version/,
     )
     assert.doesNotThrow(() => assertStablePromotion("stable", "1000.0.1-nightly.1", "same", "same"))
-    assert.throws(() => assertStablePromotion("stable", "1000.0.1-nightly.1", "changed", "same"), /differs from 1000.0.1-nightly.1/)
+    assert.throws(
+        () => assertStablePromotion("stable", "1000.0.1-nightly.1", "changed", "same"),
+        /differs from 1000.0.1-nightly.1/,
+    )
     assert.doesNotThrow(() => assertStablePromotion("nightly", "1000.0.1-nightly.0", "changed", "same"))
 })
 
 test("Stable planning accepts every release size from Stable or a nightly target", () => {
-    for (const [type, version] of [["patch", "1000.2.4"], ["minor", "1000.3.0"], ["major", "1001.0.0"]]) {
-        assert.equal(planVersion({ currentVersion: "1000.2.3", channel: "stable", pendingTypes: [type] }).version, version)
-        assert.equal(planVersion({ currentVersion: "1000.2.4-nightly.0", releaseBase: "1000.2.3", channel: "stable", pendingTypes: [type] }).version, version)
+    for (const [type, version] of [
+        ["patch", "1000.2.4"],
+        ["minor", "1000.3.0"],
+        ["major", "1001.0.0"],
+    ]) {
+        assert.equal(
+            planVersion({ currentVersion: "1000.2.3", channel: "stable", pendingTypes: [type] }).version,
+            version,
+        )
+        assert.equal(
+            planVersion({
+                currentVersion: "1000.2.4-nightly.0",
+                releaseBase: "1000.2.3",
+                channel: "stable",
+                pendingTypes: [type],
+            }).version,
+            version,
+        )
     }
-    assert.equal(planVersion({ currentVersion: "1001.4.2", channel: "stable", pendingTypes: ["major"], epoch: 2000 }).version, "2000.0.0")
+    assert.equal(
+        planVersion({ currentVersion: "1001.4.2", channel: "stable", pendingTypes: ["major"], epoch: 2000 }).version,
+        "2000.0.0",
+    )
 })
-
 
 test("Stable requires a nightly of its exact core and ignores published rc versions", () => {
     for (const version of ["1000.0.1", "1000.1.0", "1001.0.0", "2000.0.0"])
-        assert.throws(() => selectBaseline({ npmVersions: ["1000.0.0", `${version}-rc.9`, "1000.0.0-nightly.8"], version, channel: "stable" }), /No nightly/)
-    assert.equal(selectBaseline({ npmVersions: ["1000.0.1-nightly.2", "1000.0.1-rc.9", "1001.0.0-rc.3"], version: "1000.0.1", channel: "stable" }), "1000.0.1-nightly.2")
+        assert.throws(
+            () =>
+                selectBaseline({
+                    npmVersions: ["1000.0.0", `${version}-rc.9`, "1000.0.0-nightly.8"],
+                    version,
+                    channel: "stable",
+                }),
+            /No nightly/,
+        )
+    assert.equal(
+        selectBaseline({
+            npmVersions: ["1000.0.1-nightly.2", "1000.0.1-rc.9", "1001.0.0-rc.3"],
+            version: "1000.0.1",
+            channel: "stable",
+        }),
+        "1000.0.1-nightly.2",
+    )
 })
-
 
 test("Nightly builds ignore published rc versions and publish under the nightly tag", () => {
     const npmVersions = ["1000.0.0", "1001.0.0-rc.0", "1001.1.0-nightly.0"]
@@ -281,8 +345,15 @@ test("Nightly builds ignore published rc versions and publish under the nightly 
     // A nightly ignores an old rc of its own version
     assert.equal(selectBaseline({ npmVersions, version: "1001.0.0-nightly.0", channel: "nightly" }), null)
     const tags = { latest: "1000.0.0", rc: "1001.0.0-rc.0", nightly: "1001.1.0-nightly.0" }
-    assert.deepEqual(npmChannelTag(candidate, tags), { tag: "nightly", advance: true, expectedVersion: "1001.1.0-nightly.1" })
-    assert.throws(() => selectBaseline({ npmVersions: [...npmVersions, "1001.1.0-nightly.3"], ...candidate }), /newer version/)
+    assert.deepEqual(npmChannelTag(candidate, tags), {
+        tag: "nightly",
+        advance: true,
+        expectedVersion: "1001.1.0-nightly.1",
+    })
+    assert.throws(
+        () => selectBaseline({ npmVersions: [...npmVersions, "1001.1.0-nightly.3"], ...candidate }),
+        /newer version/,
+    )
 })
 
 test("Only release version and changelog bookkeeping are normalized", () => {
@@ -346,11 +417,17 @@ test("npm uses nightly and latest tags without moving older release lines backwa
 test("npm tag confirmation accepts the channel tag or, behind a newer line, only the staging tag", () => {
     const older = { version: "1000.0.2-nightly.0", channel: "nightly", line: "1000.0" }
     assert.deepEqual(channelTagState(older, { nightly: "1000.0.2-nightly.0" }), { tag: "nightly", confirmed: true })
-    assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.3" }), { tag: "nightly-1000-0", confirmed: false })
-    assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.3", "nightly-1000-0": "1000.0.2-nightly.0" }), {
+    assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.3" }), {
         tag: "nightly-1000-0",
-        confirmed: true,
+        confirmed: false,
     })
+    assert.deepEqual(
+        channelTagState(older, { nightly: "1000.1.0-nightly.3", "nightly-1000-0": "1000.0.2-nightly.0" }),
+        {
+            tag: "nightly-1000-0",
+            confirmed: true,
+        },
+    )
     const stable = { version: "1000.0.0", channel: "stable", line: "1000.0" }
     // latest follows the newest preview until the first stable release moves it
     assert.deepEqual(channelTagState(stable, { latest: "1000.0.0-rc.0" }), { tag: "latest", confirmed: false })
@@ -366,7 +443,10 @@ test("Dated nightlies move the nightly tag past older numbered ones and keep the
     })
     assert.equal(npmChannelTag(dated, { nightly: "1000.0.0-nightly.20261019.17" }).advance, false)
     const older = { version: "1000.0.2-nightly.20261019.16", channel: "nightly", line: "1000.0" }
-    assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.20261018.3" }), { tag: "nightly-1000-0", confirmed: false })
+    assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.20261018.3" }), {
+        tag: "nightly-1000-0",
+        confirmed: false,
+    })
     assert.deepEqual(channelTagState(older, { nightly: "1000.1.0-nightly.3", "nightly-1000-0": older.version }), {
         tag: "nightly-1000-0",
         confirmed: true,
@@ -429,11 +509,15 @@ test("Publication accepts a nightly baseline that advanced since preparation, bu
     fingerprints["1000.2.0-nightly.1"] = "new"
     assert.equal(await check(nightly("1000.1.0-nightly.56"), [...published, "1000.2.0-nightly.1"]), undefined)
     // Stable review binds the exact newest nightly, even when newer nightly content matches
-    const stable = { version: "1000.1.0", channel: "stable", contentFingerprint: "new", baseline: { version: "1000.1.0-nightly.55" } }
+    const stable = {
+        version: "1000.1.0",
+        channel: "stable",
+        contentFingerprint: "new",
+        baseline: { version: "1000.1.0-nightly.55" },
+    }
     await assert.rejects(check(stable, published), /baseline changed/)
     await check(stable, ["1000.1.0-nightly.55"])
     await assert.rejects(check(stable, [...published, "1000.1.1"]), /newer version/)
-
 })
 
 test("A nightly is superseded by any nightly of its line published after its preparation", async () => {
@@ -504,9 +588,13 @@ test("A nightly is superseded by any nightly of its line published after its pre
         /fingerprint reads.*1000\.1.*nightly\.20261019\.1/s,
     )
     // Stable comparison never performs nightly supersession reads
-    const stable = { version: "1000.1.0", channel: "stable", contentFingerprint: "same", baseline: { version: `${day}.1` } }
+    const stable = {
+        version: "1000.1.0",
+        channel: "stable",
+        contentFingerprint: "same",
+        baseline: { version: `${day}.1` },
+    }
     reads.length = 0
     await assert.rejects(check(stable, published, { [`${day}.4`]: "same" }), /baseline changed/)
     assert.deepEqual(reads, [])
-
 })

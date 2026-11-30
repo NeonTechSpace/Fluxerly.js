@@ -33,7 +33,10 @@ test("Candidate checksum binds exact packages, notes and docs independently of t
         const output = join(root, "candidate")
         const registries = {
             inventory: async () => ({ npmVersions: ["1000.0.0-nightly.1"] }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
         }
         const prepared = await prepareCandidate({
             workspace: root,
@@ -77,7 +80,9 @@ test("Unavailable baseline and inventory fail before candidate staging", async (
                 output: join(root, "candidate"),
                 registries: {
                     inventory: async () => ({ npmVersions: ["1000.0.0-nightly.0"] }),
-                    baseline: async () => { throw new Error("Baseline unavailable") },
+                    baseline: async () => {
+                        throw new Error("Baseline unavailable")
+                    },
                 },
                 stage,
             }),
@@ -116,7 +121,15 @@ test("An unchanged prepared version skips without an artifact or source mutation
             }),
         }
         const output = join(root, "candidate")
-        const skipped = await prepareCandidate({ workspace: root, output, channel: "nightly", date: "20261019", number: 1, registries, stage: stageFixture() })
+        const skipped = await prepareCandidate({
+            workspace: root,
+            output,
+            channel: "nightly",
+            date: "20261019",
+            number: 1,
+            registries,
+            stage: stageFixture(),
+        })
         assert.equal(skipped.skipped, true)
         assert.equal(skipped.version, "1000.0.0-nightly.20261019.1")
         await assert.rejects(access(output), { code: "ENOENT" })
@@ -134,15 +147,25 @@ test("A stable candidate must carry exactly the bytes of the newest published ni
         const docs = join(root, "snapshot.json")
         await write(docs, { schemaVersion: 1, version: "1000.0.0", sourceCommit: "a".repeat(40), files: [] })
         const registries = {
-            inventory: async () => ({ npmVersions: ["1000.0.0-nightly.3", "1000.0.0-nightly.20261019.1", "1000.0.0-rc.9"] }),
+            inventory: async () => ({
+                npmVersions: ["1000.0.0-nightly.3", "1000.0.0-nightly.20261019.1", "1000.0.0-rc.9"],
+            }),
             baseline: async (_name, version) => ({
                 version,
-                contentFingerprint: contentFingerprint(packages(version, version === "1000.0.0-nightly.3" ? "export const value = 2\n" : undefined)),
+                contentFingerprint: contentFingerprint(
+                    packages(version, version === "1000.0.0-nightly.3" ? "export const value = 2\n" : undefined),
+                ),
             }),
         }
         const changed = join(root, "changed")
         await assert.rejects(
-            prepareCandidate({ workspace: root, output: changed, docs, registries, stage: stageFixture("export const value = 2\n") }),
+            prepareCandidate({
+                workspace: root,
+                output: changed,
+                docs,
+                registries,
+                stage: stageFixture("export const value = 2\n"),
+            }),
             /Stable content differs from 1000.0.0-nightly.20261019.1/,
         )
         await assert.rejects(access(changed), { code: "ENOENT" })
@@ -176,7 +199,10 @@ test("A patch Stable requires matching nightly content and ignores published rc 
         await write(docs, { schemaVersion: 1, version: "1000.0.1", sourceCommit: "a".repeat(40), files: [] })
         const registries = (npmVersions) => ({
             inventory: async () => ({ npmVersions }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
         })
         const changed = join(root, "changed")
         await assert.rejects(
@@ -209,7 +235,10 @@ test("A patch Stable requires matching nightly content and ignores published rc 
             stage: stageFixture(),
         })
         assert.equal(prepared.baseline, "1000.0.1-nightly.0")
-        assert.equal((await readCandidate(output, { checksum: prepared.checksum })).baseline.version, "1000.0.1-nightly.0")
+        assert.equal(
+            (await readCandidate(output, { checksum: prepared.checksum })).baseline.version,
+            "1000.0.1-nightly.0",
+        )
     } finally {
         await rm(root, { recursive: true })
     }
@@ -228,7 +257,13 @@ test("A nightly candidate versions the next Stable target from the npm inventory
         const registries = {
             inventory: async () => ({
                 // Older numbered nightlies and the dated form share one inventory
-                npmVersions: ["1000.2.3", "1000.3.0-nightly.0", "1000.3.0-nightly.1", "1000.3.0-nightly.20261018.7", "1000.2.4-nightly.5"],
+                npmVersions: [
+                    "1000.2.3",
+                    "1000.3.0-nightly.0",
+                    "1000.3.0-nightly.1",
+                    "1000.3.0-nightly.20261018.7",
+                    "1000.2.4-nightly.5",
+                ],
             }),
             baseline: async (_name, baseline) => ({
                 version: baseline,
@@ -265,7 +300,16 @@ test("A nightly candidate versions the next Stable target from the npm inventory
         await write(docs, { schemaVersion: 1, version: "1000.2.3", sourceCommit: "a".repeat(40), files: [] })
         const mismatched = join(root, "mismatched")
         await assert.rejects(
-            prepareCandidate({ workspace: root, output: mismatched, docs, channel: "nightly", date: "20261019", number: 2, registries, stage: stageFixture() }),
+            prepareCandidate({
+                workspace: root,
+                output: mismatched,
+                docs,
+                channel: "nightly",
+                date: "20261019",
+                number: 2,
+                registries,
+                stage: stageFixture(),
+            }),
             /Documentation snapshot does not match/,
         )
         await assert.rejects(access(mismatched), { code: "ENOENT" })
@@ -277,10 +321,16 @@ test("A nightly candidate versions the next Stable target from the npm inventory
 test("A nightly target omits archived notes and skips content unchanged from the previous nightly", async () => {
     const root = await fixture("1000.0.0-nightly.0")
     try {
-        await write(join(root, ".changeset/pre/released.md"), '---\n"@neontechspace/fluxerly": major\n---\n\nArchived target notes\n')
+        await write(
+            join(root, ".changeset/pre/released.md"),
+            '---\n"@neontechspace/fluxerly": major\n---\n\nArchived target notes\n',
+        )
         const registries = (npmVersions, content) => ({
             inventory: async () => ({ npmVersions }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version, content)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version, content)),
+            }),
         })
         const output = join(root, "candidate")
         const prepared = await prepareCandidate({
@@ -292,7 +342,8 @@ test("A nightly target omits archived notes and skips content unchanged from the
             // Retired versions never supply a baseline or source fingerprint
             registries: {
                 inventory: async () => ({ npmVersions: ["1000.0.0-rc.0", "1000.0.0-rc.1"] }),
-                baseline: () => assert.fail("Retired versions and nightly targets cannot supply published source bytes"),
+                baseline: () =>
+                    assert.fail("Retired versions and nightly targets cannot supply published source bytes"),
             },
             stage: stageFixture(),
         })
@@ -325,7 +376,10 @@ test("A nightly skips content already in its published Stable source according t
     try {
         const registries = (npmVersions, content) => ({
             inventory: async () => ({ npmVersions }),
-            baseline: async (_name, version) => ({ version, contentFingerprint: contentFingerprint(packages(version, content)) }),
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version, content)),
+            }),
         })
         // Without an earlier nightly, bytes that match the source's published Stable are not published again
         const released = join(root, "released")
@@ -338,7 +392,10 @@ test("A nightly skips content already in its published Stable source according t
             registries: registries(["1000.0.0-rc.0", "1000.0.0"]),
             stage: stageFixture(),
         })
-        assert.deepEqual([matching.skipped, matching.version, matching.baseline], [true, "1000.0.1-nightly.20261019.5", "1000.0.0"])
+        assert.deepEqual(
+            [matching.skipped, matching.version, matching.baseline],
+            [true, "1000.0.1-nightly.20261019.5", "1000.0.0"],
+        )
         assert.match(matching.reason, /match 1000.0.0/)
         await assert.rejects(access(released), { code: "ENOENT" })
         // A nightly published after the source release, such as a since reverted change, keeps the next nightly due
@@ -456,6 +513,14 @@ test("Only a nightly candidate selects its channel or takes a date and a number,
 test("Reviewed release refuses a nightly target before registry reads or staging", async (t) => {
     const root = await fixture("1000.0.0-nightly.0")
     t.after(() => rm(root, { recursive: true }))
-    await assert.rejects(prepareCandidate({ workspace: root, output: join(root, "candidate"), registries: {}, stage: () => assert.fail("Must not stage") }), /source holds a nightly target/)
+    await assert.rejects(
+        prepareCandidate({
+            workspace: root,
+            output: join(root, "candidate"),
+            registries: {},
+            stage: () => assert.fail("Must not stage"),
+        }),
+        /source holds a nightly target/,
+    )
     await assert.rejects(access(join(root, "candidate")), { code: "ENOENT" })
 })

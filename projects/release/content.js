@@ -69,8 +69,7 @@ function parsePackageVersion(version) {
 }
 
 export function contentFingerprint(files) {
-    if (!(files instanceof Map) || files.size === 0)
-        throw new Error("An npm publishable package inventory is required")
+    if (!(files instanceof Map) || files.size === 0) throw new Error("An npm publishable package inventory is required")
     const hash = createHash("sha256")
     for (const [path, bytes] of [...files].sort(([a], [b]) => comparePaths(a, b))) {
         if (path === "CHANGELOG.md") continue

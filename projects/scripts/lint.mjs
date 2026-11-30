@@ -20,14 +20,19 @@ const sdkSteps = [
     { name: "sdk lint mapping", folder: "sdk", script: "lint:mapping" },
     { name: "sdk lint discards", folder: "sdk", script: "lint:discards" },
     { name: "sdk lint dashes", folder: "sdk", script: "lint:dashes" },
+    { name: "sdk lint network", folder: ".", script: "lint:network" },
 ]
 
 /** @type {LintStep[]} */
 const allSteps = [
     ...sdkSteps,
     { name: "web lint", folder: "web", script: "lint", heavy: true },
+    { name: "web lint unused", folder: "web", script: "lint:unused" },
     { name: "release lint", folder: "release", script: "lint" },
+    { name: "release lint unused", folder: "release", script: "lint:unused" },
     { name: "scripts lint", folder: ".", script: "lint:scripts" },
+    { name: "workspace lint unused", folder: ".", script: "lint:unused" },
+    { name: "repo dashes", folder: ".", script: "lint:dashes" },
     { name: "docs links", folder: ".", script: "lint:docs-links" },
 ]
 
@@ -57,7 +62,9 @@ function runStep(step, extraEnv) {
         child.stdout.on("data", (chunk) => output.push(chunk))
         child.stderr.on("data", (chunk) => output.push(chunk))
         child.on("error", (error) => done({ code: 1, output: `${error.message}\n`, ms: Date.now() - started }))
-        child.on("close", (code) => done({ code: code ?? 1, output: Buffer.concat(output).toString(), ms: Date.now() - started }))
+        child.on("close", (code) =>
+            done({ code: code ?? 1, output: Buffer.concat(output).toString(), ms: Date.now() - started }),
+        )
     })
 }
 
@@ -105,5 +112,7 @@ await Promise.all(
     }),
 )
 for (const { name, output } of failed) console.log(`\n--- ${name} ---\n${output.trimEnd()}`)
-console.log(`\n${selected.length - failed.length} of ${selected.length} lint checks passed in ${Math.round((Date.now() - started) / 1000)}s`)
+console.log(
+    `\n${selected.length - failed.length} of ${selected.length} lint checks passed in ${Math.round((Date.now() - started) / 1000)}s`,
+)
 process.exitCode = failed.length === 0 ? 0 : 1

@@ -23,20 +23,43 @@ test("Atomic file commits bind the repository, exact head and one encoded additi
         calls.push({ args, options })
         return { data: { createCommitOnBranch: { commit: { oid }, ref: { target: { oid } } } } }
     })
-    const result = await github.commitOnBranch({ branch: "dependency-branch", head: "b".repeat(40), message: "Record dependency", path: "projects/.changeset/note.md", content: "A note\n" })
+    const result = await github.commitOnBranch({
+        branch: "dependency-branch",
+        head: "b".repeat(40),
+        message: "Record dependency",
+        path: "projects/.changeset/note.md",
+        content: "A note\n",
+    })
     assert.equal(result, oid)
     assert.equal(calls.length, 1)
     assert.deepEqual(calls[0].args, ["api", "graphql", "--input", "-"])
     const input = calls[0].options.input.variables.input
-    assert.deepEqual(input.branch, { repositoryNameWithOwner: "NeonTechSpace/Fluxerly.js", branchName: "dependency-branch" })
+    assert.deepEqual(input.branch, {
+        repositoryNameWithOwner: "NeonTechSpace/Fluxerly.js",
+        branchName: "dependency-branch",
+    })
     assert.equal(input.expectedHeadOid, "b".repeat(40))
-    assert.deepEqual(input.fileChanges, { additions: [{ path: "projects/.changeset/note.md", contents: Buffer.from("A note\n").toString("base64") }] })
+    assert.deepEqual(input.fileChanges, {
+        additions: [{ path: "projects/.changeset/note.md", contents: Buffer.from("A note\n").toString("base64") }],
+    })
 })
 
 test("An ambiguous atomic commit acknowledgement is reported without another mutation", async () => {
     let requests = 0
-    const github = createGithub("NeonTechSpace/Fluxerly.js", async () => { requests++; return { data: {} } })
-    await assert.rejects(github.commitOnBranch({ branch: "dependency-branch", head: "b".repeat(40), message: "Record dependency", path: "projects/.changeset/note.md", content: "A note\n" }), /unconfirmed/)
+    const github = createGithub("NeonTechSpace/Fluxerly.js", async () => {
+        requests++
+        return { data: {} }
+    })
+    await assert.rejects(
+        github.commitOnBranch({
+            branch: "dependency-branch",
+            head: "b".repeat(40),
+            message: "Record dependency",
+            path: "projects/.changeset/note.md",
+            content: "A note\n",
+        }),
+        /unconfirmed/,
+    )
     assert.equal(requests, 1)
 })
 
@@ -151,7 +174,12 @@ test("Publication waits for its preparation and requires both the candidate and 
     const ahead = { status: "ahead", ahead_by: 1 }
     const accepted = stub({ [sourceCommit]: behind, [workflowCommit]: behind })
     const result = await verifyPreparation(accepted.github, "20", repository, accepted.running.options)
-    assert.deepEqual(result, { artifactId: 40, artifactName: `release-candidate-${sourceCommit}`, sourceCommit, workflowCommit })
+    assert.deepEqual(result, {
+        artifactId: 40,
+        artifactName: `release-candidate-${sourceCommit}`,
+        sourceCommit,
+        workflowCommit,
+    })
     assert.deepEqual(accepted.running.waits, [10_000])
     assert.ok(accepted.reads.includes(`compare/main...${sourceCommit}`))
     assert.ok(accepted.reads.includes(`compare/main...${workflowCommit}`))
@@ -305,14 +333,16 @@ test("A successful create response uses its ID while tag and list reads lag", as
     let tagReads = 0
     const release = f.github.release
     const releaseById = f.github.releaseById
-    f.github.release = async () => ++tagReads <= 4 ? null : release()
+    f.github.release = async () => (++tagReads <= 4 ? null : release())
     f.github.releaseById = async (id) => {
         idReads++
         return idReads <= 3 ? null : releaseById(id)
     }
     const result = await reconcileRelease(f.candidate, f.directory, f.github, {
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.equal(result.tag, "v1000.0.0")
     assert.equal(f.mutations.filter((value) => value === "create").length, 1)
@@ -325,10 +355,12 @@ test("A lost create response waits for delayed tag visibility without creating t
     let elapsed = 0
     let invisibleReads = 3
     const release = f.github.release
-    f.github.release = async (...args) => invisibleReads-- > 0 ? null : release(...args)
+    f.github.release = async (...args) => (invisibleReads-- > 0 ? null : release(...args))
     await reconcileRelease(f.candidate, f.directory, f.github, {
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.equal(f.mutations.filter((value) => value === "create").length, 1)
     assert.ok(elapsed >= 10_000)
@@ -347,7 +379,9 @@ test("A lost upload response waits for delayed asset visibility without uploadin
     }
     await reconcileRelease(f.candidate, f.directory, f.github, {
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.equal(f.mutations.filter((value) => value === "upload:notes.md").length, 1)
     assert.ok(elapsed >= 10_000)
@@ -365,7 +399,9 @@ test("An in-progress asset waits for uploaded state without a second upload", as
     }
     await reconcileRelease(f.candidate, f.directory, f.github, {
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.equal(f.mutations.filter((value) => value === "upload:notes.md").length, 1)
     assert.ok(elapsed >= 10_000)
@@ -380,11 +416,16 @@ test("An invisible asset fails explicitly at the deadline without a second uploa
         if (item?.assets.length) item.assets = []
         return item
     }
-    await assert.rejects(reconcileRelease(f.candidate, f.directory, f.github, {
-        visibilityTimeout: 10_000,
-        now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
-    }), /asset contents are unconfirmed/)
+    await assert.rejects(
+        reconcileRelease(f.candidate, f.directory, f.github, {
+            visibilityTimeout: 10_000,
+            now: () => elapsed,
+            wait: async (milliseconds) => {
+                elapsed += milliseconds
+            },
+        }),
+        /asset contents are unconfirmed/,
+    )
     assert.equal(f.mutations.filter((value) => value === "upload:notes.md").length, 1)
     assert.equal(elapsed, 10_000)
 })
@@ -411,7 +452,9 @@ test("Final tag verification waits for delayed Git ref visibility", async (t) =>
     const result = await reconcileRelease(f.candidate, f.directory, f.github, {
         visibilityTimeout: 60_000,
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.deepEqual([result.tag, result.latest], ["v1000.0.0", true])
     assert.equal(missingReads < 0, true, "Both missing tag reads were observed")
@@ -425,11 +468,16 @@ test("An unconfirmed publish update stops at the deadline without repeating the 
         f.mutations.push("publish")
         throw new Error("Update failed")
     }
-    await assert.rejects(reconcileRelease(f.candidate, f.directory, f.github, {
-        visibilityTimeout: 10_000,
-        now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
-    }), /final readback/)
+    await assert.rejects(
+        reconcileRelease(f.candidate, f.directory, f.github, {
+            visibilityTimeout: 10_000,
+            now: () => elapsed,
+            wait: async (milliseconds) => {
+                elapsed += milliseconds
+            },
+        }),
+        /final readback/,
+    )
     assert.equal(f.mutations.filter((value) => value === "publish").length, 1)
     assert.equal(elapsed, 10_000)
 })
@@ -534,7 +582,10 @@ test("A rerun replaces only an expected starter asset left by a failed upload", 
     const f = await interruptedUpload(t)
     await reconcileRelease(f.candidate, f.directory, f.github)
     assert.equal(f.getRelease().draft, false)
-    assert.deepEqual(f.mutations.filter((value) => value.startsWith("delete:")), ["delete:99"])
+    assert.deepEqual(
+        f.mutations.filter((value) => value.startsWith("delete:")),
+        ["delete:99"],
+    )
     assert.equal(f.mutations.filter((value) => value === "upload:notes.md").length, 1)
     assert.equal(f.mutations.filter((value) => value === "upload:docs.json").length, 1)
 })
@@ -556,7 +607,9 @@ test("An uncertain asset deletion waits for absence without deleting or uploadin
     }
     await reconcileRelease(f.candidate, f.directory, f.github, {
         now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
+        wait: async (milliseconds) => {
+            elapsed += milliseconds
+        },
     })
     assert.ok(elapsed >= 10_000)
     assert.equal(f.mutations.filter((value) => value === "delete:99").length, 1)
@@ -570,11 +623,16 @@ test("An unconfirmed asset deletion stops without a second delete or replacement
         f.mutations.push(`delete:${id}`)
         throw new GitHubCommandError("No response", 502)
     }
-    await assert.rejects(reconcileRelease(f.candidate, f.directory, f.github, {
-        visibilityTimeout: 10_000,
-        now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
-    }), /asset deletion is unconfirmed/)
+    await assert.rejects(
+        reconcileRelease(f.candidate, f.directory, f.github, {
+            visibilityTimeout: 10_000,
+            now: () => elapsed,
+            wait: async (milliseconds) => {
+                elapsed += milliseconds
+            },
+        }),
+        /asset deletion is unconfirmed/,
+    )
     assert.equal(elapsed, 10_000)
     assert.equal(f.mutations.filter((value) => value === "delete:99").length, 1)
     assert.equal(f.mutations.filter((value) => value === "upload:docs.json").length, 0)
@@ -587,10 +645,15 @@ test("A definite asset deletion rejection stops before replacement upload or rea
         f.mutations.push(`delete:${id}`)
         throw new GitHubCommandError("Rejected", 403)
     }
-    await assert.rejects(reconcileRelease(f.candidate, f.directory, f.github, {
-        now: () => elapsed,
-        wait: async (milliseconds) => { elapsed += milliseconds },
-    }), /rejected the docs.json asset deletion with HTTP 403/)
+    await assert.rejects(
+        reconcileRelease(f.candidate, f.directory, f.github, {
+            now: () => elapsed,
+            wait: async (milliseconds) => {
+                elapsed += milliseconds
+            },
+        }),
+        /rejected the docs.json asset deletion with HTTP 403/,
+    )
     assert.equal(elapsed, 0)
     assert.equal(f.mutations.filter((value) => value === "delete:99").length, 1)
     assert.equal(f.mutations.filter((value) => value === "upload:docs.json").length, 0)
@@ -604,9 +667,33 @@ test("GitHub command failures carry the HTTP status reported by gh", () => {
 
 test("A definite 4xx rejection stops reconciliation, while network and 5xx failures fall back to readback", async (t) => {
     for (const [operation, patch] of [
-        ["release creation", (f) => { f.github.create = async () => { f.mutations.push("create"); throw new GitHubCommandError("Rejected", 403) } }],
-        ["notes.md asset upload", (f) => { f.github.upload = async () => { f.mutations.push("upload"); throw new GitHubCommandError("Rejected", 422) } }],
-        ["release publication update", (f) => { f.github.update = async () => { f.mutations.push("publish"); throw new GitHubCommandError("Rejected", 422) } }],
+        [
+            "release creation",
+            (f) => {
+                f.github.create = async () => {
+                    f.mutations.push("create")
+                    throw new GitHubCommandError("Rejected", 403)
+                }
+            },
+        ],
+        [
+            "notes.md asset upload",
+            (f) => {
+                f.github.upload = async () => {
+                    f.mutations.push("upload")
+                    throw new GitHubCommandError("Rejected", 422)
+                }
+            },
+        ],
+        [
+            "release publication update",
+            (f) => {
+                f.github.update = async () => {
+                    f.mutations.push("publish")
+                    throw new GitHubCommandError("Rejected", 422)
+                }
+            },
+        ],
     ]) {
         const f = await fixture(t)
         patch(f)
@@ -614,7 +701,9 @@ test("A definite 4xx rejection stops reconciliation, while network and 5xx failu
         await assert.rejects(
             reconcileRelease(f.candidate, f.directory, f.github, {
                 now: () => elapsed,
-                wait: async (milliseconds) => { elapsed += milliseconds },
+                wait: async (milliseconds) => {
+                    elapsed += milliseconds
+                },
             }),
             new RegExp(`rejected the ${String(operation)} with HTTP 4\\d\\d`),
         )
@@ -647,7 +736,12 @@ test("Candidate sources must be reachable from main through a read-only comparis
     await assert.rejects(assertReachableFromMain(github(new Error("HTTP 404")), sourceCommit), /could not be verified/)
     await assert.rejects(assertReachableFromMain(github({ status: "identical", ahead_by: 0 }), "main"), /exact commit/)
     await assert.rejects(
-        assertReachableFromMain(github({ status: "ahead", ahead_by: 1 }), sourceCommit, "Preparation workflow commit", "run Release prepare from main"),
+        assertReachableFromMain(
+            github({ status: "ahead", ahead_by: 1 }),
+            sourceCommit,
+            "Preparation workflow commit",
+            "run Release prepare from main",
+        ),
         /^Error: Preparation workflow commit is not reachable from main, run Release prepare from main$/,
     )
 })
@@ -663,7 +757,10 @@ test("Pushes prepare a candidate only when they change the SDK version to one np
         })
     assert.equal((await trigger({ [before]: "1000.0.0-rc.0", [sourceCommit]: "1000.0.0" })).prepare, true)
     assert.equal((await trigger({ [before]: "1000.0.0", [sourceCommit]: "1000.0.0" })).prepare, false)
-    assert.equal((await trigger({ [before]: "1000.0.0-rc.0", [sourceCommit]: "1000.0.0" }, ["1000.0.0"])).prepare, false)
+    assert.equal(
+        (await trigger({ [before]: "1000.0.0-rc.0", [sourceCommit]: "1000.0.0" }, ["1000.0.0"])).prepare,
+        false,
+    )
     const created = await releaseTrigger({
         before: "0".repeat(40),
         after: sourceCommit,
@@ -681,7 +778,12 @@ test("A conflicting preexisting tag is rejected before creating any release", as
 })
 
 test("A nightly target push skips release preparation before registry inspection", async () => {
-    const result = await releaseTrigger({ before: "b".repeat(40), after: "a".repeat(40), readVersion: async () => "2000.0.0-nightly.0", registries: { inventory: () => assert.fail("Must not inspect registries") } })
+    const result = await releaseTrigger({
+        before: "b".repeat(40),
+        after: "a".repeat(40),
+        readVersion: async () => "2000.0.0-nightly.0",
+        registries: { inventory: () => assert.fail("Must not inspect registries") },
+    })
     assert.equal(result.prepare, false)
     assert.equal(result.version, "2000.0.0-nightly.0")
 })

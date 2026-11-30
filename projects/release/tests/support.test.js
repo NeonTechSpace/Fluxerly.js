@@ -79,7 +79,8 @@ test("Release support permits a newer stable Effect development version within t
         { ...sdk, peerDependencies: { effect: "^4.0.1" } },
         { ...sdk, devDependencies: { effect: "^4.0.0" } },
         { ...sdk, peerDependenciesMeta: { effect: { optional: true } } },
-    ]) assert.throws(() => validateReleaseSupport(changed), /exact Effect development version/)
+    ])
+        assert.throws(() => validateReleaseSupport(changed), /exact Effect development version/)
 })
 
 test("The support gate leaves local planning, fragment authoring and every command on a prepared candidate available", (t) => {

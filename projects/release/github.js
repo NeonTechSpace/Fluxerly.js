@@ -31,7 +31,9 @@ export class GitHubCommandError extends Error {
 
 /** @param {unknown} error */
 export function isDefiniteRejection(error) {
-    return error instanceof GitHubCommandError && error.status !== undefined && error.status >= 400 && error.status < 500
+    return (
+        error instanceof GitHubCommandError && error.status !== undefined && error.status >= 400 && error.status < 500
+    )
 }
 
 /**
@@ -88,11 +90,13 @@ export async function releaseTrigger({ before, after, readVersion, registries })
     if (!commitPattern.test(after)) throw new Error("Pushed commit must be an exact commit")
     const version = await readVersion(after)
     if (parseVersion(version).major < 1000) return { prepare: false, version, reason: "Not a public release version" }
-    if (parseVersion(version).channel !== "stable") return { prepare: false, version, reason: "A nightly target is not a release" }
+    if (parseVersion(version).channel !== "stable")
+        return { prepare: false, version, reason: "A nightly target is not a release" }
     const previous = before && commitPattern.test(before) && !/^0+$/.test(before) ? await readVersion(before) : null
     if (previous === version) return { prepare: false, version, reason: "The push did not change the SDK version" }
     const inventory = await registries.inventory(sdkName, { allowMissing: true })
-    if (inventory.npmVersions.includes(version)) return { prepare: false, version, reason: "npm already has this version" }
+    if (inventory.npmVersions.includes(version))
+        return { prepare: false, version, reason: "npm already has this version" }
     return { prepare: true, version, reason: "The push changed the SDK version to one that npm does not have" }
 }
 
@@ -111,7 +115,9 @@ export function validatePreparation(run, artifacts, { repository, runId, workflo
         workflow.path !== ".github/workflows/release-prepare.yml" ||
         !commitPattern.test(run.head_sha)
     )
-        throw new Error("Preparation is not a successful manual or scheduled run of this repository's release-prepare workflow")
+        throw new Error(
+            "Preparation is not a successful manual or scheduled run of this repository's release-prepare workflow",
+        )
     const candidates = artifacts.filter((artifact) => artifact.name.startsWith("release-candidate-"))
     if (candidates.length !== 1) throw new Error("Preparation must have exactly one named candidate artifact")
     const artifact = candidates[0]
@@ -171,7 +177,12 @@ export async function verifyPreparation(github, runId, repository, timing) {
     // The candidate commit is data for the tag target, so it must already be part of main
     await assertReachableFromMain(github, result.sourceCommit)
     // A nightly starts publication without review, so its preparation workflow must also come from main
-    await assertReachableFromMain(github, result.workflowCommit, "Preparation workflow commit", "run Release prepare from main")
+    await assertReachableFromMain(
+        github,
+        result.workflowCommit,
+        "Preparation workflow commit",
+        "run Release prepare from main",
+    )
     return result
 }
 
@@ -214,7 +225,9 @@ export async function reconcileRelease(
     /** @type {Map<string, Buffer>} */
     const expected = new Map(
         await Promise.all(
-            assetNames.map(async (name) => /** @type {[string, Buffer]} */ ([name, await readFile(join(directory, name))])),
+            assetNames.map(
+                async (name) => /** @type {[string, Buffer]} */ ([name, await readFile(join(directory, name))]),
+            ),
         ),
     )
     async function readRelease(id) {
@@ -301,8 +314,9 @@ export async function reconcileRelease(
                 if (isDefiniteRejection(error)) throw rejected(error, `${name} asset deletion`)
                 // A failed upload can leave a starter asset. Confirm deletion before attempting its replacement
             }
-            release = await awaitVisibility(release.id, (item) =>
-                !item.assets.some((asset) => asset.id === incomplete.id),
+            release = await awaitVisibility(
+                release.id,
+                (item) => !item.assets.some((asset) => asset.id === incomplete.id),
             )
             if (!release || release.assets.some((asset) => asset.id === incomplete.id))
                 throw new Error(
@@ -332,7 +346,9 @@ export async function reconcileRelease(
             assets[0].size !== bytes.length ||
             sha256(await github.download(assets[0].id)) !== sha256(bytes)
         )
-            throw new Error("GitHub release asset contents are unconfirmed or conflicting, rerun Release publish with the same candidate")
+            throw new Error(
+                "GitHub release asset contents are unconfirmed or conflicting, rerun Release publish with the same candidate",
+            )
         return release
     }
     /**
@@ -406,7 +422,9 @@ export async function reconcileRelease(
     if (createdHere) {
         const tagVisible = await awaitVisibility(undefined, (item) => item.id === release.id)
         if (tagVisible?.id !== release.id)
-            throw new Error("GitHub release tag is not visible for asset upload, rerun Release publish with the same candidate")
+            throw new Error(
+                "GitHub release tag is not visible for asset upload, rerun Release publish with the same candidate",
+            )
     }
     for (const asset of release.assets) {
         if (!expected.has(asset.name)) throw new Error("Existing GitHub release contains an unexpected asset")
@@ -511,15 +529,25 @@ export function createGithub(repository, request = command) {
          * @returns {Promise<string>}
          */
         async commitOnBranch(change) {
-            const query = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } ref { target { oid } } } }"
-            const result = await request(["api", "graphql", "--input", "-"], { input: {
-                query, variables: { input: {
-                    branch: { repositoryNameWithOwner: repository, branchName: change.branch },
-                    expectedHeadOid: change.head,
-                    message: { headline: change.message },
-                    fileChanges: { additions: [{ path: change.path, contents: Buffer.from(change.content).toString("base64") }] },
-                } },
-            } })
+            const query =
+                "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } ref { target { oid } } } }"
+            const result = await request(["api", "graphql", "--input", "-"], {
+                input: {
+                    query,
+                    variables: {
+                        input: {
+                            branch: { repositoryNameWithOwner: repository, branchName: change.branch },
+                            expectedHeadOid: change.head,
+                            message: { headline: change.message },
+                            fileChanges: {
+                                additions: [
+                                    { path: change.path, contents: Buffer.from(change.content).toString("base64") },
+                                ],
+                            },
+                        },
+                    },
+                },
+            })
             const created = result?.data?.createCommitOnBranch
             if (!commitPattern.test(created?.commit?.oid ?? "") || created.ref?.target?.oid !== created.commit.oid)
                 throw new Error("Atomic branch commit is unconfirmed, inspect the branch before rerunning")

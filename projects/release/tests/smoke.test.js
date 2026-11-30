@@ -19,7 +19,10 @@ function fakeNpm({ failures = 0, installedVersion } = {}) {
                 const target = join(cwd, "node_modules", "@neontechspace", "fluxerly")
                 mkdirSync(target, { recursive: true })
                 const version = installedVersion ?? args[2].split("@").at(-1)
-                writeFileSync(join(target, "package.json"), JSON.stringify({ name: "@neontechspace/fluxerly", version, exports }))
+                writeFileSync(
+                    join(target, "package.json"),
+                    JSON.stringify({ name: "@neontechspace/fluxerly", version, exports }),
+                )
             }
         },
     }
@@ -32,7 +35,9 @@ test("Registry smoke installs the exact version from npm and imports every expor
         version: "1000.0.0-rc.1",
         npm: "npm-cli.js",
         run: npm.run,
-        wait: async (milliseconds) => { waits.push(milliseconds) },
+        wait: async (milliseconds) => {
+            waits.push(milliseconds)
+        },
         progress: () => {},
     })
     assert.equal(result.version, "1000.0.0-rc.1")

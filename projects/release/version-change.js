@@ -165,13 +165,15 @@ async function main() {
         let change
         // A failed detection runs every check, so it can only ever cost time
         try {
-            if (args.length && !/^[a-f0-9]{40}$/.test(args[1] ?? "")) throw new Error("The expected parent is not a commit SHA")
+            if (args.length && !/^[a-f0-9]{40}$/.test(args[1] ?? ""))
+                throw new Error("The expected parent is not a commit SHA")
             change = detectVersionChange({ parent: args[1] })
         } catch (error) {
             change = { versionOnly: false, reason: error instanceof Error ? error.message : "Detection failed" }
         }
         console.log(describeVersionChange(change))
-        if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `version_only=${change.versionOnly}\n`)
+        if (process.env.GITHUB_OUTPUT)
+            await appendFile(process.env.GITHUB_OUTPUT, `version_only=${change.versionOnly}\n`)
     } else throw new Error("Use check or detect")
 }
 

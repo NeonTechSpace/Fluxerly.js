@@ -28,8 +28,7 @@ export function withReleaseAuthentication(source, run) {
     const env = { ...source }
     const url = env.ACTIONS_ID_TOKEN_REQUEST_URL
     const token = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
-    if (env.GITHUB_ACTIONS !== "true")
-        throw new Error("GitHub OIDC is required for automated publication")
+    if (env.GITHUB_ACTIONS !== "true") throw new Error("GitHub OIDC is required for automated publication")
     if (!present(url) || !present(token))
         throw new Error("GitHub OIDC configuration is incomplete, refusing token fallback")
     if (!env.RUNNER_TEMP) throw new Error("Release authentication requires RUNNER_TEMP")

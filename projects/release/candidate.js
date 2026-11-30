@@ -9,8 +9,7 @@ import { assertSourceReleaseState, changelogSection, readNightlyPlan, unreleased
 
 export async function guardVersionContent({ plan, registries, stage }) {
     const inventory = await registries.inventory("@neontechspace/fluxerly")
-    if (inventory.npmVersions.includes(plan.version))
-        throw new Error("Prospective release version already exists")
+    if (inventory.npmVersions.includes(plan.version)) throw new Error("Prospective release version already exists")
     const baselineVersion = selectBaseline({ ...inventory, version: plan.version, channel: plan.channel })
     if (baselineVersion === null) return
     const baseline = await registries.baseline("@neontechspace/fluxerly", baselineVersion)
@@ -38,7 +37,9 @@ const changelogPage = "https://fluxerly.neontechspace.com/docs/changelog/"
 
 /** @param {string} notes */
 export function shortEnoughForGitHub(notes) {
-    return notes.length <= releaseNotesLimit ? notes : `This release has too many changes to list here. Read them all in the [changelog](${changelogPage})\n`
+    return notes.length <= releaseNotesLimit
+        ? notes
+        : `This release has too many changes to list here. Read them all in the [changelog](${changelogPage})\n`
 }
 
 /**
@@ -52,9 +53,13 @@ async function reviewedRelease(workspace, line) {
     if (source.name !== "@neontechspace/fluxerly" || source.private !== true || version.major < 1000)
         throw new Error("Prepare a reviewed SDK release version before staging")
     if (version.channel !== "stable")
-        throw new Error("The source holds a nightly target, not a release. Run Release version PR to make the Stable version")
+        throw new Error(
+            "The source holds a nightly target, not a release. Run Release version PR to make the Stable version",
+        )
     if (line && version.line !== line) throw new Error("Requested release line does not match the reviewed version")
-    const notes = shortEnoughForGitHub(changelogSection(await readFile(join(workspace, "sdk", "CHANGELOG.md"), "utf8"), source.version))
+    const notes = shortEnoughForGitHub(
+        changelogSection(await readFile(join(workspace, "sdk", "CHANGELOG.md"), "utf8"), source.version),
+    )
     const { readChangesets } = await import("@changesets/read")
     const fragments = await readChangesets(workspace)
     await assertSourceReleaseState(workspace, version, fragments)

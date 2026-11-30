@@ -25,18 +25,30 @@ function newer(before, after) {
 }
 
 function runtimePull(pull, repository) {
-    return pull?.user?.login === "dependabot[bot]" && pull.user.type === "Bot" &&
-        pull.base?.repo?.full_name === repository && pull.head?.repo?.full_name === repository &&
-        pull.base?.ref === "main" && typeof pull.head?.ref === "string" &&
+    return (
+        pull?.user?.login === "dependabot[bot]" &&
+        pull.user.type === "Bot" &&
+        pull.base?.repo?.full_name === repository &&
+        pull.head?.repo?.full_name === repository &&
+        pull.base?.ref === "main" &&
+        typeof pull.head?.ref === "string" &&
         pull.head.ref.startsWith("dependabot/npm_and_yarn/projects/sdk-runtime-") &&
-        Number.isSafeInteger(pull.number) && pull.number > 0
+        Number.isSafeInteger(pull.number) &&
+        pull.number > 0
+    )
 }
 
 function routineUpgrade(name, previous, next) {
     const from = stableVersion(previous)
     const to = stableVersion(next)
-    return runtimeDependencies.has(name) && from && to && newer(from, to) &&
-        from[0] === to[0] && (from[0] !== 0 || from[1] === to[1])
+    return (
+        runtimeDependencies.has(name) &&
+        from &&
+        to &&
+        newer(from, to) &&
+        from[0] === to[0] &&
+        (from[0] !== 0 || from[1] === to[1])
+    )
 }
 
 /**
@@ -55,11 +67,16 @@ export function planDependencyChangeset({ repository, pull, files, before, after
         return skip("Missing or oversized pull request file inventory")
     if (files.some((file) => fragmentPath.test(file.filename) && !file.filename.endsWith("/README.md")))
         return skip("A release note was already changed, retain the reviewed note")
-    if (files.some((file) => file.status !== "modified" || file.previous_filename !== undefined ||
-        ![manifestPath, "projects/pnpm-lock.yaml"].includes(file.filename)))
+    if (
+        files.some(
+            (file) =>
+                file.status !== "modified" ||
+                file.previous_filename !== undefined ||
+                ![manifestPath, "projects/pnpm-lock.yaml"].includes(file.filename),
+        )
+    )
         return skip("Mixed changes need manual release review")
-    if (before?.name !== sdkName || after?.name !== sdkName)
-        return skip("Unexpected SDK package identity")
+    if (before?.name !== sdkName || after?.name !== sdkName) return skip("Unexpected SDK package identity")
     const { dependencies: previous, ...previousMetadata } = before
     const { dependencies: next, ...nextMetadata } = after
     if (!isDeepStrictEqual(previousMetadata, nextMetadata))
@@ -117,7 +134,13 @@ async function commitNote(api, pull, note, commitOnBranch) {
     const latest = await api(`pulls/${pull.number}`)
     if (latest.state !== "open" || latest.head?.sha !== pull.head.sha)
         throw new Error("Dependency pull request changed during Changeset preparation")
-    const head = await commitOnBranch({ branch: pull.head.ref, head: pull.head.sha, message: noteCommitMessage, path: note.path, content: note.content })
+    const head = await commitOnBranch({
+        branch: pull.head.ref,
+        head: pull.head.sha,
+        message: noteCommitMessage,
+        path: note.path,
+        content: note.content,
+    })
     if (!/^[a-f0-9]{40}$/.test(head ?? "")) throw new Error("Changeset branch update is unconfirmed")
     return head
 }
@@ -125,14 +148,21 @@ async function commitNote(api, pull, note, commitOnBranch) {
 async function automaticNoteChild(api, pull, checkedHead) {
     const current = await api(`git/commits/${pull.head.sha}`)
     if (
-        !Array.isArray(current?.parents) || current.parents.length !== 1 || current.parents[0]?.sha !== checkedHead ||
-        typeof current.message !== "string" || current.message.trimEnd() !== noteCommitMessage
-    ) return false
+        !Array.isArray(current?.parents) ||
+        current.parents.length !== 1 ||
+        current.parents[0]?.sha !== checkedHead ||
+        typeof current.message !== "string" ||
+        current.message.trimEnd() !== noteCommitMessage
+    )
+        return false
     const comparison = await api(`compare/${checkedHead}...${pull.head.sha}`)
     if (!Array.isArray(comparison?.files) || comparison.files.length !== 1) return false
     const file = comparison.files[0]
-    return file.filename === `projects/.changeset/runtime-dependencies-${pull.number}.md` &&
-        file.status === "added" && file.previous_filename === undefined
+    return (
+        file.filename === `projects/.changeset/runtime-dependencies-${pull.number}.md` &&
+        file.status === "added" &&
+        file.previous_filename === undefined
+    )
 }
 
 /**
@@ -142,7 +172,14 @@ async function automaticNoteChild(api, pull, checkedHead) {
  * reconcile an already-added automatic note and a Check dispatch without retrying failed tests
  * @param {{ repository: string, number: number, api: ReturnType<typeof createGithub>["api"], commitOnBranch?: ReturnType<typeof createGithub>["commitOnBranch"], expectedHead?: string, dryRun?: boolean }} options
  */
-export async function addDependencyChangeset({ repository, number, api, commitOnBranch, expectedHead, dryRun = false }) {
+export async function addDependencyChangeset({
+    repository,
+    number,
+    api,
+    commitOnBranch,
+    expectedHead,
+    dryRun = false,
+}) {
     if (!Number.isSafeInteger(number) || number <= 0) throw new Error("Invalid dependency pull request number")
     const pull = await api(`pulls/${number}`)
     if (pull?.state !== "open" || pull.merged) return { skipped: true, reason: "Dependency pull request is not open" }
@@ -158,12 +195,21 @@ export async function addDependencyChangeset({ repository, number, api, commitOn
         return { skipped: true, reason: "Renamed release notes need manual review" }
     const before = await manifest(api, pull.base.sha)
     const after = await manifest(api, pull.head.sha)
-    const plan = planDependencyChangeset({ repository, pull, files: files.filter((file) => file.filename !== path), before, after })
+    const plan = planDependencyChangeset({
+        repository,
+        pull,
+        files: files.filter((file) => file.filename !== path),
+        before,
+        after,
+    })
     if (plan.skipped) return plan
     const existing = await api(`contents/${path}?ref=${pull.head.sha}`, { allowMissing: true })
     if (existing) {
-        if (existing.encoding !== "base64" || typeof existing.content !== "string" ||
-            Buffer.from(existing.content, "base64").toString("utf8") !== plan.content)
+        if (
+            existing.encoding !== "base64" ||
+            typeof existing.content !== "string" ||
+            Buffer.from(existing.content, "base64").toString("utf8") !== plan.content
+        )
             return { skipped: true, reason: "Existing release note preserved" }
         if (!dryRun) await ensureCheck(api, pull.head.ref, pull.head.sha)
         return { skipped: true, reason: "Automatic release note already present", head: pull.head.sha }
@@ -187,27 +233,56 @@ export async function dependencyChangesetForCheck({ repository, runId, api, comm
     if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error("Invalid dependency Check run ID")
     const run = await api(`actions/runs/${runId}`)
     if (
-        run?.event !== "pull_request" || run.status !== "completed" || run.conclusion !== "success" ||
-        run.repository?.full_name !== repository || run.head_repository?.full_name !== repository ||
-        run.path !== ".github/workflows/ci.yml" || !/^[a-f0-9]{40}$/.test(run.head_sha ?? "") ||
-        typeof run.head_branch !== "string" || !run.head_branch.startsWith("dependabot/npm_and_yarn/projects/sdk-runtime-")
-    ) return { skipped: true, reason: "Not a completed same-repository runtime dependency Check" }
+        run?.event !== "pull_request" ||
+        run.status !== "completed" ||
+        run.conclusion !== "success" ||
+        run.repository?.full_name !== repository ||
+        run.head_repository?.full_name !== repository ||
+        run.path !== ".github/workflows/ci.yml" ||
+        !/^[a-f0-9]{40}$/.test(run.head_sha ?? "") ||
+        typeof run.head_branch !== "string" ||
+        !run.head_branch.startsWith("dependabot/npm_and_yarn/projects/sdk-runtime-")
+    )
+        return { skipped: true, reason: "Not a completed same-repository runtime dependency Check" }
     const pulls = await api(`commits/${run.head_sha}/pulls?per_page=100`)
     if (!Array.isArray(pulls) || pulls.length >= 100) throw new Error("Invalid or oversized dependency PR association")
-    const eligible = pulls.filter((pull) => pull.state === "open" && runtimePull(pull, repository) &&
-        /^[a-f0-9]{40}$/.test(pull.head.sha ?? "") && pull.head.ref === run.head_branch)
+    const eligible = pulls.filter(
+        (pull) =>
+            pull.state === "open" &&
+            runtimePull(pull, repository) &&
+            /^[a-f0-9]{40}$/.test(pull.head.sha ?? "") &&
+            pull.head.ref === run.head_branch,
+    )
     if (eligible.length !== 1) return { skipped: true, reason: "No unique current dependency PR for this Check" }
     const pull = eligible[0]
     if (pull.head.sha !== run.head_sha && !(await automaticNoteChild(api, pull, run.head_sha)))
         return { skipped: true, reason: "Dependency branch changed since the completed Check" }
-    return addDependencyChangeset({ repository, number: pull.number, api, commitOnBranch, expectedHead: pull.head.sha, dryRun })
+    return addDependencyChangeset({
+        repository,
+        number: pull.number,
+        api,
+        commitOnBranch,
+        expectedHead: pull.head.sha,
+        dryRun,
+    })
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const repository = process.env.GITHUB_REPOSITORY
     const runId = Number(process.env.DEPENDENCY_CHECK_RUN_ID)
     const github = createGithub(repository)
-    dependencyChangesetForCheck({ repository: repository ?? "", runId, api: github.api, commitOnBranch: github.commitOnBranch, dryRun: process.argv.includes("--dry-run") })
+    dependencyChangesetForCheck({
+        repository: repository ?? "",
+        runId,
+        api: github.api,
+        commitOnBranch: github.commitOnBranch,
+        dryRun: process.argv.includes("--dry-run"),
+    })
         .then((result) => console.log(JSON.stringify(result)))
-        .catch(() => { console.error("Dependency Changeset automation failed, inspect the source and branch state before rerunning"); process.exitCode = 1 })
+        .catch(() => {
+            console.error(
+                "Dependency Changeset automation failed, inspect the source and branch state before rerunning",
+            )
+            process.exitCode = 1
+        })
 }

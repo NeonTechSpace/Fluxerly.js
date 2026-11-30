@@ -22,20 +22,63 @@ const steps = [
     // Start sdk build first on the critical path so downstream SDK and website steps never stall behind long suites
     { name: "sdk build", group: "sdk", folder: "sdk", script: "build", weight: 3, priority: 100 },
     { name: "web build", group: "web", folder: "web", script: "build", after: ["sdk build"], weight: 3, priority: 95 },
-    { name: "web types", group: "web", folder: "web", script: "check:types", after: ["web build"], weight: 2, priority: 85 },
-    { name: "sdk package", group: "sdk", folder: "sdk", script: "test:package", after: ["sdk build"], weight: 3, priority: 90 },
+    {
+        name: "web types",
+        group: "web",
+        folder: "web",
+        script: "check:types",
+        after: ["web build"],
+        weight: 2,
+        priority: 85,
+    },
+    {
+        name: "sdk package",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:package",
+        after: ["sdk build"],
+        weight: 3,
+        priority: 90,
+    },
     // Unit tests use fixtures, not the build. Process tests run the built SDK. On small and CI machines each runs alone
     // so timing-bounded tests never contend for CPU. On high-core local machines (CPU budget >= 10, capped at 65% of
     // physical cores) each takes a large weighted share so the two Vitest suites still never overlap each other while
     // critical-path build and package steps overlap within the machine's 65% CPU ceiling
     { name: "sdk unit tests", group: "sdk", folder: "sdk", script: "test:unit", alone: true, priority: 88 },
-    { name: "sdk process tests", group: "sdk", folder: "sdk", script: "test:processes", after: ["sdk build"], alone: true, priority: 80 },
+    {
+        name: "sdk process tests",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:processes",
+        after: ["sdk build"],
+        alone: true,
+        priority: 80,
+    },
 
-    { name: "contributions", group: "contributions", folder: ".", script: "check:contributions", weight: 1, priority: 30 },
-    // The workspace scripts, this runner among them, which no other group lints
+    {
+        name: "contributions",
+        group: "contributions",
+        folder: ".",
+        script: "check:contributions",
+        weight: 1,
+        priority: 30,
+    },
+    // The workspace scripts, this runner among them, which no other group lints or formats
     { name: "scripts lint", group: "contributions", folder: ".", script: "lint:scripts", weight: 1, priority: 30 },
+    {
+        name: "scripts format",
+        group: "contributions",
+        folder: ".",
+        script: "format:check:scripts",
+        weight: 1,
+        priority: 30,
+    },
+    { name: "workspace unused", group: "contributions", folder: ".", script: "lint:unused", weight: 1, priority: 30 },
+    { name: "repo dashes", group: "contributions", folder: ".", script: "lint:dashes", weight: 1, priority: 30 },
     { name: "docs links", group: "contributions", folder: ".", script: "lint:docs-links", weight: 1, priority: 30 },
     { name: "release", group: "release", folder: "release", script: "test", weight: 2, priority: 40 },
+    { name: "release format", group: "release", folder: "release", script: "format:check", weight: 1, priority: 35 },
+    { name: "release unused", group: "release", folder: "release", script: "lint:unused", weight: 1, priority: 35 },
 
     { name: "sdk format", group: "sdk", folder: "sdk", script: "format:check", weight: 1, priority: 50 },
     ...["effect", "code", "spelling", "test-invariants", "unused", "mapping", "discards", "dashes"].map((lint) => ({
@@ -46,22 +89,88 @@ const steps = [
         weight: lint === "effect" || lint === "code" ? 3 : 1,
         priority: lint === "effect" || lint === "code" ? 60 : 35,
     })),
-    { name: "sdk examples", group: "sdk", folder: "sdk", script: "test:examples", after: ["sdk build"], weight: 1, priority: 45 },
-    { name: "sdk public contract", group: "sdk", folder: "sdk", script: "test:public-contract", after: ["sdk build"], weight: 2, priority: 55 },
+    { name: "sdk lint network", group: "sdk", folder: ".", script: "lint:network", weight: 1, priority: 35 },
+    {
+        name: "sdk examples",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:examples",
+        after: ["sdk build"],
+        weight: 1,
+        priority: 45,
+    },
+    {
+        name: "sdk public contract",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:public-contract",
+        after: ["sdk build"],
+        weight: 2,
+        priority: 55,
+    },
     { name: "sdk types", group: "sdk", folder: "sdk", script: "test:types", weight: 3, priority: 65 },
-    { name: "sdk packaging", group: "sdk", folder: "sdk", script: "test:packaging", after: ["sdk build"], weight: 1, priority: 45 },
+    {
+        name: "sdk packaging",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:packaging",
+        after: ["sdk build"],
+        weight: 1,
+        priority: 45,
+    },
 
     // The site lint and build read the SDK's built declarations and examples, and its tests and search check read the built site
     { name: "web lint", group: "web", folder: "web", script: "lint", after: ["sdk build"], weight: 2, priority: 50 },
+    {
+        name: "web unused",
+        group: "web",
+        folder: "web",
+        script: "lint:unused",
+        after: ["web build"],
+        weight: 1,
+        priority: 50,
+    },
     { name: "web tests", group: "web", folder: "web", script: "test", after: ["web build"], weight: 2, priority: 75 },
-    { name: "web search", group: "web", folder: "web", script: "test:search", after: ["web build"], weight: 3, priority: 78 },
+    {
+        name: "web search",
+        group: "web",
+        folder: "web",
+        script: "test:search",
+        after: ["web build"],
+        weight: 3,
+        priority: 78,
+    },
 
     // The deployed site, built from the published versions' snapshots. It also expects a built SDK
     { name: "public lint", group: "public", folder: "web", script: "lint", weight: 2, priority: 50 },
     { name: "public generate", group: "public", folder: "web", script: "generate", weight: 2, priority: 90 },
-    { name: "public build", group: "public", folder: "web", script: "build:public", after: ["public generate"], weight: 3, priority: 95 },
-    { name: "public types", group: "public", folder: "web", script: "check:types", after: ["public build"], weight: 2, priority: 85 },
-    { name: "public tests", group: "public", folder: "web", script: "test", after: ["public build"], weight: 2, priority: 75 },
+    {
+        name: "public build",
+        group: "public",
+        folder: "web",
+        script: "build:public",
+        after: ["public generate"],
+        weight: 3,
+        priority: 95,
+    },
+    {
+        name: "public types",
+        group: "public",
+        folder: "web",
+        script: "check:types",
+        after: ["public build"],
+        weight: 2,
+        priority: 85,
+    },
+    {
+        name: "public tests",
+        group: "public",
+        folder: "web",
+        script: "test",
+        after: ["public build"],
+        weight: 2,
+        priority: 75,
+    },
 ]
 
 /**
@@ -109,7 +218,8 @@ const errorLine = /\b(FAIL|not ok|error|Error|ERR_[A-Z_]+|failed)\b|^\s*[✖×�
  */
 export function failureLine(output) {
     // oxlint-disable-next-line no-control-regex -- Colors from the tools are removed so the line reads as plain text
-    const lines = output.replace(/\u001b\[[0-9;]*m/g, "").split(/\r?\n/).map((line) => line.trim())
+    const plain = output.replace(/\u001b\[[0-9;]*m/g, "")
+    const lines = plain.split(/\r?\n/).map((line) => line.trim())
     const useful = lines.filter((line) => line && !exitNoise.test(line))
     return (useful.find((line) => errorLine.test(line)) ?? useful.at(-1) ?? "No output").slice(0, 300)
 }
@@ -140,7 +250,11 @@ export function stepResources(step, total, processEnv = process.env) {
     if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS && total >= 4) {
         env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, need + 1)))
     }
-    if ((step.script === "lint:effect" || step.script === "lint:code" || step.script === "test:types") && !processEnv.GOMAXPROCS && total >= 4) {
+    if (
+        (step.script === "lint:effect" || step.script === "lint:code" || step.script === "test:types") &&
+        !processEnv.GOMAXPROCS &&
+        total >= 4
+    ) {
         env.GOMAXPROCS = String(Math.max(2, Math.min(total, need * 2)))
     }
     if (step.script === "lint:code" && !processEnv.RAYON_NUM_THREADS && total >= 4) {
@@ -152,8 +266,11 @@ export function stepResources(step, total, processEnv = process.env) {
 /** @param {string[]} groups */
 async function check(groups) {
     const unknown = groups.filter((group) => !steps.some((step) => step.group === group))
-    if (unknown.length > 0) throw new Error(`Unknown check group ${unknown.join(", ")}. Groups: contributions, release, sdk, web, public`)
-    const selected = steps.filter((step) => (groups.length === 0 ? step.group !== "public" : groups.includes(step.group)))
+    if (unknown.length > 0)
+        throw new Error(`Unknown check group ${unknown.join(", ")}. Groups: contributions, release, sdk, web, public`)
+    const selected = steps.filter((step) =>
+        groups.length === 0 ? step.group !== "public" : groups.includes(step.group),
+    )
     const names = new Set(selected.map((step) => step.name))
     const started = Date.now()
     // Every step's result exists before any step starts, so a step waits for the steps it needs wherever they are listed
@@ -197,13 +314,21 @@ async function check(groups) {
         const passed = await Promise.all(before.map((name) => results.get(name)?.promise))
         if (passed.includes(false)) {
             skipped.push(step.name)
-            report.set(step.name, { name: step.name, result: "skipped", ms: 0, command: commandOf(step), blockedBy: before[passed.indexOf(false)] })
+            report.set(step.name, {
+                name: step.name,
+                result: "skipped",
+                ms: 0,
+                command: commandOf(step),
+                blockedBy: before[passed.indexOf(false)],
+            })
             return false
         }
         const { need, exclusive, env } = stepResources(step, total)
         await slot(need, exclusive, step.priority ?? 0)
         const from = Date.now()
-        const { code, output } = await run(step.script, resolve(workspace, step.folder), env).finally(() => release(need))
+        const { code, output } = await run(step.script, resolve(workspace, step.folder), env).finally(() =>
+            release(need),
+        )
         const ms = Date.now() - from
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${step.name}  ${seconds(ms)}`)
         report.set(step.name, {
@@ -219,14 +344,19 @@ async function check(groups) {
     await Promise.all(selected.map((step) => start(step).then((passed) => results.get(step.name)?.resolve(passed))))
 
     for (const { name, output } of failed) console.log(`\n--- ${name} ---\n${output.trimEnd()}`)
-    const summary = [`${selected.length - failed.length - skipped.length} of ${selected.length} checks passed in ${seconds(Date.now() - started)}`]
+    const summary = [
+        `${selected.length - failed.length - skipped.length} of ${selected.length} checks passed in ${seconds(Date.now() - started)}`,
+    ]
     if (failed.length > 0) summary.push(`Failed: ${failed.map(({ name }) => name).join(", ")}`)
     if (skipped.length > 0) summary.push(`Not run because a step they need failed: ${skipped.join(", ")}`)
     console.log(`\n${summary.join("\n")}`)
     if (process.env.CHECK_RESULTS_FILE)
         writeFileSync(
             process.env.CHECK_RESULTS_FILE,
-            JSON.stringify({ total: Date.now() - started, checks: selected.flatMap((step) => report.get(step.name) ?? []) }) + "\n",
+            JSON.stringify({
+                total: Date.now() - started,
+                checks: selected.flatMap((step) => report.get(step.name) ?? []),
+            }) + "\n",
         )
     return failed.length === 0 && skipped.length === 0
 }
@@ -272,15 +402,23 @@ export function changedGroups(files = changedFiles()) {
     if (files.length === 0) return []
     const groups = new Set()
     for (const file of files) {
-        if (/^projects\/(?:\.oxlintrc\.json|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(file)) {
+        if (
+            /^projects\/(?:\.oxlintrc\.json|knip\.jsonc|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(file)
+        ) {
             for (const group of ["sdk", "web", "release", "contributions"]) groups.add(group)
             continue
         }
-        if (file.startsWith(".github/") || file.startsWith("docs/") || file.startsWith("projects/scripts/") || /^(?:AGENTS|REVIEW)\.md$/.test(file))
+        if (
+            file.startsWith(".github/") ||
+            file.startsWith("docs/") ||
+            file.startsWith("skills/") ||
+            file.startsWith("projects/scripts/") ||
+            file.startsWith("projects/.changeset/") ||
+            /^(?:AGENTS|REVIEW)\.md$/.test(file)
+        )
             groups.add("contributions")
-        if (file.startsWith("projects/release/")) groups.add("release")
-        if (file.startsWith("projects/sdk/") || /^projects\/(?:cspell|knip\.jsonc|pnpm-)/.test(file))
-            groups.add("sdk")
+        if (file.startsWith("projects/release/") || file.startsWith("projects/.changeset/")) groups.add("release")
+        if (file.startsWith("projects/sdk/") || /^projects\/(?:cspell|pnpm-)/.test(file)) groups.add("sdk")
         if (file.startsWith("projects/web/")) groups.add("web")
     }
     if (groups.size === 0) groups.add("contributions")
@@ -291,8 +429,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const args = process.argv.slice(2)
     const changed = args.includes("--changed")
     const requested = args.filter((arg) => arg !== "--changed")
-    if (changed && requested.length > 0)
-        throw new Error("Use --changed without explicit group names")
+    if (changed && requested.length > 0) throw new Error("Use --changed without explicit group names")
     const groups = changed ? changedGroups() : requested
     if (changed && groups.length === 0) {
         console.log("No changed files to check")
