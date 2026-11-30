@@ -1,9 +1,10 @@
 // oxlint-disable no-constant-condition -- if (false) statements hold compile-time type checks that must never run
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import {
     builders,
     ConfigurationError,
     createClient,
+    createWebhookClient,
     HelperError,
     MessageBuilder,
     type AllowedMentions,
@@ -17,12 +18,19 @@ import {
     type MessageInput,
     type MessageReference,
 } from "../../src/index.js"
-import { builders as nativeBuilders, MessageBuilder as NativeMessageBuilder } from "../../src/effect.js"
-import { Effect } from "effect"
-import { createClient as createNative } from "../../src/effect.js"
+import {
+    builders as nativeBuilders,
+    createClient as createNative,
+    createWebhookClient as createNativeWebhook,
+    MessageBuilder as NativeMessageBuilder,
+} from "../../src/effect.js"
+import { createTestBot as createDefaultTestBot } from "../../src/testing.js"
+import { createTestBot as createNativeTestBot } from "../../src/effect-testing.js"
+import { fixtures } from "../../src/internal/testing/fixtures.js"
+import { Effect, Exit, Scope } from "effect"
 import { modes, setup } from "../support/both-apis.js"
-import { hostedDiscoveryDocument } from "../support/hosted-discovery.js"
-import { expectErr } from "../support/settle.js"
+import { hostedDiscoveryDocument, stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
+import { expectErr, settle } from "../support/settle.js"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -514,4 +522,148 @@ test("structural getter failures escape builder calls", () => {
     })
 
     expect(() => builders.embed().author(author)).toThrow(failure)
+})
+
+test.each(modes)(
+    "%s accepts ready MessageBuilder directly in send, reply, directMessages.send and WebhookClient.send while rejecting empty builders",
+    async (mode) => {
+        const bodies: Array<{ path: string; body: Record<string, unknown> }> = []
+        const fixtureMessage = {
+            id: "100",
+            channel_id: "20",
+            content: "built",
+            author: { id: "30", username: "bot", bot: true },
+        }
+        stubFetchWithHostedDiscovery(async (url, init) => {
+            const path = new URL(url).pathname
+            if (path === "/api/v1/users/@me/channels") {
+                return Response.json({
+                    id: "20",
+                    type: 1,
+                    recipients: [fixtures.user({ id: "40" })],
+                })
+            }
+            bodies.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+            return Response.json(
+                path.startsWith("/api/v1/webhooks/") ? { ...fixtureMessage, webhook_id: "90" } : fixtureMessage,
+            )
+        })
+
+        const client = await setup(mode)
+        const embed = builders.embed().title("Status")
+        const ready = builders.message().content("Built once").embed(embed)
+
+        // Compile-time guard: empty MessageBuilder<false> cannot be passed directly
+        if (false) {
+            const empty = builders.message()
+            // @ts-expect-error Empty MessageBuilder<false> must select a body before send
+            void client.messages.send("20", empty)
+            // @ts-expect-error Empty MessageBuilder<false> must select a body before reply
+            void client.messages.reply({ id: "10", channelId: "20" }, empty)
+            // @ts-expect-error Empty MessageBuilder<false> must select a body before directMessages.send
+            void client.directMessages.send("40", empty)
+        }
+
+        const sendOp = client.messages.send("20", ready)
+        const replyOp = client.messages.reply({ id: "10", channelId: "20" }, ready)
+        const dmOp = client.directMessages.send("40", ready)
+        await settle(sendOp)
+        await settle(replyOp)
+        await settle(dmOp)
+
+        // Mutating the builder after sending does not alter already-built payloads
+        ready.content("Mutated later")
+
+        const scope = Scope.makeUnsafe()
+        const webhook =
+            mode === "default"
+                ? createWebhookClient({ id: "90", token: "fixture-webhook-token" })
+                : await Effect.runPromise(
+                      createNativeWebhook({ id: "90", token: "fixture-webhook-token" }).pipe(Scope.provide(scope)),
+                  )
+        onTestFinished(async () => {
+            if (mode === "default") await (webhook as ReturnType<typeof createWebhookClient>).shutdown()
+            await Effect.runPromise(Scope.close(scope, Exit.void))
+        })
+        if (false) {
+            // @ts-expect-error Empty MessageBuilder<false> must select a body before webhook send
+            void webhook.send(builders.message())
+        }
+        await settle(webhook.send(builders.message().content("From webhook")))
+
+        expect(bodies.map((entry) => entry.path)).toEqual([
+            "/api/v1/channels/20/messages",
+            "/api/v1/channels/20/messages",
+            "/api/v1/channels/20/messages",
+            "/api/v1/webhooks/90/fixture-webhook-token",
+        ])
+        expect(bodies[0]!.body).toMatchObject({ content: "Built once", embeds: [{ title: "Status" }] })
+        expect(bodies[1]!.body).toMatchObject({
+            content: "Built once",
+            message_reference: { message_id: "10", channel_id: "20" },
+        })
+        expect(bodies[2]!.body).toMatchObject({ content: "Built once" })
+        expect(bodies[3]!.body).toMatchObject({ content: "From webhook" })
+
+        // Runtime guard: an empty MessageBuilder cast past TypeScript fails local input validation before fetch
+        const emptyRuntime = builders.message() as unknown as MessageBuilder<true>
+        expect(await expectErr(client.messages.send("20", emptyRuntime))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+        })
+        expect(await expectErr(client.messages.reply({ id: "10", channelId: "20" }, emptyRuntime))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+        })
+        expect(await expectErr(webhook.send(emptyRuntime))).toMatchObject({
+            _tag: "WebhookOperationError",
+            reason: "input",
+        })
+    },
+)
+
+test.each(modes)("%s accepts ready MessageBuilder directly in bot event and command reply callbacks", async (mode) => {
+    if (mode === "default") {
+        const bot = createDefaultTestBot({
+            events: {
+                messageCreate: ({ message, reply }) => {
+                    if (message.content === "hi") return reply(builders.message().content("Event reply"))
+                },
+            },
+            commands: {
+                prefix: "!",
+                commands: {
+                    ping: {
+                        execute: ({ reply }) => reply(builders.message().content("Command reply")),
+                    },
+                },
+            },
+        })
+        onTestFinished(() => bot.shutdown())
+        await bot.ready()
+        expect((await bot.say("hi")).map((entry) => entry.content)).toEqual(["Event reply"])
+        expect((await bot.say("!ping")).map((entry) => entry.content)).toEqual(["Command reply"])
+        return
+    }
+    const scope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+    const bot = await Effect.runPromise(
+        createNativeTestBot({
+            events: {
+                messageCreate: ({ message, reply }) =>
+                    message.content === "hi" ? reply(builders.message().content("Event reply")) : Effect.void,
+            },
+            commands: {
+                prefix: "!",
+                commands: {
+                    ping: {
+                        execute: ({ reply }) => reply(builders.message().content("Command reply")),
+                    },
+                },
+            },
+        }).pipe(Scope.provide(scope)),
+    )
+    await Effect.runPromise(bot.ready())
+    expect((await Effect.runPromise(bot.say("hi"))).map((entry) => entry.content)).toEqual(["Event reply"])
+    expect((await Effect.runPromise(bot.say("!ping"))).map((entry) => entry.content)).toEqual(["Command reply"])
 })

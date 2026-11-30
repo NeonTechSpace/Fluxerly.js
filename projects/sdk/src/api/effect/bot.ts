@@ -16,6 +16,7 @@ import { ApplicationError, ConfigurationError, type ConnectError } from "#sdk/er
 import { failures, keepConvertedFailures, mapFailureCause } from "#sdk/internal/effect-failures"
 import { CriticalWorkerStoppedError, type RunBotOptions } from "#sdk/bot-runner"
 import { EventOverflowError, type SendError } from "#sdk/message-errors"
+import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, MessageFields, SelectedMessage, ReplyInput } from "#sdk/messages"
 import type { HandlerOptions, EventContext, EventMap, EventName } from "#sdk/events"
 import type { CommandArgumentSchema } from "#sdk/command-arguments"
@@ -52,8 +53,11 @@ export type BotEventContext<K extends EventName, M extends MessageCore = Message
     ? {
           /** The messageCreate payload, identical to event */
           readonly message: M
-          /** Build a native reply Effect targeting this message. A string is sent as the content. Executing it can fail with SendError */
-          readonly reply: (input: ReplyInput | string, options?: RequestOptions) => Effect.Effect<M, SendError>
+          /** Build a native reply Effect targeting this message. A string is sent as the content, and a ready MessageBuilder is built automatically. Executing it can fail with SendError */
+          readonly reply: (
+              input: ReplyInput | MessageBuilder<true> | string,
+              options?: RequestOptions,
+          ) => Effect.Effect<M, SendError>
       }
     : {})
 
@@ -351,8 +355,10 @@ function registerNativeBot(
                                                 client,
                                                 context,
                                                 message: payload,
-                                                reply: (input: ReplyInput | string, options?: RequestOptions) =>
-                                                    client.messages.reply(payload as Message, input, options),
+                                                reply: (
+                                                    input: ReplyInput | MessageBuilder<true> | string,
+                                                    options?: RequestOptions,
+                                                ) => client.messages.reply(payload as Message, input, options),
                                             }
                                           : { event: payload, client, context },
                                   ) as BotEventContext<EventName>,

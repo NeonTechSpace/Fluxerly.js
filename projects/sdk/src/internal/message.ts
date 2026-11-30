@@ -4,7 +4,7 @@
  * and their failures stay separate from the send and reply delivery contract. Repeated deletion or a missing target never proves a
  * prior operation succeeded. History pages are explicit requests, independent of cache reads and gateway events. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import { EmbedBuilder } from "#sdk/builders"
+import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import { MessageFlags } from "#sdk/messages"
 import type {
     Message,
@@ -1148,9 +1148,11 @@ export function replyInput(
     return Object.freeze({ target: reference, input: input as MessageInput })
 }
 
-/** A plain string is shorthand for a message whose only field is its content */
+/** A plain string is shorthand for a message whose only field is its content, and a MessageBuilder is built once */
 export function messageObject(input: unknown): unknown {
-    return typeof input === "string" ? { content: input } : input
+    if (typeof input === "string") return { content: input }
+    if (input instanceof MessageBuilder) return (input as MessageBuilder<true>).build()
+    return input
 }
 
 /** Build each EmbedBuilder in an embeds array once, reading every index once, so later validation sees plain objects */

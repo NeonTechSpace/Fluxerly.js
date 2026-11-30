@@ -159,13 +159,26 @@ test("operation error messages and hints follow the wording rules", () => {
     const texts: [string, string | undefined][] = []
     for (const reason of operationReasons)
         for (const outcome of outcomes) {
-            for (const retryAfterMs of [null, 1500])
+            for (const retryAfterMs of [null, 0, 1500])
                 for (const read of [false, true])
                     for (const streamUsed of [false, true])
-                        texts.push([
-                            `operationHint ${reason} ${outcome} ${retryAfterMs} ${read} ${streamUsed}`,
-                            operationHint(reason, outcome, retryAfterMs, { read, streamUsed }),
-                        ])
+                        texts.push(
+                            [
+                                `operationHint ${reason} ${outcome} ${retryAfterMs} ${read} ${streamUsed}`,
+                                operationHint(reason, outcome, retryAfterMs, { read, streamUsed }),
+                            ],
+                            [
+                                `operationFailureHint uploadSlotsBusy ${reason} ${outcome} ${retryAfterMs} ${streamUsed}`,
+                                operationFailureHint({
+                                    reason,
+                                    outcome,
+                                    status: 503,
+                                    retryAfterMs,
+                                    uploadSlotsBusy: true,
+                                    streamUsed,
+                                }),
+                            ],
+                        )
             for (const providerCode of [...providerCodes, null])
                 for (const status of statuses) {
                     const apiError = providerCode === null ? null : apiErrorDetail({ code: providerCode })
@@ -273,6 +286,7 @@ test("helper, asset, cleanup, download, count, member-chunk, presence and lifecy
         ["colors.parse", "color"],
         ["colors.toHex", "color"],
         ["text.split", "text"],
+        ["format.escapeMarkdown", "text"],
         ["voiceWaveform", "limit"],
         ["text.truncate", "limit"],
         ["text.split", "limit"],

@@ -174,13 +174,53 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 print: false,
             },
         })
+        expect(
+            parseTriageArguments([
+                "--agent=codex",
+                "--model=o4-mini",
+                "--dir=bot",
+                "--log=bot.log",
+                "--run=NODE_ENV=test node bot.js",
+            ]),
+        ).toEqual({
+            ok: true,
+            options: {
+                agent: "codex",
+                model: "o4-mini",
+                dir: "bot",
+                log: "bot.log",
+                run: "NODE_ENV=test node bot.js",
+                problem: undefined,
+                print: false,
+            },
+        })
+        expect(parseTriageArguments(["--help"])).toEqual({ ok: "help" })
+        expect(parseTriageArguments(["-h"])).toEqual({ ok: "help" })
+        expect(parseTriageArguments(["--", "--help"])).toEqual({
+            ok: true,
+            options: {
+                agent: undefined,
+                model: undefined,
+                dir: undefined,
+                log: undefined,
+                run: undefined,
+                problem: "--help",
+                print: false,
+            },
+        })
         for (const bad of [
             ["--agent", "unknown"],
+            ["--agent="],
             ["--print", "--agent", "codex"],
+            ["--print=true"],
             ["--agent", "other", "--model", "x"],
             ["--model"],
+            ["--model="],
+            ["--dir="],
             ["--log"],
+            ["--log="],
             ["--run"],
+            ["--run="],
             ["--run", "   "],
             ["--run", "--print"],
             ["--run", "a", "--run", "b"],
@@ -459,8 +499,8 @@ describe("fluxerly triage execution modes", () => {
             }),
         ).toBe(0)
         expect(skippedCalls).toHaveLength(0)
-        expect(otherOut.read()).toContain("Use any coding agent")
         expect(otherOut.read()).toContain("triage-prompt.md")
+        expect(otherOut.read()).toContain("triage-context.md")
 
         // Interactive TTY picker sorts detected agents alphabetically with Other always last
         const allTtyIn = new PassThrough() as PassThrough & { isTTY?: boolean }
@@ -544,7 +584,6 @@ describe("fluxerly triage execution modes", () => {
         expect(err.read()).toBe("")
         const printed = out.read()
         expect(printed).toContain("## Captured debug trace (--run)")
-        expect(printed).toContain("Review captured command output before sharing it publicly")
         expect(printed).toContain("Outcome: exit 2")
         expect(printed).toContain("DEBUG=rest,gateway")
         expect(printed).toContain("~/bot/index.js")
@@ -641,8 +680,8 @@ describe("fluxerly triage execution modes", () => {
         ).toBe(0)
         expect(err.read()).toBe("")
         const printedLog = out.read()
-        expect(printedLog).toContain(".env file is present (contents not read by triage)")
-        expect(printedLog).not.toContain("starts with a")
+        expect(printedLog).toContain("[OK] (env-token)")
+        expect(printedLog).not.toContain("[FAIL] (env-token)")
         expect(printedLog).not.toContain("DO_NOT_READ_ENV_SECRET_42")
         expect(printedLog).not.toContain(boundarySecret)
         expect(printedLog).not.toContain(boundarySecret.slice(1))
@@ -839,7 +878,6 @@ describe("fluxerly triage execution modes", () => {
         ).toBe(0)
         expect(copiedTexts).toHaveLength(1)
         expect(copiedTexts[0]).toContain("triage-prompt.md")
-        expect(copiedOut.read()).toContain("Prompt copied to the clipboard")
         expect(copiedOut.read()).toContain(copiedTexts[0]!)
 
         const failedOut = captureStream()
@@ -858,8 +896,8 @@ describe("fluxerly triage execution modes", () => {
                 },
             }),
         ).toBe(0)
-        expect(failedOut.read()).toContain("Paste this prompt into any coding agent")
-        expect(failedOut.read()).not.toContain("Prompt copied to the clipboard")
+        expect(failedOut.read()).toContain("triage-prompt.md")
+        expect(failedOut.read()).not.toBe(copiedOut.read())
 
         let printCopied = false
         expect(

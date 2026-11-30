@@ -931,7 +931,7 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
  * A raw dispatch is offered before its decoded event, but its handler runs after the SDK has updated caches for it, so it cannot read the values the dispatch replaced.
  * The body object is shared by every raw subscriber, so treat it as read-only.
  * A raw subscriber turns off automatic event suppression. Types in an explicit gateway.ignoredEvents list do not arrive, apart from the mention and reaction batch exceptions that GatewayOptions.ignoredEvents describes.
- * Some dispatches have no typed event, such as THREAD_MEMBER_UPDATE and VOICE_SERVER_UPDATE. Read them here and validate their data yourself.
+ * Some dispatches have no typed event, such as THREAD_MEMBER_UPDATE and VOICE_SERVER_UPDATE. Read them here and validate their data before relying on it.
  * The raw event delivers each one as a RawDispatchEvent, which adds documented and types d for documented dispatch types.
  * An opcode 12 Gateway Error frame is not a dispatch and arrives as the gatewayError event instead
  *

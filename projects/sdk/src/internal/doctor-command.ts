@@ -1,12 +1,13 @@
 /**
- * Runs `fluxerly doctor [--json]`: An offline environment and project verifier for Fluxerly bots.
+ * Runs `fluxerly doctor [--dir <folder>] [--json]`: An offline environment and project verifier for Fluxerly bots.
  * Checks Node.js version, ESM module setup, installed SDK/TypeScript/Effect versions, AGENTS.md freshness,
  * .gitignore protection and .env key presence without reading or exposing secret values or contacting Fluxer
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { checkAgentsSection, localAgentsCommand } from "./agents-section.js"
+import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
 import { pinnedFluxerCommit } from "./fluxer-pin.js"
 
@@ -71,42 +72,87 @@ function readJson(path: string): Record<string, unknown> | undefined {
     }
 }
 
-/** Parse JSON with // or /* comments and trailing commas (used by tsconfig.json) */
+function stripJsoncComments(raw: string): string | undefined {
+    let output = ""
+    let inString = false
+    let escaped = false
+    for (let index = 0; index < raw.length; index += 1) {
+        const ch = raw[index]!
+        const next = raw[index + 1]
+        if (inString) {
+            output += ch
+            if (escaped) escaped = false
+            else if (ch === "\\") escaped = true
+            else if (ch === '"') inString = false
+            continue
+        }
+        if (ch === '"') {
+            inString = true
+            output += ch
+            continue
+        }
+        if (ch === "/" && next === "/") {
+            index += 2
+            while (index < raw.length && raw[index] !== "\n" && raw[index] !== "\r") index += 1
+            if (index < raw.length) output += raw[index]!
+            continue
+        }
+        if (ch === "/" && next === "*") {
+            index += 2
+            let closed = false
+            while (index < raw.length) {
+                if (raw[index] === "*" && raw[index + 1] === "/") {
+                    index += 1
+                    closed = true
+                    break
+                }
+                index += 1
+            }
+            if (!closed) return undefined
+            output += " "
+            continue
+        }
+        output += ch
+    }
+    return output
+}
+
+function stripJsoncTrailingCommas(text: string): string {
+    let output = ""
+    let inString = false
+    let escaped = false
+    for (let index = 0; index < text.length; index += 1) {
+        const ch = text[index]!
+        if (inString) {
+            output += ch
+            if (escaped) escaped = false
+            else if (ch === "\\") escaped = true
+            else if (ch === '"') inString = false
+            continue
+        }
+        if (ch === '"') {
+            inString = true
+            output += ch
+            continue
+        }
+        if (ch === ",") {
+            let lookahead = index + 1
+            while (lookahead < text.length && /\s/.test(text[lookahead]!)) lookahead += 1
+            const following = text[lookahead]
+            if (following === "}" || following === "]") continue
+        }
+        output += ch
+    }
+    return output
+}
+
+/** Parse JSON with // or /* comments and trailing commas (used by tsconfig.json) without altering string contents */
 function readJsonc(path: string): Record<string, unknown> | undefined {
     try {
-        const raw = readFileSync(path, "utf8")
-        let stripped = ""
-        let inString = false
-        let escaped = false
-        for (let index = 0; index < raw.length; index += 1) {
-            const ch = raw[index]!
-            const next = raw[index + 1]
-            if (inString) {
-                stripped += ch
-                if (escaped) escaped = false
-                else if (ch === "\\") escaped = true
-                else if (ch === '"') inString = false
-                continue
-            }
-            if (ch === '"') {
-                inString = true
-                stripped += ch
-                continue
-            }
-            if (ch === "/" && next === "/") {
-                while (index < raw.length && raw[index] !== "\n") index += 1
-                stripped += "\n"
-                continue
-            }
-            if (ch === "/" && next === "*") {
-                index += 2
-                while (index < raw.length && !(raw[index] === "*" && raw[index + 1] === "/")) index += 1
-                index += 1
-                continue
-            }
-            stripped += ch
-        }
-        const withoutTrailingCommas = stripped.replace(/,\s*([}\]])/g, "$1")
+        const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "")
+        const withoutComments = stripJsoncComments(raw)
+        if (withoutComments === undefined) return undefined
+        const withoutTrailingCommas = stripJsoncTrailingCommas(withoutComments)
         const parsed: unknown = JSON.parse(withoutTrailingCommas)
         return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
             ? (parsed as Record<string, unknown>)
@@ -221,10 +267,15 @@ function checkTypeScript(project: string, manifest: Record<string, unknown>): re
             id: "types-node",
             status: "fail",
             message:
-                "@types/node is missing from package.json (required for AbortSignal and AsyncDisposable in SDK types)",
+                "The @types/node package is missing from package.json (required for AbortSignal and AsyncDisposable in SDK types)",
             fix: "Install @types/node as a development dependency",
         })
-    else checks.push({ id: "types-node", status: "pass", message: `@types/node ${typesNode} is declared` })
+    else
+        checks.push({
+            id: "types-node",
+            status: "pass",
+            message: `The @types/node package (${typesNode}) is declared`,
+        })
 
     return checks
 }
@@ -238,7 +289,7 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
             {
                 id: "tsconfig",
                 status: "fail",
-                message: "tsconfig.json could not be parsed as JSON",
+                message: "The tsconfig.json file could not be parsed as JSON",
                 fix: "Fix the syntax errors in tsconfig.json",
             },
         ]
@@ -255,21 +306,21 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
         checks.push({
             id: "tsconfig-module",
             status: "fail",
-            message: "tsconfig.json sets compilerOptions.module to CommonJS, while Fluxerly is ESM-only",
+            message: "The tsconfig.json file sets compilerOptions.module to CommonJS, while Fluxerly is ESM-only",
             fix: 'Set compilerOptions.module to "NodeNext" in tsconfig.json',
         })
     if (Array.isArray(options.types) && !options.types.includes("node"))
         checks.push({
             id: "tsconfig-types",
             status: "fail",
-            message: 'tsconfig.json sets compilerOptions.types without "node"',
+            message: 'The tsconfig.json file sets compilerOptions.types without "node"',
             fix: 'Include "node" in compilerOptions.types so AbortSignal and AsyncDisposable resolve',
         })
     if (options.strict !== true)
         checks.push({
             id: "tsconfig-strict",
             status: "warn",
-            message: "tsconfig.json does not enable compilerOptions.strict",
+            message: "The tsconfig.json file does not enable compilerOptions.strict",
             fix: 'Set "strict": true in tsconfig.json so Result and Effect failure narrowing stays sound',
         })
     if (options.noEmit === true && options.erasableSyntaxOnly !== true)
@@ -277,14 +328,14 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
             id: "tsconfig-erasable",
             status: "warn",
             message:
-                "tsconfig.json does not enable compilerOptions.erasableSyntaxOnly for direct Node.js TypeScript runs",
+                "The tsconfig.json file does not enable compilerOptions.erasableSyntaxOnly for direct Node.js TypeScript runs",
             fix: 'Set "erasableSyntaxOnly": true and "verbatimModuleSyntax": true in tsconfig.json',
         })
     if (checks.length === 0)
         checks.push({
             id: "tsconfig",
             status: "pass",
-            message: "tsconfig.json settings match Fluxerly's ESM and Node.js defaults",
+            message: "The tsconfig.json settings match Fluxerly's ESM and Node.js defaults",
         })
     return checks
 }
@@ -313,7 +364,7 @@ function checkInstalledVersions(
         checks.push({
             id: "installed-sdk",
             status: "fail",
-            message: "@neontechspace/fluxerly is declared in package.json but missing from node_modules",
+            message: "The @neontechspace/fluxerly package is declared in package.json but missing from node_modules",
             fix: `Run ${pm} install to populate node_modules/@neontechspace/fluxerly`,
         })
     }
@@ -434,27 +485,33 @@ function checkEffectPeer(
     return { id: "effect", status: "pass", message: `Effect ${effectRange} is declared` }
 }
 
+const nodeModulesIgnorePattern = /^(?:\*\*\/|\/)?node_modules(?:\/(?:\*{1,2})?)?$/
+const envIgnorePattern = /^(?:\*\*\/|\/)?\.env(?:\*|\.\*|\.local)?$/
+
 function checkGitignore(project: string): DoctorCheck {
     const gitignorePath = join(project, ".gitignore")
     if (!existsSync(gitignorePath))
         return {
             id: "gitignore",
             status: "warn",
-            message: ".gitignore is missing",
+            message: "The .gitignore file is missing",
             fix: "Add node_modules and .env to .gitignore so secrets stay out of version control",
         }
-    const lines = readFileSync(gitignorePath, "utf8")
+    const entries = readFileSync(gitignorePath, "utf8")
         .split(/\r?\n/)
         .map((line) => line.trim())
-    const missing = ["node_modules", ".env"].filter((entry) => !lines.includes(entry))
+        .filter((line) => line.length > 0 && !line.startsWith("#") && !line.startsWith("!"))
+    const missing: string[] = []
+    if (!entries.some((entry) => nodeModulesIgnorePattern.test(entry))) missing.push("node_modules")
+    if (!entries.some((entry) => envIgnorePattern.test(entry))) missing.push(".env")
     if (missing.length > 0)
         return {
             id: "gitignore",
             status: "warn",
-            message: `.gitignore does not list ${missing.join(" and ")}`,
+            message: `The .gitignore file does not list ${missing.join(" and ")}`,
             fix: `Add ${missing.join(" and ")} to .gitignore`,
         }
-    return { id: "gitignore", status: "pass", message: ".gitignore covers node_modules and .env" }
+    return { id: "gitignore", status: "pass", message: "The .gitignore file covers node_modules and .env" }
 }
 
 function checkAgents(project: string, packageRoot: string): DoctorCheck {
@@ -493,24 +550,24 @@ export function inspectProject(
         checks.push({
             id: "package-json",
             status: "fail",
-            message: "package.json was not found in the current folder",
+            message: "The package.json file was not found in the project folder",
             fix: 'Run fluxerly init or create a package.json with "type": "module"',
         })
     else if (!manifest)
         checks.push({
             id: "package-json",
             status: "fail",
-            message: "package.json could not be parsed as a JSON object",
+            message: "The package.json file could not be parsed as a JSON object",
             fix: "Fix the JSON syntax in package.json",
         })
     else {
         if (manifest.type === "module")
-            checks.push({ id: "esm", status: "pass", message: 'package.json enables ESM ("type": "module")' })
+            checks.push({ id: "esm", status: "pass", message: 'The package.json file enables ESM ("type": "module")' })
         else
             checks.push({
                 id: "esm",
                 status: "fail",
-                message: 'package.json does not set "type": "module" (Fluxerly is ESM-only)',
+                message: 'The package.json file does not set "type": "module" (Fluxerly is ESM-only)',
                 fix: 'Set "type": "module" in package.json',
             })
 
@@ -519,14 +576,14 @@ export function inspectProject(
             checks.push({
                 id: "sdk-dependency",
                 status: "warn",
-                message: "@neontechspace/fluxerly is not listed in package.json",
+                message: "The @neontechspace/fluxerly package is not listed in package.json",
                 fix: "Install @neontechspace/fluxerly in this project",
             })
         else
             checks.push({
                 id: "sdk-dependency",
                 status: "pass",
-                message: `@neontechspace/fluxerly ${sdkRange} is declared`,
+                message: `The @neontechspace/fluxerly package (${sdkRange}) is declared`,
             })
 
         checks.push(...checkTypeScript(project, manifest))
@@ -545,13 +602,13 @@ export function inspectProject(
             checks.push({
                 id: "env-token",
                 status: "pass",
-                message: ".env file is present (contents not read by triage)",
+                message: "The .env file is present (contents not read by triage)",
             })
         else
             checks.push({
                 id: "env-token",
                 status: "warn",
-                message: ".env was not found (not needed for createTestBot tests, required to connect)",
+                message: "The .env file was not found (not needed for createTestBot tests, required to connect)",
                 fix: "Create .env with FLUXER_BOT_TOKEN=... and run with node --env-file=.env",
             })
     } else {
@@ -571,7 +628,7 @@ export function inspectProject(
                 status: "warn",
                 message:
                     tokenState === "missing"
-                        ? ".env was not found (not needed for createTestBot tests, required to connect)"
+                        ? "The .env file was not found (not needed for createTestBot tests, required to connect)"
                         : "FLUXER_BOT_TOKEN is empty in .env (not needed for createTestBot tests, required to connect)",
                 fix:
                     tokenState === "missing"
@@ -635,8 +692,35 @@ export function collectProjectFacts(
     }
 }
 
-/** Run `fluxerly doctor [--json]` and return its exit code or "usage" */
-export function runDoctor(args: readonly string[], environment: DoctorEnvironment): 0 | 1 | "usage" {
+function parseDoctorArguments(
+    args: readonly string[],
+): { readonly asJson: boolean; readonly dir?: string } | "help" | { readonly error: string } {
+    let asJson = false
+    let dir: string | undefined
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index] ?? ""
+        if (isHelpFlag(arg)) return "help"
+        const { flag, inlineValue } = splitOption(arg)
+        if (flag === "--json") {
+            if (inlineValue !== undefined) return { error: "The --json option does not take a value" }
+            if (asJson) return { error: "The --json option was passed more than once" }
+            asJson = true
+        } else if (flag === "--dir") {
+            if (dir !== undefined) return { error: "The --dir option was passed more than once" }
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (value === undefined || value.trim() === "" || value.startsWith("-"))
+                return { error: "The --dir option requires a folder path" }
+            dir = value
+            index = nextIndex
+        } else {
+            return { error: `Unknown argument "${arg}" for doctor` }
+        }
+    }
+    return dir === undefined ? { asJson } : { asJson, dir }
+}
+
+/** Run `fluxerly doctor [--dir <folder>] [--json]` and return its exit code, "help" for help flags, or "usage" */
+export function runDoctor(args: readonly string[], environment: DoctorEnvironment): 0 | 1 | "usage" | "help" {
     const errTheme = createCliTheme(environment.errorOutput, { env: environment.env, platform: environment.platform })
     const writeError = (message: string) =>
         environment.errorOutput.write(
@@ -645,20 +729,20 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
                 : `${errTheme.error(`${errTheme.symbols.fail} ${message}`)}\n`,
         )
 
-    let asJson = false
-    for (const arg of args) {
-        if (arg === "--json") {
-            if (asJson) {
-                writeError("The --json option was passed more than once")
-                return "usage"
-            }
-            asJson = true
-        } else {
-            writeError(`Unknown argument "${arg}" for doctor. Only --json is supported`)
-            return "usage"
-        }
+    const parsed = parseDoctorArguments(args)
+    if (parsed === "help") return "help"
+    if ("error" in parsed) {
+        writeError(parsed.error)
+        return "usage"
     }
-    const report = inspectProject(environment.project, environment.packageRoot, environment.nodeVersion)
+    const { asJson, dir } = parsed
+    const targetProject =
+        dir !== undefined ? (isAbsolute(dir) ? dir : resolve(environment.project, dir)) : environment.project
+    if (dir !== undefined && !existsSync(targetProject)) {
+        writeError(`Project folder "${targetProject}" was not found`)
+        return 1
+    }
+    const report = inspectProject(targetProject, environment.packageRoot, environment.nodeVersion)
     if (asJson) {
         environment.output.write(`${JSON.stringify(report, null, 2)}\n`)
         return report.ok ? 0 : 1
@@ -678,7 +762,7 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
     const banner = theme.renderBanner({
         version,
         subtitle: "Offline project check",
-        detail: environment.project,
+        detail: targetProject,
         hint: "Offline only. No network calls and secrets stay hidden",
     })
     if (banner) environment.output.write(`${banner}\n`)

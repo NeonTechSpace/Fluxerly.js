@@ -16,6 +16,7 @@ import * as Exit from "effect/Exit"
 import * as Random from "effect/Random"
 import type * as Redacted from "effect/Redacted"
 import { ClientClosedError } from "#sdk/errors"
+import type { MessageBuilder } from "#sdk/builders"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import { responseFieldText } from "#sdk/api-errors"
 import { MessageError, MessageOperationError, type MessageOperationFailure, type SendError } from "#sdk/message-errors"
@@ -471,7 +472,7 @@ export class RestOwner<M extends MessageCore = Message> {
     reply(
         token: Redacted.Redacted<string>,
         rawTarget: MessageReference,
-        input: MessageInput | string,
+        input: MessageInput | MessageBuilder<true> | string,
         options?: RequestOptions,
     ) {
         // A target that is not valid stays as given, so the encoder refuses it with the reply failure
@@ -487,7 +488,7 @@ export class RestOwner<M extends MessageCore = Message> {
     send(
         token: Redacted.Redacted<string>,
         rawChannel: string,
-        input: MessageInput | string,
+        input: MessageInput | MessageBuilder<true> | string,
         options?: RequestOptions,
         directMessageUser?: string,
     ): Effect.Effect<M, SendError> {

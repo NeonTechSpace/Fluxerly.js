@@ -524,7 +524,8 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
 }
 
 /**
- * A task started with client.schedule. It ends by itself after its only run, or when the client shuts down
+ * A task started with client.schedule. It ends by itself after its only run, or when the client shuts down.
+ * Use `using` to cancel later runs when the enclosing block ends
  *
  * @category Client and lifecycle
  */
@@ -534,6 +535,8 @@ export interface ScheduledTask {
      * The task can close itself from its own run. Repeated calls do nothing
      */
     close(): void
+    /** Cancel later runs, as `using` does at the end of a block */
+    [Symbol.dispose](): void
 }
 
 /**
@@ -664,7 +667,7 @@ export function createClient<const F extends MessageFields | undefined = undefin
             catch: (error) => error,
         })
         const close = owner.tasks.start(run, timing, Effect.runSync(owner.logging.provide(Effect.context<never>())))
-        return Object.freeze({ close })
+        return Object.freeze({ close, [Symbol.dispose]: close })
     }
     const namespaces = bindDefault(context)
     return registerClientOwner(

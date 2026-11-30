@@ -6,6 +6,7 @@ import {
     type OperationOutcome,
 } from "./errors.js"
 import type { InputValidationDetail } from "./input-validation.js"
+import type { PermissionName } from "./helpers.js"
 import { record } from "#sdk/internal/decode/primitives"
 import { permissionLabel as label } from "#sdk/internal/permission-labels"
 import {
@@ -746,13 +747,13 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
     messageAlreadyCrossposted: "Edit the source message to update its published copies instead of publishing it again",
     messageNotCrosspostable:
         "Publish an ordinary source message rather than a reply, forwarded message or received crosspost copy",
-    messageCrosspostRateLimited: "Wait at least retryAfterMs before publishing another message in this channel",
-    publishedMessageEditRateLimited: "Wait at least retryAfterMs before editing this published message again",
+    messageCrosspostRateLimited: "Wait before publishing another message in this channel",
+    publishedMessageEditRateLimited: "Wait before editing this published message again",
     invalidChannelType: "Check the channel's type, because this operation does not accept it",
     channelHasThreads: "Delete the channel's private threads before converting it to an announcement channel",
     threadAlreadyCreated: "Use the existing thread, which has the same ID as the message",
     threadArchived: "Unarchive the thread first, by editing it with archived set to false, then repeat the operation",
-    threadLocked: "Grant the bot's role Manage Threads, or ask a member who has it to unlock the thread",
+    threadLocked: `Grant the bot's role ${label("ManageThreads")}, or ask a member who has it to unlock the thread`,
     forumTagNamesNotUnique: "Give every tag of the channel a different name",
     forumTagRequired: "Include at least one of the channel's tag IDs, because the channel requires a tag on every post",
     noTagsAvailable: "Add a tag that is not moderated to the channel, or turn off ChannelFlags.RequireTag",
@@ -846,7 +847,7 @@ const statusHints: Readonly<Record<number, string | undefined>> = {
     422: "Check the request fields against Fluxer's validation rules",
     // Fluxer sends GENERAL_ERROR with HTTP 423 and Retry-After 2 while it holds a lock on the resource, such as a role or
     // channel reorder or a community settings update (packages/errors/src/domains/core/ResourceLockedError.ts at 5f3fc0b1)
-    423: "Fluxer is applying another change to this resource, such as a role or channel reorder. Wait retryAfterMs, then send the change again",
+    423: "Fluxer is applying another change to this resource, such as a role or channel reorder. Wait briefly, then send the change again",
     500: "Fluxer had a temporary server problem. Retry later",
     501: "This Fluxer server does not implement this operation, so retrying does not help",
     502: "Fluxer had a temporary server problem. Retry later",
@@ -934,7 +935,7 @@ function retryAfterHint(
     status: number | null,
     retryAfterMs: number | null,
 ): string | undefined {
-    if (retryAfterMs === null) return undefined
+    if (retryAfterMs === null || retryAfterMs <= 0) return undefined
     const formatter = apiError === null ? undefined : retryAfterFormatters[apiError.code]
     if (formatter !== undefined) return formatter(retryAfterMs)
     return apiError === null && status === 423
@@ -1113,10 +1114,12 @@ export function operationFailureHint(input: {
     }
     if (outcome === "unknown" && !read) return general
     // Fluxer's busy upload slots answer applied nothing and asks for another try later
-    if (input.uploadSlotsBusy === true)
+    if (input.uploadSlotsBusy === true) {
+        const wait = retryAfterMs !== null && retryAfterMs > 0 ? `Wait at least ${retryAfterMs} ms` : "Wait briefly"
         return input.streamUsed === true
-            ? `Fluxer's upload slots were busy and nothing was applied. Wait at least ${retryAfterMs ?? 0} ms, then send it again with a new stream or with the file as bytes`
-            : `Fluxer's upload slots were busy and nothing was applied. Wait at least ${retryAfterMs ?? 0} ms, then send it again`
+            ? `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again with a new stream or with the file as bytes`
+            : `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again`
+    }
     if (reason === "rejected" || reason === "notFound")
         return (
             (input.requirement === undefined ? undefined : requiredPermissionsHint(input.requirement)) ??
@@ -1201,10 +1204,20 @@ export function operationErrorFields<Operation extends string, Reason extends st
  * What to say about a rejection the SDK decided itself, which Fluxer never saw. Only an operation with a local permission
  * check has an entry, so the shared text cannot claim that Fluxer rejected a request that was not sent
  */
-const localRejections: Readonly<Record<string, { readonly explanation: string; readonly hint: string }>> = {
+const localRejections: Readonly<
+    Record<
+        string,
+        {
+            readonly explanation: string
+            readonly hint: string
+            readonly requiredPermissions?: readonly PermissionName[]
+        }
+    >
+> = {
     "members.search": {
-        explanation: "The bot needs ManageGuild to search by join source or invite code. The search was not sent",
-        hint: "Grant ManageGuild to the bot, or remove joinSourceTypes and sourceInviteCodes from this search",
+        explanation: `The bot needs ${label("ManageGuild")} to search by join source or invite code. The search was not sent`,
+        hint: `Grant ${label("ManageGuild")} to the bot, or remove joinSourceTypes and sourceInviteCodes from this search`,
+        requiredPermissions: Object.freeze(["ManageGuild"]),
     },
 }
 
@@ -1242,12 +1255,13 @@ export function operationErrorSettings(
     cause: unknown,
     credential: RequestCredential = "bot",
 ): FluxerlyErrorOptions {
+    const local = localRejection(fields)
     const requirement =
         fields.apiError?.code === "missingPermissions" ? permissionRequirement(fields.operation) : undefined
     return {
         code: `${prefix}.${fields.reason}`,
         hint:
-            localRejection(fields)?.hint ??
+            local?.hint ??
             operationFailureHint({
                 ...fields,
                 inputPath: fields.inputValidation?.path ?? null,
@@ -1270,7 +1284,7 @@ export function operationErrorSettings(
             read: fields.read || undefined,
             streamUsed: fields.streamUsed || undefined,
             uploadSlotsBusy: fields.uploadSlotsBusy || undefined,
-            requiredPermissions: requirement?.permissions,
+            requiredPermissions: local?.requiredPermissions ?? requirement?.permissions,
         }),
     }
 }

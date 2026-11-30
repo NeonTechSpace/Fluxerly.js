@@ -8,7 +8,7 @@ import type { GatewaySendFailure } from "#sdk/gateway"
  * This is an advanced escape hatch: The SDK validates the frame locally but does not know the command's meaning,
  * and Fluxer closes the connection, ending the client, for commands it rejects.
  * Observe dispatch replies to these commands through the raw event, subscribing before sending.
- * The raw event receives only opcode 0 dispatches. An opcode 12 Gateway Error reply needs a custom transport.webSocket that observes incoming frames
+ * The raw event receives only opcode 0 dispatches. Observe an opcode 12 Gateway Error reply through `client.on("gatewayError", ...)` instead
  *
  * @category Client and lifecycle
  */
@@ -33,8 +33,8 @@ export interface GatewayCommands {
      * Fluxer answers an opcode it does not define, missing data or invalid command fields with close code 4001 or 4002.
      * The SDK treats both as permanent, so the client ends. Data must match Fluxer's command schema exactly.
      * Observe dispatch replies through the raw event, which receives every opcode 0 dispatch the session accepts.
-     * Other replies, such as an opcode 12 Gateway Error, never reach it. Observe those through a custom transport.webSocket,
-     * without logging credentials or complete payloads.
+     * An opcode 12 Gateway Error never reaches raw. Observe it through `client.on("gatewayError", ...)` instead, and
+     * observe other non-dispatch frames through a custom transport.webSocket without logging credentials or complete payloads.
      * A shard that loses its connection before sending fails a waiting command with reason notReady, and the SDK never
      * replays it after reconnecting. Each sent command is logged at Debug with code gateway.commandSent
      *

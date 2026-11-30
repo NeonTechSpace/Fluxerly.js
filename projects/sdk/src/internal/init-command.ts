@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { emitKeypressEvents, type Key } from "node:readline"
 import { createInterface } from "node:readline/promises"
+import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliTheme, truncateVisible, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import {
     StarterConflictError,
@@ -77,40 +78,47 @@ export interface ParsedInitArguments {
     readonly manager?: PackageManager
 }
 
-function parseInitArgumentsDetailed(args: readonly string[]): ParsedInitArguments | { readonly error: string } {
+function parseInitArgumentsDetailed(
+    args: readonly string[],
+): ParsedInitArguments | "help" | { readonly error: string } {
     let template: StarterTemplate | undefined
     let install = true
     let dir: string | undefined
     let manager: PackageManager | undefined
     for (let index = 0; index < args.length; index++) {
-        const arg = args[index]
-        const next = args[index + 1]
-        if (arg === "--no-install") {
+        const arg = args[index] ?? ""
+        if (isHelpFlag(arg)) return "help"
+        const { flag, inlineValue } = splitOption(arg)
+        if (flag === "--no-install") {
+            if (inlineValue !== undefined) return { error: "The --no-install option does not take a value" }
             if (!install) return { error: "The --no-install option was passed more than once" }
             install = false
-        } else if (arg === "--template") {
+        } else if (flag === "--template") {
             if (template !== undefined) return { error: "The --template option was passed more than once" }
-            if (next === undefined)
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (value === undefined || value === "")
                 return { error: "Missing value for --template. Supported templates are js, ts and effect" }
-            if (!isTemplate(next))
-                return { error: `Unsupported --template value "${next}". Supported templates are js, ts and effect` }
-            template = next
-            index++
-        } else if (arg === "--dir") {
+            if (!isTemplate(value))
+                return { error: `Unsupported --template value "${value}". Supported templates are js, ts and effect` }
+            template = value
+            index = nextIndex
+        } else if (flag === "--dir") {
             if (dir !== undefined) return { error: "The --dir option was passed more than once" }
-            if (next === undefined || next.trim() === "" || next.startsWith("-"))
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (value === undefined || value.trim() === "" || value.startsWith("-"))
                 return { error: "Missing folder path for --dir" }
-            dir = next
-            index++
-        } else if (arg === "--pm") {
+            dir = value
+            index = nextIndex
+        } else if (flag === "--pm") {
             if (manager !== undefined) return { error: "The --pm option was passed more than once" }
-            if (next === undefined)
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (value === undefined || value === "")
                 return { error: "Missing value for --pm. Supported package managers are npm, pnpm and bun" }
-            if (!isManager(next))
-                return { error: `Unsupported --pm value "${next}". Supported package managers are npm, pnpm and bun` }
-            manager = next
-            index++
-        } else return { error: `Unknown argument "${arg ?? ""}" for init` }
+            if (!isManager(value))
+                return { error: `Unsupported --pm value "${value}". Supported package managers are npm, pnpm and bun` }
+            manager = value
+            index = nextIndex
+        } else return { error: `Unknown argument "${arg}" for init` }
     }
     return {
         template,
@@ -120,9 +128,10 @@ function parseInitArgumentsDetailed(args: readonly string[]): ParsedInitArgument
     }
 }
 
-/** What the arguments after `init` ask for, or "invalid" for arguments init does not accept */
-export function parseInitArguments(args: readonly string[]): ParsedInitArguments | "invalid" {
+/** What the arguments after `init` ask for, "help" for help flags, or "invalid" for arguments init does not accept */
+export function parseInitArguments(args: readonly string[]): ParsedInitArguments | "help" | "invalid" {
     const parsed = parseInitArgumentsDetailed(args)
+    if (parsed === "help") return "help"
     return "error" in parsed ? "invalid" : parsed
 }
 
@@ -362,10 +371,13 @@ function nextSteps(
 }
 
 /**
- * Run `fluxerly init` with the arguments after `init` and resolve its exit code, or "usage" for arguments it does not
- * accept. A failed install keeps the written files and prints the install commands instead
+ * Run `fluxerly init` with the arguments after `init` and resolve its exit code, "help" for help flags, or "usage" for
+ * arguments it does not accept. A failed install keeps the written files and prints the install commands instead
  */
-export async function runInit(args: readonly string[], environment: InitEnvironment): Promise<0 | 1 | "usage"> {
+export async function runInit(
+    args: readonly string[],
+    environment: InitEnvironment,
+): Promise<0 | 1 | "usage" | "help"> {
     const { output, errorOutput, project, packageRoot, env, platform } = environment
     const theme = createCliTheme(output, { env, platform })
     const errTheme = createCliTheme(errorOutput, { env, platform })
@@ -380,6 +392,7 @@ export async function runInit(args: readonly string[], environment: InitEnvironm
         )
 
     const parsed = parseInitArgumentsDetailed(args)
+    if (parsed === "help") return "help"
     if ("error" in parsed) {
         printError(parsed.error)
         return "usage"

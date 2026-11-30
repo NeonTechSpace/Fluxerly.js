@@ -10,16 +10,124 @@
  */
 
 import "./internal/node-version.js"
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { CliStreamLike } from "./internal/cli-theme.js"
 
-const packageRoot = fileURLToPath(new URL("../", import.meta.url))
+const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
-function readPackageVersion(): string | undefined {
+type CliCommandName = "init" | "agents" | "doctor" | "triage" | "invite"
+
+interface OptionRow {
+    readonly flag: string
+    readonly description: string
+    readonly continuation?: string
+}
+
+interface CommandMetadata {
+    readonly name: CliCommandName
+    readonly usage: string
+    readonly description: string
+    readonly heading: string
+    readonly rows: readonly OptionRow[]
+}
+
+const commands: readonly CommandMetadata[] = [
+    {
+        name: "init",
+        usage: "fluxerly init [options]",
+        description: "Writes a starter bot without replacing existing files, and installs its dependencies",
+        heading: "Options for init:",
+        rows: [
+            {
+                flag: "--template js|ts|effect",
+                description: "Writes the JavaScript, TypeScript or Effect starter without asking. Without this",
+                continuation: "option, init asks in a terminal and writes the JavaScript starter otherwise",
+            },
+            { flag: "--dir <folder>", description: "Writes the starter into <folder>, creating it if needed" },
+            { flag: "--pm npm|pnpm|bun", description: "Selects the package manager instead of detecting the launcher" },
+            {
+                flag: "--no-install",
+                description: "Skips the install and prints the install commands, for offline or CI use",
+            },
+        ],
+    },
+    {
+        name: "agents",
+        usage: "fluxerly agents [options]",
+        description: "Adds, refreshes or checks Fluxerly rules for coding agents",
+        heading: "Options for agents:",
+        rows: [
+            {
+                flag: "--target agents|skill|cursor|claude|gemini|all",
+                description: "Chooses which agent instruction files to write",
+            },
+            { flag: "--check", description: "Exits non-zero when AGENTS.md is missing or out of date" },
+            { flag: "--print", description: "Prints the Fluxerly rules section without modifying files" },
+        ],
+    },
+    {
+        name: "doctor",
+        usage: "fluxerly doctor [options]",
+        description: "Runs offline static checks on Node.js, ESM, tsconfig.json, Effect, AGENTS.md and .gitignore",
+        heading: "Options for doctor:",
+        rows: [
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            { flag: "--json", description: "Prints structured JSON check results" },
+        ],
+    },
+    {
+        name: "triage",
+        usage: "fluxerly triage [options] [problem]",
+        description: "Investigates a bot or SDK issue with a coding agent (or prints a redacted triage brief)",
+        heading: "Options for triage:",
+        rows: [
+            {
+                flag: "[problem]",
+                description: "Optional short description of what went wrong to pass into triage context",
+            },
+            {
+                flag: "--agent antigravity|claude|codex|opencode|t3code|other",
+                description: "Chooses which coding agent CLI to start, or other for a harness-agnostic prompt",
+            },
+            { flag: "--model <id>", description: "Passes a model identifier through to the chosen agent CLI" },
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            {
+                flag: "--log <file>",
+                description: "Includes a redacted tail (up to 16 KB) of a local log file in triage context",
+            },
+            {
+                flag: "--run <command>",
+                description: "Runs <command> once with FLUXERLY_DEBUG=rest,gateway and attaches redacted output",
+            },
+            {
+                flag: "--print",
+                description: "Prints the triage playbook and redacted context without starting an agent",
+            },
+        ],
+    },
+    {
+        name: "invite",
+        usage: "fluxerly invite <applicationId> [options]",
+        description: "Builds a Fluxer bot installation URL offline from an application ID",
+        heading: "Options for invite:",
+        rows: [
+            { flag: "<applicationId>", description: "Decimal Fluxer application ID" },
+            { flag: "--permissions <value>", description: "Comma-separated permission names or a decimal bitfield" },
+            {
+                flag: "--instance <url>",
+                description: "Targets a self-hosted Fluxer web app origin instead of https://fluxer.com",
+            },
+        ],
+    },
+]
+
+const commandMetadataByName = new Map<CliCommandName, CommandMetadata>(commands.map((entry) => [entry.name, entry]))
+
+function readPackageVersion(root: string): string | undefined {
     try {
-        const parsed = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version?: unknown }
+        const parsed = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version?: unknown }
         return typeof parsed.version === "string" ? parsed.version : undefined
     } catch {
         // allow-silent: CLI help still prints cleanly if package metadata cannot be read
@@ -27,70 +135,26 @@ function readPackageVersion(): string | undefined {
     }
 }
 
-const commandRows = [
-    ["init", "Writes a starter bot without replacing existing files, and installs its dependencies"],
-    ["agents", "Adds, refreshes or checks Fluxerly rules for coding agents"],
-    ["doctor", "Runs offline static checks on Node.js, ESM, tsconfig.json, Effect, AGENTS.md and .gitignore"],
-    ["triage", "Investigates a bot or SDK issue with your coding agent (or prints a redacted triage brief)"],
-    ["invite", "Builds a Fluxer bot installation URL offline from an application ID"],
-] as const
+interface UsageFormatOptions {
+    readonly packageRoot: string
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly platform?: NodeJS.Platform
+}
 
-const optionGroups: readonly {
-    readonly heading: string
-    readonly rows: readonly (readonly [flag: string, description: string, continuation?: string])[]
-}[] = [
-    {
-        heading: "Options for init:",
-        rows: [
-            [
-                "--template js|ts|effect",
-                "Writes the JavaScript, TypeScript or Effect starter without asking. Without this",
-                "option, init asks in a terminal and writes the JavaScript starter otherwise",
-            ],
-            ["--dir <folder>", "Writes the starter into <folder>, creating it if needed"],
-            ["--pm npm|pnpm|bun", "Selects the package manager instead of detecting the launcher"],
-            ["--no-install", "Skips the install and prints the install commands, for offline or CI use"],
-        ],
-    },
-    {
-        heading: "Options for agents:",
-        rows: [
-            ["--target agents|skill|cursor|claude|gemini|all", "Chooses which agent instruction files to write"],
-            ["--check", "Exits non-zero when AGENTS.md is missing or out of date"],
-            ["--print", "Prints the Fluxerly rules section without modifying files"],
-        ],
-    },
-    {
-        heading: "Options for doctor:",
-        rows: [["--json", "Prints structured JSON check results"]],
-    },
-    {
-        heading: "Options for triage:",
-        rows: [
-            ["[problem]", "Optional short description of what went wrong to pass into triage context"],
-            [
-                "--agent antigravity|claude|codex|opencode|t3code|other",
-                "Chooses which coding agent CLI to start, or other for a harness-agnostic prompt",
-            ],
-            ["--model <id>", "Passes a model identifier through to the chosen agent CLI"],
-            ["--dir <folder>", "Targets a bot project folder other than the current directory"],
-            ["--log <file>", "Includes a redacted tail (up to 16 KB) of a local log file in triage context"],
-            ["--run <command>", "Runs <command> once with FLUXERLY_DEBUG=rest,gateway and attaches redacted output"],
-            ["--print", "Prints the triage playbook and redacted context without starting an agent"],
-        ],
-    },
-    {
-        heading: "Options for invite:",
-        rows: [
-            ["<applicationId>", "Decimal Fluxer application ID"],
-            ["--permissions <value>", "Comma-separated permission names or a decimal bitfield"],
-        ],
-    },
-]
+function appendOptionRows(lines: string[], rows: readonly OptionRow[], opt: (name: string) => string): void {
+    for (const row of rows) {
+        const padded = row.flag.length < 23 ? row.flag.padEnd(23) : row.flag
+        lines.push(`  ${opt(padded)}  ${row.description}`)
+        if (row.continuation) lines.push(`  ${" ".repeat(23)}  ${row.continuation}`)
+    }
+}
 
-async function formatUsage(stream: NodeJS.WritableStream & CliStreamLike): Promise<string> {
+async function formatUsage(
+    stream: NodeJS.WritableStream & CliStreamLike,
+    options: UsageFormatOptions,
+): Promise<string> {
     const { createCliTheme } = await import("./internal/cli-theme.js")
-    const theme = createCliTheme(stream)
+    const theme = createCliTheme(stream, { env: options.env, platform: options.platform })
     const plain = theme.capabilities.color === "none"
     const section = (title: string) => (plain ? title : theme.bold(theme.violet(title)))
     const cmd = (name: string) => (plain ? name : theme.cyan(name))
@@ -99,7 +163,7 @@ async function formatUsage(stream: NodeJS.WritableStream & CliStreamLike): Promi
 
     if (!plain) {
         const banner = theme.renderBanner({
-            version: readPackageVersion(),
+            version: readPackageVersion(options.packageRoot),
             subtitle: "Fluxer-native bot SDK CLI",
         })
         if (banner) lines.push(banner.trimEnd(), "")
@@ -107,93 +171,190 @@ async function formatUsage(stream: NodeJS.WritableStream & CliStreamLike): Promi
 
     lines.push(plain ? "Usage: fluxerly <command>" : `${section("Usage:")} ${cmd("fluxerly")} ${opt("<command>")}`, "")
     lines.push(section("Commands:"))
-    for (const [name, description] of commandRows) lines.push(`  ${cmd(name.padEnd(6))}  ${description}`)
+    for (const entry of commands) lines.push(`  ${cmd(entry.name.padEnd(6))}  ${entry.description}`)
 
-    for (const group of optionGroups) {
-        lines.push("", section(group.heading))
-        for (const row of group.rows) {
-            const flag = row[0]
-            const description = row[1]
-            const continuation = row[2]
-            const padded = flag.length < 23 ? flag.padEnd(23) : flag
-            lines.push(`  ${opt(padded)}  ${description}`)
-            if (continuation) lines.push(`  ${" ".repeat(23)}  ${continuation}`)
-        }
+    for (const entry of commands) {
+        lines.push("", section(entry.heading))
+        appendOptionRows(lines, entry.rows, opt)
     }
+
+    lines.push("", section("Global options:"))
+    appendOptionRows(
+        lines,
+        [
+            { flag: "--help, -h", description: "Prints usage for the CLI or a specific command" },
+            { flag: "--version, -v", description: "Prints the installed SDK version" },
+        ],
+        opt,
+    )
     return lines.join("\n")
 }
 
-async function writeCliError(message: string): Promise<void> {
+async function formatCommandUsage(
+    name: CliCommandName,
+    stream: NodeJS.WritableStream & CliStreamLike,
+    options: UsageFormatOptions,
+): Promise<string> {
+    const entry = commandMetadataByName.get(name)!
     const { createCliTheme } = await import("./internal/cli-theme.js")
-    const theme = createCliTheme(process.stderr)
-    process.stderr.write(
+    const theme = createCliTheme(stream, { env: options.env, platform: options.platform })
+    const plain = theme.capabilities.color === "none"
+    const section = (title: string) => (plain ? title : theme.bold(theme.violet(title)))
+    const cmd = (text: string) => (plain ? text : theme.cyan(text))
+    const opt = (text: string) => (plain ? text : theme.cyanLight(text))
+    const lines: string[] = []
+
+    lines.push(plain ? `Usage: ${entry.usage}` : `${section("Usage:")} ${cmd(entry.usage)}`, "", entry.description, "")
+    lines.push(section(entry.heading))
+    appendOptionRows(lines, [...entry.rows, { flag: "--help, -h", description: `Prints help for ${entry.name}` }], opt)
+    return lines.join("\n")
+}
+
+async function writeCliError(
+    stream: NodeJS.WritableStream & CliStreamLike,
+    message: string,
+    options: { readonly env?: Readonly<Record<string, string | undefined>>; readonly platform?: NodeJS.Platform },
+): Promise<void> {
+    const { createCliTheme } = await import("./internal/cli-theme.js")
+    const theme = createCliTheme(stream, options)
+    stream.write(
         theme.capabilities.color === "none" ? `${message}\n` : `${theme.error(`${theme.symbols.fail} ${message}`)}\n`,
     )
 }
 
-const [command, ...rest] = process.argv.slice(2)
-if (command === "init") {
-    const { runInit } = await import("./internal/init-command.js")
-    const outcome = await runInit(rest, {
-        input: process.stdin,
-        output: process.stdout,
-        errorOutput: process.stderr,
-        project: process.cwd(),
-        packageRoot,
-        userAgent: process.env.npm_config_user_agent,
-    })
-    if (outcome === "usage") process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = outcome === 0 ? 0 : 1
-} else if (command === "agents") {
-    const { runAgentsCommand } = await import("./internal/agents-section.js")
-    const outcome = runAgentsCommand(rest, {
-        project: process.cwd(),
-        packageRoot,
-        output: process.stdout,
-        errorOutput: process.stderr,
-    })
-    if (outcome === "usage") process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = outcome === 0 ? 0 : 1
-} else if (command === "doctor") {
-    const { runDoctor } = await import("./internal/doctor-command.js")
-    const outcome = runDoctor(rest, {
-        project: process.cwd(),
-        packageRoot,
-        output: process.stdout,
-        errorOutput: process.stderr,
-    })
-    if (outcome === "usage") process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = outcome === 0 ? 0 : 1
-} else if (command === "triage") {
-    const { runTriage } = await import("./internal/triage-command.js")
-    const outcome = await runTriage(rest, {
-        project: process.cwd(),
-        packageRoot,
-        input: process.stdin,
-        output: process.stdout,
-        errorOutput: process.stderr,
-    })
-    if (outcome === "usage") process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = outcome === 0 ? 0 : 1
-} else if (command === "invite") {
-    const { runInvite } = await import("./internal/invite-command.js")
-    const outcome = runInvite(rest, {
-        output: process.stdout,
-        errorOutput: process.stderr,
-    })
-    if (outcome === "usage") process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = outcome === 0 ? 0 : 1
-} else if (command === "--help" || command === "-h") {
-    process.stdout.write(`${await formatUsage(process.stdout)}\n`)
-} else if (command === "--version" || command === "-v") {
-    const version = readPackageVersion()
-    process.stdout.write(`${version ?? "unknown"}\n`)
-} else {
+/** Injectable streams, paths and environment values for testing or embedding `runCli` */
+export interface CliEnvironment {
+    readonly input?: NodeJS.ReadableStream & {
+        readonly isTTY?: boolean
+        readonly isRaw?: boolean
+        setRawMode?(mode: boolean): unknown
+    }
+    readonly output?: NodeJS.WritableStream & CliStreamLike
+    readonly errorOutput?: NodeJS.WritableStream & CliStreamLike
+    readonly project?: string
+    readonly packageRoot?: string
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly platform?: NodeJS.Platform
+    readonly userAgent?: string | undefined
+    readonly nodeVersion?: string
+}
+
+/** Dispatch one `fluxerly` CLI invocation and return its process exit code (0 or 1) */
+export async function runCli(argv: readonly string[], environment: CliEnvironment = {}): Promise<0 | 1> {
+    const input = environment.input ?? process.stdin
+    const output = environment.output ?? process.stdout
+    const errorOutput = environment.errorOutput ?? process.stderr
+    const project = environment.project ?? process.cwd()
+    const packageRoot = environment.packageRoot ?? defaultPackageRoot
+    const env = environment.env ?? process.env
+    const platform = environment.platform ?? process.platform
+    const userAgent = environment.userAgent ?? env.npm_config_user_agent
+    const usageOptions: UsageFormatOptions = { packageRoot, env, platform }
+
+    const finishSubcommand = async (name: CliCommandName, outcome: 0 | 1 | "usage" | "help"): Promise<0 | 1> => {
+        if (outcome === "help") {
+            output.write(`${await formatCommandUsage(name, output, usageOptions)}\n`)
+            return 0
+        }
+        if (outcome === "usage") {
+            errorOutput.write(`\n${await formatCommandUsage(name, errorOutput, usageOptions)}\n`)
+            return 1
+        }
+        return outcome
+    }
+
+    const [command, ...rest] = argv
+    if (command === "init") {
+        const { runInit } = await import("./internal/init-command.js")
+        const outcome = await runInit(rest, {
+            input,
+            output,
+            errorOutput,
+            project,
+            packageRoot,
+            env,
+            platform,
+            userAgent,
+        })
+        return finishSubcommand("init", outcome)
+    }
+    if (command === "agents") {
+        const { runAgentsCommand } = await import("./internal/agents-section.js")
+        const outcome = runAgentsCommand(rest, {
+            project,
+            packageRoot,
+            output,
+            errorOutput,
+            env,
+            platform,
+        })
+        return finishSubcommand("agents", outcome)
+    }
+    if (command === "doctor") {
+        const { runDoctor } = await import("./internal/doctor-command.js")
+        const outcome = runDoctor(rest, {
+            project,
+            packageRoot,
+            output,
+            errorOutput,
+            env,
+            platform,
+            ...(environment.nodeVersion === undefined ? {} : { nodeVersion: environment.nodeVersion }),
+        })
+        return finishSubcommand("doctor", outcome)
+    }
+    if (command === "triage") {
+        const { runTriage } = await import("./internal/triage-command.js")
+        const outcome = await runTriage(rest, {
+            project,
+            packageRoot,
+            input,
+            output,
+            errorOutput,
+            env,
+            platform,
+            ...(environment.nodeVersion === undefined ? {} : { nodeVersion: environment.nodeVersion }),
+        })
+        return finishSubcommand("triage", outcome)
+    }
+    if (command === "invite") {
+        const { runInvite } = await import("./internal/invite-command.js")
+        const outcome = runInvite(rest, {
+            output,
+            errorOutput,
+            env,
+            platform,
+        })
+        return finishSubcommand("invite", outcome)
+    }
+    if (command === "--help" || command === "-h") {
+        output.write(`${await formatUsage(output, usageOptions)}\n`)
+        return 0
+    }
+    if (command === "--version" || command === "-v") {
+        output.write(`${readPackageVersion(packageRoot) ?? "unknown"}\n`)
+        return 0
+    }
     const message =
         command === undefined
             ? "Missing command. Supported commands are init, agents, doctor, triage and invite"
             : `Unknown command "${command}". Supported commands are init, agents, doctor, triage and invite`
-    await writeCliError(message)
-    process.stderr.write(`\n${await formatUsage(process.stderr)}\n`)
-    process.exitCode = 1
+    await writeCliError(errorOutput, message, { env, platform })
+    errorOutput.write(`\n${await formatUsage(errorOutput, usageOptions)}\n`)
+    return 1
 }
+
+function isDirectExecution(): boolean {
+    const invoked = process.argv[1]
+    if (!invoked) return false
+    try {
+        const self = realpathSync(fileURLToPath(import.meta.url))
+        const target = realpathSync(invoked)
+        return process.platform === "win32" ? self.toLowerCase() === target.toLowerCase() : self === target
+    } catch {
+        // allow-silent: Fall back to path comparison when realpath cannot resolve the entry path
+        return fileURLToPath(import.meta.url) === invoked
+    }
+}
+
+if (isDirectExecution()) process.exitCode = await runCli(process.argv.slice(2))

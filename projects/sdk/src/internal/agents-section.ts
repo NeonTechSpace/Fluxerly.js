@@ -5,6 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
 
 const start = "<!-- fluxerly:start -->"
@@ -245,22 +246,27 @@ function parseAgentsArgs(
     | { readonly mode: "write"; readonly target: AgentsTarget }
     | { readonly mode: "check" }
     | { readonly mode: "print" }
+    | { readonly mode: "help" }
     | { readonly error: string } {
     let target: AgentsTarget | undefined
     let checkOnly = false
     let printOnly = false
     for (let index = 0; index < args.length; index++) {
-        const arg = args[index]
-        if (arg === "--check") {
+        const arg = args[index] ?? ""
+        if (isHelpFlag(arg)) return { mode: "help" }
+        const { flag, inlineValue } = splitOption(arg)
+        if (flag === "--check") {
+            if (inlineValue !== undefined) return { error: "The --check option does not take a value" }
             if (checkOnly) return { error: "The --check option was passed more than once" }
             checkOnly = true
-        } else if (arg === "--print") {
+        } else if (flag === "--print") {
+            if (inlineValue !== undefined) return { error: "The --print option does not take a value" }
             if (printOnly) return { error: "The --print option was passed more than once" }
             printOnly = true
-        } else if (arg === "--target") {
+        } else if (flag === "--target") {
             if (target !== undefined) return { error: "The --target option was passed more than once" }
-            const next = args[index + 1]
-            if (next === undefined)
+            const { value: next, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (next === undefined || next === "")
                 return {
                     error: "Missing value for --target. Supported targets are agents, skill, cursor, claude, gemini and all",
                 }
@@ -269,8 +275,8 @@ function parseAgentsArgs(
                     error: `Unsupported --target value "${next}". Supported targets are agents, skill, cursor, claude, gemini and all`,
                 }
             target = next as AgentsTarget
-            index++
-        } else return { error: `Unknown argument "${arg ?? ""}" for agents` }
+            index = nextIndex
+        } else return { error: `Unknown argument "${arg}" for agents` }
     }
     if (checkOnly && printOnly) return { error: "The --check and --print options cannot be combined" }
     if ((checkOnly || printOnly) && target !== undefined)
@@ -295,18 +301,18 @@ function applyAgentsTarget(
         const skill = writeSkillFile(project, packageRoot)
         writeLine(`${statusVerb[skill.status]} .agents/skills/fluxerly/SKILL.md`, "ok")
     }
-    if (chosen === "cursor") {
+    if (chosen === "cursor" || chosen === "all") {
         const rule = writeCursorRule(project, packageRoot)
         writeLine(`${statusVerb[rule.status]} .cursor/rules/fluxerly.mdc`, "ok")
     }
-    if (chosen === "claude") {
+    if (chosen === "claude" || chosen === "all") {
         const claude = linkInstructionFile(project, "CLAUDE.md", "@AGENTS.md")
         writeLine(
             claude === "current" ? "CLAUDE.md already references AGENTS.md" : "Linked AGENTS.md from CLAUDE.md",
             "ok",
         )
     }
-    if (chosen === "gemini") {
+    if (chosen === "gemini" || chosen === "all") {
         const gemini = linkInstructionFile(project, "GEMINI.md", "Read AGENTS.md for project and Fluxerly SDK rules")
         writeLine(
             gemini === "current" ? "GEMINI.md already references AGENTS.md" : "Linked AGENTS.md from GEMINI.md",
@@ -326,7 +332,7 @@ export function runAgentsCommand(
         readonly env?: Readonly<Record<string, string | undefined>>
         readonly platform?: NodeJS.Platform
     },
-): 0 | 1 | "usage" {
+): 0 | 1 | "usage" | "help" {
     const { project, packageRoot, output, errorOutput, env, platform } = environment
     const outTheme = createCliTheme(output, { env, platform })
     const errTheme = createCliTheme(errorOutput, { env, platform })
@@ -353,6 +359,7 @@ export function runAgentsCommand(
         writeError(parsed.error)
         return "usage"
     }
+    if (parsed.mode === "help") return "help"
     if (parsed.mode === "print") {
         output.write(`${formatAgentsSection(project, packageRoot)}\n`)
         return 0

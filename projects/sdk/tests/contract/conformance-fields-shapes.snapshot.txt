@@ -44,7 +44,7 @@ operation|default|DirectMessages.fetchLatestMessages|(channelIds: readonly strin
 operation|default|DirectMessages.get|(id: string) => DirectMessageChannel | undefined
 operation|default|DirectMessages.open|(userId: string, options?: RequestOptions | undefined) => ResultAsync<DirectMessageChannel, CancelledError | ConfigurationError | UserOperationFailure>
 operation|default|DirectMessages.removeRecipient|(id: string, userId: string, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | UserOperationFailure>
-operation|default|DirectMessages.send|(userId: string, input: string | ReplyInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
+operation|default|DirectMessages.send|(userId: string, input: string | MessageBuilder<true> | ReplyInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
 operation|default|Discovery.apply|(guildId: string, input: DiscoveryApplicationInput, options?: RequestOptions | undefined) => ResultAsync<DiscoveryApplication, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Discovery.edit|(guildId: string, input: Partial<DiscoveryApplicationInput>, options?: RequestOptions | undefined) => ResultAsync<DiscoveryApplication, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Discovery.fetchCategories|(options?: RequestOptions | undefined) => ResultAsync<readonly DiscoveryCategory[], CancelledError | ConfigurationError | GuildOperationFailure>
@@ -135,9 +135,9 @@ operation|default|Messages.previewCleanup|(channelId: string, selection: Message
 operation|default|Messages.publish|(target: MessageReference, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | MessageOperationFailure>
 operation|default|Messages.removeReaction|(message: MessageReference, emoji: ReactionEmojiInput, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | MessageOperationFailure>
 operation|default|Messages.removeUserReaction|(message: MessageReference, emoji: ReactionEmojiInput, userId: string, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | MessageOperationFailure>
-operation|default|Messages.reply|(message: MessageReference, input: string | ReplyInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
+operation|default|Messages.reply|(message: MessageReference, input: string | MessageBuilder<true> | ReplyInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
 operation|default|Messages.search|(context: MessageSearchContext, query?: MessageSearchQuery | undefined, options?: RequestOptions | undefined) => ResultAsync<MessageSearchPage<M>, CancelledError | ConfigurationError | MessageOperationFailure>
-operation|default|Messages.send|(channelId: string, input: string | MessageInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
+operation|default|Messages.send|(channelId: string, input: string | MessageBuilder<true> | MessageInput, options?: RequestOptions | undefined) => ResultAsync<M, CancelledError | ConfigurationError | SendError>
 operation|default|Messages.typing|(channelId: string, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | MessageOperationFailure>
 operation|default|Messages.unpin|(message: MessageReference, options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | MessageOperationFailure>
 operation|default|OAuthClient.authorizationUrl|(input: OAuthAuthorizationInput, options?: RequestOptions | undefined) => ResultAsync<string, CancelledError | ConfigurationError | OAuthOperationFailure>
@@ -202,7 +202,7 @@ operation|default|WebhookClient.edit|(input: WebhookTokenEdit, options?: Request
 operation|default|WebhookClient.editMessage|(messageId: string, input: string | WebhookMessageEdit, options?: WebhookMessageOperationOptions | undefined) => ResultAsync<Message, CancelledError | ConfigurationError | WebhookOperationFailure>
 operation|default|WebhookClient.fetch|(options?: RequestOptions | undefined) => ResultAsync<IncomingWebhook, CancelledError | ConfigurationError | WebhookOperationFailure>
 operation|default|WebhookClient.fetchMessage|(messageId: string, options?: WebhookMessageOperationOptions | undefined) => ResultAsync<Message, CancelledError | ConfigurationError | WebhookOperationFailure>
-operation|default|WebhookClient.send|(input: string | WebhookMessageInput, options?: RequestOptions | undefined) => ResultAsync<Message, CancelledError | ConfigurationError | WebhookOperationFailure>
+operation|default|WebhookClient.send|(input: string | MessageBuilder<true> | WebhookMessageInput, options?: RequestOptions | undefined) => ResultAsync<Message, CancelledError | ConfigurationError | WebhookOperationFailure>
 operation|default|WebhookClient.shutdown|() => ResultAsync<void, never>
 operation|default|Webhooks.create|(channelId: string, input: WebhookCreate, options?: AuditedRequestOptions | undefined) => ResultAsync<CreatedWebhook, CancelledError | ConfigurationError | WebhookOperationFailure>
 operation|default|Webhooks.delete|(id: string, options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | WebhookOperationFailure>
@@ -256,7 +256,7 @@ operation|native|DirectMessages.fetchLatestMessages|(channelIds: readonly string
 operation|native|DirectMessages.get|(id: string) => Effect<DirectMessageChannel | undefined, never, never>
 operation|native|DirectMessages.open|(userId: string, options?: RequestOptions | undefined) => Effect<DirectMessageChannel, UserOperationFailure, never>
 operation|native|DirectMessages.removeRecipient|(id: string, userId: string, options?: RequestOptions | undefined) => Effect<void, UserOperationFailure, never>
-operation|native|DirectMessages.send|(userId: string, input: string | ReplyInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
+operation|native|DirectMessages.send|(userId: string, input: string | MessageBuilder<true> | ReplyInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
 operation|native|Discovery.apply|(guildId: string, input: DiscoveryApplicationInput, options?: RequestOptions | undefined) => Effect<DiscoveryApplication, GuildOperationFailure, never>
 operation|native|Discovery.edit|(guildId: string, input: Partial<DiscoveryApplicationInput>, options?: RequestOptions | undefined) => Effect<DiscoveryApplication, GuildOperationFailure, never>
 operation|native|Discovery.fetchCategories|(options?: RequestOptions | undefined) => Effect<readonly DiscoveryCategory[], GuildOperationFailure, never>
@@ -347,9 +347,9 @@ operation|native|Messages.previewCleanup|(channelId: string, selection: MessageC
 operation|native|Messages.publish|(target: MessageReference, options?: RequestOptions | undefined) => Effect<M, MessageOperationFailure, never>
 operation|native|Messages.removeReaction|(message: MessageReference, emoji: ReactionEmojiInput, options?: RequestOptions | undefined) => Effect<void, MessageOperationFailure, never>
 operation|native|Messages.removeUserReaction|(message: MessageReference, emoji: ReactionEmojiInput, userId: string, options?: RequestOptions | undefined) => Effect<void, MessageOperationFailure, never>
-operation|native|Messages.reply|(message: MessageReference, input: string | ReplyInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
+operation|native|Messages.reply|(message: MessageReference, input: string | MessageBuilder<true> | ReplyInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
 operation|native|Messages.search|(context: MessageSearchContext, query?: MessageSearchQuery | undefined, options?: RequestOptions | undefined) => Effect<MessageSearchPage<M>, MessageOperationFailure, never>
-operation|native|Messages.send|(channelId: string, input: string | MessageInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
+operation|native|Messages.send|(channelId: string, input: string | MessageBuilder<true> | MessageInput, options?: RequestOptions | undefined) => Effect<M, SendError, never>
 operation|native|Messages.typing|(channelId: string, options?: RequestOptions | undefined) => Effect<void, MessageOperationFailure, never>
 operation|native|Messages.unpin|(message: MessageReference, options?: AuditedRequestOptions | undefined) => Effect<void, MessageOperationFailure, never>
 operation|native|OAuthClient.authorizationUrl|(input: OAuthAuthorizationInput, options?: RequestOptions | undefined) => Effect<string, OAuthOperationFailure, never>
@@ -414,7 +414,7 @@ operation|native|WebhookClient.edit|(input: WebhookTokenEdit, options?: RequestO
 operation|native|WebhookClient.editMessage|(messageId: string, input: string | WebhookMessageEdit, options?: WebhookMessageOperationOptions | undefined) => Effect<Message, WebhookOperationFailure, never>
 operation|native|WebhookClient.fetch|(options?: RequestOptions | undefined) => Effect<IncomingWebhook, WebhookOperationFailure, never>
 operation|native|WebhookClient.fetchMessage|(messageId: string, options?: WebhookMessageOperationOptions | undefined) => Effect<Message, WebhookOperationFailure, never>
-operation|native|WebhookClient.send|(input: string | WebhookMessageInput, options?: RequestOptions | undefined) => Effect<Message, WebhookOperationFailure, never>
+operation|native|WebhookClient.send|(input: string | MessageBuilder<true> | WebhookMessageInput, options?: RequestOptions | undefined) => Effect<Message, WebhookOperationFailure, never>
 operation|native|WebhookClient.shutdown|() => Effect<void, never, never>
 operation|native|Webhooks.create|(channelId: string, input: WebhookCreate, options?: AuditedRequestOptions | undefined) => Effect<CreatedWebhook, WebhookOperationFailure, never>
 operation|native|Webhooks.delete|(id: string, options?: AuditedRequestOptions | undefined) => Effect<void, WebhookOperationFailure, never>
@@ -489,7 +489,6 @@ union|default|AuditLogIterationQuery|AuditLogIterationQueryBase & { readonly use
 union|default|AuditLogQuery|AuditLogQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
 union|default|BotApplicationOperationFailure|BotApplicationOperationError || ClientClosedError
 union|default|ChannelCreate|AnnouncementChannelCreate || CategoryChannelCreate || ForumChannelCreate || LinkChannelCreate || MediaChannelCreate || TextChannelCreate || VoiceChannelCreate
-union|default|ChannelLinkTarget|Pick<DirectMessageChannel, "id"> || Pick<GuildChannel, "guildId" | "id">
 union|default|ChannelOperationFailure|ChannelOperationError || ClientClosedError
 union|default|CollectorFailure|ClientClosedError || CollectorError
 union|default|ConnectError|AuthenticationError || ClientBusyError || ClientClosedError || ConnectionError || ConnectionTimeoutError || RateLimitError || ShardConnectionError
@@ -540,7 +539,6 @@ union|native|AuditLogIterationQuery|AuditLogIterationQueryBase & { readonly user
 union|native|AuditLogQuery|AuditLogQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
 union|native|BotApplicationOperationFailure|BotApplicationOperationError || ClientClosedError
 union|native|ChannelCreate|AnnouncementChannelCreate || CategoryChannelCreate || ForumChannelCreate || LinkChannelCreate || MediaChannelCreate || TextChannelCreate || VoiceChannelCreate
-union|native|ChannelLinkTarget|Pick<DirectMessageChannel, "id"> || Pick<GuildChannel, "guildId" | "id">
 union|native|ChannelOperationFailure|ChannelOperationError || ClientClosedError
 union|native|CollectorFailure|ClientClosedError || CollectorError
 union|native|ConnectError|AuthenticationError || ClientBusyError || ClientClosedError || ConnectionError || ConnectionTimeoutError || RateLimitError || ShardConnectionError
@@ -2447,6 +2445,17 @@ field|shared|Message.thread|GuildThreadChannel | undefined|optional=true|nullabl
 field|shared|Message.tts|boolean | undefined|optional=true|nullable=false
 field|shared|Message.type|number | undefined|optional=true|nullable=false
 field|shared|Message.webhookId|string | undefined|optional=true|nullable=false
+field|shared|MessageBuilder.addAttachments|(first: AttachmentInput, ...rest: AttachmentInput[]) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.addEmbeds|(first: EmbedBuilder | EmbedInput, ...rest: (EmbedBuilder | EmbedInput)[]) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.addStickers|(first: string, ...rest: string[]) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.allowedMentions|(value: AllowedMentions) => MessageBuilder<HasBody>|optional=false|nullable=false
+field|shared|MessageBuilder.attachment|(value: AttachmentInput) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.build|[HasBody] extends [true] ? [true] extends [HasBody] ? () => MessageInput : MissingMessageBody : MissingMessageBody|optional=false|nullable=false
+field|shared|MessageBuilder.content|(value: string) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.embed|(value: EmbedBuilder | EmbedInput) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.flags|(value: number) => MessageBuilder<HasBody>|optional=false|nullable=false
+field|shared|MessageBuilder.reference|(value: MessageReference) => MessageBuilder<HasBody>|optional=false|nullable=false
+field|shared|MessageBuilder.sticker|(value: string) => MessageBuilder<true>|optional=false|nullable=false
 field|shared|MessageBulkDeletion.channelId|string|optional=false|nullable=false
 field|shared|MessageBulkDeletion.guildId|string | undefined|optional=true|nullable=false
 field|shared|MessageBulkDeletion.ids|readonly string[]|optional=false|nullable=false

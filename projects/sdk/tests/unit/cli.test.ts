@@ -1,0 +1,273 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { fileURLToPath } from "node:url"
+import { afterEach, describe, expect, test } from "vitest"
+import { runCli } from "../../src/cli.js"
+
+const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
+const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string }).version
+const tempDirs: string[] = []
+
+afterEach(() => {
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
+})
+
+function temporaryDir(prefix = "fluxerly-cli-test-"): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+}
+
+function captureStreams() {
+    const input = Object.assign(new PassThrough(), { isTTY: false })
+    const output = Object.assign(new PassThrough(), { isTTY: false })
+    const errorOutput = Object.assign(new PassThrough(), { isTTY: false })
+    let stdout = ""
+    let stderr = ""
+    output.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8")
+    })
+    errorOutput.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8")
+    })
+    return {
+        input,
+        output,
+        errorOutput,
+        stdout: () => stdout,
+        stderr: () => stderr,
+    }
+}
+
+describe("fluxerly CLI dispatch, help, version and option syntax", () => {
+    test.each(["--help", "-h"])("global %s prints usage to stdout and exits 0", async (flag) => {
+        const streams = captureStreams()
+        const code = await runCli([flag], {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(0)
+        expect(streams.stderr()).toBe("")
+        const out = streams.stdout()
+        for (const command of ["init", "agents", "doctor", "triage", "invite"]) expect(out).toContain(command)
+        expect(out).toContain("--dir")
+        expect(out).toContain("--instance")
+        expect(out).not.toMatch(/\byour\b/i)
+    })
+
+    test.each(["--version", "-v"])("global %s prints the package version to stdout and exits 0", async (flag) => {
+        const streams = captureStreams()
+        const code = await runCli([flag], {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(0)
+        expect(streams.stderr()).toBe("")
+        expect(streams.stdout().trim()).toBe(sdkVersion)
+    })
+
+    test.each([
+        ["missing command", []],
+        ["unknown command", ["nonexistent"]],
+    ])("%s exits 1 and writes error and usage to stderr", async (_, argv) => {
+        const streams = captureStreams()
+        const code = await runCli(argv, {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(1)
+        expect(streams.stdout()).toBe("")
+        expect(streams.stderr()).toContain("fluxerly <command>")
+    })
+
+    test.each([
+        ["init", "--template"],
+        ["agents", "--target"],
+        ["doctor", "--dir"],
+        ["triage", "--print"],
+        ["invite", "--instance"],
+    ] as const)("subcommand %s supports --help and -h on stdout with exit 0 without side effects", async (cmd, opt) => {
+        for (const flag of ["--help", "-h"]) {
+            const project = temporaryDir()
+            const streams = captureStreams()
+            const code = await runCli([cmd, flag], {
+                ...streams,
+                project,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            })
+            expect(code, `${cmd} ${flag}`).toBe(0)
+            expect(streams.stderr(), `${cmd} ${flag}`).toBe("")
+            expect(streams.stdout(), `${cmd} ${flag}`).toContain(`fluxerly ${cmd}`)
+            expect(streams.stdout(), `${cmd} ${flag}`).toContain(opt)
+            expect(readdirSync(project)).toEqual([])
+        }
+    })
+
+    test("supports --flag=value across all five subcommands", async () => {
+        const root = temporaryDir()
+
+        // init --template=ts --dir=bot-eq --pm=pnpm --no-install
+        const initStreams = captureStreams()
+        expect(
+            await runCli(["init", "--template=ts", "--dir=bot-eq", "--pm=pnpm", "--no-install"], {
+                ...initStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(initStreams.stderr()).toBe("")
+        const botDir = join(root, "bot-eq")
+        expect(existsSync(join(botDir, "bot.ts"))).toBe(true)
+        expect(readFileSync(join(botDir, "AGENTS.md"), "utf8")).toContain("pnpm exec fluxerly agents")
+
+        // agents --target=all creates all 5 targets
+        const agentsDir = temporaryDir()
+        const agentsStreams = captureStreams()
+        expect(
+            await runCli(["agents", "--target=all"], {
+                ...agentsStreams,
+                project: agentsDir,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(agentsStreams.stderr()).toBe("")
+        expect(existsSync(join(agentsDir, "AGENTS.md"))).toBe(true)
+        expect(existsSync(join(agentsDir, ".agents/skills/fluxerly/SKILL.md"))).toBe(true)
+        expect(existsSync(join(agentsDir, ".cursor/rules/fluxerly.mdc"))).toBe(true)
+        expect(existsSync(join(agentsDir, "CLAUDE.md"))).toBe(true)
+        expect(existsSync(join(agentsDir, "GEMINI.md"))).toBe(true)
+
+        // doctor --dir=bot-eq --json checks the targeted folder, not root
+        writeFileSync(
+            join(botDir, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": "1003.0.0" },
+                devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+            }),
+        )
+        const doctorStreams = captureStreams()
+        expect(
+            await runCli(["doctor", "--dir=bot-eq", "--json"], {
+                ...doctorStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(doctorStreams.stderr()).toBe("")
+        const report = JSON.parse(doctorStreams.stdout()) as { ok: boolean; checks: { id: string; status: string }[] }
+        expect(report.ok).toBe(true)
+        expect(report.checks.find((check) => check.id === "esm")?.status).toBe("pass")
+
+        // invite --permissions=... --instance=...
+        const inviteStreams = captureStreams()
+        expect(
+            await runCli(
+                [
+                    "invite",
+                    "123456789012345678",
+                    "--permissions=ViewChannel,SendMessages",
+                    "--instance=https://chat.example.com/",
+                ],
+                {
+                    ...inviteStreams,
+                    project: root,
+                    packageRoot: sdkRoot,
+                    env: {},
+                    platform: "linux",
+                },
+            ),
+        ).toBe(0)
+        expect(inviteStreams.stderr()).toBe("")
+        expect(inviteStreams.stdout().trim()).toBe(
+            "https://chat.example.com/oauth2/authorize?client_id=123456789012345678&scope=bot&permissions=3072",
+        )
+
+        // triage --print --dir=bot-eq --log=run.log (plus -- --help as literal problem text)
+        writeFileSync(join(botDir, "run.log"), "Authorization: Bot secret-inline-log-token\nline ok\n")
+        const triageStreams = captureStreams()
+        expect(
+            await runCli(["triage", "--print", "--dir=bot-eq", "--log=run.log", "--", "--help"], {
+                ...triageStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(triageStreams.stderr()).toBe("")
+        expect(triageStreams.stdout()).toContain("line ok")
+        expect(triageStreams.stdout()).toContain("--help")
+        expect(triageStreams.stdout()).not.toContain("secret-inline-log-token")
+    })
+
+    test.each([
+        ["init", "--template="],
+        ["init", "--dir="],
+        ["init", "--pm="],
+        ["init", "--no-install=true"],
+        ["agents", "--target="],
+        ["agents", "--check=true"],
+        ["agents", "--print=1"],
+        ["doctor", "--dir="],
+        ["doctor", "--json=true"],
+        ["triage", "--agent="],
+        ["triage", "--model="],
+        ["triage", "--dir="],
+        ["triage", "--log="],
+        ["triage", "--run="],
+        ["triage", "--print=true"],
+        ["invite", "123456789012345678", "--permissions="],
+        ["invite", "123456789012345678", "--instance="],
+    ])("rejects empty or invalid inline option %s %s with exit 1", async (...argv) => {
+        const project = temporaryDir()
+        const streams = captureStreams()
+        const code = await runCli(argv, {
+            ...streams,
+            project,
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(1)
+        expect(streams.stdout()).toBe("")
+        expect(streams.stderr()).toContain(`fluxerly ${argv[0]}`)
+    })
+
+    test("doctor --dir fails cleanly when the target folder does not exist", async () => {
+        const root = temporaryDir()
+        mkdirSync(join(root, "existing"))
+        const streams = captureStreams()
+        const code = await runCli(["doctor", "--dir", "does-not-exist"], {
+            ...streams,
+            project: root,
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(1)
+        expect(streams.stdout()).toBe("")
+        expect(streams.stderr()).toContain("does-not-exist")
+    })
+})

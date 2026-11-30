@@ -5,6 +5,7 @@ import type {
     UserOperationFailure,
 } from "#sdk/users"
 import type * as Effect from "effect/Effect"
+import type { MessageBuilder } from "#sdk/builders"
 import type { SendError } from "#sdk/message-errors"
 import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
 import type { RequestOptions } from "#sdk/client"
@@ -19,7 +20,7 @@ import type { RequestOptions } from "#sdk/client"
 export interface DirectMessages<M extends MessageCore = Message> {
     /**
      * Open or reopen a one-to-one conversation with a user, then send a message.
-     * A plain string sends only that text, as shorthand for `{ content }`.
+     * A plain string sends only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * The whole operation uses one deadline, and mentions are disabled by default.
      * Message metadata and data bytes are prepared before opening the conversation.
      * File and stream sources are captured, not copied, and read later when uploads start, using messages.send's size, upload-budget and cleanup rules.
@@ -40,7 +41,11 @@ export interface DirectMessages<M extends MessageCore = Message> {
      * })
      * ```
      */
-    send(userId: string, input: ReplyInput | string, options?: RequestOptions): Effect.Effect<M, SendError>
+    send(
+        userId: string,
+        input: ReplyInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ): Effect.Effect<M, SendError>
     /**
      * Look up a private channel in the optional cache using its decimal ID, without a request.
      * A hit may be stale and becomes more recently used without extending its age.

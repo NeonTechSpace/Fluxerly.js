@@ -8,6 +8,7 @@
  */
 import type * as Effect from "effect/Effect"
 import type { Operation } from "#sdk/errors"
+import type { MessageBuilder } from "#sdk/builders"
 import type {
     EditMessageInput,
     ForwardMessageInput,
@@ -376,8 +377,14 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         directMessages: {
-            send: op(2, (owner: Owner, userId: string, input: ReplyInput | string, options?: RequestOptions) =>
-                owner.sendDirectMessage(userId, input, options),
+            send: op(
+                2,
+                (
+                    owner: Owner,
+                    userId: string,
+                    input: ReplyInput | MessageBuilder<true> | string,
+                    options?: RequestOptions,
+                ) => owner.sendDirectMessage(userId, input, options),
             ),
             get: get((owner: Owner, id: string) => owner.getUserResource("directMessages", id)),
             open: op(1, (owner: Owner, userId: string, options?: RequestOptions) =>
@@ -1020,8 +1027,14 @@ function defineOperations<M extends MessageCore>() {
             get: get((owner: Owner, message: MessageReference) => owner.get(message)),
             send: named(
                 "send",
-                op(2, (owner: Owner, channelId: string, input: MessageInput | string, options?: RequestOptions) =>
-                    owner.send(channelId, input, options),
+                op(
+                    2,
+                    (
+                        owner: Owner,
+                        channelId: string,
+                        input: MessageInput | MessageBuilder<true> | string,
+                        options?: RequestOptions,
+                    ) => owner.send(channelId, input, options),
                 ),
             ),
             forward: named(
@@ -1037,8 +1050,14 @@ function defineOperations<M extends MessageCore>() {
             keepTyping: custom(defaultKeepTyping<M>, nativeKeepTyping<M>),
             reply: named(
                 "reply",
-                op(2, (owner: Owner, message: MessageReference, input: ReplyInput | string, options?: RequestOptions) =>
-                    owner.reply(message, input, options),
+                op(
+                    2,
+                    (
+                        owner: Owner,
+                        message: MessageReference,
+                        input: ReplyInput | MessageBuilder<true> | string,
+                        options?: RequestOptions,
+                    ) => owner.reply(message, input, options),
                 ),
             ),
             fetch: named(

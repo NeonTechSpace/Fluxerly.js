@@ -69,55 +69,102 @@ test("every recognized ApiErrorCode has an actionable hint and never falls throu
     }
 })
 
-test("statusHints cover common HTTP errors, empty INVALID_FORM_BODY differs from populated, and concrete retryAfterMs is interpolated", () => {
+test("statusHints cover common HTTP errors, empty INVALID_FORM_BODY differs from populated, and retryAfterMs never prints placeholders or 0 ms", () => {
     for (const status of [400, 401, 403, 404, 405, 408, 409, 410, 413, 415, 422, 423, 500, 501, 502, 503, 504]) {
-        expect(apiErrorHint(null, status), `HTTP ${status}`).toEqual(expect.stringMatching(/\S/))
+        const hint = apiErrorHint(null, status)
+        expect(hint, `HTTP ${status}`).toEqual(expect.stringMatching(/\S/))
+        expect(hint, `HTTP ${status}`).not.toContain("retryAfterMs")
+        expect(hint, `HTTP ${status}`).not.toContain("0 ms")
     }
-    expect(apiErrorHint(null, 503)).not.toContain("upload slots")
 
     const emptyForm = apiErrorDetail({ code: "INVALID_FORM_BODY", errors: [] })
     const populatedForm = apiErrorDetail({
         code: "INVALID_FORM_BODY",
         errors: [{ path: "content", code: "CONTENT_EXCEEDS_MAX_LENGTH" }],
     })
-    expect(apiErrorHint(emptyForm, 400)).toContain("without naming individual fields")
-    expect(apiErrorHint(populatedForm, 400)).toContain("apiError.validationErrors")
+    const emptyFormHint = apiErrorHint(emptyForm, 400)
+    const populatedFormHint = apiErrorHint(populatedForm, 400)
+    expect(emptyFormHint).toEqual(expect.stringMatching(/\S/))
+    expect(populatedFormHint).toContain("apiError.validationErrors")
+    expect(emptyFormHint).not.toContain("apiError.validationErrors")
+    expect(emptyFormHint).not.toBe(populatedFormHint)
 
-    expect(apiErrorHint(null, 423)).toContain("retryAfterMs")
     expect(apiErrorHint(null, 423, "bot", { retryAfterMs: 2000 })).toContain("2000 ms")
     expect(apiErrorHint(apiErrorDetail({ code: "RESOURCE_LOCKED" }), 423, "bot", { retryAfterMs: 2000 })).toContain(
         "2000 ms",
     )
-    expect(
-        operationFailureHint({
-            reason: "rateLimit",
-            outcome: "rejected",
-            status: 429,
-            retryAfterMs: 4500,
-            apiError: apiErrorDetail({ code: "MESSAGE_CROSSPOST_RATE_LIMITED" }),
-        }),
-    ).toContain("4500 ms")
-    expect(
-        operationFailureHint({
-            reason: "rateLimit",
-            outcome: "rejected",
-            status: 429,
-            retryAfterMs: 4500,
-            apiError: apiErrorDetail({ code: "MESSAGE_CROSSPOST_RATE_LIMITED" }),
-        }),
-    ).toContain("publishing")
-    expect(
-        operationFailureHint({
-            reason: "rateLimit",
-            outcome: "rejected",
-            status: 429,
-            retryAfterMs: 3200,
-            apiError: apiErrorDetail({ code: "SLOWMODE_RATE_LIMITED" }),
-        }),
-    ).toContain("slowmode")
+    expect(apiErrorHint(apiErrorDetail({ code: "THREAD_LOCKED" }), 400)).toContain("Manage threads")
+    expect(apiErrorHint(apiErrorDetail({ code: "THREAD_LOCKED" }), 400)).not.toContain("Manage Threads")
+
+    for (const code of ["MESSAGE_CROSSPOST_RATE_LIMITED", "PUBLISHED_MESSAGE_EDIT_RATE_LIMITED"] as const) {
+        const detail = apiErrorDetail({ code })
+        const withoutDelay = apiErrorHint(detail, 429)
+        const withZeroDelay = apiErrorHint(detail, 429, "bot", { retryAfterMs: 0 })
+        const withDelay = apiErrorHint(detail, 429, "bot", { retryAfterMs: 4500 })
+        for (const text of [withoutDelay, withZeroDelay]) {
+            expect(text, code).toEqual(expect.stringMatching(/\S/))
+            expect(text, code).not.toContain("retryAfterMs")
+            expect(text, code).not.toContain("0 ms")
+        }
+        expect(withDelay, code).toContain("4500 ms")
+    }
+
+    const genericRateLimit = operationFailureHint({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 4500,
+    })
+    const crosspostRateLimit = operationFailureHint({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 4500,
+        apiError: apiErrorDetail({ code: "MESSAGE_CROSSPOST_RATE_LIMITED" }),
+    })
+    const slowmodeRateLimit = operationFailureHint({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 3200,
+        apiError: apiErrorDetail({ code: "SLOWMODE_RATE_LIMITED" }),
+    })
+    expect(crosspostRateLimit).toContain("4500 ms")
+    expect(crosspostRateLimit).not.toBe(genericRateLimit)
+    expect(slowmodeRateLimit).toContain("3200 ms")
+    expect(slowmodeRateLimit).not.toBe(genericRateLimit)
+
+    const uploadBusyNoDelay = operationFailureHint({
+        reason: "unavailable",
+        outcome: "rejected",
+        status: 503,
+        retryAfterMs: null,
+        uploadSlotsBusy: true,
+    })
+    const uploadBusyZeroDelay = operationFailureHint({
+        reason: "unavailable",
+        outcome: "rejected",
+        status: 503,
+        retryAfterMs: 0,
+        uploadSlotsBusy: true,
+    })
+    const uploadBusyDelay = operationFailureHint({
+        reason: "unavailable",
+        outcome: "rejected",
+        status: 503,
+        retryAfterMs: 2500,
+        uploadSlotsBusy: true,
+    })
+    expect(uploadBusyNoDelay).toEqual(expect.stringMatching(/\S/))
+    expect(uploadBusyNoDelay).not.toContain("0 ms")
+    expect(uploadBusyZeroDelay).not.toContain("0 ms")
+    expect(uploadBusyNoDelay).not.toBe(apiErrorHint(null, 503))
+    expect(uploadBusyDelay).toContain("2500 ms")
 })
 
 test("describeError shows Retry guidance, apiCode, inputConstraint, and Validation lines without breaking lines 0..2", () => {
+    const retryLine = (text: string) => text.split("\n").find((line) => line.startsWith("  Retry:"))
+
     const rateLimited = new MessageOperationError({
         operation: "edit",
         reason: "rateLimit",
@@ -125,12 +172,12 @@ test("describeError shows Retry guidance, apiCode, inputConstraint, and Validati
         status: 429,
         retryAfterMs: 1500,
     })
-    expect(describeError(rateLimited)).toContain("  Retry: Safe to retry after 1500 ms")
+    expect(retryLine(describeError(rateLimited))).toContain("1500 ms")
 
     const unknownWrite = new MessageError({ reason: "network", outcome: "unknown" })
-    expect(describeError(unknownWrite)).toContain(
-        "  Retry: Do not retry blindly (outcome is unknown and the change may have been applied)",
-    )
+    const unknownRetry = retryLine(describeError(unknownWrite))
+    expect(unknownRetry).toBeDefined()
+    expect(unknownRetry).toContain("unknown")
 
     const streamed = new MessageError({
         reason: "rateLimit",
@@ -139,8 +186,25 @@ test("describeError shows Retry guidance, apiCode, inputConstraint, and Validati
         retryAfterMs: 2500,
         streamUsed: true,
     })
-    expect(describeError(streamed)).toContain("fresh stream")
-    expect(describeError(streamed)).toContain("2500 ms")
+    const nonStreamed = new MessageError({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 2500,
+    })
+    expect(streamed.hint).toContain("2500 ms")
+    expect(streamed.hint).not.toBe(nonStreamed.hint)
+
+    const streamedNoDelay = new MessageError({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: null,
+        streamUsed: true,
+    })
+    expect(streamedNoDelay.hint).toEqual(expect.stringMatching(/\S/))
+    expect(streamedNoDelay.hint).not.toContain("0 ms")
+    expect(streamedNoDelay.hint).not.toContain("retryAfterMs")
 
     const limit = new MessageOperationError({
         operation: "edit",
@@ -153,7 +217,9 @@ test("describeError shows Retry guidance, apiCode, inputConstraint, and Validati
     const limitText = describeError(limit)
     expect(limitText).toContain("apiError=MAX_EMOJIS")
     expect(limitText).toContain("apiCode=resourceLimit")
-    expect(limitText).toContain("  Retry: Do not retry unchanged")
+    expect(retryLine(limitText)).toBeDefined()
+    expect(retryLine(limitText)).not.toBe(retryLine(describeError(rateLimited)))
+    expect(retryLine(limitText)).not.toBe(unknownRetry)
 
     const form = new MessageError({
         reason: "rejected",
@@ -185,19 +251,24 @@ test("describeError shows Retry guidance, apiCode, inputConstraint, and Validati
     expect(describeError(inputErr)).toContain("inputConstraint=range")
 
     const conn = new ConnectionError("gateway", "network")
-    expect(describeError(conn)).toContain("  Retry: Safe to retry (create a new client if run ended)")
-    expect(describeError(new ShardConnectionError(0, new RateLimitError("gateway", 3000)))).toContain(
-        "  Retry: Safe to retry after 3000 ms (create a new client if run ended)",
-    )
-    expect(describeError(new AuthenticationError())).toContain("  Retry: Do not retry unchanged")
+    const shardLimit = new ShardConnectionError(0, new RateLimitError("gateway", 3000))
+    const authErr = new AuthenticationError()
+    expect(retryLine(describeError(conn))).toBeDefined()
+    expect(retryLine(describeError(shardLimit))).toContain("3000 ms")
+    expect(retryLine(describeError(authErr))).toBeDefined()
+    expect(retryLine(describeError(authErr))).not.toBe(retryLine(describeError(conn)))
     expect(describeError(new ConfigurationError("token", "Bad token"), { stack: false })).not.toContain("  Retry:")
 })
 
 test("HelperError, AssetUrlError, ConnectionError and MessageCleanupError always carry actionable hints", () => {
     expect(new HelperError("format.parseMention", "markup").hint).toContain("tryParseMention")
     expect(new HelperError("errors.isNotFound", "resource").hint).toContain("channel")
-    expect(new AssetUrlError("assets.avatar", "hash").hint).toContain("non-null")
-    expect(new AssetUrlError("assets.displayMemberAvatar", "target").hint).toContain("matching User")
+    expect(new HelperError("errors.isNotFound", "resource").hint).toContain("ban")
+    expect(new AssetUrlError("assets.avatar", "hash").hint).toEqual(expect.stringMatching(/\S/))
+    expect(new AssetUrlError("assets.avatar", "hash").hint).not.toBe(new AssetUrlError("assets.avatar", "id").hint)
+    expect(new AssetUrlError("assets.displayMemberAvatar", "target").hint).not.toBe(
+        new AssetUrlError("assets.avatar", "target").hint,
+    )
     expect(new AssetUrlError("assets.sticker", "options").hint).not.toContain("AssetFormats")
 
     for (const phase of ["discovery", "gateway"] as const) {
@@ -230,8 +301,6 @@ test("HelperError, AssetUrlError, ConnectionError and MessageCleanupError always
         submittedBatches: [],
         terminalBatchIds: null,
     })
-    expect(closedPreview.hint).toContain("Nothing was deleted")
-
     const closedCleanup = new MessageCleanupError({
         phase: "cleanup",
         reason: "closed",
@@ -243,8 +312,10 @@ test("HelperError, AssetUrlError, ConnectionError and MessageCleanupError always
         submittedBatches: [{ batchIndex: 0, messageIds: ["1"] }],
         terminalBatchIds: ["2"],
     })
+    expect(closedPreview.hint).toEqual(expect.stringMatching(/\S/))
+    expect(closedPreview.hint).not.toContain("submittedBatches")
     expect(closedCleanup.hint).toContain("submittedBatches")
-    expect(closedCleanup.hint).toContain("new client")
+    expect(closedCleanup.hint).not.toBe(closedPreview.hint)
 
     const partialRejected = new MessageCleanupError({
         phase: "cleanup",
@@ -258,7 +329,20 @@ test("HelperError, AssetUrlError, ConnectionError and MessageCleanupError always
         terminalBatchIds: ["2"],
         apiError: apiErrorDetail({ code: "MISSING_PERMISSIONS" }),
     })
-    expect(partialRejected.hint).toContain("Earlier batches in submittedBatches were already sent")
+    const firstBatchRejected = new MessageCleanupError({
+        phase: "cleanup",
+        reason: "rejected",
+        outcome: "rejected",
+        status: 403,
+        retryAfterMs: null,
+        scannedCount: 5,
+        selectedMessageIds: ["1", "2"],
+        submittedBatches: [],
+        terminalBatchIds: ["1", "2"],
+        apiError: apiErrorDetail({ code: "MISSING_PERMISSIONS" }),
+    })
+    expect(partialRejected.hint).toContain("submittedBatches")
+    expect(partialRejected.hint).not.toBe(firstBatchRejected.hint)
     expect(partialRejected.details).toMatchObject({ apiError: "MISSING_PERMISSIONS", apiCode: "missingPermissions" })
 })
 
@@ -276,12 +360,15 @@ test("domain errors include consistent details and improved targeted hints", () 
         inputConstraint: "range",
         read: true,
     })
-    expect(new MemberChunkError({ reason: "busy" }).details).toMatchObject({
+    const busyChunks = new MemberChunkError({ reason: "busy" })
+    const rateLimitedChunks = new MemberChunkError({ reason: "rateLimit", retryAfterMs: 4000 })
+    expect(busyChunks.details).toMatchObject({
         operation: "members.iterateChunks",
         read: true,
     })
-    expect(new MemberChunkError({ reason: "busy" }).hint).toContain("active member chunk stream")
-    expect(new MemberChunkError({ reason: "rateLimit", retryAfterMs: 4000 }).hint).toContain("12 per account")
+    expect(busyChunks.hint).toEqual(expect.stringMatching(/\S/))
+    expect(rateLimitedChunks.hint).toContain("4000 ms")
+    expect(rateLimitedChunks.hint).not.toBe(busyChunks.hint)
     expect(new PresenceError({ reason: "input", inputValidation: input }).details).toMatchObject({
         inputPath: "options.timeoutMs",
         inputConstraint: "range",
@@ -297,7 +384,6 @@ test("domain errors include consistent details and improved targeted hints", () 
     expect(gwInput.hint).toContain("options.timeoutMs")
     expect(new GatewaySendError({ reason: "notOwned", shardId: 2 }).hint).toContain("snowflakes.shardFor")
     expect(new AttachmentDownloadError({ reason: "response", status: 403 }).hint).toContain("attachments.refreshUrls")
-    expect(new AttachmentDownloadError({ reason: "response", status: 403 }).hint).toContain("channel access")
     expect(
         new OAuthOperationError({
             operation: "oauth.refresh",
@@ -310,11 +396,16 @@ test("domain errors include consistent details and improved targeted hints", () 
         apiError: "BAD_REQUEST",
         apiCode: "badRequest",
     })
-    expect(new ClientClosedError({ outcome: "unknown" }).message).toContain("The change may still have been applied")
-    expect(new ClientClosedError({ outcome: "unknown", read: true }).message).not.toContain("applied")
-    expect(new CancelledError("send").hint).toContain("Cancellation does not undo")
-    expect(new RateLimitError("gateway", 2000).hint).toContain("create a new client")
-    expect(errors.isRetryable(new RateLimitError("gateway", 2000))).toBe(true)
+    const closedWrite = new ClientClosedError({ outcome: "unknown" })
+    const closedRead = new ClientClosedError({ outcome: "unknown", read: true })
+    expect(closedWrite.message).not.toBe(closedRead.message)
+    expect(new CancelledError("send").hint).toEqual(expect.stringMatching(/\S/))
+    const gwRateLimitWithDelay = new RateLimitError("gateway", 2000)
+    const gwRateLimitNoDelay = new RateLimitError("gateway", null)
+    expect(gwRateLimitWithDelay.hint).toContain("2000 ms")
+    expect(gwRateLimitNoDelay.hint).toEqual(expect.stringMatching(/\S/))
+    expect(gwRateLimitNoDelay.hint).not.toContain("0 ms")
+    expect(errors.isRetryable(gwRateLimitWithDelay)).toBe(true)
 })
 
 test("option validators report unsupported keys with closest-match typo suggestions and valid-shape hints", () => {

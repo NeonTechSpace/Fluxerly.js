@@ -253,8 +253,12 @@ test("an operation staff turned off and blocked explicit media get hints that do
 })
 
 // Fluxer answers a held role, channel-order or community-settings lock with GENERAL_ERROR, HTTP 423 and Retry-After 2
-test("a rejection Fluxer sends while another change holds the resource says to wait and send again", () => {
-    expect(apiErrorHint(null, 423)).toMatch(/retryAfterMs/)
+test("a rejection Fluxer sends while another change holds the resource interpolates retryAfterMs without leaking placeholders", () => {
+    const withoutDelay = apiErrorHint(null, 423)
+    expect(withoutDelay).toEqual(expect.stringMatching(/\S/))
+    expect(withoutDelay).not.toContain("retryAfterMs")
+    expect(withoutDelay).not.toContain("0 ms")
+    expect(apiErrorHint(null, 423, "bot", { retryAfterMs: 2000 })).toContain("2000 ms")
 })
 
 test("excludes unknown and inherited provider values with every raw response field", () => {

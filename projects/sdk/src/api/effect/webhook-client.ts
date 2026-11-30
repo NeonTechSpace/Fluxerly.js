@@ -19,6 +19,7 @@ import {
 } from "#sdk/internal/webhooks"
 import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
+import type { MessageBuilder } from "#sdk/builders"
 import type { Message } from "#sdk/messages"
 import { type ResolvedInstance, effectInstance, type Instance } from "./instance.js"
 import type { RequestOptions } from "#sdk/client"
@@ -73,7 +74,7 @@ export interface WebhookClient {
     delete(options?: RequestOptions): Effect.Effect<void, WebhookOperationFailure>
     /**
      * Send a webhook message and return the created message after Fluxer's HTTP response.
-     * A plain string sends only that text, as shorthand for `{ content }`.
+     * A plain string sends only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * The SDK uses wait=true, and mentions are disabled by default.
      * A supplied nonce requests best-effort duplicate suppression for five minutes, not exactly-once delivery. It is shared across all channels for this webhook, and repeating it with threadName fails, as WebhookForumPostOptions explains.
      * Without a nonce, none is sent unless a forward source supplies one, and a nonce on both the message and its forward source fails before dispatch.
@@ -101,7 +102,10 @@ export interface WebhookClient {
      * A failure with an unknown outcome can leave the message posted and is never replayed automatically.
      * A confirmed inline HTTP 429 can replay copied data bytes, but file and stream inputs fail with rateLimit without being reopened or reread
      */
-    send(input: WebhookMessageInput | string, options?: RequestOptions): Effect.Effect<Message, WebhookOperationFailure>
+    send(
+        input: WebhookMessageInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ): Effect.Effect<Message, WebhookOperationFailure>
     /**
      * Fetch a message authored by this webhook in its current channel, using a decimal message ID.
      * For a message in a thread, including a forum post, set options.threadId to the thread's ID.
@@ -194,7 +198,7 @@ export function createWebhookClient(options: WebhookClientOptions): Effect.Effec
                 owner.run("webhooks.editToken", () => webhookTokenEdit(owner.id, input), options),
             delete: (options?: RequestOptions) =>
                 owner.run("webhooks.deleteToken", () => webhookTokenDelete(owner.id), options),
-            send: (input: WebhookMessageInput | string, options?: RequestOptions) =>
+            send: (input: WebhookMessageInput | MessageBuilder<true> | string, options?: RequestOptions) =>
                 owner.run("webhooks.send", () => webhookSend(owner.id, input), options),
             fetchMessage: (id: string, options?: WebhookMessageOperationOptions) =>
                 owner.run("webhooks.fetchMessage", () => webhookMessageFetch(owner.id, id, options), options),

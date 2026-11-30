@@ -403,6 +403,28 @@ describe.each(modes)("%s scheduled tasks", (mode) => {
     })
 })
 
+test("a default ScheduledTask supports Symbol.dispose and cancels future runs when disposed", async () => {
+    const clock = sdkClock()
+    const bot = createDefaultTestBot({})
+    onTestFinished(() => bot.shutdown())
+    await bot.ready()
+    let runs = 0
+    {
+        using _task = bot.client.schedule(
+            () => {
+                runs += 1
+            },
+            { intervalMs: 5_000 },
+        )
+        expect(typeof _task[Symbol.dispose]).toBe("function")
+        await clock.advance(5_000)
+        await vi.waitFor(() => expect(runs).toBe(1))
+    }
+    await clock.advance(20_000)
+    await bot.idle()
+    expect(runs).toBe(1)
+})
+
 // Shutdown waits for every task fiber, so a native task that shuts its own client down would wait for itself forever
 test("a native task that shuts its client down ends at once and the shutdown completes", async () => {
     const scope = Scope.makeUnsafe()

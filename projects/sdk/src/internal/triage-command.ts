@@ -19,6 +19,7 @@ import { arch, homedir, platform as osPlatform, release as osRelease, tmpdir } f
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
+import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
 import { collectProjectFacts, type DoctorStatus, type ProjectFacts } from "./doctor-command.js"
 import { maskText, maskedMessage } from "./masking.js"
@@ -163,10 +164,13 @@ const agentAliases = new Map<string, TriageAgentOption>([
     ["any", "other"],
 ])
 
-/** Parse `fluxerly triage` CLI arguments and return either validated options or a specific 1-line error */
+/** Parse `fluxerly triage` CLI arguments and return validated options, help, or a specific 1-line error */
 export function parseTriageArguments(
     args: readonly string[],
-): { readonly ok: true; readonly options: TriageOptions } | { readonly ok: false; readonly message: string } {
+):
+    | { readonly ok: true; readonly options: TriageOptions }
+    | { readonly ok: "help" }
+    | { readonly ok: false; readonly message: string } {
     let agent: TriageAgentOption | undefined
     let model: string | undefined
     let dir: string | undefined
@@ -186,12 +190,15 @@ export function parseTriageArguments(
             afterSeparator = true
             continue
         }
-        if (arg === "--print") {
+        if (isHelpFlag(arg)) return { ok: "help" }
+        const { flag, inlineValue } = splitOption(arg)
+        if (flag === "--print") {
+            if (inlineValue !== undefined) return { ok: false, message: "The --print option does not take a value" }
             if (print) return { ok: false, message: "The --print option was passed more than once" }
             print = true
-        } else if (arg === "--agent") {
+        } else if (flag === "--agent") {
             if (agent !== undefined) return { ok: false, message: "The --agent option was passed more than once" }
-            const value = args[++index]
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
             if (!value || value.startsWith("-"))
                 return {
                     ok: false,
@@ -204,31 +211,36 @@ export function parseTriageArguments(
                     message: `Unsupported --agent value "${value}". Supported agents are antigravity, claude, codex, opencode, t3code and other`,
                 }
             agent = resolved
-        } else if (arg === "--model") {
+            index = nextIndex
+        } else if (flag === "--model") {
             if (model !== undefined) return { ok: false, message: "The --model option was passed more than once" }
-            const value = args[++index]
-            if (!value || value.startsWith("-"))
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (!value || value.trim() === "" || value.startsWith("-"))
                 return { ok: false, message: "The --model option requires a model identifier" }
             model = value
-        } else if (arg === "--dir") {
+            index = nextIndex
+        } else if (flag === "--dir") {
             if (dir !== undefined) return { ok: false, message: "The --dir option was passed more than once" }
-            const value = args[++index]
-            if (!value || value.startsWith("-"))
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (!value || value.trim() === "" || value.startsWith("-"))
                 return { ok: false, message: "The --dir option requires a folder path" }
             dir = value
-        } else if (arg === "--log") {
+            index = nextIndex
+        } else if (flag === "--log") {
             if (log !== undefined) return { ok: false, message: "The --log option was passed more than once" }
-            const value = args[++index]
-            if (!value || value.startsWith("-"))
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (!value || value.trim() === "" || value.startsWith("-"))
                 return { ok: false, message: "The --log option requires a log file path" }
             log = value
-        } else if (arg === "--run") {
+            index = nextIndex
+        } else if (flag === "--run") {
             if (run !== undefined) return { ok: false, message: "The --run option was passed more than once" }
-            const value = args[++index]
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
             const trimmed = value?.trim() ?? ""
             if (!trimmed || trimmed.startsWith("-"))
                 return { ok: false, message: "The --run option requires a command string to execute" }
             run = trimmed
+            index = nextIndex
         } else if (arg.startsWith("-")) {
             return { ok: false, message: `Unknown argument "${arg}" for triage` }
         } else {
@@ -928,8 +940,11 @@ function resolveAgentStateDir(
     return env[agent.stateDirEnv]?.trim() || join(home, agent.defaultStateDir)
 }
 
-/** Run `fluxerly triage` and return exit code 0, 1 or "usage" */
-export async function runTriage(args: readonly string[], environment: TriageEnvironment): Promise<0 | 1 | "usage"> {
+/** Run `fluxerly triage` and return exit code 0, 1, "help" or "usage" */
+export async function runTriage(
+    args: readonly string[],
+    environment: TriageEnvironment,
+): Promise<0 | 1 | "usage" | "help"> {
     const env = environment.env ?? process.env
     const platform = environment.platform ?? osPlatform()
     const nodeVersion = environment.nodeVersion ?? process.versions.node
@@ -945,6 +960,7 @@ export async function runTriage(args: readonly string[], environment: TriageEnvi
         )
 
     const parsed = parseTriageArguments(args)
+    if (parsed.ok === "help") return "help"
     if (!parsed.ok) {
         writeError(parsed.message)
         return "usage"

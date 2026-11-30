@@ -213,10 +213,19 @@ test.each(modes)("%s says a search denied by the local permission check was not 
         () => expect.fail("Expected the search to be denied"),
         (error: unknown) => error,
     )) as GuildOperationError
-    expect(failure).toMatchObject({ reason: "rejected", outcome: "notDispatched", status: null, apiError: null })
-    expect(failure.message).toContain("The search was not sent")
+    expect(failure).toMatchObject({
+        reason: "rejected",
+        outcome: "notDispatched",
+        status: null,
+        apiError: null,
+        details: { requiredPermissions: ["ManageGuild"] },
+    })
+    expect(Object.isFrozen(failure.details.requiredPermissions)).toBe(true)
+    expect(failure.message).toContain("Manage community")
+    expect(failure.message).not.toContain("ManageGuild")
     expect(failure.message).not.toContain("Fluxer rejected")
-    expect(failure.hint).toContain("ManageGuild")
+    expect(failure.hint).toContain("Manage community")
+    expect(failure.hint).not.toContain("ManageGuild")
     expect(requests).not.toContain("POST /api/v1/guilds/20/members-search")
 })
 

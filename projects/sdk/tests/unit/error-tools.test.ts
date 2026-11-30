@@ -694,6 +694,7 @@ test("isNotFound is true for a 404 status and, with a resource, only for that re
 test("isNotFound accepts every NotFoundResource and throws HelperError for another resource", () => {
     const codes: Record<NotFoundResource, string> = {
         application: "UNKNOWN_APPLICATION",
+        ban: "UNKNOWN_BAN",
         channel: "UNKNOWN_CHANNEL",
         emoji: "UNKNOWN_EMOJI",
         forumTag: "UNKNOWN_FORUM_TAG",
@@ -834,4 +835,57 @@ test("isRetryable is true for the busy upload slots marker alone, not for other 
     expect(oauth.hint ?? "").not.toContain("upload slots")
     const plain = new MessageError({ reason: "rejected", outcome: "rejected", status: 503 })
     expect(errors.isRetryable(plain)).toBe(false)
+})
+
+test("apiCode and isNotFound unwrap Effect Cause failures while ignoring defects and interruptions", () => {
+    const missingBan = new GuildOperationError({
+        operation: "members.fetchBan",
+        reason: "notFound",
+        outcome: "rejected",
+        status: 404,
+        apiError: apiErrorDetail({ code: "UNKNOWN_BAN" }),
+    })
+    const failCause = Cause.fail(missingBan)
+    const combinedCause = Cause.combine(Cause.interrupt(), Cause.fail(missingBan))
+    const dieCause = Cause.die(missingBan)
+    const interruptCause = Cause.interrupt()
+
+    expect(errors.apiCode(failCause)).toBe("unknownBan")
+    expect(errors.apiCode(combinedCause)).toBe("unknownBan")
+    expect(errors.apiCode(dieCause)).toBeUndefined()
+    expect(errors.apiCode(interruptCause)).toBeUndefined()
+    expect(errors.apiCode(Cause.empty)).toBeUndefined()
+
+    expect(errors.isNotFound(failCause)).toBe(true)
+    expect(errors.isNotFound(failCause, "ban")).toBe(true)
+    expect(errors.isNotFound(failCause, "member")).toBe(false)
+    expect(errors.isNotFound(combinedCause, "ban")).toBe(true)
+    expect(errors.isNotFound(dieCause)).toBe(false)
+    expect(errors.isNotFound(dieCause, "ban")).toBe(false)
+    expect(errors.isNotFound(interruptCause)).toBe(false)
+    expect(errors.isNotFound(Cause.empty)).toBe(false)
+
+    // Invalid resource still throws HelperError even when passed an empty Cause
+    expect(() => errors.isNotFound(Cause.empty, "notAResource" as never)).toThrow(
+        expect.objectContaining({ _tag: "HelperError", operation: "errors.isNotFound", reason: "resource" }),
+    )
+})
+
+test("errors.match narrows its return type to R when a fallback handler _ is supplied", () => {
+    const error: MessageError | CancelledError = new MessageError({ reason: "network", outcome: "unknown" })
+    const guaranteed: string = errors.match(error, {
+        MessageError: (entry) => entry.reason,
+        _: () => "other",
+    })
+    const optional: string | undefined = errors.match(error, {
+        MessageError: (entry) => entry.reason,
+    })
+    const unmatched = new CancelledError("send") as MessageError | CancelledError
+    const fallback: string = errors.match(unmatched, {
+        MessageError: () => "message",
+        _: () => "fallback",
+    })
+    expect(guaranteed).toBe("network")
+    expect(optional).toBe("network")
+    expect(fallback).toBe("fallback")
 })

@@ -7,6 +7,7 @@ import type {
 import type * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
 import type * as Stream from "effect/Stream"
+import type { MessageBuilder } from "#sdk/builders"
 import type { PaginationError, HistoryIterationQuery, UserIterationQuery, PinIterationQuery } from "#sdk/pagination"
 import type { ReactionEmojiInput, ReactionUsersQuery, ReactionUsersPage } from "#sdk/reactions"
 import type { MessagePinsQuery, MessagePinsPage } from "#sdk/pins"
@@ -682,7 +683,7 @@ export interface Messages<M extends MessageCore = Message> {
     get(message: MessageReference): Effect.Effect<M | undefined>
     /**
      * Send text, embeds, files or stickers to a channel and return the created message.
-     * A plain string sends only that text, as shorthand for `{ content }`, and embeds accept plain objects or EmbedBuilder instances.
+     * A plain string sends only that text, as shorthand for `{ content }`, a ready MessageBuilder can be passed directly, and embeds accept plain objects or EmbedBuilder instances.
      * Success follows the decoded HTTP response, not gateway notification or recipient acknowledgement, and no gateway connection is needed.
      * Mentions are disabled by default, and allowedMentions opts in.
      * Embed image and thumbnail URLs can use attachment://filename for a matching new image or video upload.
@@ -723,7 +724,11 @@ export interface Messages<M extends MessageCore = Message> {
      * A lost response or cancellation after dispatch can leave a message posted, and the SDK neither retries nor rolls it back.
      * Check MessageError.outcome before sending again
      */
-    send(channelId: string, input: MessageInput | string, options?: RequestOptions): Effect.Effect<M, SendError>
+    send(
+        channelId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ): Effect.Effect<M, SendError>
     /**
      * Copy an accessible source message into the destination channel and return the new message.
      * Pass the source reference in input.source.
@@ -793,7 +798,7 @@ export interface Messages<M extends MessageCore = Message> {
     ): Effect.Effect<A, E | MessageOperationFailure, R>
     /**
      * Send a reply that references an existing message and return the new reply.
-     * A plain string replies with only that text, as shorthand for `{ content }`.
+     * A plain string replies with only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * Pass the target's id and channelId, plus the reply content or files.
      * A missing target fails instead of silently sending an unreferenced message.
      * An invalid target, or input with its own messageReference, fails before the client-closure check.
@@ -803,7 +808,11 @@ export interface Messages<M extends MessageCore = Message> {
      * Eligible replies can enter the message cache.
      * A lost response can leave the reply posted, and the SDK does not replay a send with an unknown outcome
      */
-    reply(message: MessageReference, input: ReplyInput | string, options?: RequestOptions): Effect.Effect<M, SendError>
+    reply(
+        message: MessageReference,
+        input: ReplyInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ): Effect.Effect<M, SendError>
     /**
      * Fetch one message from Fluxer, rather than reading the cache.
      * Pass a reference with id and channelId, or an existing Message.

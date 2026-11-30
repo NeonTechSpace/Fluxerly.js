@@ -54,6 +54,7 @@ import {
 import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
+import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
 import { askerPageOptions } from "#sdk/internal/reaction-pages"
 import type { PageInput, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
@@ -95,12 +96,15 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
     readonly rawArgs: string
     /**
      * Reply to the incoming message through the attached client. The returned Effect follows handler interruption and can fail with SendError.
-     * A string is sent as the reply's content, such as `reply("Pong")`.
+     * A string is sent as the reply's content, such as `reply("Pong")`, and a ready MessageBuilder is built automatically.
      * Delegates to `client.messages.reply`, including its validation, deadline, nonce, retry, cache and defect behavior.
      * Interruption or a lost response can leave the reply posted. Failure does not always mean nothing was sent, and uncertain sends are not replayed.
      * The router replies on its own only when `onReject: "reply"` is selected
      */
-    readonly reply: (input: ReplyInput | string, options?: RequestOptions) => Effect.Effect<M, SendError>
+    readonly reply: (
+        input: ReplyInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ) => Effect.Effect<M, SendError>
     /**
      * Build help pages from the router that matched this command, for example `({ help, reply }) => reply(help()[0] ?? "No commands")`.
      * Takes the same settings as `router.help`, all optional: The prefix defaults to the one this message used and the
@@ -153,11 +157,14 @@ export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> 
     readonly prefix: string
     /**
      * Reply to the unmatched incoming message through the attached client, inheriting this callback's interruption.
-     * A string is sent as the reply's content.
+     * A string is sent as the reply's content, and a ready MessageBuilder is built automatically.
      * Delegates to `client.messages.reply`, including its validation, deadline, nonce, retry, cache and defect behavior.
      * Interruption or a lost response can leave the reply posted. Failure does not always mean nothing was sent, and uncertain sends are not replayed
      */
-    readonly reply: (input: ReplyInput | string, options?: RequestOptions) => Effect.Effect<M, SendError>
+    readonly reply: (
+        input: ReplyInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ) => Effect.Effect<M, SendError>
 }
 
 /**

@@ -483,3 +483,50 @@ test("native plain helpers throwing inside Effect code become defects rather tha
         })
     }
 })
+
+test("links.channel and links.message treat explicit undefined guildId as a DM while rejecting null and invalid IDs", () => {
+    const dmMessage: Pick<defaultApi.Message, "id" | "channelId" | "guildId"> = {
+        id: message.id,
+        channelId: directMessage.id,
+    }
+    expect(defaultApi.links.channel({ id: dmMessage.channelId, guildId: dmMessage.guildId })).toBe(
+        `https://fluxer.com/channels/@me/${directMessage.id}`,
+    )
+    expect(defaultApi.links.message(dmMessage, { id: dmMessage.channelId, guildId: dmMessage.guildId })).toBe(
+        `https://fluxer.com/channels/@me/${directMessage.id}/${message.id}`,
+    )
+    expect(native.links.channel({ id: dmMessage.channelId, guildId: undefined })).toBe(
+        `https://fluxer.com/channels/@me/${directMessage.id}`,
+    )
+    for (const badGuildId of [null, "", "01", "abc", 123]) {
+        expect(
+            thrown(() => defaultApi.links.channel({ id: directMessage.id, guildId: badGuildId as never })),
+        ).toMatchObject({
+            _tag: "HelperError",
+            operation: "links.channel",
+            reason: "link",
+        })
+        expect(
+            thrown(() => defaultApi.links.message(dmMessage, { id: directMessage.id, guildId: badGuildId as never })),
+        ).toMatchObject({
+            _tag: "HelperError",
+            operation: "links.message",
+            reason: "link",
+        })
+    }
+})
+
+test("format.escapeMarkdown rejects non-string input with HelperError in both entries", () => {
+    for (const invalid of [undefined, null, 42, {}, ["text"]]) {
+        expect(thrown(() => defaultApi.format.escapeMarkdown(invalid as never))).toMatchObject({
+            _tag: "HelperError",
+            operation: "format.escapeMarkdown",
+            reason: "text",
+        })
+        expect(thrown(() => native.format.escapeMarkdown(invalid as never))).toMatchObject({
+            _tag: "HelperError",
+            operation: "format.escapeMarkdown",
+            reason: "text",
+        })
+    }
+})

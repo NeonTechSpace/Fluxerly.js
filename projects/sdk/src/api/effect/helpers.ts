@@ -39,7 +39,7 @@ function resultEffect<A>(create: () => Result<A, HelperError>): Effect.Effect<A,
 export type FormatHelpers = Readonly<{
     /**
      * Add backslashes so text is treated literally by Fluxer's markup parser, for example escaping `**bold**`.
-     * Returns the escaped string immediately and never throws for string input.
+     * Returns the escaped string immediately and throws HelperError for non-string input.
      * It does not change a message's `allowedMentions` or enable notifications
      */
     escapeMarkdown: (value: string) => string

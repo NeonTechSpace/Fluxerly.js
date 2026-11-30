@@ -157,12 +157,13 @@ export class EmbedBuilder {
 }
 
 /**
- * Assemble a message by chaining methods, then send the plain object returned by `build()`.
+ * Assemble a message by chaining methods, then pass the builder directly to send or reply operations or send the plain object returned by `build()`.
+ * A send or reply operation builds a supplied builder once when it reads its input, so later changes do not affect that operation.
  * Methods change the same builder. Content and settings replace earlier values, while embeds, attachments and stickers append.
  * The builder reads supported properties by name, including inherited properties and getters that do not appear in normal key lists.
  * Values that are not objects and unknown own enumerable fields remain for the message operation to validate.
- * Building does not send or validate a message. In TypeScript, select content, an embed, an attachment or a sticker before calling build.
- * JavaScript can build an empty object, but message operations reject it. The HasBody type parameter tracks whether a body was selected, not whether its content is valid
+ * Building does not send or validate a message. In TypeScript, select content, an embed, an attachment or a sticker before passing the builder or calling build.
+ * JavaScript can pass or build an empty builder, but message operations reject it. The HasBody type parameter tracks whether a body was selected, not whether its content is valid
  *
  * @category Builders and formatting
  */

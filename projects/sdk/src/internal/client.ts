@@ -28,6 +28,7 @@ import type {
     AuditedRequestOptions,
 } from "#sdk/client"
 import type { SessionSnapshot, ShardState } from "#sdk/sharding"
+import type { MessageBuilder } from "#sdk/builders"
 import {
     admitReshard,
     automaticShardPlan,
@@ -1561,7 +1562,7 @@ export class ClientOwner<M extends MessageCore = Message> {
         })
     }
 
-    reply(target: MessageReference, input: MessageInput | string, options?: RequestOptions) {
+    reply(target: MessageReference, input: MessageInput | MessageBuilder<true> | string, options?: RequestOptions) {
         return suspendInput(() => {
             const request = replyInput(target, input)
             if (request instanceof MessageError) return Effect.fail(request)
@@ -1569,7 +1570,7 @@ export class ClientOwner<M extends MessageCore = Message> {
         })
     }
 
-    send(channelId: string, input: MessageInput | string, options?: RequestOptions) {
+    send(channelId: string, input: MessageInput | MessageBuilder<true> | string, options?: RequestOptions) {
         return this.#open((token) => this.rest.send(token, channelId, input, options))
     }
     refreshAttachmentUrls(
@@ -1605,7 +1606,11 @@ export class ClientOwner<M extends MessageCore = Message> {
         return this.#open((token) => this.rest.forward(token, channelId, input, options))
     }
 
-    sendDirectMessage(rawUserId: string, input: MessageInput | string, options?: RequestOptions) {
+    sendDirectMessage(
+        rawUserId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options?: RequestOptions,
+    ) {
         return suspendInput((): Effect.Effect<M, SendError> => {
             const configuration = this.#activeConfiguration()
             if (!configuration) return Effect.fail(closedBeforeSend())

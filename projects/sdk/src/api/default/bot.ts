@@ -23,6 +23,7 @@ import type { CommandArgumentSchema } from "#sdk/command-arguments"
 import { ApplicationError, CancelledError, ConfigurationError, SdkDefect, type ConnectError } from "#sdk/errors"
 import { EventOverflowError } from "#sdk/message-errors"
 import { failures, mapFailureCause } from "#sdk/internal/effect-failures"
+import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, MessageFields, SelectedMessage, ReplyInput } from "#sdk/messages"
 import type { HandlerOptions, EventContext, EventMap, EventName } from "#sdk/events"
 import type { FailureReport } from "#sdk/failures"
@@ -127,13 +128,13 @@ export type BotEventContext<K extends EventName, M extends MessageCore = Message
     ? {
           /** The same incoming message as event */
           readonly message: M
-          /** Reply to this message with the handler's cancellation signal already applied. A string is sent as the content.
+          /** Reply to this message with the handler's cancellation signal already applied. A string is sent as the content, and a ready MessageBuilder is built automatically.
            * Uses client.messages.reply without extra retries. Returning the result from the handler reports an Err
            * like a thrown error, so `({ reply }) => reply("Pong")` needs no further checks.
            * An uncertain failure can leave a reply posted. Retaining this function does not extend the handler's lifetime
            */
           readonly reply: (
-              input: ReplyInput | string,
+              input: ReplyInput | MessageBuilder<true> | string,
               options?: Omit<RequestOptions, "signal">,
           ) => ReturnType<Client<M>["messages"]["reply"]>
       }

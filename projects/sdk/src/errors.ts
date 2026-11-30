@@ -218,11 +218,13 @@ export function operationHint(
     { read = false, streamUsed = false }: { readonly read?: boolean; readonly streamUsed?: boolean } = {},
 ): string | undefined {
     if (reason === "rateLimit" && streamUsed)
-        return `The upload was rate-limited. Wait at least ${retryAfterMs ?? 0} ms, then send it again with a new stream or with the file as bytes`
+        return retryAfterMs !== null && retryAfterMs > 0
+            ? `The upload was rate-limited. Wait at least ${retryAfterMs} ms, then send it again with a new stream or with the file as bytes`
+            : "The upload was rate-limited. Wait briefly, then send it again with a new stream or with the file as bytes"
     if (reason === "rateLimit")
-        return retryAfterMs === null
-            ? "The request was rate-limited. Wait before retrying"
-            : `The request was rate-limited. Wait at least ${retryAfterMs} ms before retrying`
+        return retryAfterMs !== null && retryAfterMs > 0
+            ? `The request was rate-limited. Wait at least ${retryAfterMs} ms before retrying`
+            : "The request was rate-limited. Wait before retrying"
     if (outcome === "unknown" && !read) return "Check whether Fluxer applied the change before repeating it"
     return reasonHints[reason]
 }
@@ -655,9 +657,9 @@ export class RateLimitError extends FluxerlyError {
                 code: "ratelimit.connection",
                 hint:
                     source === "gateway"
-                        ? retryAfterMs === null
-                            ? "Wait before connecting again. After a failed run, create a new client"
-                            : `Wait at least ${retryAfterMs} ms before connecting again. After a failed run, create a new client`
+                        ? retryAfterMs !== null && retryAfterMs > 0
+                            ? `Wait at least ${retryAfterMs} ms before connecting again. After a failed run, create a new client`
+                            : "Wait before connecting again. After a failed run, create a new client"
                         : operationHint("rateLimit", "notDispatched", retryAfterMs),
                 details: { source, ...(retryAfterMs === null ? {} : { retryAfterMs }) },
             },
@@ -712,7 +714,7 @@ export class ClientBusyError extends FluxerlyError {
 /**
  * The client is permanently closing or closed, so reconnecting requires a new client.
  * A REST call that this error ends reports whether its request may have reached Fluxer in outcome, so a write cut off
- * in flight is not repeated blindly. An OAuth request that closure cuts off in flight fails with OAuthError reason
+ * in flight is not repeated blindly. An OAuth request that closure cuts off in flight fails with OAuthOperationError reason
  * network and outcome unknown instead
  *
  * @category Errors

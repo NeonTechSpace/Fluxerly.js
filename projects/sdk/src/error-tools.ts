@@ -144,12 +144,13 @@ function outcome(error: unknown): OperationOutcome | undefined {
 
 /**
  * Resources that Fluxer reports as missing, accepted by errors.isNotFound.
- * A thread is a channel
+ * A thread is a channel, and `"ban"` matches Fluxer's UNKNOWN_BAN rejection
  *
  * @category Errors
  */
 export type NotFoundResource =
     | "application"
+    | "ban"
     | "channel"
     | "emoji"
     | "forumTag"
@@ -165,6 +166,7 @@ export type NotFoundResource =
 
 const notFoundCodes: Readonly<Record<NotFoundResource, ApiProviderCode>> = {
     application: "UNKNOWN_APPLICATION",
+    ban: "UNKNOWN_BAN",
     channel: "UNKNOWN_CHANNEL",
     emoji: "UNKNOWN_EMOJI",
     forumTag: "UNKNOWN_FORUM_TAG",
@@ -179,20 +181,51 @@ const notFoundCodes: Readonly<Record<NotFoundResource, ApiProviderCode>> = {
     webhook: "UNKNOWN_WEBHOOK",
 }
 
-/** Whether the value is an SDK error for an HTTP 404, optionally for the named missing resource */
+/** Whether one error value is an SDK 404 error, optionally for the named missing resource */
+function ownIsNotFound(error: unknown, resource?: NotFoundResource): boolean {
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined) return false
+    try {
+        if ((sdk as { readonly status?: unknown }).status !== 404) return false
+        if (resource === undefined) return true
+        return (sdk as { readonly apiError?: ApiErrorDetail | null }).apiError?.providerCode === notFoundCodes[resource]
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads does not match
+        return false
+    }
+}
+
+/** Whether the value is an SDK error or Effect Cause for an HTTP 404, optionally for the named missing resource */
 function isNotFound(error: unknown, resource?: NotFoundResource): boolean {
     if (resource !== undefined && (typeof resource !== "string" || !Object.hasOwn(notFoundCodes, resource)))
         throw new HelperError("errors.isNotFound", "resource")
-    if (!(error instanceof FluxerlyError) || (error as { readonly status?: unknown }).status !== 404) return false
-    if (resource === undefined) return true
-    return (error as { readonly apiError?: ApiErrorDetail | null }).apiError?.providerCode === notFoundCodes[resource]
+    const cause = causeOf(error)
+    if (cause === undefined) return ownIsNotFound(error, resource)
+    return cause.reasons.some((reason) => reason._tag === "Fail" && ownIsNotFound(reason.error, resource))
 }
 
-/** Recognized Fluxer rejection category of an SDK operation error, or undefined for any other value */
+/** Recognized Fluxer rejection category of one SDK operation error, or undefined for any other value */
+function ownApiCode(error: unknown): ApiErrorCode | undefined {
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined) return undefined
+    try {
+        return (sdk as { readonly apiError?: ApiErrorDetail | null }).apiError?.code
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads carries no readable API code
+        return undefined
+    }
+}
+
+/** Recognized Fluxer rejection category of an SDK operation error or Effect Cause, or undefined for any other value */
 function apiCode(error: unknown): ApiErrorCode | undefined {
-    if (!(error instanceof FluxerlyError)) return undefined
-    const detail = (error as { readonly apiError?: ApiErrorDetail | null }).apiError
-    return detail?.code
+    const cause = causeOf(error)
+    if (cause === undefined) return ownApiCode(error)
+    for (const reason of cause.reasons) {
+        if (reason._tag !== "Fail") continue
+        const code = ownApiCode(reason.error)
+        if (code !== undefined) return code
+    }
+    return undefined
 }
 
 /**
@@ -222,7 +255,15 @@ export type ErrorMatchHandlers<E, R> = {
     readonly _?: (error: unknown) => R
 }
 
-/** Call the handler named by the error's _tag, or the _ fallback. Returns undefined when neither applies */
+/** Call the handler named by the error's _tag, or the _ fallback. Returns R when _ is supplied, or R | undefined otherwise */
+function match<E, R>(
+    error: E,
+    handlers: ErrorMatchHandlers<E, R> & {
+        /** Called for any value without a matching tag handler */
+        readonly _: (error: unknown) => R
+    },
+): R
+function match<E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined
 function match<E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined {
     const tag =
         typeof error === "object" && error !== null && typeof (error as { _tag?: unknown })._tag === "string"
@@ -243,7 +284,8 @@ function match<E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefine
  */
 export interface ErrorTools {
     /** The recognized Fluxer rejection category of an operation error, such as `"missingPermissions"`, read from its
-     * apiError. Returns undefined for any other value, including cancellation, closed clients, invalid input and
+     * apiError. For an Effect Cause, returns the first recognized category among its Fail reasons, ignoring defects and
+     * interruptions. Returns undefined for any other value, including cancellation, closed clients, invalid input and
      * rejections Fluxer did not describe with a recognized code, so one condition works on every error of an operation's Result
      */
     readonly apiCode: (error: unknown) => ApiErrorCode | undefined
@@ -253,8 +295,9 @@ export interface ErrorTools {
      * why a resource is missing.
      * The check reads the error's HTTP status, so it also holds for a 404 that an operation reports with reason
      * rejected, such as messages.send to a missing channel.
-     * Pass a resource, such as `"member"`, to also require that Fluxer named that resource as the missing one, which
-     * separates a missing member from a missing guild. A thread counts as a `"channel"`.
+     * Pass a resource, such as `"member"` or `"ban"`, to also require that Fluxer named that resource as the missing one,
+     * which separates a missing member from a missing guild. A thread counts as a `"channel"`.
+     * For an Effect Cause, returns true when any Fail reason matches, ignoring defects and interruptions.
      * A 404 without a recognized Fluxer code is true without a resource and false with one.
      * Returns false for any other value, so one condition works on every error of an operation's Result.
      * Throws HelperError with operation errors.isNotFound and reason resource for a resource that is not a NotFoundResource,
@@ -292,9 +335,18 @@ export interface ErrorTools {
      */
     readonly retryAfterMs: (error: unknown) => number | undefined
     /** Call the handler named by the error's _tag, or the _ fallback, and return its result.
-     * Returns undefined when no handler applies
+     * Returns `R` when `_` is provided, and `R | undefined` when `_` is omitted and no handler applies
      */
-    readonly match: <E, R>(error: E, handlers: ErrorMatchHandlers<E, R>) => R | undefined
+    readonly match: {
+        <E, R>(
+            error: E,
+            handlers: ErrorMatchHandlers<E, R> & {
+                /** Called for any value without a matching tag handler */
+                readonly _: (error: unknown) => R
+            },
+        ): R
+        <E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined
+    }
     /** Whether the failed request may have reached Fluxer: `"notDispatched"` when it was not sent, `"rejected"` when
      * Fluxer refused it and `"unknown"` when the result is uncertain, such as a write whose response was lost.
      * An unknown write may already have applied, so check remote state before repeating it.

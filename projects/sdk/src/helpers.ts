@@ -3,8 +3,8 @@ import { operationErrorMessage } from "./api-errors.js"
 import { err, ok, type Result } from "neverthrow"
 import { Permissions } from "./guilds.js"
 import type { GuildMember } from "./guilds.js"
-import type { GuildChannel, PermissionOverwrite } from "./channels.js"
-import type { DirectMessageChannel, User } from "./users.js"
+import type { PermissionOverwrite } from "./channels.js"
+import type { User } from "./users.js"
 import type { MessageReference } from "./messages.js"
 import { permissionLabel } from "./internal/permission-labels.js"
 import { guildShardId, maximumShardCount } from "./internal/sharding.js"
@@ -112,11 +112,16 @@ export interface TimestampMarkup {
 }
 
 /** The channel information needed to make a web link: Its `id` and, for a community channel, its `guildId`.
- * Supply a direct-message channel without `guildId`. Passing `guildId: null` is not the direct-message form
+ * Omit `guildId` or pass `undefined` for a direct-message channel. Passing `guildId: null` is not the direct-message form
  *
  * @category Builders and formatting
  */
-export type ChannelLinkTarget = Pick<GuildChannel, "id" | "guildId"> | Pick<DirectMessageChannel, "id">
+export interface ChannelLinkTarget {
+    /** Decimal channel ID */
+    readonly id: string
+    /** Decimal community ID for a community channel. Omit or pass undefined for a direct-message channel */
+    readonly guildId?: string | undefined
+}
 
 /**
  * Optional raw permission bitfield requested by a hosted bot-installation page
@@ -143,6 +148,7 @@ export class HelperError extends FluxerlyError {
     constructor(
         /** Helper that rejected the input */
         readonly operation:
+            | "format.escapeMarkdown"
             | "format.userMention"
             | "format.roleMention"
             | "format.channelMention"
@@ -267,7 +273,7 @@ function helperHint(operation: HelperError["operation"], reason: HelperError["re
         case "shardCount":
             return "Pass the positive integer total shard count, from 1 through 16,384"
         case "resource":
-            return "Pass one of the NotFoundResource strings, namely application, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook"
+            return "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook"
         case "audio":
             return "Pass a Float32Array or number array of finite audio samples and a positive finite sampleRate in hertz, such as 48000"
     }
@@ -525,7 +531,7 @@ function channelLink(
     const input = value as Record<string, unknown>
     const id = inputId(input.id)
     if (id === undefined) return err(helperError(operation, "id"))
-    if (!("guildId" in input)) return ok({ id, guildId: null })
+    if (!("guildId" in input) || input.guildId === undefined) return ok({ id, guildId: null })
     const guildId = inputId(input.guildId)
     return guildId === undefined ? err(helperError(operation, "link")) : ok({ id, guildId })
 }
@@ -624,7 +630,7 @@ function parseCustomEmoji(value: string): Result<CustomEmojiMarkup, HelperError>
 export type FormatHelpers = Readonly<{
     /**
      * Add backslashes so text is treated literally by Fluxer's markup parser, for example escaping `**bold**`.
-     * Returns the escaped string immediately and never throws for string input.
+     * Returns the escaped string immediately and throws HelperError for non-string input.
      * It does not change a message's `allowedMentions` or enable notifications
      */
     escapeMarkdown(value: string): string
@@ -728,6 +734,7 @@ export type FormatHelpers = Readonly<{
  */
 export const format: FormatHelpers = Object.freeze({
     escapeMarkdown(value: string): string {
+        if (typeof value !== "string") throw helperError("format.escapeMarkdown", "text")
         return value.replace(markdownEscapable, "\\$&")
     },
     userMention: (id: string): string => valueOrThrow(userMention(id)),

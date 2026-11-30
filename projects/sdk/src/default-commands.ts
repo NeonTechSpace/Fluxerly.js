@@ -54,6 +54,7 @@ import {
 import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
+import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
@@ -101,13 +102,13 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
     readonly signal: AbortSignal
     /**
      * Reply to the incoming message through the attached client, with this handler's cancellation signal already applied.
-     * A string is sent as the reply's content, such as `reply("Pong")`.
+     * A string is sent as the reply's content, such as `reply("Pong")`, and a ready MessageBuilder is built automatically.
      * Delegates to `client.messages.reply`, including its validation, deadline, nonce, retry, cache and defect behavior.
      * Cancellation or a lost response can leave the reply posted. An Err does not always mean nothing was sent, and uncertain sends are not replayed.
      * Returning the result from a command callback reports an Err like a thrown error, so `({ reply }) => reply("Pong")` needs no further checks
      */
     readonly reply: (
-        input: ReplyInput | string,
+        input: ReplyInput | MessageBuilder<true> | string,
         options?: Omit<RequestOptions, "signal">,
     ) => ResultAsync<M, SendError | CancelledError | ConfigurationError>
     /**
@@ -166,13 +167,13 @@ export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> 
     readonly signal: AbortSignal
     /**
      * Reply to the unmatched incoming message through the attached client, with this callback's cancellation signal already applied.
-     * A string is sent as the reply's content.
+     * A string is sent as the reply's content, and a ready MessageBuilder is built automatically.
      * Delegates to `client.messages.reply`, including its validation, deadline, nonce, retry, cache and defect behavior.
      * Cancellation or a lost response can leave the reply posted. An Err does not always mean nothing was sent, and uncertain sends are not replayed.
      * Returning the result from the callback reports an Err like a thrown error
      */
     readonly reply: (
-        input: ReplyInput | string,
+        input: ReplyInput | MessageBuilder<true> | string,
         options?: Omit<RequestOptions, "signal">,
     ) => ResultAsync<M, SendError | CancelledError | ConfigurationError>
 }

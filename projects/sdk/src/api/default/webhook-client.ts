@@ -18,6 +18,7 @@ import {
 } from "#sdk/internal/webhooks"
 import * as Effect from "effect/Effect"
 import { ResultAsync } from "neverthrow"
+import type { MessageBuilder } from "#sdk/builders"
 import { CancelledError, ConfigurationError, SdkDefect } from "#sdk/errors"
 import type { Message } from "#sdk/messages"
 import { type Instance } from "./instance.js"
@@ -78,7 +79,7 @@ export interface WebhookClient extends AsyncDisposable {
     delete(options?: RequestOptions): ResultAsync<void, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
      * Send a webhook message and return the created message after Fluxer's HTTP response.
-     * A plain string sends only that text, as shorthand for `{ content }`.
+     * A plain string sends only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * The SDK uses wait=true, and mentions are disabled by default.
      * A supplied nonce requests best-effort duplicate suppression for five minutes, not exactly-once delivery. It is shared across all channels for this webhook, and repeating it with threadName fails, as WebhookForumPostOptions explains.
      * Without a nonce, none is sent unless a forward source supplies one, and a nonce on both the message and its forward source fails before dispatch.
@@ -107,7 +108,7 @@ export interface WebhookClient extends AsyncDisposable {
      * A confirmed inline HTTP 429 can replay copied data bytes, but file and stream inputs fail with rateLimit without being reopened or reread
      */
     send(
-        input: WebhookMessageInput | string,
+        input: WebhookMessageInput | MessageBuilder<true> | string,
         options?: RequestOptions,
     ): ResultAsync<Message, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
@@ -225,7 +226,7 @@ export function createWebhookClient(options: WebhookClientOptions): WebhookClien
                 "webhooks.deleteToken",
                 options,
             ),
-        send: (input: WebhookMessageInput | string, options?: RequestOptions) =>
+        send: (input: WebhookMessageInput | MessageBuilder<true> | string, options?: RequestOptions) =>
             executeOperation(
                 owner.run("webhooks.send", () => webhookSend(owner.id, input), options),
                 "webhooks.send",
