@@ -1,5 +1,7 @@
 import type * as Default from "../../../../src/index.js"
 import type * as Native from "../../../../src/effect.js"
+import type * as DefaultTesting from "../../../../src/testing.js"
+import type * as NativeTesting from "../../../../src/effect-testing.js"
 import type { AssertNever, PairFailures } from "./compare.js"
 
 // Public-client-contract.js checks these keys against its paired surface list
@@ -10,6 +12,7 @@ export type Paired = {
     Subscription: [Default.Subscription, Native.Subscription]
     Collector: [Default.Collector, Native.Collector]
     ReactionCollector: [Default.ReactionCollector, Native.ReactionCollector]
+    ScheduledTask: [Default.ScheduledTask, Native.ScheduledTask]
     Instance: [Default.Instance, Native.Instance]
     Discovery: [Default.Discovery, Native.Discovery]
     Presence: [Default.Presence, Native.Presence]
@@ -56,7 +59,8 @@ type Exceptions = {
     Subscription: "close"
 }
 
-// Local lookups and cache enumeration return the value directly in the default API and a never-failing Effect in the native API
+// Local lookups, cache enumeration and synchronous handle disposal return directly in the default API and as a
+// never-failing Effect in the native API
 type Lookups = {
     Channels: "get"
     ClientCache: "entries"
@@ -66,6 +70,7 @@ type Lookups = {
     Members: "get" | "getSelf"
     Messages: "get"
     Roles: "get" | "getAll"
+    ScheduledTask: "close"
     Stickers: "get"
     Users: "get" | "getSelf"
 }
@@ -74,3 +79,34 @@ type Lookups = {
 type IgnoredFailures = Default.CancelledError | Default.ConfigurationError
 
 export type PublicClientParity = AssertNever<PairFailures<Paired, Exceptions, Lookups, IgnoredFailures>>
+
+// Public-client-contract.js checks these keys against its paired testing surface list
+export type TestingPaired = {
+    TestClient: [DefaultTesting.TestClient, NativeTesting.TestClient]
+    TestBot: [DefaultTesting.TestBot, NativeTesting.TestBot]
+    TestRest: [DefaultTesting.TestRest, NativeTesting.TestRest]
+    TestRoute: [DefaultTesting.TestRoute, NativeTesting.TestRoute]
+    Fixtures: [DefaultTesting.Fixtures, NativeTesting.Fixtures]
+    fixtures: [typeof DefaultTesting.fixtures, typeof NativeTesting.fixtures]
+}
+
+// Synchronous test controls return void directly in the default API and a never-failing Effect in the native API
+type TestingLookups = {
+    TestClient: "emit" | "emitGatewayError" | "disconnect"
+    TestBot: "emit" | "emitGatewayError" | "disconnect"
+}
+
+// Promise-returning testing methods erase typed failures in their return type, while Effect testing methods declare them
+type TestingIgnoredFailures =
+    | Default.ConnectError
+    | Default.ApplicationError
+    | DefaultTesting.TestTimeoutError
+    | DefaultTesting.UnhandledTestFailuresError
+
+type TestingHandles = {
+    TestRoute: [DefaultTesting.TestRoute, NativeTesting.TestRoute]
+}
+
+export type TestingClientParity = AssertNever<
+    PairFailures<TestingPaired, {}, TestingLookups, TestingIgnoredFailures, TestingHandles>
+>

@@ -32,6 +32,7 @@ import type { ClientOwner } from "./client.js"
 import { failures, mapFailureCause } from "./effect-failures.js"
 import { inputId, record } from "./decode/primitives.js"
 import { readCaller, suspendInput, suspendMarked } from "./defects.js"
+import { validateRequestOptions } from "./request-options.js"
 import type { RequestOptions } from "#sdk/client"
 
 const maximum = 10_000
@@ -152,44 +153,21 @@ function wrappedFailure(
 }
 
 function validOptions(value: unknown, progress: boolean): PreviewOptions | InputValidationFailure {
-    if (value === undefined) return {}
-    if (!record(value)) return inputValidationFailure("options", "type", "Cleanup options must be an object")
-    const unsupported = unsupportedKeyFailure(
-        value,
-        progress ? ["timeoutMs", "signal", "onProgress"] : ["timeoutMs", "signal"],
-        "options",
-        progress ? "the cleanup options" : "the preview options",
-    )
-    if (unsupported) return unsupported
-    // Read each option once, so the validated values are the ones used
-    const timeoutMs = value.timeoutMs
-    if (
-        timeoutMs !== undefined &&
-        (typeof timeoutMs !== "number" ||
-            !Number.isSafeInteger(timeoutMs) ||
-            timeoutMs < 1 ||
-            timeoutMs > 2_147_483_647)
-    )
-        return inputValidationFailure(
-            "options.timeoutMs",
-            "range",
-            "Cleanup timeout must be an integer from 1 through 2,147,483,647 ms",
-        )
-    const signal = value.signal
-    if (
-        signal !== undefined &&
-        (!record(signal) ||
-            typeof signal.aborted !== "boolean" ||
-            typeof signal.addEventListener !== "function" ||
-            typeof signal.removeEventListener !== "function")
-    )
-        return inputValidationFailure("options.signal", "type", "Cleanup signal must be an AbortSignal")
-    const onProgress = progress ? value.onProgress : undefined
+    const validated = validateRequestOptions(value, {
+        keys: progress ? ["timeoutMs", "signal", "onProgress"] : ["timeoutMs", "signal"],
+        validateSignal: true,
+        label: progress ? "the cleanup options" : "the preview options",
+        objectMessage: "Cleanup options must be an object",
+        timeoutMessage: "Cleanup timeout must be an integer from 1 through 2,147,483,647 ms",
+        signalMessage: "Cleanup signal must be an AbortSignal",
+    })
+    if (validated instanceof InputValidationFailure) return validated
+    const onProgress = progress && value !== undefined ? (value as Record<string, unknown>).onProgress : undefined
     if (onProgress !== undefined && typeof onProgress !== "function")
         return inputValidationFailure("options.onProgress", "type", "Cleanup progress callback must be a function")
     return {
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        ...(signal === undefined ? {} : { signal: signal as unknown as AbortSignal }),
+        ...(validated.timeoutMs === undefined ? {} : { timeoutMs: validated.timeoutMs }),
+        ...(validated.signal === undefined ? {} : { signal: validated.signal as unknown as AbortSignal }),
         ...(onProgress === undefined ? {} : { onProgress: onProgress as (event: MessageCleanupProgress) => unknown }),
     }
 }

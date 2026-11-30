@@ -16,6 +16,7 @@ import {
 import { record } from "../decode/primitives.js"
 import { failures, TransportError } from "../effect-failures.js"
 import { linkRejectionError } from "../rejection-scope.js"
+import { readBoundedJson, type ReaderState } from "../response-json.js"
 
 /** Whether an operation's request may have reached Fluxer */
 export type Outcome = MessageOperationError["outcome"]
@@ -305,19 +306,7 @@ async function readApiError(
             sent: {},
             cleanupDefect: null,
         }
-    const reader = body.getReader()
-    const chunks: Uint8Array[] = []
-    let size = 0
-    let cancel: (() => void) | undefined
-    const cancelled = new Promise<"cancelled">((resolve) => {
-        cancel = () => resolve("cancelled")
-        signal.addEventListener("abort", cancel, { once: true })
-    })
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timedOut = new Promise<"timedOut">((resolve) => {
-        timer = setTimeout(() => resolve("timedOut"), errorBodyReadTimeoutMs)
-    })
-    let cancelBody = signal.aborted
+    const state: ReaderState = { reader: undefined, done: false }
     let result: ApiErrorDetail | null = null
     let providerCode: string | null = null
     let retryAfterMs: number | null = null
@@ -333,24 +322,15 @@ async function readApiError(
                 : new AggregateError([cleanupDefect, defect], "API error response cleanup failed")
     }
     try {
-        while (!cancelBody) {
-            const next = await Promise.race([reader.read(), cancelled, timedOut])
-            if (next === "cancelled" || next === "timedOut") {
-                cancelBody = true
-                break
-            }
-            if (next.done) break
-            size += next.value.byteLength
-            if (size > errorBodyMaxBytes) {
-                cancelBody = true
-                break
-            }
-            chunks.push(next.value)
-        }
-        if (!cancelBody) {
-            const data: unknown = JSON.parse(
-                new TextDecoder().decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))),
-            )
+        const read = await readBoundedJson(response, {
+            maxBytes: errorBodyMaxBytes,
+            signal,
+            timeoutMs: errorBodyReadTimeoutMs,
+            fatal: false,
+            state,
+        })
+        if (read.kind === "ok") {
+            const data = read.value
             // Signed upload destinations can be external storage, not a Fluxer API error source
             result = source === "fluxer" ? apiErrorDetail(data) : null
             providerCode = source === "fluxer" ? unrecognizedProviderCode(data) : null
@@ -370,15 +350,15 @@ async function readApiError(
         result = null
         providerCode = null
     } finally {
-        if (timer !== undefined) clearTimeout(timer)
-        if (cancel !== undefined) signal.removeEventListener("abort", cancel)
-        try {
-            reader.releaseLock()
-        } catch (error) {
-            recordCleanupDefect(error)
+        if (state.reader) {
+            try {
+                state.reader.releaseLock()
+            } catch (error) {
+                recordCleanupDefect(error)
+            }
         }
     }
-    if (cancelBody) {
+    if (!state.done) {
         try {
             await body.cancel()
         } catch (error) {

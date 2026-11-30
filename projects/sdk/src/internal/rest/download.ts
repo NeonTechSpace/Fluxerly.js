@@ -17,14 +17,16 @@ import type { Attachment, AttachmentDownloadFailure, AttachmentDownloadOptions }
 import { AttachmentDownloadError } from "#sdk/attachments"
 import { ClientClosedError, ConnectionError } from "#sdk/errors"
 import type { MessageCore } from "#sdk/messages"
-import { inputValidationFailure, unsupportedKeyFailure, type InputValidationConstraint } from "#sdk/input-validation"
+import { InputValidationFailure, inputValidationFailure, type InputValidationConstraint } from "#sdk/input-validation"
 import type { LogicalScheduler, LogicalTimer } from "#sdk/internal/logical-scheduler"
 import { maximumTimerMs } from "../clock.js"
+import { validateRequestOptions } from "../request-options.js"
 import { record } from "../decode/primitives.js"
 import { readCaller, suspendMarked, thrownCause } from "../defects.js"
 import { mapFailureCause, TransportError, withDeadline } from "../effect-failures.js"
 import type { InstanceEndpointContext } from "../instance.js"
 import type { HttpTransport } from "../transport/index.js"
+import { readBoundedBytes, type ReaderState } from "../response-json.js"
 import { completeCleanup } from "../transfer-source.js"
 import { discoveryFailures, RestFailure, restFailures } from "./classify.js"
 import type { RestRuntime } from "./owner.js"
@@ -413,37 +415,30 @@ function downloadInput(
     if (!record(options)) return invalid("options", "type", "Attachment download options must be an object")
     const maxBytes = options.maxBytes
     const attachmentUrl = attachment?.url
-    const unsupported = unsupportedKeyFailure(
-        options,
-        ["maxBytes", "timeoutMs", "signal"],
-        "options",
-        "the attachment download options",
-    )
-    if (unsupported) return new AttachmentDownloadError({ reason: "input", inputValidation: unsupported.detail })
-    if (streamed) {
-        // Buffered default calls validate cancellation at their operation adapter, while a stream owns its idle signal
-        const signal = options.signal
+    // Buffered default calls validate cancellation at their operation adapter, while a stream owns its idle signal
+    const validated = validateRequestOptions(options, {
+        keys: ["maxBytes", "timeoutMs", "signal"],
+        required: true,
+        defaultTimeoutMs,
+        validateSignal: streamed,
+        label: "the attachment download options",
+        objectMessage: "Attachment download options must be an object",
+        signalMessage: "Attachment signal must be AbortSignal-compatible",
+        timeoutMessage: "Attachment timeoutMs must be an integer from 1 through 2,147,483,647 ms",
+    })
+    if (validated instanceof InputValidationFailure) {
+        // Preserve reporting options.maxBytes before options.timeoutMs when both are invalid
         if (
-            signal !== undefined &&
-            (!record(signal) ||
-                typeof signal.aborted !== "boolean" ||
-                typeof signal.addEventListener !== "function" ||
-                typeof signal.removeEventListener !== "function")
+            validated.detail.path === "options.timeoutMs" &&
+            (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
         )
-            return invalid("options.signal", "type", "Attachment signal must be AbortSignal-compatible")
+            return invalid("options.maxBytes", "range", "Attachment maxBytes must be a positive safe integer")
+        return new AttachmentDownloadError({ reason: "input", inputValidation: validated.detail })
     }
     // Fluxer decides how large an attachment may be, per instance, bot and person, so the caller's limit is the only one
     if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
         return invalid("options.maxBytes", "range", "Attachment maxBytes must be a positive safe integer")
-    const timeoutMs = options.timeoutMs
-    const timeout = timeoutMs === undefined ? defaultTimeoutMs : timeoutMs
-    if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > maximumTimerMs)
-        return invalid(
-            "options.timeoutMs",
-            "range",
-            "Attachment timeoutMs must be an integer from 1 through 2,147,483,647 ms",
-        )
-    return { maxBytes, timeout, attachmentUrl }
+    return { maxBytes, timeout: validated.timeoutMs!, attachmentUrl }
 }
 
 /** Fluxer's API-proxied attachment route shape, matching AttachmentPublicUrl.ts at 66cede64 */
@@ -692,8 +687,7 @@ export function downloadAttachment<M extends MessageCore>(
         runtime.operations.add(operation)
         let controller: AbortController | undefined
         let response: Response | undefined
-        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-        let ended = false
+        const readState: ReaderState = { reader: undefined, done: false }
         let settled = Promise.resolve()
         let release: (() => void) | undefined
         const cancel = async (action: () => void | PromiseLike<void>) => {
@@ -705,11 +699,11 @@ export function downloadAttachment<M extends MessageCore>(
             }
         }
         const closeBody = async () => {
-            if (reader) {
-                const current = reader
-                reader = undefined
+            if (readState.reader) {
+                const current = readState.reader
+                readState.reader = undefined
                 await completeCleanup([
-                    ...(!ended ? [() => cancel(() => current.cancel())] : []),
+                    ...(!readState.done ? [() => cancel(() => current.cancel())] : []),
                     () => current.releaseLock(),
                 ])
             } else if (response && !response.bodyUsed) {
@@ -746,33 +740,21 @@ export function downloadAttachment<M extends MessageCore>(
                             if (Number(declared) > maxBytes)
                                 throw new AttachmentDownloadError({ reason: "tooLarge", status: response.status })
                         }
-                        reader = response.body?.getReader()
-                        if (!reader) {
-                            ended = true
+                        const read = await readBoundedBytes(response, {
+                            maxBytes,
+                            state: readState,
+                            validateChunk: (chunk) =>
+                                chunk instanceof Uint8Array && chunk.buffer instanceof ArrayBuffer,
+                        })
+                        if (read.kind === "missing") {
+                            readState.done = true
                             return new Uint8Array()
                         }
-                        const chunks: Uint8Array[] = []
-                        let total = 0
-                        while (true) {
-                            const next = await reader.read()
-                            if (next.done) {
-                                ended = true
-                                break
-                            }
-                            if (!(next.value instanceof Uint8Array) || !(next.value.buffer instanceof ArrayBuffer))
-                                throw new AttachmentDownloadError({ reason: "response", status: response.status })
-                            total += next.value.byteLength
-                            if (!Number.isSafeInteger(total) || total > maxBytes)
-                                throw new AttachmentDownloadError({ reason: "tooLarge", status: response.status })
-                            chunks.push(next.value)
-                        }
-                        const output = new Uint8Array(total)
-                        let offset = 0
-                        for (const chunk of chunks) {
-                            output.set(chunk, offset)
-                            offset += chunk.byteLength
-                        }
-                        return output
+                        if (read.kind === "tooLarge")
+                            throw new AttachmentDownloadError({ reason: "tooLarge", status: response.status })
+                        if (read.kind !== "ok")
+                            throw new AttachmentDownloadError({ reason: "response", status: response.status })
+                        return read.bytes
                     })()
                     // allow-silent: The work promise itself is returned and its rejection observed by the caller, so this only records settlement
                     settled = work.then(

@@ -15,6 +15,7 @@ import { guildFetch, memberFetch, roleList } from "./guilds.js"
 import { inputId, record } from "./decode/primitives.js"
 import { suspendInput } from "./defects.js"
 import { evaluateMemberHierarchy, evaluateRoleManagement } from "./role-hierarchy.js"
+import { validateRequestOptions } from "./request-options.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RequestOptions } from "#sdk/client"
 
@@ -88,16 +89,17 @@ function roleTarget(value: unknown): RoleReference | InputValidationFailure {
 }
 
 function options(value: unknown): CanManageOptions | InputValidationFailure {
-    if (value === undefined) return {}
-    if (!record(value)) return inputValidationFailure("options", "type", "Hierarchy options must be an object")
-    const unsupported = unsupportedKeyFailure(
-        value,
-        ["timeoutMs", "signal", "actorUserId", "preferCache"],
-        "options",
-        "the hierarchy options",
-    )
-    if (unsupported) return unsupported
-    const rawActorUserId = value.actorUserId
+    const validated = validateRequestOptions(value, {
+        keys: ["timeoutMs", "signal", "actorUserId", "preferCache"],
+        validateSignal: true,
+        label: "the hierarchy options",
+        objectMessage: "Hierarchy options must be an object",
+        timeoutMessage: "Hierarchy timeout must be an integer from 1 through 2,147,483,647 ms",
+        signalMessage: "Hierarchy signal must be an AbortSignal",
+    })
+    if (validated instanceof InputValidationFailure) return validated
+    const recordValue = value as Record<string, unknown> | undefined
+    const rawActorUserId = recordValue?.actorUserId
     const actorUserId = rawActorUserId === undefined ? undefined : inputId(rawActorUserId)
     if (rawActorUserId !== undefined && actorUserId === undefined)
         return inputValidationFailure(
@@ -105,35 +107,13 @@ function options(value: unknown): CanManageOptions | InputValidationFailure {
             "format",
             "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
-    const timeoutMs = value.timeoutMs
-    if (
-        timeoutMs !== undefined &&
-        (typeof timeoutMs !== "number" ||
-            !Number.isSafeInteger(timeoutMs) ||
-            timeoutMs < 1 ||
-            timeoutMs > 2_147_483_647)
-    )
-        return inputValidationFailure(
-            "options.timeoutMs",
-            "range",
-            "Hierarchy timeout must be an integer from 1 through 2,147,483,647 ms",
-        )
-    const signal = value.signal
-    if (
-        signal !== undefined &&
-        (!record(signal) ||
-            typeof signal.aborted !== "boolean" ||
-            typeof signal.addEventListener !== "function" ||
-            typeof signal.removeEventListener !== "function")
-    )
-        return inputValidationFailure("options.signal", "type", "Hierarchy signal must be an AbortSignal")
-    const preferCache = value.preferCache
+    const preferCache = recordValue?.preferCache
     if (preferCache !== undefined && typeof preferCache !== "boolean")
         return inputValidationFailure("options.preferCache", "type", "The option preferCache must be a boolean")
     // Keep only the validated settings: The requests use their own remaining deadlines
     return {
         ...(actorUserId === undefined ? {} : { actorUserId }),
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(validated.timeoutMs === undefined ? {} : { timeoutMs: validated.timeoutMs }),
         ...(preferCache === undefined ? {} : { preferCache }),
     }
 }

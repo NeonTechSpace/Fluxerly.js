@@ -13,6 +13,7 @@ import { calculatePermissions } from "./permissions.js"
 import { encodeMemberSearchQuery, memberSearch } from "./member-search.js"
 import { Pagination, defaultMaxPages } from "./pagination.js"
 import { suspendInput } from "./defects.js"
+import { validateRequestOptions } from "./request-options.js"
 import { inputId, record } from "./decode/primitives.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RequestOptions } from "#sdk/client"
@@ -40,23 +41,15 @@ export function searchMembers(
     return suspendInput(() => {
         const request = memberSearch(guildId, query)
         if (request instanceof InputValidationFailure) return invalid(request)
-        if (options !== undefined && !record(options))
-            return invalid(inputValidationFailure("options", "type", "Member search options must be an object"))
-        const unsupported = record(options)
-            ? unsupportedKeyFailure(options, ["timeoutMs", "signal"], "options", "the member search options")
-            : undefined
-        if (unsupported) return invalid(unsupported)
-        const timeoutInput = options?.timeoutMs
-        const timeout = timeoutInput === undefined ? (owner.defaultTimeoutMs ?? 30_000) : timeoutInput
-        if (!positive(timeout) || timeout > 2_147_483_647)
-            return invalid(
-                inputValidationFailure(
-                    "options.timeoutMs",
-                    "range",
-                    "Member search timeout must be an integer from 1 through 2,147,483,647 ms",
-                ),
-            )
-        return Effect.succeed([request, timeout] as const)
+        const validatedOptions = validateRequestOptions(options, {
+            keys: ["timeoutMs", "signal"],
+            defaultTimeoutMs: owner.defaultTimeoutMs ?? 30_000,
+            label: "the member search options",
+            objectMessage: "Member search options must be an object",
+            timeoutMessage: "Member search timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validatedOptions instanceof InputValidationFailure) return invalid(validatedOptions)
+        return Effect.succeed([request, validatedOptions.timeoutMs!] as const)
     }).pipe(Effect.flatMap(([request, timeout]) => searchValidated(owner, request, timeout)))
 }
 
@@ -170,13 +163,14 @@ export function searchMemberPagination(
                     "The limit maxItems is required and must be a positive safe integer",
                 ),
             )
-        if (options !== undefined && !record(options))
-            return invalid(inputValidationFailure("options", "type", "Member search options must be an object"))
         // The native Effect API cancels by interruption, so its options have no signal
-        const unsupportedOption = record(options)
-            ? unsupportedKeyFailure(options, ["timeoutMs"], "options", "the member search options")
-            : undefined
-        if (unsupportedOption) return invalid(unsupportedOption)
+        const validatedOptions = validateRequestOptions(options, {
+            keys: ["timeoutMs"],
+            label: "the member search options",
+            objectMessage: "Member search options must be an object",
+            timeoutMessage: "Member search timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validatedOptions instanceof InputValidationFailure) return invalid(validatedOptions)
         const pageSize = limits.pageSize === undefined ? 100 : limits.pageSize,
             maxPagesInput = limits.maxPages
         if (!positive(pageSize) || pageSize > 100)
@@ -196,15 +190,7 @@ export function searchMemberPagination(
                 ),
             )
         const maxPages = maxPagesInput ?? defaultMaxPages(maxItems, pageSize)
-        const timeoutMs = options?.timeoutMs
-        if (timeoutMs !== undefined && (!positive(timeoutMs) || timeoutMs > 2_147_483_647))
-            return invalid(
-                inputValidationFailure(
-                    "options.timeoutMs",
-                    "range",
-                    "Member search timeout must be an integer from 1 through 2,147,483,647 ms",
-                ),
-            )
+        const timeoutMs = validatedOptions.timeoutMs
         const guildId = inputId(rawGuildId)
         if (guildId === undefined)
             return invalid(

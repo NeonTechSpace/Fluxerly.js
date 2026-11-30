@@ -7,15 +7,14 @@
 import type { ResourceCacheSettings } from "#sdk/cache"
 import type { CacheDiagnostic } from "#sdk/client"
 import type { DirectMessageChannel, User } from "#sdk/users"
-import { ExpiryQueue, ExpiryTimer } from "./expiry-queue.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
 import { retentionAge } from "./retention-age.js"
-import { cacheStats, readStats } from "./cache.js"
+import { BoundedExpiryStore, emptyCacheDiagnostic, jsonByteLength } from "./bounded-expiry-store.js"
 
 export type UserResources = { users: User; directMessages: DirectMessageChannel }
 type Kind = keyof UserResources
-type Entry = { kind: Kind; value: User | DirectMessageChannel; bytes: number; expires: number | null }
+const kinds: readonly Kind[] = ["users", "directMessages"]
 const targetGuardCapacity = 256
 
 export type UserCacheGuard = {
@@ -31,9 +30,7 @@ export type UserCacheGuard = {
 
 /** Optional client-owned public snapshots with collection and per-resource stale-completion fences */
 export class UserCache {
-    #entries = { users: new Map<string, Entry>(), directMessages: new Map<string, Entry>() }
-    #bytes = { users: 0, directMessages: 0 }
-    readonly #stats = { users: cacheStats(), directMessages: cacheStats() }
+    readonly #stores: Partial<Record<Kind, BoundedExpiryStore<string, User | DirectMessageChannel>>> = {}
     #collectionEpoch = { users: {}, directMessages: {} }
     #targetEpoch = { users: {}, directMessages: {} }
     // Keep only the latest active guard per ID, with a conservative collection fence if callers exceed the bound
@@ -42,27 +39,38 @@ export class UserCache {
         directMessages: new Map<string, UserCacheGuard>(),
     }
     #closed = false
-    #expiry = new ExpiryQueue<Entry & { expires: number }>(
-        (entry) => this.#entries[entry.kind].get(entry.value.id) === entry,
-    )
-    #timer: ExpiryTimer
 
     constructor(
         private readonly settings: Partial<Record<Kind, Required<ResourceCacheSettings>>>,
-        private readonly now: () => number,
+        now: () => number,
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
         private readonly report: (error: unknown) => void = () => undefined,
     ) {
-        this.#timer = new ExpiryTimer(
-            "user cache",
-            now,
-            () => {
-                this.#purge()
-                this.#schedule()
-            },
-            logical,
-        )
+        for (const kind of kinds) {
+            const config = settings[kind]
+            if (!config) continue
+            const onRemoved = (id: string) => {
+                if (this.changes?.active) this.changes.record(kind, "delete", id)
+            }
+            this.#stores[kind] = new BoundedExpiryStore<string, User | DirectMessageChannel>({
+                owner: "user cache",
+                maxSize: config.maxEntries,
+                maxBytes: config.maxBytes,
+                now,
+                logical,
+                sizeOf: jsonByteLength,
+                onSet: (id) => {
+                    if (this.changes?.active) this.changes.record(kind, "set", id)
+                },
+                onDelete: onRemoved,
+                onEvict: onRemoved,
+                onExpire: onRemoved,
+                onClear: (hadEntries) => {
+                    if (hadEntries && this.changes?.active) this.changes.record(kind, "clear", null)
+                },
+            })
+        }
     }
 
     begin(
@@ -94,9 +102,8 @@ export class UserCache {
         // other channels stay until then, while the collection fence above covers overlapping reads.
         // Any other mutation without an ID can change unknown resources, so it clears the whole kind
         if (mutation && !opensConversation) {
-            if (options.id === undefined) this.#clearKind(kind)
-            else this.#remove(kind, options.id)
-            this.#schedule()
+            if (options.id === undefined) this.#stores[kind]?.clear()
+            else this.#stores[kind]?.delete(options.id)
         }
         return guard
     }
@@ -117,54 +124,31 @@ export class UserCache {
             return
         }
         const settings = this.settings[guard.kind]
+        const store = this.#stores[guard.kind]
         // An opening's returned channels replace their own snapshots below, and no other snapshot changed
         if (guard.mutation) {
             if (!guard.opensConversation) {
-                if (guard.id === undefined) this.#clearKind(guard.kind)
-                else this.#remove(guard.kind, guard.id)
+                if (guard.id === undefined) store?.clear()
+                else store?.delete(guard.id)
             }
-        } else if (guard.replace) this.#clearKind(guard.kind)
-        if (settings && settings.maxAgeMs !== 0 && settings.maxEntries !== 0) {
-            this.#purge()
-            for (const value of values) this.#observe(guard.kind, value, settings)
+        } else if (guard.replace) store?.clear()
+        if (settings && store && settings.maxAgeMs !== 0 && settings.maxEntries !== 0) {
+            store.purge()
+            for (const value of values) this.#observe(guard.kind, value, settings, store)
         }
         this.#finish(guard)
-        this.#schedule()
     }
 
     get<K extends Kind>(kind: K, id: string): UserResources[K] | undefined {
-        const entry = this.#peek(kind, id)
-        // A disabled kind holds nothing, so its lookups are not counted
-        if (this.settings[kind]) this.#stats[kind][entry ? "hits" : "misses"]++
-        if (!entry) return undefined
-        this.#entries[kind].delete(id)
-        this.#entries[kind].set(id, entry)
-        return entry.value as UserResources[K]
+        return this.#stores[kind]?.get(id) as UserResources[K] | undefined
     }
 
     diagnostics(kind: Kind): CacheDiagnostic {
-        this.#purge()
-        this.#schedule()
-        const settings = this.settings[kind]
-        return {
-            configured: settings !== undefined,
-            retainedEntries: this.#entries[kind].size,
-            accountedBytes: this.#bytes[kind],
-            maxEntries: settings?.maxEntries ?? null,
-            maxBytes: settings?.maxBytes ?? null,
-            ...readStats(this.#stats[kind]),
-        }
+        return this.#stores[kind]?.diagnostics() ?? emptyCacheDiagnostic()
     }
 
     entries<K extends Kind>(kind: K, limit: number): readonly UserResources[K][] {
-        this.#purge()
-        this.#schedule()
-        const entries: UserResources[K][] = []
-        for (const entry of this.#entries[kind].values()) {
-            entries.push(entry.value as UserResources[K])
-            if (entries.length === limit) break
-        }
-        return Object.freeze(entries)
+        return (this.#stores[kind]?.entries(limit) ?? Object.freeze([])) as readonly UserResources[K][]
     }
 
     /** Release retained account/conversation observations and make reads begun earlier ineligible to restore them */
@@ -177,13 +161,12 @@ export class UserCache {
         if (this.#closed) return
         if (id === undefined) {
             this.#advanceCollection(kind)
-            this.#clearKind(kind)
+            this.#stores[kind]?.clear()
         } else {
             this.#targetEpoch[kind] = {}
             this.#targets[kind].delete(id)
-            this.#remove(kind, id)
+            this.#stores[kind]?.delete(id)
         }
-        this.#schedule()
     }
 
     failed(guard: UserCacheGuard) {
@@ -199,23 +182,21 @@ export class UserCache {
     gap(affects?: (guildId: string | null | undefined) => boolean) {
         if (!affects || affects(undefined)) {
             this.#advanceCollection("users")
-            this.#clearKind("users")
+            this.#stores.users?.clear()
         }
         if (!affects || affects(null)) {
             this.#advanceCollection("directMessages")
-            this.#clearKind("directMessages")
+            this.#stores.directMessages?.clear()
         }
-        this.#schedule()
     }
 
     close() {
         if (this.#closed) return
         this.#closed = true
-        this.#advanceCollection("users")
-        this.#advanceCollection("directMessages")
-        this.#clearKind("users")
-        this.#clearKind("directMessages")
-        this.#schedule()
+        for (const kind of kinds) {
+            this.#advanceCollection(kind)
+            this.#stores[kind]?.dispose()
+        }
     }
 
     #advanceCollection(kind: Kind) {
@@ -235,79 +216,19 @@ export class UserCache {
             this.#targets[guard.kind].delete(guard.id)
     }
 
-    #peek(kind: Kind, id: string) {
-        const entry = this.#entries[kind].get(id)
-        if (entry && entry.expires !== null && entry.expires <= this.now()) {
-            this.#remove(kind, id)
-            this.#stats[kind].evictions.expiry++
-            return undefined
-        }
-        return entry
-    }
-
-    /** Remove one retained snapshot, reporting the deletion unless the caller replaces it. Returns whether one was removed */
-    #remove(kind: Kind, id: string, notify = true): boolean {
-        const entry = this.#entries[kind].get(id)
-        if (!entry) return false
-        this.#entries[kind].delete(id)
-        this.#bytes[kind] -= entry.bytes
-        if (notify && this.changes?.active) this.changes.record(kind, "delete", id)
-        return true
-    }
-
-    #clearKind(kind: Kind) {
-        const held = this.#entries[kind].size > 0
-        this.#entries[kind].clear()
-        this.#bytes[kind] = 0
-        if (held && this.changes?.active) this.changes.record(kind, "clear", null)
-    }
-
-    #observe(kind: Kind, value: User | DirectMessageChannel, settings: Required<ResourceCacheSettings>) {
+    #observe(
+        kind: Kind,
+        value: User | DirectMessageChannel,
+        settings: Required<ResourceCacheSettings>,
+        store: BoundedExpiryStore<string, User | DirectMessageChannel>,
+    ) {
         const resolved = retentionAge(settings.maxAgeMs, value, `${kind} cache`, "snapshot")
         if (this.#closed) return
         if ("error" in resolved) {
-            this.#remove(kind, value.id)
+            store.delete(value.id)
             this.report(resolved.error)
             return
         }
-        const age = resolved.age
-        // A replacement reports one set, while an older copy that the new one cannot replace reports a delete
-        const replaced = this.#remove(kind, value.id, false)
-        const bytes = age === 0 ? 0 : Buffer.byteLength(JSON.stringify(value))
-        if (age === 0 || bytes > settings.maxBytes) {
-            if (replaced && this.changes?.active) this.changes.record(kind, "delete", value.id)
-            return
-        }
-        const entries = this.#entries[kind]
-        while (entries.size >= settings.maxEntries || this.#bytes[kind] > settings.maxBytes - bytes) {
-            this.#remove(kind, entries.keys().next().value!)
-            this.#stats[kind].evictions.capacity++
-        }
-        const entry: Entry = {
-            kind,
-            value,
-            bytes,
-            expires: age === null ? null : this.now() + age,
-        }
-        entries.set(value.id, entry)
-        this.#bytes[kind] += bytes
-        if (entry.expires !== null) this.#expiry.push(entry as Entry & { expires: number })
-        if (this.changes?.active) this.changes.record(kind, "set", value.id)
-    }
-
-    #purge() {
-        this.#expiry.purge(this.now(), (entry) => {
-            if (this.#remove(entry.kind, entry.value.id)) this.#stats[entry.kind].evictions.expiry++
-        })
-    }
-
-    #schedule() {
-        if (this.#closed) {
-            this.#timer.cancel()
-            this.#expiry.clear()
-            return
-        }
-        this.#expiry.compact(this.#entries.users.size + this.#entries.directMessages.size)
-        this.#timer.set(this.#expiry.next())
+        store.set(value.id, value, { maxAgeMs: resolved.age })
     }
 }

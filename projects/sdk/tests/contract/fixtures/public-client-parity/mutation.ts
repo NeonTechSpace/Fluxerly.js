@@ -39,4 +39,23 @@ interface NativeAudit {
     wait(): Effect.Effect<void>
 }
 
+interface DefaultWaitOptions {
+    readonly timeoutMs?: number
+}
+
+interface NativeWaitOptions {
+    readonly timeoutMs?: number // parity-testing-option
+}
+
+interface DefaultTestingHarness {
+    idle(options?: DefaultWaitOptions): Promise<void>
+}
+
+interface NativeTestingHarness {
+    idle(options?: NativeWaitOptions): Effect.Effect<void, AuditFailure>
+}
+
 export type AuditParity = AssertNever<PairFailures<{ Audit: [DefaultAudit, NativeAudit] }>>
+export type TestingHarnessParity = AssertNever<
+    PairFailures<{ Harness: [DefaultTestingHarness, NativeTestingHarness] }, {}, {}, AuditFailure>
+>

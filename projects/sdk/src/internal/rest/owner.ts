@@ -20,7 +20,7 @@ import type { MessageBuilder } from "#sdk/builders"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import { responseFieldText } from "#sdk/api-errors"
 import { MessageError, MessageOperationError, type MessageOperationFailure, type SendError } from "#sdk/message-errors"
-import { InputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
+import { InputValidationFailure } from "#sdk/input-validation"
 import type {
     EditMessageInput,
     ForwardMessageInput,
@@ -47,7 +47,7 @@ import { WebhookOperationError, type WebhookOperation } from "#sdk/webhooks"
 import { UserOperationError, type UserOperation } from "#sdk/users"
 import { BotApplicationOperationError, type BotApplicationOperation } from "#sdk/application"
 import { GatewayOperationError, type GatewayBotInfo } from "#sdk/gateway"
-import { maximumTimerMs } from "../clock.js"
+import { defaultRequestOptionKeys, validateRequestOptions, type ValidatedRequestOptions } from "../request-options.js"
 import { inputId, inputIds, record, snapshotArray } from "../decode/primitives.js"
 import { failingFieldPath } from "../decode/trace.js"
 import { inputDefect, suspendInput } from "../defects.js"
@@ -117,9 +117,6 @@ import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 /** An attempt that a confirmed rate limit ended */
 type RetryAttempt = Extract<AttemptResult<unknown>, { readonly kind: "retry" }>
 
-function operationTimeout(value: unknown): value is number {
-    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= maximumTimerMs
-}
 // JSON.stringify writes a lone surrogate as an escape and a valid pair as its own characters, so in the JSON the SDK
 // encodes, such an escape after an even run of backslashes is a lone surrogate
 const loneSurrogateEscape = /(?<!\\)(?:\\\\)*\\ud[89a-f][0-9a-f]{2}/
@@ -354,22 +351,8 @@ async function readDecoded<A>(
     return decoded
 }
 
-/** Read operation options and their requested deadline once. Only an application getter or proxy can throw here */
-function deadlineOption(options: unknown): { readonly valid: boolean; readonly timeoutMs: unknown } {
-    if (options !== undefined && !record(options)) return { valid: false, timeoutMs: undefined }
-    return { valid: true, timeoutMs: options?.timeoutMs }
-}
-
 /** Options every REST operation accepts. The Effect API has no signal, but accepting it keeps both APIs' checks equal */
-const operationOptionKeys: readonly string[] = ["timeoutMs", "signal"]
-
-/** Reject the first options key outside keys, naming it with the closest supported key */
-function unsupportedOptionFailure(options: unknown, keys: readonly string[]): RestFailure | undefined {
-    const unsupported = record(options)
-        ? unsupportedKeyFailure(options, keys, "options", "the operation options")
-        : undefined
-    return unsupported && inputFailure(unsupported.detail)
-}
+const operationOptionKeys = defaultRequestOptionKeys
 
 /** How one operation is scheduled through repeated attempts */
 interface ExchangeOptions<A> {
@@ -1826,26 +1809,17 @@ export class RestOwner<M extends MessageCore = Message> {
                         "Text must not contain a lone surrogate, half of a character such as an emoji. Clean it with text.truncate, text.split or toWellFormed()",
                     ),
                 )
-            let requested: ReturnType<typeof deadlineOption>
-            let unsupported: RestFailure | undefined
+            let validated: ValidatedRequestOptions | InputValidationFailure
             try {
-                requested = deadlineOption(options)
-                unsupported = unsupportedOptionFailure(options, optionKeys)
+                validated = validateRequestOptions(options, {
+                    keys: optionKeys,
+                    defaultTimeoutMs: runtime.settings.defaultTimeoutMs,
+                })
             } catch (error) {
                 return Effect.failCause(inputDefect(error))
             }
-            if (!requested.valid)
-                return Effect.fail(localInputFailure("options", "type", "Operation options must be an object"))
-            if (unsupported) return Effect.fail(unsupported)
-            const timeout = requested.timeoutMs === undefined ? runtime.settings.defaultTimeoutMs : requested.timeoutMs
-            if (!operationTimeout(timeout))
-                return Effect.fail(
-                    localInputFailure(
-                        "options.timeoutMs",
-                        "range",
-                        "Operation timeoutMs must be an integer from 1 through 2,147,483,647 ms",
-                    ),
-                )
+            if (validated instanceof InputValidationFailure) return Effect.fail(inputFailure(validated.detail))
+            const timeout = validated.timeoutMs!
             const bytes = Buffer.byteLength(request.body?.json ?? "")
             const uploadBytes = request.body?.files.reduce((sum, file) => sum + file.size, 0) ?? 0
             const oversized = oversizedFailure(bytes, uploadBytes, {

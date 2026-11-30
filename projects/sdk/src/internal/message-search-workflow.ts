@@ -11,6 +11,7 @@ import type { ClientOwner } from "./client.js"
 import { encodeMessageSearch } from "./message-search.js"
 import { record } from "./decode/primitives.js"
 import { Pagination, defaultMaxPages } from "./pagination.js"
+import { validateRequestOptions } from "./request-options.js"
 import { suspendInput } from "./defects.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RequestOptions } from "#sdk/client"
@@ -66,14 +67,15 @@ export function searchMessagePagination<M extends MessageCore = Message>(
                     "The limit maxItems is required and must be a positive safe integer",
                 ),
             )
-        if (options !== undefined && !record(options))
-            return invalid(inputValidationFailure("options", "type", "Message search options must be an object"))
         // The native Effect API cancels by interruption, so its options have no signal
-        const unsupportedOption = record(options)
-            ? unsupportedKeyFailure(options, ["timeoutMs"], "options", "the message search options")
-            : undefined
-        if (unsupportedOption) return invalid(unsupportedOption)
-        const timeoutMs = options?.timeoutMs
+        const validatedOptions = validateRequestOptions(options, {
+            keys: ["timeoutMs"],
+            label: "the message search options",
+            objectMessage: "Message search options must be an object",
+            timeoutMessage: "Message search timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validatedOptions instanceof InputValidationFailure) return invalid(validatedOptions)
+        const timeoutMs = validatedOptions.timeoutMs
         const pageSize = pageSizeInput === undefined ? 25 : pageSizeInput
         if (!positive(pageSize) || pageSize > 25)
             return invalid(
@@ -89,14 +91,6 @@ export function searchMessagePagination<M extends MessageCore = Message>(
                     "limits.maxPages",
                     "range",
                     "The limit maxPages must be a positive safe integer",
-                ),
-            )
-        if (timeoutMs !== undefined && (!positive(timeoutMs) || timeoutMs > 2_147_483_647))
-            return invalid(
-                inputValidationFailure(
-                    "options.timeoutMs",
-                    "range",
-                    "Message search timeout must be an integer from 1 through 2,147,483,647 ms",
                 ),
             )
         const validated = encodeMessageSearch(context, filters)

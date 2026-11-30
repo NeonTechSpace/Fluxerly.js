@@ -26,13 +26,12 @@ import {
     dispatchMemberTarget,
 } from "./guilds.js"
 import { expressionItems } from "./expressions.js"
-import { ExpiryQueue, ExpiryTimer } from "./expiry-queue.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
 import { retentionAge } from "./retention-age.js"
 import { identifier, record } from "./decode/primitives.js"
-import { cacheStats, readStats } from "./cache.js"
 import { compareRoleHierarchy } from "./role-hierarchy.js"
+import { bigIntJsonByteLength, BoundedExpiryStore, emptyCacheDiagnostic } from "./bounded-expiry-store.js"
 
 export type ResourceKind = "guilds" | "members" | "roles" | "emojis" | "stickers"
 export type Resources = {
@@ -62,7 +61,6 @@ export type ResourceGuard = ResourceRequest & {
     gapped: boolean
     success: boolean
 }
-type Entry = { selection: Selection; value: Snapshot; bytes: number; expires: number | null }
 const kinds = ["guilds", "members", "roles", "emojis", "stickers"] as const
 const key = (selection: Selection) => `${selection.guildId}:${selection.id ?? selection.guildId}`
 /** Public cache change key: The guild ID for guilds, otherwise guildId:id */
@@ -71,63 +69,63 @@ const changeKey = (selection: Selection) =>
 const overlaps = (a: Selection, b: Selection) =>
     a.kind === b.kind && a.guildId === b.guildId && (a.id === undefined || b.id === undefined || a.id === b.id)
 
+function selectionOf(kind: ResourceKind, value: Snapshot): Selection {
+    return {
+        kind,
+        guildId: "guildId" in value ? value.guildId : value.id,
+        id: "userId" in value ? value.userId : value.id,
+    }
+}
+
 /** One client's resource observations. REST owns bounded request admission and this owner retains no historical tombstones */
 export class GuildCache {
-    #entries = {
-        guilds: new Map<string, Entry>(),
-        members: new Map<string, Entry>(),
-        roles: new Map<string, Entry>(),
-        emojis: new Map<string, Entry>(),
-        stickers: new Map<string, Entry>(),
-    }
-    #bytes = { guilds: 0, members: 0, roles: 0, emojis: 0, stickers: 0 }
-    readonly #stats = {
-        guilds: cacheStats(),
-        members: cacheStats(),
-        roles: cacheStats(),
-        emojis: cacheStats(),
-        stickers: cacheStats(),
-    }
+    readonly #stores: Partial<Record<ResourceKind, BoundedExpiryStore<string, Snapshot>>> = {}
     #requests = new Set<ResourceGuard>()
     /** Guilds whose every role is retained */
     readonly #completeRoles = new Set<string>()
     #generation = 0
     #closed = false
-    #expiry = new ExpiryQueue<Entry & { expires: number }>(
-        (entry) => this.#entries[entry.selection.kind].get(key(entry.selection)) === entry,
-    )
-    #timer: ExpiryTimer
 
     constructor(
         private readonly settings: ResourceConfiguration,
-        private readonly now: () => number,
+        now: () => number,
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
         private readonly report: (error: unknown) => void = () => undefined,
         /** Whether a guild's shard is connected, so that its role events keep a role list read now current */
         private readonly live: (guildId: string) => boolean = () => true,
     ) {
-        this.#timer = new ExpiryTimer(
-            "guild cache",
-            now,
-            () => {
-                this.#purge()
-                this.#schedule()
-            },
-            logical,
-        )
+        for (const kind of kinds) {
+            const config = settings[kind]
+            if (!config) continue
+            const onRemoved = (_entryKey: string, value: Snapshot) => {
+                const selection = selectionOf(kind, value)
+                if (kind === "roles") this.#completeRoles.delete(selection.guildId)
+                this.#changed("delete", selection)
+            }
+            this.#stores[kind] = new BoundedExpiryStore<string, Snapshot>({
+                owner: "guild cache",
+                maxSize: config.maxEntries,
+                maxBytes: config.maxBytes,
+                now,
+                logical,
+                sizeOf: bigIntJsonByteLength,
+                onSet: (_entryKey, value) => this.#changed("set", selectionOf(kind, value)),
+                onDelete: onRemoved,
+                onEvict: onRemoved,
+                onExpire: onRemoved,
+                onClear: (hadEntries) => {
+                    if (kind === "roles") this.#completeRoles.clear()
+                    if (hadEntries && this.changes?.active) this.changes.record(kind, "clear", null)
+                },
+            })
+        }
     }
 
     get<K extends ResourceKind>(kind: K, guildId: string, id?: string): Resources[K] | undefined {
-        const selection = { kind, guildId, ...(id === undefined ? {} : { id }) }
-        const entry = this.#peek(selection)
-        // A disabled kind holds nothing, so its lookups are not counted
-        if (this.settings[kind]) this.#stats[kind][entry ? "hits" : "misses"]++
-        if (!entry) return undefined
-        const entries = this.#entries[kind]
-        entries.delete(key(selection))
-        entries.set(key(selection), entry)
-        return entry.value as Resources[K]
+        const store = this.#stores[kind]
+        if (!store) return undefined
+        return store.get(key({ kind, guildId, ...(id === undefined ? {} : { id }) })) as Resources[K] | undefined
     }
 
     /**
@@ -135,7 +133,8 @@ export class GuildCache {
      * gives undefined, as a lookup would
      */
     peek<K extends ResourceKind>(kind: K, guildId: string, id?: string): Resources[K] | undefined {
-        return this.#peek({ kind, guildId, ...(id === undefined ? {} : { id }) })?.value as Resources[K] | undefined
+        return this.#stores[kind]?.peek(key({ kind, guildId, ...(id === undefined ? {} : { id }) })) as
+            Resources[K] | undefined
     }
 
     /**
@@ -143,49 +142,29 @@ export class GuildCache {
      * A hit makes the roles more recently used without extending expiry
      */
     getRoles(guildId: string): readonly GuildRole[] | undefined {
+        const store = this.#stores.roles
+        if (!store) return undefined
         // An expired role removes itself from the list first, which makes the list unknown
-        this.#purge()
-        this.#schedule()
+        store.purge()
         const complete = this.#completeRoles.has(guildId)
-        if (this.settings.roles) this.#stats.roles[complete ? "hits" : "misses"]++
+        if (complete) store.recordHit()
+        else store.recordMiss()
         if (!complete) return undefined
-        const entries = this.#entries.roles
-        const roles: Entry[] = []
-        for (const entry of entries.values()) if (entry.selection.guildId === guildId) roles.push(entry)
-        for (const entry of roles) {
-            entries.delete(key(entry.selection))
-            entries.set(key(entry.selection), entry)
+        const roles: GuildRole[] = []
+        for (const value of store.values()) {
+            const role = value as GuildRole
+            if (role.guildId === guildId) roles.push(role)
         }
-        return Object.freeze(
-            roles
-                .map((entry) => entry.value as GuildRole)
-                .sort((left, right) => compareRoleHierarchy(right, left) ?? 0),
-        )
+        for (const role of roles) store.touch(key({ kind: "roles", guildId, id: role.id }))
+        return Object.freeze(roles.sort((left, right) => compareRoleHierarchy(right, left) ?? 0))
     }
 
     diagnostics(kind: ResourceKind): CacheDiagnostic {
-        this.#purge()
-        this.#schedule()
-        const settings = this.settings[kind]
-        return {
-            configured: settings !== undefined,
-            retainedEntries: this.#entries[kind].size,
-            accountedBytes: this.#bytes[kind],
-            maxEntries: settings?.maxEntries ?? null,
-            maxBytes: settings?.maxBytes ?? null,
-            ...readStats(this.#stats[kind]),
-        }
+        return this.#stores[kind]?.diagnostics() ?? emptyCacheDiagnostic()
     }
 
     entries<K extends ResourceKind>(kind: K, limit: number): readonly Resources[K][] {
-        this.#purge()
-        this.#schedule()
-        const entries: Resources[K][] = []
-        for (const entry of this.#entries[kind].values()) {
-            entries.push(entry.value as Resources[K])
-            if (entries.length === limit) break
-        }
-        return Object.freeze(entries)
+        return (this.#stores[kind]?.entries(limit) ?? Object.freeze([])) as readonly Resources[K][]
     }
 
     /** Release all retained resource observations and prevent earlier reads from restoring them */
@@ -199,45 +178,14 @@ export class GuildCache {
         if (this.#closed) return
         for (const request of this.#requests)
             if (this.#selections(request).some((selection) => selection.kind === kind)) request.invalid = true
-        const held = this.#entries[kind].size > 0
-        this.#entries[kind].clear()
-        this.#bytes[kind] = 0
         if (kind === "roles") this.#completeRoles.clear()
-        if (held && this.changes?.active) this.changes.record(kind, "clear", null)
-        this.#schedule()
+        this.#stores[kind]?.clear()
     }
 
     /** Remove one observation and prevent overlapping earlier reads from restoring it */
     delete(kind: ResourceKind, guildId: string, id: string) {
         if (this.#closed) return
         this.#evict({ kind, guildId, id })
-        this.#schedule()
-    }
-
-    #peek(selection: Selection) {
-        const entry = this.#entries[selection.kind].get(key(selection))
-        if (entry && entry.expires !== null && entry.expires <= this.now()) {
-            this.#remove(entry)
-            this.#stats[selection.kind].evictions.expiry++
-            return undefined
-        }
-        return entry
-    }
-
-    /**
-     * Remove one retained snapshot, reporting the deletion and making its guild's role list unknown unless the caller
-     * replaces it. Returns whether it was removed
-     */
-    #remove(entry: Entry, notify = true): boolean {
-        const entries = this.#entries[entry.selection.kind]
-        if (entries.get(key(entry.selection)) !== entry) return false
-        entries.delete(key(entry.selection))
-        this.#bytes[entry.selection.kind] -= entry.bytes
-        if (notify) {
-            if (entry.selection.kind === "roles") this.#completeRoles.delete(entry.selection.guildId)
-            this.#changed("delete", entry.selection)
-        }
-        return true
     }
 
     #changed(op: "set" | "delete", selection: Selection) {
@@ -260,13 +208,13 @@ export class GuildCache {
     #evict(selection: Selection, except?: ResourceGuard) {
         this.#invalidate(selection, except)
         if (selection.kind === "roles") this.#completeRoles.delete(selection.guildId)
+        const store = this.#stores[selection.kind]
+        if (!store) return
         if (selection.id !== undefined) {
-            const entry = this.#entries[selection.kind].get(key(selection))
-            if (entry) this.#remove(entry)
+            store.delete(key(selection))
             return
         }
-        for (const entry of this.#entries[selection.kind].values())
-            if (overlaps(selection, entry.selection)) this.#remove(entry)
+        store.deleteWhere((value) => overlaps(selection, selectionOf(selection.kind, value)))
     }
 
     begin(request: ResourceRequest): ResourceGuard {
@@ -295,10 +243,10 @@ export class GuildCache {
         if (guard.mutation || (guard.replace && !guard.invalid))
             for (const selection of this.#selections(guard)) this.#evict(selection, guard)
         for (const value of values) {
-            const selection = this.#selection(guard.selection.kind, value)
+            const selection = selectionOf(guard.selection.kind, value)
             if (guard.invalid) {
-                const entry = this.#peek(selection)
-                if (entry && !isDeepStrictEqual(entry.value, value)) this.#evict(selection, guard)
+                const retained = this.#stores[selection.kind]?.peek(key(selection))
+                if (retained && !isDeepStrictEqual(retained, value)) this.#evict(selection, guard)
             } else this.#observe(guard.selection.kind, value, guard)
         }
         // An uncontested full role read proves the list complete once it retained every role, while role events keep it so
@@ -310,22 +258,17 @@ export class GuildCache {
             this.live(guard.selection.guildId)
         )
             this.#markRolesComplete(guard.selection.guildId, values as readonly GuildRole[])
-        this.#schedule()
     }
 
     #markRolesComplete(guildId: string, roles: readonly GuildRole[]) {
-        const entries = this.#entries.roles
-        if (
-            this.settings.roles &&
-            roles.every((role) => entries.get(key({ kind: "roles", guildId, id: role.id }))?.value === role)
-        )
+        const store = this.#stores.roles
+        if (store && roles.every((role) => store.peekRaw(key({ kind: "roles", guildId, id: role.id })) === role))
             this.#completeRoles.add(guildId)
     }
 
     missing(guard: ResourceGuard) {
         if (this.#closed || (!guard.mutation && (guard.generation !== this.#generation || guard.gapped))) return
         for (const selection of this.#selections(guard)) this.#evict(selection, guard)
-        this.#schedule()
     }
 
     end(guard: ResourceGuard, uncertain: boolean) {
@@ -333,60 +276,25 @@ export class GuildCache {
         this.#requests.delete(guard)
     }
 
-    #selection(kind: ResourceKind, value: Snapshot): Selection {
-        return {
-            kind,
-            guildId: "guildId" in value ? value.guildId : value.id,
-            id: "userId" in value ? value.userId : value.id,
-        }
-    }
-
     #observe(kind: ResourceKind, value: Snapshot, except?: ResourceGuard) {
         if (this.#closed) return
-        const selection = this.#selection(kind, value)
+        const selection = selectionOf(kind, value)
         this.#invalidate(selection, except)
         const settings = this.settings[kind]
-        if (!settings) return
-        const entries = this.#entries[kind]
+        const store = this.#stores[kind]
+        if (!settings || !store) return
         const resolved = retentionAge(settings.maxAgeMs, value, `${kind} cache`, "snapshot")
         if (this.#closed) return
-        const previous = entries.get(key(selection))
+        const entryKey = key(selection)
         if ("error" in resolved) {
             // A role that is not retained leaves its guild's list incomplete
             if (kind === "roles") this.#completeRoles.delete(selection.guildId)
-            if (previous) this.#remove(previous)
+            store.delete(entryKey)
             this.report(resolved.error)
             return
         }
-        const age = resolved.age
-        // A replacement reports one set, while an older copy that the new one cannot replace reports a delete
-        const replaced = previous !== undefined && this.#remove(previous, false)
-        const bytes =
-            age === 0
-                ? 0
-                : Buffer.byteLength(
-                      JSON.stringify(value, (_, item) => (typeof item === "bigint" ? item.toString() : item)),
-                  )
-        if (age === 0 || bytes > settings.maxBytes) {
-            if (kind === "roles") this.#completeRoles.delete(selection.guildId)
-            if (replaced) this.#changed("delete", selection)
-            return
-        }
-        this.#purge()
-        while (entries.size >= settings.maxEntries || this.#bytes[kind] > settings.maxBytes - bytes) {
-            this.#remove(entries.values().next().value!)
-            this.#stats[kind].evictions.capacity++
-        }
-        const entry: Entry = {
-            selection,
-            value,
-            bytes,
-            expires: age === null ? null : this.now() + age,
-        }
-        entries.set(key(selection), entry)
-        this.#bytes[kind] += bytes
-        if (entry.expires !== null) this.#expiry.push(entry as Entry & { expires: number })
-        this.#changed("set", selection)
+        if (!store.set(entryKey, value, { maxAgeMs: resolved.age }) && kind === "roles")
+            this.#completeRoles.delete(selection.guildId)
     }
 
     event(event: EventName, value: EventMap[EventName]) {
@@ -405,7 +313,6 @@ export class GuildCache {
             this.#evict({ kind: "roles", guildId })
             this.#evict({ kind: "members", guildId })
         }
-        this.#schedule()
     }
 
     /**
@@ -420,14 +327,9 @@ export class GuildCache {
         if (this.#closed || !this.settings.members) return false
         const target = dispatchMemberTarget(event, value)
         if (!target) return false
-        const member = decodeDispatchMember(
-            event,
-            value,
-            (guildId, userId) => this.#peek({ kind: "members", guildId, id: userId })?.value as GuildMember | undefined,
-        )
+        const member = decodeDispatchMember(event, value, (guildId, userId) => this.peek("members", guildId, userId))
         if (member) this.#observe("members", member)
         else this.#evict({ kind: "members", guildId: target.guildId, id: target.userId })
-        this.#schedule()
         return member === undefined
     }
 
@@ -448,7 +350,6 @@ export class GuildCache {
         if (!identifier(value.guild_id)) this.clearKind("members")
         else if (identifier(actor)) this.#evict({ kind: "members", guildId: value.guild_id, id: actor })
         else this.#evict({ kind: "members", guildId: value.guild_id })
-        this.#schedule()
     }
 
     /**
@@ -460,7 +361,6 @@ export class GuildCache {
         if (event === "GUILD_EMOJIS_UPDATE" || event === "GUILD_STICKERS_UPDATE") {
             if (!record(value) || !identifier(value.guild_id)) this.gap()
             else this.#evict({ kind: event === "GUILD_EMOJIS_UPDATE" ? "emojis" : "stickers", guildId: value.guild_id })
-            this.#schedule()
             return
         }
         // Guild removal/unavailability must clear dependent resources, not just the guild's own entry
@@ -478,7 +378,6 @@ export class GuildCache {
             if (event === "GUILD_CREATE") this.#completeRoles.delete(value.id)
             if (guild && event === "GUILD_CREATE") this.#seed(value.id, value, self)
         }
-        this.#schedule()
     }
 
     /**
@@ -510,42 +409,18 @@ export class GuildCache {
             }
     }
 
-    #purge() {
-        this.#expiry.purge(this.now(), (entry) => {
-            if (this.#remove(entry)) this.#stats[entry.selection.kind].evictions.expiry++
-        })
-    }
-
-    #schedule() {
-        if (this.#closed) {
-            this.#timer.cancel()
-            this.#expiry.clear()
-            return
-        }
-        this.#expiry.compact(kinds.reduce((total, kind) => total + this.#entries[kind].size, 0))
-        this.#timer.set(this.#expiry.next())
-    }
-
     gap(affects?: (guildId: string | null | undefined) => boolean) {
         if (!affects) {
             this.#generation++
             for (const request of this.#requests) request.invalid = true
             this.#completeRoles.clear()
-            for (const kind of kinds) {
-                const held = this.#entries[kind].size > 0
-                this.#entries[kind].clear()
-                this.#bytes[kind] = 0
-                if (held && this.changes?.active) this.changes.record(kind, "clear", null)
-            }
-            this.#expiry.clear()
+            for (const kind of kinds) this.#stores[kind]?.clear()
         } else {
             this.pause(affects)
             for (const guildId of this.#completeRoles) if (affects(guildId)) this.#completeRoles.delete(guildId)
             for (const kind of kinds)
-                for (const entry of this.#entries[kind].values())
-                    if (affects(entry.selection.guildId)) this.#remove(entry)
+                this.#stores[kind]?.deleteWhere((value) => affects(selectionOf(kind, value).guildId))
         }
-        this.#schedule()
     }
 
     /**
@@ -562,7 +437,10 @@ export class GuildCache {
 
     close() {
         this.#closed = true
-        this.gap()
+        this.#generation++
+        for (const request of this.#requests) request.invalid = true
+        this.#completeRoles.clear()
+        for (const kind of kinds) this.#stores[kind]?.dispose()
         this.#requests.clear()
     }
 }

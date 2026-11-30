@@ -15,6 +15,7 @@ import type { ClientOwner } from "./client.js"
 import { encodeHistory, snapshotReference } from "./message.js"
 import { fieldsOnce, record } from "./decode/primitives.js"
 import { suspendInput } from "./defects.js"
+import { validateRequestOptions } from "./request-options.js"
 import { memberPage } from "./guilds.js"
 import { guildList } from "./guild-lifecycle.js"
 import { auditLogPage } from "./audit-logs.js"
@@ -213,21 +214,15 @@ function prepare<A, E>(
                 ),
             )
         const maxPages = maxPagesInput ?? defaultMaxPages(maxItems, pageSize)
-        const input = options === undefined ? {} : options
-        if (!record(input))
-            return invalid(inputValidationFailure("options", "type", "Iteration options must be an object"))
         // The native Effect API cancels by interruption, so its options have no signal
-        const unsupportedOption = unsupportedKeyFailure(input, ["timeoutMs"], "options", "the iteration options")
-        if (unsupportedOption) return invalid(unsupportedOption)
-        const timeout = input.timeoutMs
-        if (timeout !== undefined && (!positive(timeout) || timeout > 2_147_483_647))
-            return invalid(
-                inputValidationFailure(
-                    "options.timeoutMs",
-                    "range",
-                    "Iteration timeout must be an integer from 1 through 2,147,483,647 ms",
-                ),
-            )
+        const validatedOptions = validateRequestOptions(options, {
+            keys: ["timeoutMs"],
+            label: "the iteration options",
+            objectMessage: "Iteration options must be an object",
+            timeoutMessage: "Iteration timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validatedOptions instanceof InputValidationFailure) return invalid(validatedOptions)
+        const timeout = validatedOptions.timeoutMs
         const cursor = field(cursorKey)
         if (cursor !== undefined && typeof cursor !== "string")
             return invalid(

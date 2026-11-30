@@ -7,6 +7,7 @@
  */
 import { ConfigurationError } from "#sdk/errors"
 import type { WebSocketLike, WebSocketOptions } from "#sdk/rest"
+import { maximumTimerMs } from "../clock.js"
 import { record } from "../decode/primitives.js"
 import { readCaller } from "../defects.js"
 import { unsupportedKeyHint } from "../suggest.js"
@@ -66,7 +67,7 @@ const restBounds = {
     ],
     defaultTimeoutMs: [
         1,
-        2_147_483_647,
+        maximumTimerMs,
         "The option rest.defaultTimeoutMs must be an integer from 1 through 2,147,483,647 ms",
     ],
 } as const satisfies Record<Exclude<keyof RestConfiguration, "concurrencyScales">, readonly [number, number, string]>

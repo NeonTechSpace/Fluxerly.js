@@ -18,18 +18,34 @@ type Outcome<K extends "operation" | "stream", A, E> = {
     readonly failure: E
 }
 
-type NormalizeReturn<T, Ignored> =
+type MatchHandle<T, Handles extends Record<string, readonly [object, object]>> = {
+    [K in keyof Handles]: Equal<T, Handles[K][0]> extends true
+        ? { readonly handle: K }
+        : Equal<T, Handles[K][1]> extends true
+          ? { readonly handle: K }
+          : never
+}[keyof Handles]
+
+type NormalizeHandle<T, Handles extends Record<string, readonly [object, object]>> = [MatchHandle<T, Handles>] extends [
+    never,
+]
+    ? T
+    : MatchHandle<T, Handles>
+
+type NormalizeReturn<T, Ignored, Handles extends Record<string, readonly [object, object]> = {}> =
     T extends ResultAsync<infer A, infer E>
-        ? Outcome<"operation", A, Exclude<E, Ignored>>
+        ? Outcome<"operation", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
         : T extends Result<infer A, infer E>
-          ? Outcome<"operation", A, Exclude<E, Ignored>>
-          : T extends AsyncIterable<Result<infer A, infer E>>
-            ? Outcome<"stream", A, Exclude<E, Ignored>>
-            : T extends Effect.Effect<infer A, infer E, infer _R>
-              ? Outcome<"operation", A, Exclude<E, Ignored>>
-              : T extends Stream.Stream<infer A, infer E, infer _R>
-                ? Outcome<"stream", A, Exclude<E, Ignored>>
-                : T
+          ? Outcome<"operation", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
+          : T extends Promise<infer A>
+            ? Outcome<"operation", NormalizeHandle<A, Handles>, never>
+            : T extends AsyncIterable<Result<infer A, infer E>>
+              ? Outcome<"stream", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
+              : T extends Effect.Effect<infer A, infer E, infer _R>
+                ? Outcome<"operation", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
+                : T extends Stream.Stream<infer A, infer E, infer _R>
+                  ? Outcome<"stream", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
+                  : NormalizeHandle<T, Handles>
 
 type WithoutSignal<T> = T extends unknown ? ("signal" extends keyof T ? Omit<T, "signal"> : T) : never
 
@@ -55,13 +71,19 @@ type MapWithoutSignal<T extends readonly unknown[]> = { [K in keyof T]: WithoutS
 type NormalizeParameters<P extends readonly unknown[]> = MapWithoutSignal<WithoutSignalOnlyTail<P>>
 
 /** Compare shapes without the default-only signal option and with operation and stream outcomes spelled alike */
-export type NormalizeMember<T, Ignored = never> = T extends (...args: infer P) => infer R
-    ? (...args: NormalizeParameters<P>) => NormalizeReturn<R, Ignored>
+export type NormalizeMember<
+    T,
+    Ignored = never,
+    Handles extends Record<string, readonly [object, object]> = {},
+> = T extends (...args: infer P) => infer R
+    ? (...args: NormalizeParameters<P>) => NormalizeReturn<R, Ignored, Handles>
     : T
 
 // Default local lookups return the cached value directly, while native lookups return a never-failing Effect
-type AsNeverFailingOperation<T> = T extends (...args: infer P) => infer R
-    ? (...args: P) => Outcome<"operation", R, never>
+type AsNeverFailingOperation<T, Handles extends Record<string, readonly [object, object]> = {}> = T extends (
+    ...args: infer P
+) => infer R
+    ? (...args: P) => Outcome<"operation", NormalizeHandle<R, Handles>, never>
     : T
 
 type CallableKeys<P extends readonly [object, object]> = {
@@ -72,14 +94,26 @@ type CallableKeys<P extends readonly [object, object]> = {
         : never
 }[keyof P[0] & keyof P[1]]
 
-type DefaultMember<P extends readonly [object, object], K extends keyof P[0], Lookup, Ignored> = K extends Lookup
-    ? NormalizeMember<AsNeverFailingOperation<P[0][K]>, never>
-    : NormalizeMember<P[0][K], Ignored>
+type DefaultMember<
+    P extends readonly [object, object],
+    K extends keyof P[0],
+    Lookup,
+    Ignored,
+    Handles extends Record<string, readonly [object, object]>,
+> = K extends Lookup
+    ? NormalizeMember<AsNeverFailingOperation<P[0][K], Handles>, never, Handles>
+    : NormalizeMember<P[0][K], Ignored, Handles>
 
-type PairMismatches<P extends readonly [object, object], Excluded, Lookup, Ignored> = {
+type PairMismatches<
+    P extends readonly [object, object],
+    Excluded,
+    Lookup,
+    Ignored,
+    Handles extends Record<string, readonly [object, object]>,
+> = {
     [K in Exclude<CallableKeys<P>, Excluded>]: Equal<
-        DefaultMember<P, K, Lookup, Ignored>,
-        NormalizeMember<P[1][K & keyof P[1]], Ignored>
+        DefaultMember<P, K, Lookup, Ignored, Handles>,
+        NormalizeMember<P[1][K & keyof P[1]], Ignored, Handles>
     > extends true
         ? never
         : K
@@ -90,18 +124,20 @@ type Entry<T, K> = K extends keyof T ? T[K] : never
 /**
  * Names every `Surface.member` whose default and native signatures differ after the documented normalization.
  * `Paired` maps a surface name to its [default, native] types, `Exceptions` lists members with deliberately different
- * contracts, `Lookups` lists default members that return a local value directly, and `IgnoredFailures` lists
- * failures left out on both sides because the APIs express them differently
+ * contracts, `Lookups` lists default members that return a local value directly, `IgnoredFailures` lists
+ * failures left out on both sides because the APIs express them differently, and `Handles` names paired handle types
+ * returned by methods so both sides normalize to the same handle tag
  */
 export type PairFailures<
     Paired extends Record<string, readonly [object, object]>,
     Exceptions = {},
     Lookups = {},
     IgnoredFailures = never,
+    Handles extends Record<string, readonly [object, object]> = {},
 > = {
     [
         S in keyof Paired
-    ]: `${S & string}.${PairMismatches<Paired[S], Entry<Exceptions, S>, Entry<Lookups, S>, IgnoredFailures> & string}`
+    ]: `${S & string}.${PairMismatches<Paired[S], Entry<Exceptions, S>, Entry<Lookups, S>, IgnoredFailures, Handles> & string}`
 }[keyof Paired]
 
 export type AssertNever<T extends never> = T

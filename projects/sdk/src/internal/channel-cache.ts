@@ -24,14 +24,13 @@ import type { ResourceCacheSettings } from "#sdk/cache"
 import type { CacheDiagnostic } from "#sdk/client"
 import { ChannelType, isThreadChannel, type GuildChannel, type GuildThreadChannel } from "#sdk/channels"
 import type { EventMap, EventName } from "#sdk/events"
-import { ExpiryQueue, ExpiryTimer } from "./expiry-queue.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
 import { retentionAge } from "./retention-age.js"
 import { decodeGuildChannels } from "./channel-decode.js"
 import { identifier, record } from "./decode/primitives.js"
 import { decodeSnapshotThreads, threadParentTypes } from "./thread-events.js"
-import { cacheStats, readStats } from "./cache.js"
+import { bigIntJsonByteLength, BoundedExpiryStore } from "./bounded-expiry-store.js"
 
 export type ChannelCacheRequest = {
     readonly channelId?: string
@@ -71,8 +70,6 @@ export type ChannelCacheGuard = ChannelCacheRequest & {
     stoppedParents?: Set<string>
     success: boolean
 }
-
-type Entry = { value: GuildChannel; bytes: number; expires: number | null }
 
 const categoryType = 4
 
@@ -115,77 +112,60 @@ const tagIds = (channel: GuildChannel | undefined) =>
 
 /** One client's bounded guild-channel observations and in-flight guards, never a guild inventory or permission authority */
 export class ChannelCache {
-    #entries = new Map<string, Entry>()
+    readonly #store: BoundedExpiryStore<string, GuildChannel>
     #requests = new Set<ChannelCacheGuard>()
-    #bytes = 0
     #generation = 0
     #closed = false
-    readonly #stats = cacheStats()
-    #expiry = new ExpiryQueue<Entry & { expires: number }>((entry) => this.#entries.get(entry.value.id) === entry)
-    #timer: ExpiryTimer
 
     constructor(
         private readonly settings: Required<ResourceCacheSettings>,
-        private readonly now: () => number,
+        now: () => number,
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
         private readonly report: (error: unknown) => void = () => undefined,
     ) {
-        this.#timer = new ExpiryTimer(
-            "channel cache",
+        const onRemoved = (id: string) => {
+            if (this.changes?.active) this.changes.record("channels", "delete", id)
+        }
+        this.#store = new BoundedExpiryStore<string, GuildChannel>({
+            owner: "channel cache",
+            maxSize: settings.maxEntries,
+            maxBytes: settings.maxBytes,
             now,
-            () => {
-                this.#purge()
-                this.#schedule()
-            },
             logical,
-        )
+            sizeOf: bigIntJsonByteLength,
+            onSet: (id) => {
+                if (this.changes?.active) this.changes.record("channels", "set", id)
+            },
+            onDelete: onRemoved,
+            onEvict: onRemoved,
+            onExpire: onRemoved,
+            onClear: (hadEntries) => {
+                if (hadEntries && this.changes?.active) this.changes.record("channels", "clear", null)
+            },
+        })
     }
 
     get(channelId: string): GuildChannel | undefined {
-        const entry = this.#peek(channelId)
-        if (!entry) {
-            this.#stats.misses++
-            return undefined
-        }
-        this.#stats.hits++
-        this.#entries.delete(channelId)
-        this.#entries.set(channelId, entry)
-        return entry.value
+        return this.#store.get(channelId)
     }
 
     /** Whether an unexpired observation of this channel is retained, without making it less likely to be removed */
     holds(channelId: string): boolean {
-        return this.#peek(channelId) !== undefined
+        return this.#store.peek(channelId) !== undefined
     }
 
     /** The retained channel, without counting a lookup or making it less likely to be removed */
     peek(channelId: string): GuildChannel | undefined {
-        return this.#peek(channelId)?.value
+        return this.#store.peek(channelId)
     }
 
     diagnostics(): CacheDiagnostic {
-        this.#purge()
-        this.#schedule()
-        return {
-            configured: true,
-            retainedEntries: this.#entries.size,
-            accountedBytes: this.#bytes,
-            maxEntries: this.settings.maxEntries,
-            maxBytes: this.settings.maxBytes,
-            ...readStats(this.#stats),
-        }
+        return this.#store.diagnostics()
     }
 
     entries(limit: number): readonly GuildChannel[] {
-        this.#purge()
-        this.#schedule()
-        const entries: GuildChannel[] = []
-        for (const entry of this.#entries.values()) {
-            entries.push(entry.value)
-            if (entries.length === limit) break
-        }
-        return Object.freeze(entries)
+        return this.#store.entries(limit)
     }
 
     /** Release all retained channels and invalidate requests that could otherwise reintroduce an earlier observation */
@@ -198,14 +178,13 @@ export class ChannelCache {
     delete(channelId: string) {
         if (this.#closed) return
         this.#evict({ channelId })
-        this.#schedule()
     }
 
     begin(request: ChannelCacheRequest): ChannelCacheGuard {
         // A raw read neither expires the entry nor makes it less likely to be removed
         const known =
             request.mutation && !request.thread && request.channelId !== undefined
-                ? this.#entries.get(request.channelId)?.value
+                ? this.#store.peekRaw(request.channelId)
                 : undefined
         const guard: ChannelCacheGuard = {
             ...request,
@@ -244,18 +223,16 @@ export class ChannelCache {
         if (guard.replace && !guard.invalid) this.#evict(selection(guard), guard, notThread)
         for (const value of values) {
             if (guard.invalid || (isThreadChannel(value) && guard.stoppedParents?.has(value.parentId))) {
-                const entry = this.#peek(value.id)
-                if (entry && !isDeepStrictEqual(entry.value, value))
+                const retained = this.#store.peek(value.id)
+                if (retained && !isDeepStrictEqual(retained, value))
                     this.#evict({ channelId: value.id, guildId: value.guildId }, guard)
             } else this.#observe(value, guard)
         }
-        this.#schedule()
     }
 
     missing(guard: ChannelCacheGuard) {
         if (this.#closed || (!guard.mutation && (guard.generation !== this.#generation || guard.gapped))) return
         this.#evict(selection(guard), guard)
-        this.#schedule()
     }
 
     end(guard: ChannelCacheGuard, dispatched: boolean) {
@@ -272,7 +249,7 @@ export class ChannelCache {
             this.#evict({ guildId: (value as EventMap["guildChannelUpdateBulk"]).guildId })
         } else if (event === "guildChannelCreate" || event === "guildChannelUpdate" || event === "guildChannelDelete") {
             const channel = value as GuildChannel
-            const held = event === "guildChannelDelete" ? this.#entries.get(channel.id)?.value : undefined
+            const held = event === "guildChannelDelete" ? this.#store.peekRaw(channel.id) : undefined
             // A category can change its children's parentage and order. Its own observation is insufficient to retain
             // the rest of the guild, so evict every affected channel rather than caching a partial reconciliation. A
             // synthesized CHANNEL_DELETE omits type, so the cached snapshot reveals when the hidden channel was a category
@@ -307,14 +284,12 @@ export class ChannelCache {
             )
             for (const thread of sync.threads) this.#observe(thread)
         }
-        this.#schedule()
     }
 
     /** Evict one thread, such as one whose cached membership of the bot is no longer current. An unknown guild matches any */
     evictThread(threadId: string, guildId: string | undefined) {
         if (this.#closed) return
         this.#evict(guildId === undefined ? { channelId: threadId } : { channelId: threadId, guildId })
-        this.#schedule()
     }
 
     /**
@@ -326,9 +301,7 @@ export class ChannelCache {
         if (this.#closed) return
         for (const guard of this.#requests)
             if (guard.guildId === undefined || affects(guard.guildId)) guard.invalid = true
-        for (const entry of this.#entries.values())
-            if (isThreadChannel(entry.value) && affects(entry.value.guildId)) this.#remove(entry)
-        this.#schedule()
+        this.#store.deleteWhere((channel) => isThreadChannel(channel) && affects(channel.guildId))
     }
 
     /**
@@ -353,7 +326,6 @@ export class ChannelCache {
             for (const thread of snapshot.threads) this.#observe(thread)
             skipped = snapshot.skipped
         }
-        this.#schedule()
         return skipped
     }
 
@@ -361,16 +333,11 @@ export class ChannelCache {
         if (!affects) {
             this.#generation++
             for (const guard of this.#requests) guard.invalid = true
-            const held = this.#entries.size > 0
-            this.#entries.clear()
-            this.#bytes = 0
-            this.#expiry.clear()
-            if (held && this.changes?.active) this.changes.record("channels", "clear", null)
+            this.#store.clear()
         } else {
             this.pause(affects)
-            for (const entry of this.#entries.values()) if (affects(entry.value.guildId)) this.#remove(entry)
+            this.#store.deleteWhere((channel) => affects(channel.guildId))
         }
-        this.#schedule()
     }
 
     /**
@@ -387,27 +354,10 @@ export class ChannelCache {
 
     close() {
         this.#closed = true
-        this.gap()
+        this.#generation++
+        for (const guard of this.#requests) guard.invalid = true
+        this.#store.dispose()
         this.#requests.clear()
-    }
-
-    #peek(channelId: string) {
-        const entry = this.#entries.get(channelId)
-        if (entry && entry.expires !== null && entry.expires <= this.now()) {
-            this.#remove(entry)
-            this.#stats.evictions.expiry++
-            return undefined
-        }
-        return entry
-    }
-
-    /** Remove one retained channel, reporting the deletion unless the caller replaces it. Returns whether it was removed */
-    #remove(entry: Entry, notify = true): boolean {
-        if (this.#entries.get(entry.value.id) !== entry) return false
-        this.#entries.delete(entry.value.id)
-        this.#bytes -= entry.bytes
-        if (notify && this.changes?.active) this.changes.record("channels", "delete", entry.value.id)
-        return true
     }
 
     #invalidate(request: ChannelCacheRequest, except?: ChannelCacheGuard) {
@@ -427,7 +377,7 @@ export class ChannelCache {
             if (guard.guildId === undefined) return this.gap()
             this.#evict({ guildId: guard.guildId }, guard)
         } else {
-            const held = this.#entries.get(guard.channelId)?.value
+            const held = this.#store.peekRaw(guard.channelId)
             const place: ChannelPlace | undefined = guard.target ?? held
             if (place === undefined) return this.gap()
             if (place.type === categoryType) this.#evict({ guildId: place.guildId }, guard)
@@ -450,7 +400,6 @@ export class ChannelCache {
                 }
             }
         }
-        this.#schedule()
     }
 
     /**
@@ -492,16 +441,13 @@ export class ChannelCache {
 
     /** Remove the cached threads of one channel that only accepts */
     #dropThreads(parent: Pick<GuildChannel, "id" | "guildId">, only: (thread: GuildThreadChannel) => unknown) {
-        for (const entry of this.#entries.values()) {
-            const thread = entry.value
-            if (
-                isThreadChannel(thread) &&
-                thread.parentId === parent.id &&
-                thread.guildId === parent.guildId &&
-                only(thread)
-            )
-                this.#remove(entry)
-        }
+        this.#store.deleteWhere(
+            (channel) =>
+                isThreadChannel(channel) &&
+                channel.parentId === parent.id &&
+                channel.guildId === parent.guildId &&
+                Boolean(only(channel)),
+        )
     }
 
     /**
@@ -524,11 +470,10 @@ export class ChannelCache {
         this.#invalidate(request, except)
         const selected = (channel: GuildChannel) => matches(request, channel) && (only === undefined || only(channel))
         if (request.channelId !== undefined) {
-            const entry = this.#entries.get(request.channelId)
-            if (entry && selected(entry.value)) this.#remove(entry)
+            this.#store.delete(request.channelId, selected)
             return
         }
-        for (const entry of this.#entries.values()) if (selected(entry.value)) this.#remove(entry)
+        this.#store.deleteWhere(selected)
     }
 
     #observe(channel: GuildChannel, except?: ChannelCacheGuard) {
@@ -536,54 +481,11 @@ export class ChannelCache {
         this.#invalidate({ channelId: channel.id, guildId: channel.guildId }, except)
         const resolved = retentionAge(this.settings.maxAgeMs, channel, "channels cache", "snapshot")
         if (this.#closed) return
-        const previous = this.#entries.get(channel.id)
         if ("error" in resolved) {
-            if (previous) this.#remove(previous)
+            this.#store.delete(channel.id)
             this.report(resolved.error)
             return
         }
-        const age = resolved.age
-        // A replacement reports one set, while an older copy that the new one cannot replace reports a delete
-        const replaced = previous !== undefined && this.#remove(previous, false)
-        const bytes =
-            age === 0
-                ? 0
-                : Buffer.byteLength(
-                      JSON.stringify(channel, (_, value) => (typeof value === "bigint" ? value.toString() : value)),
-                  )
-        if (age === 0 || bytes > this.settings.maxBytes) {
-            if (replaced && this.changes?.active) this.changes.record("channels", "delete", channel.id)
-            return
-        }
-        this.#purge()
-        while (this.#entries.size >= this.settings.maxEntries || this.#bytes > this.settings.maxBytes - bytes) {
-            this.#remove(this.#entries.values().next().value!)
-            this.#stats.evictions.capacity++
-        }
-        const entry: Entry = {
-            value: channel,
-            bytes,
-            expires: age === null ? null : this.now() + age,
-        }
-        this.#entries.set(channel.id, entry)
-        this.#bytes += bytes
-        if (entry.expires !== null) this.#expiry.push(entry as Entry & { expires: number })
-        if (this.changes?.active) this.changes.record("channels", "set", channel.id)
-    }
-
-    #purge() {
-        this.#expiry.purge(this.now(), (entry) => {
-            if (this.#remove(entry)) this.#stats.evictions.expiry++
-        })
-    }
-
-    #schedule() {
-        if (this.#closed) {
-            this.#timer.cancel()
-            this.#expiry.clear()
-            return
-        }
-        this.#expiry.compact(this.#entries.size)
-        this.#timer.set(this.#expiry.next())
+        this.#store.set(channel.id, channel, { maxAgeMs: resolved.age })
     }
 }

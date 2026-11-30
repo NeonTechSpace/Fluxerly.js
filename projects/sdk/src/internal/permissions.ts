@@ -18,6 +18,7 @@ import { guildFetch, memberFetch, roleList } from "./guilds.js"
 import { inputId, record } from "./decode/primitives.js"
 import { failures, mapFailureCause } from "./effect-failures.js"
 import { readCaller, suspendInput, suspendMarked } from "./defects.js"
+import { validateRequestOptions } from "./request-options.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RequestOptions } from "#sdk/client"
 
@@ -327,37 +328,23 @@ function validateOptions(
     value: unknown,
     keys: readonly string[] = ["timeoutMs", "signal", "preferCache"],
 ): PermissionFetchOptions | InputValidationFailure {
-    if (value === undefined) return {}
-    if (!record(value)) return inputValidationFailure("options", "type", "Permission fetch options must be an object")
-    const unsupported = unsupportedKeyFailure(value, keys, "options", "the permission fetch options")
-    if (unsupported) return unsupported
-    const signal = value.signal
-    if (
-        signal !== undefined &&
-        (!record(signal) ||
-            typeof signal.aborted !== "boolean" ||
-            typeof signal.addEventListener !== "function" ||
-            typeof signal.removeEventListener !== "function")
-    )
-        return inputValidationFailure("options.signal", "type", "Permission fetch signal must be an AbortSignal")
-    const preferCache = value.preferCache
+    const validated = validateRequestOptions(value, {
+        keys,
+        validateSignal: true,
+        label: "the permission fetch options",
+        objectMessage: "Permission fetch options must be an object",
+        signalMessage: "Permission fetch signal must be an AbortSignal",
+        timeoutMessage: "Permission fetch timeout must be an integer from 1 through 2,147,483,647 ms",
+    })
+    if (validated instanceof InputValidationFailure) return validated
+    const preferCache = value === undefined ? undefined : (value as Record<string, unknown>).preferCache
     if (preferCache !== undefined && typeof preferCache !== "boolean")
         return inputValidationFailure("options.preferCache", "type", "Permission fetch preferCache must be a boolean")
-    const timeoutMs = value.timeoutMs
-    if (
-        timeoutMs !== undefined &&
-        (typeof timeoutMs !== "number" ||
-            !Number.isSafeInteger(timeoutMs) ||
-            timeoutMs <= 0 ||
-            timeoutMs > 2_147_483_647)
-    )
-        return inputValidationFailure(
-            "options.timeoutMs",
-            "range",
-            "Permission fetch timeout must be an integer from 1 through 2,147,483,647 ms",
-        )
     // Keep only the validated settings: The requests use their own remaining deadlines
-    return { ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(preferCache === undefined ? {} : { preferCache }) }
+    return {
+        ...(validated.timeoutMs === undefined ? {} : { timeoutMs: validated.timeoutMs }),
+        ...(preferCache === undefined ? {} : { preferCache }),
+    }
 }
 
 function remainingOptions(deadline: number, now: () => number): RequestOptions | undefined {

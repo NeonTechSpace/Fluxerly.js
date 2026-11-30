@@ -16,11 +16,10 @@ import type { CacheDiagnostic } from "#sdk/client"
 import type { Message, MessageCore, MessageReference } from "#sdk/messages"
 import type { CacheConfiguration } from "./configuration.js"
 import { retentionAge } from "./retention-age.js"
-import { ExpiryQueue, ExpiryTimer } from "./expiry-queue.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
+import { BoundedExpiryStore, emptyCacheDiagnostic, jsonByteLength } from "./bounded-expiry-store.js"
 
-type Entry<M extends MessageCore> = { message: M; bytes: number; expires: number | null }
 export type CacheRequest = {
     readonly channel: string
     readonly id: string | undefined
@@ -45,41 +44,43 @@ function sameObservation<M extends MessageCore>(retained: M, incoming: M) {
 /** A message's cache change key: Its channel and message IDs */
 const changeKey = (message: MessageReference) => `${message.channelId}:${message.id}`
 
-/** Running lookup and eviction totals of one cache category, copied into its CacheDiagnostic */
-export type CacheStats = { hits: number; misses: number; evictions: { capacity: number; expiry: number } }
-export const cacheStats = (): CacheStats => ({ hits: 0, misses: 0, evictions: { capacity: 0, expiry: 0 } })
-/** A diagnostic copy of the totals, which keep counting after it is taken */
-export const readStats = (stats: CacheStats): CacheStats => ({ ...stats, evictions: { ...stats.evictions } })
-
 /** One client's retained observations and bounded in-flight guards, never a server-state replica */
 export class MessageCache<M extends MessageCore = Message> {
-    #entries = new Map<string, Entry<M>>()
+    readonly #store: BoundedExpiryStore<string, M> | undefined
     #requests = new Set<CacheRequest>()
-    #bytes = 0
     #generation = 0
-    #expiry = new ExpiryQueue<Entry<M> & { expires: number }>((entry) => this.#entries.get(entry.message.id) === entry)
-    #timer: ExpiryTimer
     #closed = false
-    readonly #stats = cacheStats()
-    readonly #limits: { readonly maxEntries: number; readonly maxBytes: number } | undefined
+    #disabledMisses = 0
 
     constructor(
         private settings: CacheConfiguration<M> | undefined,
         private report: (error: unknown, message: MessageCore) => void,
-        private readonly now: () => number,
+        now: () => number,
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
     ) {
-        this.#timer = new ExpiryTimer(
-            "message cache",
-            now,
-            () => {
-                this.#purge()
-                this.#schedule()
-            },
-            logical,
-        )
-        this.#limits = settings && Object.freeze({ maxEntries: settings.maxEntries, maxBytes: settings.maxBytes })
+        if (settings) {
+            const onRemoved = (_id: string, message: M) => {
+                if (this.changes?.active) this.changes.record("messages", "delete", changeKey(message))
+            }
+            this.#store = new BoundedExpiryStore<string, M>({
+                owner: "message cache",
+                maxSize: settings.maxEntries,
+                maxBytes: settings.maxBytes,
+                now,
+                logical,
+                sizeOf: jsonByteLength,
+                onSet: (_id, message) => {
+                    if (this.changes?.active) this.changes.record("messages", "set", changeKey(message))
+                },
+                onDelete: onRemoved,
+                onEvict: onRemoved,
+                onExpire: onRemoved,
+                onClear: (hadEntries) => {
+                    if (hadEntries && this.changes?.active) this.changes.record("messages", "clear", null)
+                },
+            })
+        }
     }
 
     get generation() {
@@ -87,27 +88,14 @@ export class MessageCache<M extends MessageCore = Message> {
     }
 
     diagnostics(): CacheDiagnostic {
-        this.#purge()
-        this.#schedule()
-        return {
-            configured: this.#limits !== undefined,
-            retainedEntries: this.#entries.size,
-            accountedBytes: this.#bytes,
-            maxEntries: this.#limits?.maxEntries ?? null,
-            maxBytes: this.#limits?.maxBytes ?? null,
-            ...readStats(this.#stats),
-        }
+        return (
+            this.#store?.diagnostics() ??
+            emptyCacheDiagnostic({ hits: 0, misses: this.#disabledMisses, evictions: { capacity: 0, expiry: 0 } })
+        )
     }
 
     entries(limit: number): readonly M[] {
-        this.#purge()
-        this.#schedule()
-        const entries: M[] = []
-        for (const entry of this.#entries.values()) {
-            entries.push(entry.message)
-            if (entries.length === limit) break
-        }
-        return Object.freeze(entries)
+        return this.#store?.entries(limit) ?? Object.freeze([])
     }
 
     /** Release only this client's retained snapshots and block reads that began before this point from refilling them */
@@ -117,41 +105,16 @@ export class MessageCache<M extends MessageCore = Message> {
     }
 
     get(target: MessageReference): M | undefined {
-        const entry = this.#peek(target)
-        if (!entry) {
-            this.#stats.misses++
+        if (!this.#store) {
+            this.#disabledMisses++
             return undefined
         }
-        this.#stats.hits++
-        this.#entries.delete(target.id)
-        this.#entries.set(target.id, entry)
-        return entry.message
+        return this.#store.get(target.id, (message) => message.channelId === target.channelId)
     }
 
     /** The retained message, without counting a lookup or making it more recently used */
     peek(target: MessageReference): M | undefined {
-        return this.#peek(target)?.message
-    }
-
-    #peek(target: MessageReference) {
-        const entry = this.#entries.get(target.id)
-        if (!entry || entry.message.channelId !== target.channelId) return undefined
-        if (entry.expires !== null && entry.expires <= this.now()) {
-            this.#remove(target)
-            this.#stats.evictions.expiry++
-            return undefined
-        }
-        return entry
-    }
-
-    /** Remove one retained message, reporting the deletion unless the caller replaces it. Returns whether one was removed */
-    #remove(target: MessageReference, notify = true): boolean {
-        const entry = this.#entries.get(target.id)
-        if (entry?.message.channelId !== target.channelId) return false
-        this.#entries.delete(target.id)
-        this.#bytes -= entry.bytes
-        if (notify && this.changes?.active) this.changes.record("messages", "delete", changeKey(entry.message))
-        return true
+        return this.#store?.peek(target.id, (message) => message.channelId === target.channelId)
     }
 
     #invalidate(target: MessageReference, except?: CacheRequest) {
@@ -185,52 +148,32 @@ export class MessageCache<M extends MessageCore = Message> {
         for (let index = messages.length - 1; index >= 0; index--) {
             const message = messages[index]!
             if (request.invalid) {
-                const entry = this.#peek(message)
-                if (entry && !sameObservation(entry.message, message)) {
-                    this.#remove(message)
+                const retained = this.peek(message)
+                if (retained && !sameObservation(retained, message)) {
+                    this.#store?.delete(message.id, (entry) => entry.channelId === message.channelId)
                     this.#invalidate(message, request)
                 }
             } else this.observe(message, request)
         }
-        this.#schedule()
     }
 
     observe(message: M, request?: CacheRequest) {
-        if (this.#closed || !this.settings) return
+        if (this.#closed || !this.settings || !this.#store) return
         this.#invalidate(message, request)
         const resolved = retentionAge(this.settings.maxAgeMs ?? null, message, "message cache", "message")
         if ("error" in resolved) {
-            this.#remove(message)
+            this.#store.delete(message.id, (entry) => entry.channelId === message.channelId)
             this.report(resolved.error, message)
-            this.#schedule()
             return
         }
         if (this.#closed || !this.settings) return
-        const age = resolved.age
-        const bytes = age === 0 ? 0 : Buffer.byteLength(JSON.stringify(message))
-        // A replacement reports one set, while an older copy that the new one cannot replace reports a delete
-        const replaced = this.#remove(message, false)
-        if (age !== 0 && bytes <= this.settings.maxBytes) {
-            this.#purge()
-            while (this.#entries.size >= this.settings.maxEntries || this.#bytes > this.settings.maxBytes - bytes) {
-                const oldest = this.#entries.values().next().value!
-                this.#remove(oldest.message)
-                this.#stats.evictions.capacity++
-            }
-            const entry: Entry<M> = { message, bytes, expires: age === null ? null : this.now() + age }
-            this.#entries.set(message.id, entry)
-            this.#bytes += bytes
-            if (entry.expires !== null) this.#expiry.push(entry as Entry<M> & { expires: number })
-            if (this.changes?.active) this.changes.record("messages", "set", changeKey(message))
-        } else if (replaced && this.changes?.active) this.changes.record("messages", "delete", changeKey(message))
-        this.#schedule()
+        this.#store.set(message.id, message, { maxAgeMs: resolved.age })
     }
 
     delete(target: MessageReference, except?: CacheRequest) {
         if (this.#closed) return
         this.#invalidate(target, except)
-        this.#remove(target)
-        this.#schedule()
+        this.#store?.delete(target.id, (entry) => entry.channelId === target.channelId)
     }
 
     /** Remove one message by ID when its channel is unknown, and block reads already in flight from restoring it */
@@ -238,9 +181,7 @@ export class MessageCache<M extends MessageCore = Message> {
         if (this.#closed) return
         this.#generation++
         for (const request of this.#requests) if (request.id === undefined || request.id === id) request.invalid = true
-        const entry = this.#entries.get(id)
-        if (entry) this.#remove(entry.message)
-        this.#schedule()
+        this.#store?.delete(id)
     }
 
     deleteMany(channelId: string, ids: readonly string[]) {
@@ -251,9 +192,9 @@ export class MessageCache<M extends MessageCore = Message> {
     }
 
     deleteAuthor(userId: string) {
-        if (this.#closed) return
+        if (this.#closed || !this.#store) return
         this.#generation++
-        for (const entry of this.#entries.values()) if (entry.message.author.id === userId) this.delete(entry.message)
+        for (const message of this.#store.values()) if (message.author.id === userId) this.delete(message)
     }
 
     deleteChannel(channelId: string) {
@@ -262,9 +203,7 @@ export class MessageCache<M extends MessageCore = Message> {
         // Preserve other channel snapshots while conservatively blocking admission of pre-deletion responses
         this.#generation++
         for (const request of this.#requests) if (request.channel === channelId) request.invalid = true
-        for (const entry of this.#entries.values())
-            if (entry.message.channelId === channelId) this.#remove(entry.message)
-        this.#schedule()
+        this.#store?.deleteWhere((message) => message.channelId === channelId)
     }
 
     /**
@@ -276,12 +215,9 @@ export class MessageCache<M extends MessageCore = Message> {
         // Queued REST calls have captured this generation but may not have registered a per-request guard yet
         this.#generation++
         for (const request of this.#requests) if (!held(request.channel)) request.invalid = true
-        for (const entry of this.#entries.values()) {
-            const message = entry.message
-            if ((message.guildId === undefined || message.guildId === guildId) && !held(message.channelId))
-                this.#remove(message)
-        }
-        this.#schedule()
+        this.#store?.deleteWhere(
+            (message) => (message.guildId === undefined || message.guildId === guildId) && !held(message.channelId),
+        )
     }
 
     gap(affects?: (guildId: string | null | undefined) => boolean) {
@@ -290,37 +226,15 @@ export class MessageCache<M extends MessageCore = Message> {
             this.#generation++
             for (const request of this.#requests) request.invalid = true
         }
-        if (!affects) {
-            const held = this.#entries.size > 0
-            this.#entries.clear()
-            this.#bytes = 0
-            this.#expiry.clear()
-            if (held && this.changes?.active) this.changes.record("messages", "clear", null)
-        } else {
-            for (const entry of this.#entries.values()) if (affects(entry.message.guildId)) this.#remove(entry.message)
-        }
-        this.#schedule()
-    }
-
-    #purge() {
-        this.#expiry.purge(this.now(), (entry) => {
-            if (this.#remove(entry.message)) this.#stats.evictions.expiry++
-        })
-    }
-
-    #schedule() {
-        if (this.#closed) {
-            this.#timer.cancel()
-            this.#expiry.clear()
-            return
-        }
-        this.#expiry.compact(this.#entries.size)
-        this.#timer.set(this.#expiry.next())
+        if (!affects) this.#store?.clear()
+        else this.#store?.deleteWhere((message) => affects(message.guildId))
     }
 
     close() {
         this.#closed = true
-        this.gap()
+        this.#generation++
+        for (const request of this.#requests) request.invalid = true
+        this.#store?.dispose()
         this.#requests.clear()
         this.settings = undefined
         this.report = () => {}

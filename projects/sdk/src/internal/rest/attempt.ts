@@ -28,7 +28,7 @@ import type { LogInput } from "../logging.js"
 import { fiberRejectionScope } from "../rejection-scope.js"
 import { multipart } from "../multipart.js"
 import { routeTemplate, type RateRoute } from "../rate-limits.js"
-import { ResponseJsonCleanupError } from "../response-json.js"
+import { readBoundedText, ResponseJsonCleanupError } from "../response-json.js"
 import {
     AttachmentTransferCleanupError,
     AttachmentTransferSource,
@@ -180,28 +180,13 @@ const payloadReadLimit = 65_536
 
 /** Read at most payloadReadLimit bytes from a copy of the response, then cancel the copy so the rest is never held */
 async function payloadText(response: Response): Promise<{ readonly text: string; readonly truncated: boolean }> {
-    const body = response.clone().body
-    if (!body) return { text: "", truncated: false }
-    const reader = body.getReader()
-    const chunks: Uint8Array[] = []
-    let size = 0
-    let truncated = false
-    try {
-        while (true) {
-            const next = await reader.read()
-            if (next.done) break
-            chunks.push(next.value)
-            size += next.value.byteLength
-            if (size > payloadReadLimit) {
-                truncated = true
-                break
-            }
-        }
-    } finally {
-        // allow-silent: Cancelling the logging copy cannot affect the response that decoding reads
-        reader.cancel().catch(() => undefined)
-    }
-    return { text: Buffer.concat(chunks).subarray(0, payloadReadLimit).toString("utf8"), truncated }
+    const read = await readBoundedText(response.clone(), {
+        maxBytes: payloadReadLimit,
+        fatal: false,
+        truncate: true,
+        ignoreCleanupErrors: true,
+    })
+    return read.kind === "ok" ? { text: read.text, truncated: read.truncated } : { text: "", truncated: false }
 }
 
 /** Resources one attempt holds until its release step */

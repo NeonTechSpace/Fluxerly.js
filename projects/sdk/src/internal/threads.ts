@@ -38,6 +38,7 @@ import { count, fieldsOnce, inputId, inputIds, integerInRange, record, snapshotA
 import { rejectCheck } from "./decode/trace.js"
 import { timestamp } from "./decode/timestamp.js"
 import { suspendInput } from "./defects.js"
+import { validateRequestOptions } from "./request-options.js"
 import { normalizedText } from "./field-text.js"
 import {
     booleanField as booleanRule,
@@ -747,19 +748,9 @@ type ThreadOwner = Pick<ClientOwner<MessageCore>, "channel" | "channelCache" | "
 
 /** The timeout of operation options, which may also hold the default API's signal */
 function operationTimeout(value: unknown): { readonly timeoutMs?: number } | InputValidationFailure {
-    if (value === undefined) return {}
-    if (!record(value)) return inputValidationFailure("options", "type", "Operation options must be an object")
-    const unsupported = unsupportedKeyFailure(value, ["timeoutMs", "signal"], "options", "the operation options")
-    if (unsupported) return unsupported
-    const timeoutMs = value.timeoutMs
-    if (timeoutMs === undefined) return {}
-    return integerInRange(timeoutMs, 1, 2_147_483_647)
-        ? { timeoutMs }
-        : inputValidationFailure(
-              "options.timeoutMs",
-              "range",
-              "Operation timeoutMs must be an integer from 1 through 2,147,483,647 ms",
-          )
+    const validated = validateRequestOptions(value)
+    if (validated instanceof InputValidationFailure) return validated
+    return validated.timeoutMs === undefined ? {} : { timeoutMs: validated.timeoutMs }
 }
 
 /**

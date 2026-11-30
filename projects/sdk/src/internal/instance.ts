@@ -24,6 +24,8 @@ import { TransportError, withDeadline } from "#sdk/internal/effect-failures"
 import { record } from "#sdk/internal/decode/primitives"
 import { suspendInput } from "#sdk/internal/defects"
 import { parseRetryAfterHeader } from "#sdk/internal/rest/classify"
+import { defaultRequestOptionKeys, isValidTimeoutMs } from "#sdk/internal/request-options"
+import { readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/response-json"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
 import { createInstanceLinks } from "#sdk/helpers"
@@ -301,44 +303,22 @@ function readDocumentBody(
     signal: AbortSignal,
 ): Effect.Effect<ResolvedContext, InternalResolveError> {
     return Effect.acquireUseRelease(
-        Effect.sync(() => ({ reader: response.body?.getReader(), done: false })),
+        Effect.sync((): ReaderState => ({ reader: response.body?.getReader(), done: false })),
         (state) =>
             Effect.tryPromise({
                 try: async () => {
                     if (!state.reader) throw invalidDocument(response.status, "the response had no body")
-                    const chunks: Uint8Array[] = []
-                    let length = 0
-                    for (;;) {
-                        const part = await state.reader.read().catch((error: unknown) => {
-                            // A failed read leaves the stream errored, so release must not cancel it again
-                            state.done = true
-                            throw error
-                        })
-                        if (part.done) {
-                            state.done = true
-                            break
-                        }
-                        length += part.value.byteLength
-                        if (length > maximumDocumentBytes)
-                            throw invalidDocument(
-                                response.status,
-                                `the instance document is larger than ${maximumDocumentBytes} bytes`,
-                            )
-                        chunks.push(part.value)
-                    }
-                    const bytes = new Uint8Array(length)
-                    let offset = 0
-                    for (const chunk of chunks) {
-                        bytes.set(chunk, offset)
-                        offset += chunk.byteLength
-                    }
-                    let value: unknown
-                    try {
-                        value = JSON.parse(new TextDecoder().decode(bytes))
-                    } catch {
-                        // allow-silent: A non-JSON discovery body is rejected as a protocol failure below
-                        value = undefined
-                    }
+                    const read = await readBoundedJson(response, {
+                        maxBytes: maximumDocumentBytes,
+                        fatal: false,
+                        state,
+                    })
+                    if (read.kind === "tooLarge")
+                        throw invalidDocument(
+                            response.status,
+                            `the instance document is larger than ${maximumDocumentBytes} bytes`,
+                        )
+                    const value = read.kind === "ok" ? read.value : undefined
                     if (response.status === 429) throw new RateLimitError("http", retryAfter(response, value))
                     const document = parseDocument(value, configuration.allowInsecure)
                     if (!document)
@@ -353,18 +333,7 @@ function readDocumentBody(
         (state) =>
             Effect.promise(async () => {
                 if (!state.reader) return
-                const failures: unknown[] = []
-                if (!state.done)
-                    try {
-                        await state.reader.cancel()
-                    } catch (error) {
-                        if (!(signal.aborted && error === signal.reason)) failures.push(error)
-                    }
-                try {
-                    state.reader.releaseLock()
-                } catch (error) {
-                    failures.push(error)
-                }
+                const failures = await releaseReader(state.reader, state.done, signal)
                 if (failures.length === 1) throw failures[0]
                 if (failures.length > 1) throw new AggregateError(failures, "Discovery reader cleanup failed")
             }),
@@ -616,24 +585,18 @@ export class InstanceResolver {
                         "Instance discovery options must be an object with only timeoutMs and, in the default API, signal",
                     ),
                 )
-            const optionKeys = ["timeoutMs", "signal"]
-            const unsupported = options && Object.keys(options).find((key) => !optionKeys.includes(key))
+            const unsupported = options && Object.keys(options).find((key) => !defaultRequestOptionKeys.includes(key))
             if (unsupported !== undefined)
                 return Effect.fail(
                     new ConfigurationError(
                         "timeoutMs",
                         `Unsupported option ${JSON.stringify(unsupported)} in the instance discovery options`,
-                        { hint: unsupportedKeyHint(unsupported, optionKeys) },
+                        { hint: unsupportedKeyHint(unsupported, defaultRequestOptionKeys) },
                     ),
                 )
             const timeoutInput = options?.timeoutMs
             const timeout = timeoutInput === undefined ? defaultResolveTimeoutMs : timeoutInput
-            if (
-                typeof timeout !== "number" ||
-                !Number.isSafeInteger(timeout) ||
-                timeout <= 0 ||
-                timeout > 2_147_483_647
-            )
+            if (!isValidTimeoutMs(timeout))
                 return Effect.fail(
                     new ConfigurationError(
                         "timeoutMs",

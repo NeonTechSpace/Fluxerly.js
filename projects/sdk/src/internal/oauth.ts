@@ -30,6 +30,8 @@ import { apiErrorDetail, unrecognizedProviderCode } from "#sdk/api-errors"
 import { ClientClosedError, ConfigurationError, ConnectionError, RateLimitError } from "#sdk/errors"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import { encodeCallerQuery, validateCallerPath } from "#sdk/internal/rest/request"
+import { readBoundedBytes, readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/response-json"
+import { validateRequestOptions } from "#sdk/internal/request-options"
 import { callerRouteTemplate } from "#sdk/internal/rate-limits"
 import { failures, mapFailureCause, TransportError, withDeadline } from "#sdk/internal/effect-failures"
 import { nowMs } from "#sdk/internal/clock"
@@ -118,13 +120,6 @@ function redirectUri(value: unknown): { readonly authorize: string; readonly exc
         return undefined
         // allow-silent: An unparsable redirect URI is rejected as invalid input
     }
-}
-
-function timeout(value: unknown): number | undefined {
-    return value === undefined ||
-        (typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647)
-        ? value
-        : undefined
 }
 
 function retryAfter(response: Response): number | null {
@@ -488,43 +483,20 @@ async function decodeRawResponse<T>(
     throw new Error("unsupported response content type")
 }
 
-async function body(
-    response: Response,
-    state: { reader: ReadableStreamDefaultReader<Uint8Array> | undefined; done: boolean },
-): Promise<Uint8Array> {
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error("missing response body")
-    state.reader = reader
-    const chunks: Uint8Array[] = []
-    let length = 0
-    for (;;) {
-        const item = await reader.read().catch((error: unknown) => {
-            // A failed read leaves the stream errored, so release must not cancel it again
-            state.done = true
-            throw new TransportError(error, "response body read")
-        })
-        if (item.done) {
-            state.done = true
-            break
-        }
-        length += item.value.byteLength
-        if (length > maximumResponseBytes) throw new Error("response too large")
-        chunks.push(item.value)
-    }
-    const bytes = new Uint8Array(length)
-    let offset = 0
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset)
-        offset += chunk.byteLength
-    }
-    return bytes
+async function body(response: Response, state: ReaderState): Promise<Uint8Array> {
+    const read = await readBoundedBytes(response, { maxBytes: maximumResponseBytes, state })
+    if (read.kind === "missing") throw new Error("missing response body")
+    if (read.kind === "tooLarge") throw new Error("response too large")
+    if (read.kind !== "ok") throw new Error("unreadable response body")
+    return read.bytes
 }
 
-async function json(
-    response: Response,
-    state: { reader: ReadableStreamDefaultReader<Uint8Array> | undefined; done: boolean },
-): Promise<unknown> {
-    return JSON.parse(new TextDecoder().decode(await body(response, state)))
+async function json(response: Response, state: ReaderState): Promise<unknown> {
+    const read = await readBoundedJson(response, { maxBytes: maximumResponseBytes, fatal: false, state })
+    if (read.kind === "missing") throw new Error("missing response body")
+    if (read.kind === "tooLarge") throw new Error("response too large")
+    if (read.kind !== "ok") throw new Error("invalid JSON response")
+    return read.value
 }
 
 export class OAuthOwner {
@@ -623,45 +595,32 @@ export class OAuthOwner {
         return Clock.clockWith((clock) =>
             suspendMarked<A, OAuthOperationError | ClientClosedError, never>(() => {
                 // Only reading the caller options is marked, so a throw from their getters is an application fault
-                const limit = readCaller(() => {
-                    if (
-                        options !== undefined &&
-                        (typeof options !== "object" || options === null || Array.isArray(options))
-                    )
-                        return "invalid"
-                    const unsupported =
-                        options === undefined
-                            ? undefined
-                            : unsupportedKeyFailure(options, ["timeoutMs"], "options", "the OAuth operation options")
-                    if (unsupported) return unsupported
-                    const timeoutMs = options?.timeoutMs
-                    const limit = timeout(timeoutMs)
-                    return timeoutMs !== undefined && limit === undefined ? "invalid" : limit
-                })
-                if (limit instanceof InputValidationFailure)
+                const validated = readCaller(() =>
+                    validateRequestOptions(options, {
+                        keys: ["timeoutMs"],
+                        label: "the OAuth operation options",
+                    }),
+                )
+                if (validated instanceof InputValidationFailure) {
+                    const detail =
+                        validated.detail.constraint === "allowedFields"
+                            ? validated.detail
+                            : inputValidationFailure(
+                                  "options",
+                                  "format",
+                                  "OAuth operation options may contain only a timeoutMs integer from 1 through 2,147,483,647",
+                              ).detail
                     return Effect.fail(
                         new OAuthError({
                             operation,
                             reason: "input",
                             outcome: "notDispatched",
-                            inputValidation: limit.detail,
+                            inputValidation: detail,
                             read,
                         }),
                     )
-                if (limit === "invalid")
-                    return Effect.fail(
-                        new OAuthError({
-                            operation,
-                            reason: "input",
-                            outcome: "notDispatched",
-                            inputValidation: inputValidationFailure(
-                                "options",
-                                "format",
-                                "OAuth operation options may contain only a timeoutMs integer from 1 through 2,147,483,647",
-                            ).detail,
-                            read,
-                        }),
-                    )
+                }
+                const limit = validated.timeoutMs
                 if (this.#closed || !this.#secret) return Effect.fail(closedBeforeSend())
                 if (this.#active >= maximumConcurrentRequests)
                     return Effect.fail(new OAuthError({ operation, reason: "busy", outcome: "notDispatched", read }))
@@ -1157,18 +1116,7 @@ export class OAuthOwner {
                     const failures: unknown[] = []
                     await state.responseSettled
                     if (state.reader) {
-                        if (!state.done)
-                            try {
-                                await state.reader.cancel()
-                            } catch (error) {
-                                if (!(state.controller.signal.aborted && error === state.controller.signal.reason))
-                                    failures.push(error)
-                            }
-                        try {
-                            state.reader.releaseLock()
-                        } catch (error) {
-                            failures.push(error)
-                        }
+                        failures.push(...(await releaseReader(state.reader, state.done, state.controller.signal)))
                     } else if (state.response && !state.response.bodyUsed) {
                         try {
                             await state.response.body?.cancel()

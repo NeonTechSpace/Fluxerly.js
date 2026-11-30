@@ -9,20 +9,16 @@
 import type { RestResponse } from "#sdk/rest"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { encodeAttachments, type EncodedBody } from "../attachments.js"
-import { auditSettings } from "../audit.js"
-import { maximumTimerMs } from "../clock.js"
+import { isValidTimeoutMs, validateAuditReason } from "../request-options.js"
 import { record } from "../decode/primitives.js"
-import { TransportError } from "../effect-failures.js"
 import { callerRouteTemplate } from "../rate-limits.js"
-import { ResponseJsonCleanupError } from "../response-json.js"
+import { defaultResponseJsonMaxBytes, readBoundedJson } from "../response-json.js"
 import { RestFailure } from "./classify.js"
 
 /** Longest accepted path, before the query */
 const pathMaxLength = 2_048
 /** Longest encoded query string, without its leading question mark */
 const queryMaxLength = 8_192
-/** Largest response body read, matching the SDK's JSON response limit */
-const responseMaxBytes = 16_777_216
 
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const
 const fields = ["method", "path", "query", "body", "files", "auditReason", "timeoutMs", "signal"]
@@ -294,19 +290,10 @@ export function encodeRestRequest(input: unknown): EncodedRestRequest | InputVal
     if (query instanceof InputValidationFailure) return query
     const body = encodeBody(method as EncodedRestRequest["method"], input.body, input.files)
     if (body instanceof InputValidationFailure) return body
-    const audit = auditSettings({ auditReason: input.auditReason })
-    if (audit instanceof InputValidationFailure) {
-        const { constraint, explanation } = audit.detail
-        return inputValidationFailure("auditReason", constraint, explanation)
-    }
+    const auditReason = validateAuditReason(input.auditReason, "auditReason")
+    if (auditReason instanceof InputValidationFailure) return auditReason
     const timeoutMs = input.timeoutMs
-    if (
-        timeoutMs !== undefined &&
-        (typeof timeoutMs !== "number" ||
-            !Number.isSafeInteger(timeoutMs) ||
-            timeoutMs <= 0 ||
-            timeoutMs > maximumTimerMs)
-    )
+    if (timeoutMs !== undefined && !isValidTimeoutMs(timeoutMs))
         return inputValidationFailure(
             "timeoutMs",
             "range",
@@ -319,7 +306,7 @@ export function encodeRestRequest(input: unknown): EncodedRestRequest | InputVal
         template: callerRouteTemplate(pathname),
         major: majorResource(pathname.slice(1).split("/")),
         body,
-        auditReason: audit.auditReason,
+        auditReason,
         timeoutMs: timeoutMs as number | undefined,
     }
 }
@@ -329,62 +316,15 @@ export function encodeRestRequest(input: unknown): EncodedRestRequest | InputVal
  * A body whose connection fails mid-read throws a TransportError
  */
 async function readBody(response: Response, signal: AbortSignal): Promise<unknown> {
-    const invalid = () => new RestFailure({ reason: "response", outcome: "unknown", status: response.status })
-    const reader = response.body?.getReader()
-    if (!reader) return undefined
-    const decoder = new TextDecoder("utf-8", { fatal: true })
-    let text = ""
-    let bytes = 0
-    let ended = false
-    let failure: RestFailure | TransportError | undefined
-    let value: unknown
-    try {
-        while (true) {
-            const next = await reader.read().catch((error: unknown) => {
-                // A failed read leaves the stream errored, so it needs no cancellation
-                ended = true
-                throw new TransportError(error, "response body read")
-            })
-            if (next.done) {
-                ended = true
-                break
-            }
-            bytes += next.value.byteLength
-            if (bytes > responseMaxBytes) {
-                failure = invalid()
-                break
-            }
-            text += decoder.decode(next.value, { stream: true })
-        }
-        if (!failure) {
-            text += decoder.decode()
-            if (bytes > 0) value = JSON.parse(text) as unknown
-        }
-    } catch (error) {
-        // allow-silent: A body that is not UTF-8 JSON becomes the typed response failure thrown below. A read failure is
-        // thrown as it is
-        failure = error instanceof TransportError ? error : invalid()
-    }
-    const cleanup: unknown[] = []
-    const actions: (() => Promise<void> | void)[] = [
-        ...(ended ? [] : [() => reader.cancel()]),
-        () => reader.releaseLock(),
-    ]
-    for (const action of actions) {
-        try {
-            await action()
-        } catch (error) {
-            // Re-cancelling a fetch reader after its own request abort can reject with that exact reason
-            if (!(signal.aborted && error === signal.reason)) cleanup.push(error)
-        }
-    }
-    if (cleanup.length)
-        throw new ResponseJsonCleanupError(
-            cleanup.length === 1 ? cleanup[0] : new AggregateError(cleanup, "REST response cleanup failed"),
-            response.status,
-        )
-    if (failure) throw failure
-    return value
+    const read = await readBoundedJson(response, {
+        maxBytes: defaultResponseJsonMaxBytes,
+        signal,
+        fatal: true,
+        cleanupMessage: "REST response cleanup failed",
+    })
+    if (read.kind === "missing" || read.kind === "empty") return undefined
+    if (read.kind === "ok") return read.value
+    throw new RestFailure({ reason: "response", outcome: "unknown", status: response.status })
 }
 
 /** Project an accepted response: Its status, lower-case headers and parsed body */
