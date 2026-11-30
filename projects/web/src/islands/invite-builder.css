@@ -483,11 +483,6 @@
     margin-top: 2px;
 }
 
-.ib-outputs[data-invalid="true"] .ib-output-code,
-.ib-outputs[data-invalid="true"] pre.ib-snippet-pre {
-    color: var(--ink-muted);
-}
-
 .ib-output {
     display: grid;
     gap: 8px;
@@ -558,7 +553,7 @@
     white-space: nowrap;
 }
 
-.ib-output-box-url .ib-output-code {
+.docs-prose .ib .ib-output-box-url .ib-output-code {
     color: var(--ink-high);
 }
 
@@ -573,9 +568,18 @@
     box-shadow: var(--well-shade);
 }
 
+.ib-snippet-box::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 28px;
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--well));
+}
+
 .docs-prose .ib pre.ib-snippet-pre {
     margin: 0;
-    padding: 14px;
+    padding: 14px 28px 14px 14px;
     overflow-x: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
@@ -585,6 +589,8 @@
     background: transparent;
     border: 0;
     box-shadow: none;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
 }
 
 .docs-prose .ib pre.ib-snippet-pre > code {
@@ -593,6 +599,16 @@
     color: inherit;
     background: none;
     border-radius: 0;
+}
+
+.ib-outputs[data-invalid="true"] .ib-output-box-url {
+    border-color: var(--hair);
+}
+
+.docs-prose .ib .ib-outputs[data-invalid="true"] .ib-output-code,
+.docs-prose .ib .ib-outputs[data-invalid="true"] .ib-output-box-url .ib-output-code,
+.docs-prose .ib .ib-outputs[data-invalid="true"] pre.ib-snippet-pre {
+    color: var(--ink-muted);
 }
 
 .ib-action-btn,

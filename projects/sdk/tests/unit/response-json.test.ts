@@ -273,6 +273,39 @@ test("timeoutMs and signal races stop hung readers cleanly and external ReaderSt
     await Promise.resolve()
     await Promise.resolve()
     expect(timeoutState.done).toBe(false)
+
+    // Aborting and rejecting the underlying read in the same turn must keep state.done false so cleanup cancels the body
+    let rejectSameTurnRead: ((error: Error) => void) | undefined
+    const sameTurnController = new AbortController()
+    const sameTurnState: ReaderState = { reader: undefined, done: false }
+    const sameTurnResponse = {
+        status: 400,
+        body: {
+            getReader: () => ({
+                read: vi.fn(
+                    () =>
+                        new Promise<ReadableStreamReadResult<Uint8Array>>((_, reject) => {
+                            rejectSameTurnRead = reject
+                        }),
+                ),
+                cancel: vi.fn(async () => undefined),
+                releaseLock: vi.fn(),
+            }),
+        },
+    } as unknown as Response
+    const sameTurnPromise = readBoundedJson(sameTurnResponse, {
+        maxBytes: 64,
+        signal: sameTurnController.signal,
+        timeoutMs: 5_000,
+        state: sameTurnState,
+    })
+    sameTurnController.abort()
+    rejectSameTurnRead?.(new Error("socket closed on abort"))
+    expect(await sameTurnPromise).toEqual({ kind: "aborted" })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sameTurnState.done).toBe(false)
+
     // Calling TransportError import keeps runtime class verified
     expect(new TransportError(new Error("x"))).toBeInstanceOf(TransportError)
 })

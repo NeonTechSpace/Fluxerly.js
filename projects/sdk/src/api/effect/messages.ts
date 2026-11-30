@@ -681,7 +681,7 @@ export interface Messages<M extends MessageCore = Message> {
      *
      * The users option is required here, because no message identifies an asker. Pass account IDs, or a check such as `() => true` to let anyone answer.
      * A command context's confirm defaults to the command's author instead.
-     * Reactions by the bot itself are ignored. Only Add Reactions and Read Message History are needed.
+     * Reactions by the bot itself are ignored. Sending and observing the prompt requires View Channel, Send Messages (or Send Messages in Threads), Add Reactions and Read Message History.
      * Listening uses messages.collectReactions machinery, with its connection requirement, pending-event budget and gateway-loss behavior
      *
      * However listening ends, the bot removes both of its own reactions and leaves the prompt message in place.
