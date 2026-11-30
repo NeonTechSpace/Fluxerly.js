@@ -241,15 +241,37 @@ test("timeoutMs and signal races stop hung readers cleanly and external ReaderSt
     expect(preAbortedState.reader).toBeDefined()
     expect(preAbortedState.done).toBe(false)
 
+    let rejectStalledRead: ((error: Error) => void) | undefined
+    const lateRejecting = {
+        status: 400,
+        body: {
+            getReader: () => ({
+                read: vi.fn(
+                    () =>
+                        new Promise<ReadableStreamReadResult<Uint8Array>>((_, reject) => {
+                            rejectStalledRead = reject
+                        }),
+                ),
+                cancel: vi.fn(async () => undefined),
+                releaseLock: vi.fn(),
+            }),
+        },
+    } as unknown as Response
+
     const timeoutState: ReaderState = { reader: undefined, done: false }
     expect(
-        await readBoundedJson(neverEnding, {
+        await readBoundedJson(lateRejecting, {
             maxBytes: 64,
             timeoutMs: 15,
             state: timeoutState,
         }),
     ).toEqual({ kind: "timedOut" })
     expect(timeoutState.reader).toBeDefined()
+    expect(timeoutState.done).toBe(false)
+    // A late rejection from an abandoned read after timeout must not flip state.done and skip caller cleanup
+    rejectStalledRead?.(new TypeError("reader lock released"))
+    await Promise.resolve()
+    await Promise.resolve()
     expect(timeoutState.done).toBe(false)
     // Calling TransportError import keeps runtime class verified
     expect(new TransportError(new Error("x"))).toBeInstanceOf(TransportError)

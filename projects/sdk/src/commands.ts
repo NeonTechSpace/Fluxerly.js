@@ -508,25 +508,16 @@ export type GuardMessageRefinement<G> = 0 extends 1 & G
       : G extends readonly unknown[]
         ? number extends G["length"]
             ? unknown
-            : (
-                    G[number] extends infer Element
-                        ? Element extends {
-                              /** Phantom type marker carrying the message refinement narrowed by a guard */
-                              readonly __message?: infer Narrow
-                          }
-                            ? [unknown] extends [Narrow]
-                                ? never
-                                : Exclude<Narrow, undefined>
-                            : never
-                        : never
-                ) extends infer Refinements
-              ? [Refinements] extends [never]
-                  ? unknown
-                  : (Refinements extends unknown ? (value: Refinements) => void : never) extends (
-                          value: infer Intersected,
-                      ) => void
-                    ? Intersected
-                    : unknown
+            : G extends readonly [infer Head, ...infer Tail]
+              ? GuardMessageRefinement<Head> extends infer HeadRefinement
+                  ? GuardMessageRefinement<Tail> extends infer TailRefinement
+                      ? [unknown] extends [HeadRefinement]
+                          ? TailRefinement
+                          : [unknown] extends [TailRefinement]
+                            ? HeadRefinement
+                            : HeadRefinement & TailRefinement
+                      : unknown
+                  : unknown
               : unknown
         : G extends {
                 /** Phantom type marker carrying the message refinement narrowed by a guard */

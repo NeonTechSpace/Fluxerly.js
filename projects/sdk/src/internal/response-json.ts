@@ -178,17 +178,21 @@ async function streamResponseBody(
                     throw new TransportError(error, "response body read")
                 }
             } else {
+                let raceSettled = false
                 const readPromise = reader.read()
                 // allow-silent: If timeout or abort wins the race, body cancellation supersedes any late read rejection
                 void readPromise.catch(() => undefined)
                 const wrapped = readPromise.catch((error: unknown) => {
                     // A failed read leaves the stream errored, so cleanup must not cancel it again
-                    state.done = true
+                    if (!raceSettled) state.done = true
                     throw new TransportError(error, "response body read")
                 })
                 next = await Promise.race([wrapped, ...races])
+                if (next === "aborted" || next === "timedOut") {
+                    raceSettled = true
+                    return { kind: next }
+                }
             }
-            if (next === "aborted" || next === "timedOut") return { kind: next }
             if (next.done) {
                 state.done = true
                 return { kind: "ok", bytes, truncated: false }

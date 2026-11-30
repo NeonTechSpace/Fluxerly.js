@@ -222,6 +222,22 @@
 .ib-preset-clear {
     margin-left: auto;
     color: var(--ink-muted);
+    background: transparent;
+    border-color: transparent;
+}
+
+@media (hover: hover) {
+    .ib-preset-clear:hover {
+        color: var(--ink-high);
+        background: var(--tint);
+        border-color: var(--hair);
+    }
+}
+
+.ib-preset-clear[aria-pressed="true"] {
+    color: var(--ink-high);
+    background: rgb(255 255 255 / 0.04);
+    border-color: var(--hair-strong);
 }
 
 .ib-filter-wrap {
@@ -448,6 +464,30 @@
     border-top: 1px solid var(--hair);
 }
 
+.ib-invalid-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    font-size: var(--type-small);
+    line-height: 1.45;
+    color: var(--bad);
+    background: color-mix(in srgb, var(--bad) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+}
+
+.ib-invalid-note svg {
+    flex: none;
+    margin-top: 2px;
+}
+
+.ib-outputs[data-invalid="true"] .ib-output-code,
+.ib-outputs[data-invalid="true"] pre.ib-snippet-pre {
+    color: var(--ink-muted);
+}
+
 .ib-output {
     display: grid;
     gap: 8px;
@@ -511,8 +551,11 @@
     color: var(--ink-soft);
     background: none;
     border-radius: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+}
+
+.ib-nowrap {
+    white-space: nowrap;
 }
 
 .ib-output-box-url .ib-output-code {
@@ -538,8 +581,7 @@
     font-size: var(--type-small);
     line-height: 1.65;
     color: var(--ink-soft);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    white-space: pre;
     background: transparent;
     border: 0;
     box-shadow: none;
@@ -594,7 +636,7 @@
 }
 
 @media (hover: hover) {
-    .ib-action-btn:hover {
+    .ib-action-btn:hover:not(:disabled) {
         color: var(--ink-high);
         background: var(--tint);
         border-color: var(--hair-strong);
@@ -605,6 +647,13 @@
         background: rgb(70 227 239 / 0.2);
         border-color: var(--accent);
     }
+}
+
+.ib-action-btn:disabled {
+    color: var(--ink-faint);
+    background: rgb(255 255 255 / 0.02);
+    border-color: rgb(255 255 255 / 0.1);
+    cursor: not-allowed;
 }
 
 .ib-action-btn:focus-visible,
@@ -697,10 +746,6 @@
 @media (max-width: 640px) {
     .ib {
         padding: 16px;
-    }
-
-    .ib-preset-clear {
-        margin-left: 0;
     }
 
     .ib-output-box {

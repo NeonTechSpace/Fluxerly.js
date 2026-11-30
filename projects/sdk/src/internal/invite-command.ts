@@ -80,14 +80,14 @@ function parseInstanceUrl(raw: string): string | PermissionParseError {
             url.pathname !== "/"
         )
             return {
-                error: `Invalid --instance URL "${raw}"`,
+                error: "Invalid --instance URL",
                 hint: "Pass an http or https origin URL without a path, query or credentials, such as --instance https://chat.example.com",
             }
         return url.origin
     } catch {
         // allow-silent: Malformed --instance input is reported directly with a structured error and hint
         return {
-            error: `Invalid --instance URL "${raw}"`,
+            error: "Invalid --instance URL",
             hint: "Pass an http or https origin URL without a path, query or credentials, such as --instance https://chat.example.com",
         }
     }

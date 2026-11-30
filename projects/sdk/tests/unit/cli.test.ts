@@ -270,4 +270,25 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(streams.stdout()).toBe("")
         expect(streams.stderr()).toContain("does-not-exist")
     })
+
+    test("invite --instance rejects URLs with credentials without echoing the raw URL or password", async () => {
+        for (const badInstance of [
+            "https://bot-user:super-secret-pass-123@chat.example.com",
+            "http://bot-user:super-secret-pass-456@chat.example.com:badport",
+        ]) {
+            const streams = captureStreams()
+            const code = await runCli(["invite", "123456789012345678", "--instance", badInstance], {
+                ...streams,
+                project: temporaryDir(),
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            })
+            expect(code, badInstance).toBe(1)
+            expect(streams.stdout(), badInstance).toBe("")
+            expect(streams.stderr(), badInstance).toContain("Invalid --instance URL")
+            expect(streams.stderr(), badInstance).not.toContain("super-secret-pass")
+            expect(streams.stderr(), badInstance).not.toContain("bot-user")
+        }
+    })
 })

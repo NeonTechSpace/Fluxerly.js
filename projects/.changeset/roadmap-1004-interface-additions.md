@@ -28,9 +28,15 @@ Public interface additions and type refinements for callers implementing or faki
 - `Guards` adds required `requireBotPermissions`, `requireRoles`, `guildOwnerOnly` and `canManage`, and built-in community guards return `BuiltInCommandGuard<GuildMessageRefinement>` narrowing `context.message.guildId` to `string`
   Affected: Code that implements or fakes `Guards` or assigns a built-in guard to a custom invariant signature incompatible with `BuiltInCommandGuard`
   Migration: Implement the four new guard factories on custom `Guards` fakes and type custom guard variables with `PrefixCommandGuard` or `BuiltInCommandGuard`
-- `EventMap`, `EventName` and `EventInvocation` add `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"`, and `NotFoundResource` adds `"ban"`
-  Affected: Exhaustive `switch` statements or mapped records over `EventName`, `EventInvocation` or `NotFoundResource`
-  Migration: Handle `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"` in exhaustive event switches and `"ban"` in exhaustive `NotFoundResource` switches
-- The `text.escapeMarkdown` helper validates its input and throws `HelperError` when passed a non-string value
-  Affected: Code that passed non-string values to `text.escapeMarkdown`
-  Migration: Pass a string to `text.escapeMarkdown`
+- `EventMap`, `EventName` and `EventInvocation` add `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"`, `Operation` adds `GatewayOperation` and `VoiceOperation`, `DefectReason` adds `GatewayOperationError` and `VoiceError`, and `NotFoundResource` adds `"ban"`
+  Affected: Exhaustive `switch` statements or mapped records over `EventName`, `EventInvocation`, `Operation`, `DefectReason` or `NotFoundResource`
+  Migration: Handle `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"` in exhaustive event switches, `GatewayOperation` and `VoiceOperation` in exhaustive operation switches, `GatewayOperationError` and `VoiceError` in exhaustive defect switches, and `"ban"` in exhaustive `NotFoundResource` switches
+- `PermissionBitHelpers` adds required `overwrite(input)`, and `HelperError["operation"]` adds `"permissionBits.overwrite"` and `"format.escapeMarkdown"`
+  Affected: Code that implements or fakes `PermissionBitHelpers` or switches exhaustively over `HelperError["operation"]`
+  Migration: Implement `overwrite` on custom `PermissionBitHelpers` fakes and handle `"permissionBits.overwrite"` and `"format.escapeMarkdown"` in exhaustive `HelperError` switches
+- `Fixtures` (both `@neontechspace/fluxerly/testing` and `@neontechspace/fluxerly/effect/testing`) adds required `voiceServerUpdate(overrides?)` and `voiceSignal(overrides?)`
+  Affected: Code that implements or fakes the `Fixtures` interface
+  Migration: Implement `voiceServerUpdate` and `voiceSignal` on custom `Fixtures` fakes, or use the fixtures returned by `createTestClient` or `createTestBot`
+- The `format.escapeMarkdown` helper validates its input and throws `HelperError` when passed a non-string value
+  Affected: Code that passed non-string values to `format.escapeMarkdown`
+  Migration: Pass a string to `format.escapeMarkdown`

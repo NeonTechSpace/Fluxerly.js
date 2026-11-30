@@ -377,6 +377,52 @@ test.each(modes)(
 )
 
 test.each(modes)(
+    "%s confirm stops stalled reaction setup when timeout or an allowed reaction ends collection",
+    async (mode) => {
+        const clock = sdkClock()
+        const driver = await open(mode, newState())
+
+        // Timeout interrupts a stalled PUT addReaction at timeoutMs instead of waiting on setup
+        const timeoutServer = confirmServer(driver, "914")
+        const timeoutReactions = answerReactions(driver, "914", (request) =>
+            request.method === "PUT" ? new Promise(() => undefined) : { status: 204 },
+        )
+        const timedOut = driver.confirm(timeoutServer.channel, "Wait?", { users: ["30"], timeoutMs: 30 })
+        await timeoutServer.sends.next()
+        await timeoutReactions.next()
+        await requestsSettled(clock)
+
+        await clock.advance(30)
+        expect(await timedOut.outcome).toMatchObject({
+            value: { confirmed: false, reason: "timeout", userId: null, message: { id: "914" } },
+        })
+        expect(reactionRequests(driver, "914")).toEqual(["PUT ✅ @me", "DELETE ✅ @me", "DELETE ❌ @me"])
+
+        // An allowed reaction interrupts a stalled second PUT addReaction immediately
+        const fastServer = confirmServer(driver, "915")
+        let putCount = 0
+        const fastReactions = answerReactions(driver, "915", (request) => {
+            if (request.method === "PUT") {
+                putCount++
+                return putCount === 1 ? { status: 204 } : new Promise(() => undefined)
+            }
+            return { status: 204 }
+        })
+        const fastConfirm = driver.confirm(fastServer.channel, "Fast?", { users: ["30"], timeoutMs: 5_000 })
+        await fastServer.sends.next()
+        await fastReactions.next()
+        await fastReactions.next()
+        await requestsSettled(clock)
+
+        await fastServer.react({ name: "✅" }, "30")
+        expect(await fastConfirm.outcome).toMatchObject({
+            value: { confirmed: true, reason: "confirmed", userId: "30", message: { id: "915" } },
+        })
+        expect(reactionRequests(driver, "915")).toEqual(["PUT ✅ @me", "PUT ❌ @me", "DELETE ✅ @me", "DELETE ❌ @me"])
+    },
+)
+
+test.each(modes)(
     "%s confirm rejects invalid options and disconnected or closed clients before sending any prompt",
     async (mode) => {
         const driver = await open(mode, newState())

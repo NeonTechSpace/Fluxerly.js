@@ -9,9 +9,11 @@ import {
     buildInstallationUrl,
     buildInviteCliCommand,
     buildInviteCodeSnippet,
+    canCopyInviteOutputs,
     computePermissionBits,
     defaultHostedInstance,
     exampleApplicationId,
+    splitBreakableTokens,
     validateApplicationId,
     validateInstanceUrl,
 } from "../src/lib/invite-builder.ts"
@@ -139,6 +141,46 @@ test("validateInstanceUrl handles hosted default, self-hosted origins and invali
         const result = validateInstanceUrl(invalid)
         assert.equal(result.kind, "invalid", `Expected "${invalid}" to be rejected`)
     }
+})
+
+test("canCopyInviteOutputs blocks copying fallback outputs whenever inputs are empty or invalid", () => {
+    const emptyId = validateApplicationId("")
+    const invalidId = validateApplicationId("bad-id")
+    const validId = validateApplicationId("42")
+    const defaultInstance = validateInstanceUrl("")
+    const customInstance = validateInstanceUrl("https://chat.example.com")
+    const invalidInstance = validateInstanceUrl("https://chat.example.com/app")
+
+    assert.equal(canCopyInviteOutputs(emptyId, defaultInstance), false)
+    assert.equal(canCopyInviteOutputs(emptyId, customInstance), false)
+    assert.equal(canCopyInviteOutputs(invalidId, defaultInstance), false)
+    assert.equal(canCopyInviteOutputs(invalidId, customInstance), false)
+    assert.equal(canCopyInviteOutputs(validId, invalidInstance), false)
+    assert.equal(canCopyInviteOutputs(validId, defaultInstance), true)
+    assert.equal(canCopyInviteOutputs(validId, customInstance), true)
+})
+
+test("splitBreakableTokens breaks at URL and permission-list delimiters without splitting https:// or altering text", () => {
+    const url = "https://fluxer.com/oauth2/authorize?client_id=42&scope=bot&permissions=68608"
+    const urlParts = splitBreakableTokens(url)
+    assert.deepEqual(urlParts, [
+        "https://fluxer.com/",
+        "oauth2/",
+        "authorize?",
+        "client_id=42&",
+        "scope=bot&",
+        "permissions=68608",
+    ])
+    assert.equal(urlParts.join(""), url)
+
+    const cli = "npx --no fluxerly invite 42 --permissions ViewChannel,SendMessages,ReadMessageHistory --instance https://chat.example.com"
+    const cliParts = splitBreakableTokens(cli)
+    assert.deepEqual(cliParts, [
+        "npx --no fluxerly invite 42 --permissions ViewChannel,",
+        "SendMessages,",
+        "ReadMessageHistory --instance https://chat.example.com",
+    ])
+    assert.equal(cliParts.join(""), cli)
 })
 
 test("CLI command and TypeScript snippet sync with package manager and self-hosted instance options", () => {

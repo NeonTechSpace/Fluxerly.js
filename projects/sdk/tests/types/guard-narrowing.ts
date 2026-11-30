@@ -10,6 +10,8 @@ import {
     guards,
     runBot,
     type Client,
+    type GuardMessageRefinement,
+    type GuildMessageRefinement,
     type MemberReference,
     type PrefixCommandGuard,
     type SelectedMessage,
@@ -41,6 +43,25 @@ class PolicyError extends Data.TaggedError("PolicyError")<{}> {}
 class ActionError extends Data.TaggedError("ActionError")<{}> {}
 
 export function defaultGuardNarrowing(dynamicGuards: readonly PrefixCommandGuard[], maybe = false) {
+    // Direct GuardMessageRefinement checks for optional tuple forms
+    const optionalOnly: Assert<
+        Equal<GuardMessageRefinement<readonly [ReturnType<typeof guards.guildOnly>?]>, unknown>
+    > = true
+    const optionalTrailing: Assert<
+        Equal<GuardMessageRefinement<readonly [() => boolean, ReturnType<typeof guards.guildOnly>?]>, unknown>
+    > = true
+    const requiredBeforeOptional: Assert<
+        Equal<
+            GuardMessageRefinement<
+                readonly [ReturnType<typeof guards.guildOnly>, ReturnType<typeof guards.requirePermissions>?]
+            >,
+            GuildMessageRefinement
+        >
+    > = true
+    const optionalNativeOnly: Assert<
+        Equal<GuardMessageRefinement<readonly [ReturnType<typeof nativeGuards.guildOnly>?]>, unknown>
+    > = true
+    void [optionalOnly, optionalTrailing, requiredBeforeOptional, optionalNativeOnly]
     const router = commands
         .create({ prefix: "!" })
         .register({
@@ -162,6 +183,30 @@ export function defaultGuardNarrowing(dynamicGuards: readonly PrefixCommandGuard
             },
         })
         .register({
+            name: "mixedGuardInsideTuple",
+            guard: [maybe ? guards.guildOnly() : guards.dmOnly()],
+            execute: ({ message }) => {
+                const guildId: Assert<Equal<typeof message.guildId, string | undefined>> = true
+                return guildId
+            },
+        })
+        .register({
+            name: "mixedCallbackInsideTuple",
+            guard: [maybe ? guards.guildOnly() : () => true],
+            execute: ({ message }) => {
+                const guildId: Assert<Equal<typeof message.guildId, string | undefined>> = true
+                return guildId
+            },
+        })
+        .register({
+            name: "mixedThenGuaranteedTuple",
+            guard: [maybe ? guards.guildOnly() : guards.dmOnly(), guards.requireRoles(["10"])],
+            execute: ({ message }) => {
+                const guildId: Assert<Equal<typeof message.guildId, string>> = true
+                return guildId
+            },
+        })
+        .register({
             name: "tupleWithInlineCallback",
             guard: [guards.guildOnly(), ({ message }) => message.content.length > 0],
             execute: ({ message }) => {
@@ -273,7 +318,7 @@ export function defaultGuardNarrowing(dynamicGuards: readonly PrefixCommandGuard
     return { router, selected, started, tested }
 }
 
-export function nativeGuardNarrowing(dynamicGuards: readonly NativePrefixCommandGuard[]) {
+export function nativeGuardNarrowing(dynamicGuards: readonly NativePrefixCommandGuard[], maybe = false) {
     const router = nativeCommands
         .create({ prefix: "!" })
         .register({
@@ -338,6 +383,22 @@ export function nativeGuardNarrowing(dynamicGuards: readonly NativePrefixCommand
             guard: dynamicGuards,
             execute: ({ message }) => {
                 const guildId: Assert<Equal<typeof message.guildId, string | undefined>> = true
+                return Effect.succeed(guildId)
+            },
+        })
+        .register({
+            name: "mixedGuardInsideTuple",
+            guard: [maybe ? nativeGuards.guildOnly() : nativeGuards.dmOnly()],
+            execute: ({ message }) => {
+                const guildId: Assert<Equal<typeof message.guildId, string | undefined>> = true
+                return Effect.succeed(guildId)
+            },
+        })
+        .register({
+            name: "mixedThenGuaranteedTuple",
+            guard: [maybe ? nativeGuards.guildOnly() : nativeGuards.dmOnly(), nativeGuards.requireRoles(["10"])],
+            execute: ({ message }) => {
+                const guildId: Assert<Equal<typeof message.guildId, string>> = true
                 return Effect.succeed(guildId)
             },
         })

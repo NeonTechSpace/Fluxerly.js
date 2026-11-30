@@ -1,6 +1,6 @@
 // Offline interactive Fluxer bot invite link and permission builder embedded in /docs/create-a-bot/.
 // Derives every permission bit, label and preset from content/reference/permissions.json and syncs CLI commands with fluxerly.pm.v1
-import { useEffect, useId, useMemo, useRef, useState } from "react"
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
     ArrowSquareOutIcon,
     CheckIcon,
@@ -17,9 +17,11 @@ import {
     buildInstallationUrl,
     buildInviteCliCommand,
     buildInviteCodeSnippet,
+    canCopyInviteOutputs,
     computePermissionBits,
     defaultHostedInstance,
     exampleApplicationId,
+    splitBreakableTokens,
     validateApplicationId,
     validateInstanceUrl,
 } from "../lib/invite-builder"
@@ -29,6 +31,20 @@ import "./invite-builder.css"
 
 const pmKey = "fluxerly.pm.v1"
 const isPackageManager = (value: unknown): value is PackageManager => packageManagers.some((item) => item.id === value)
+
+function renderCliSegment(segment: string) {
+    const parts = segment.split(/(--[a-z][a-z-]*)/g)
+    if (parts.length === 1) return segment
+    return parts.map((part, index) =>
+        part.startsWith("--") ? (
+            <span key={index} className="ib-nowrap">
+                {part}
+            </span>
+        ) : (
+            part
+        ),
+    )
+}
 
 type CopyTarget = "url" | "cli" | "code"
 
@@ -155,7 +171,14 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
         setSelected(new Set(names))
     }
 
+    const canUseOutputs = canCopyInviteOutputs(idState, instanceState)
+    const hasInvalidInput = idState.kind === "invalid" || instanceState.kind === "invalid"
+    const activeCopied = canUseOutputs ? copiedTarget : null
+    const installUrlTokens = useMemo(() => splitBreakableTokens(installUrl), [installUrl])
+    const cliCommandTokens = useMemo(() => splitBreakableTokens(cliCommand), [cliCommand])
+
     const copyValue = async (target: CopyTarget, value: string) => {
+        if (!canUseOutputs) return
         try {
             await navigator.clipboard.writeText(value)
         } catch (error) {
@@ -167,7 +190,6 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
         copyTimerRef.current = window.setTimeout(() => setCopiedTarget(null), 1800)
     }
 
-    const canOpenAuthorization = idState.kind === "valid" && instanceState.kind !== "invalid"
     const appInputId = `${baseId}-app-id`
     const appHintId = `${baseId}-app-hint`
     const instanceInputId = `${baseId}-instance`
@@ -216,7 +238,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         {idState.kind === "invalid"
                             ? idState.message
                             : idState.kind === "empty"
-                              ? `Preview uses example ID ${exampleApplicationId}. Paste an application ID to open Fluxer`
+                              ? `Preview uses example ID ${exampleApplicationId}. Paste an application ID to copy or open`
                               : "Valid decimal application ID"}
                     </p>
                 </div>
@@ -347,7 +369,14 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                 )}
             </div>
 
-            <div className="ib-outputs">
+            <div className="ib-outputs" data-invalid={hasInvalidInput ? "true" : undefined}>
+                {hasInvalidInput && (
+                    <p className="ib-invalid-note" role="status">
+                        <ShieldWarningIcon size={18} aria-hidden="true" />
+                        <span>Fix the highlighted input above to update and copy these outputs</span>
+                    </p>
+                )}
+
                 <div className="ib-output">
                     <div className="ib-output-head">
                         <span className="ib-output-label">
@@ -355,7 +384,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                             <span>Installation URL</span>
                         </span>
                         <div className="ib-output-actions">
-                            {canOpenAuthorization ? (
+                            {canUseOutputs ? (
                                 <a className="ib-open" href={installUrl} target="_blank" rel="noopener noreferrer">
                                     <span>Open Authorization Page</span>
                                     <ArrowSquareOutIcon size={16} aria-hidden="true" />
@@ -370,20 +399,26 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                     </div>
                     <div className="ib-output-box ib-output-box-url">
                         <code className="ib-output-code" data-ib-url>
-                            {installUrl}
+                            {installUrlTokens.map((token, index) => (
+                                <Fragment key={index}>
+                                    {token}
+                                    {index < installUrlTokens.length - 1 ? <wbr /> : null}
+                                </Fragment>
+                            ))}
                         </code>
                         <button
                             type="button"
                             className="ib-action-btn"
-                            data-copied={copiedTarget === "url" ? "true" : undefined}
+                            disabled={!canUseOutputs}
+                            data-copied={activeCopied === "url" ? "true" : undefined}
                             onClick={() => void copyValue("url", installUrl)}
                         >
-                            {copiedTarget === "url" ? (
+                            {activeCopied === "url" ? (
                                 <CheckIcon size={16} weight="bold" aria-hidden="true" />
                             ) : (
                                 <CopyIcon size={16} aria-hidden="true" />
                             )}
-                            <span>{copiedTarget === "url" ? "Copied" : "Copy URL"}</span>
+                            <span>{activeCopied === "url" ? "Copied" : "Copy URL"}</span>
                         </button>
                     </div>
                 </div>
@@ -409,20 +444,26 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                     </div>
                     <div className="ib-output-box">
                         <code className="ib-output-code" data-ib-cli>
-                            {cliCommand}
+                            {cliCommandTokens.map((token, index) => (
+                                <Fragment key={index}>
+                                    {renderCliSegment(token)}
+                                    {index < cliCommandTokens.length - 1 ? <wbr /> : null}
+                                </Fragment>
+                            ))}
                         </code>
                         <button
                             type="button"
                             className="ib-action-btn"
-                            data-copied={copiedTarget === "cli" ? "true" : undefined}
+                            disabled={!canUseOutputs}
+                            data-copied={activeCopied === "cli" ? "true" : undefined}
                             onClick={() => void copyValue("cli", cliCommand)}
                         >
-                            {copiedTarget === "cli" ? (
+                            {activeCopied === "cli" ? (
                                 <CheckIcon size={16} weight="bold" aria-hidden="true" />
                             ) : (
                                 <CopyIcon size={16} aria-hidden="true" />
                             )}
-                            <span>{copiedTarget === "cli" ? "Copied" : "Copy Command"}</span>
+                            <span>{activeCopied === "cli" ? "Copied" : "Copy Command"}</span>
                         </button>
                     </div>
                 </div>
@@ -436,15 +477,16 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         <button
                             type="button"
                             className="ib-action-btn"
-                            data-copied={copiedTarget === "code" ? "true" : undefined}
+                            disabled={!canUseOutputs}
+                            data-copied={activeCopied === "code" ? "true" : undefined}
                             onClick={() => void copyValue("code", codeSnippet)}
                         >
-                            {copiedTarget === "code" ? (
+                            {activeCopied === "code" ? (
                                 <CheckIcon size={16} weight="bold" aria-hidden="true" />
                             ) : (
                                 <CopyIcon size={16} aria-hidden="true" />
                             )}
-                            <span>{copiedTarget === "code" ? "Copied" : "Copy Snippet"}</span>
+                            <span>{activeCopied === "code" ? "Copied" : "Copy Snippet"}</span>
                         </button>
                     </div>
                     <div className="ib-snippet-box">
@@ -456,7 +498,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
             </div>
 
             <span className="sr-only" aria-live="polite">
-                {copiedTarget ? "Copied" : ""}
+                {activeCopied ? "Copied" : ""}
             </span>
         </section>
     )

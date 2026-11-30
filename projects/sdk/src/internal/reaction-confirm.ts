@@ -138,8 +138,12 @@ function listen<M extends MessageCore>(
             const exit = yield* Effect.exit(
                 restore(
                     Effect.gen(function* () {
-                        for (const emoji of choices) yield* owner.reaction("addReaction", target, emoji)
-                        const ended = yield* Deferred.await(registered.closed)
+                        // Add bot reactions concurrently with collection so a stalled reaction write stops when the collector ends
+                        const addChoices = Effect.gen(function* () {
+                            for (const emoji of choices) yield* owner.reaction("addReaction", target, emoji)
+                            return yield* Effect.never
+                        })
+                        const ended = yield* Effect.raceFirst(Deferred.await(registered.closed), addChoices)
                         const picked = ended.reactions[0]
                         if (picked === undefined)
                             return Object.freeze({

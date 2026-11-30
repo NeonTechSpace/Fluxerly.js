@@ -150,6 +150,20 @@ export function buildInviteCliCommand({
     return parts.join(" ")
 }
 
+/** Returns true only when the application ID is valid and the optional instance URL is not invalid */
+export function canCopyInviteOutputs(
+    idState: ApplicationIdValidation,
+    instanceState: InstanceUrlValidation,
+): boolean {
+    return idState.kind === "valid" && instanceState.kind !== "invalid"
+}
+
+/** Splits URLs and comma-separated CLI flags after delimiter boundaries so narrow viewports wrap cleanly without mid-token splits */
+export function splitBreakableTokens(value: string): readonly string[] {
+    if (!value) return []
+    return value.split(/(?<=[?&,]|(?<![:/])\/(?!\/))/).filter(Boolean)
+}
+
 /** Formats the exact TypeScript snippet using links.installation and permissionBits.from */
 export function buildInviteCodeSnippet({
     applicationId,
