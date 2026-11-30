@@ -9,7 +9,14 @@ import { stageRelease } from "../../scripts/packages.js"
 import { readCandidate } from "../../../release/candidate.js"
 
 const sdk = fileURLToPath(new URL("../../", import.meta.url))
+const fluxerNetworkGuard = `--import=${new URL("../../../scripts/no-fluxer-network.mjs", import.meta.url).href}`
 const source = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"))
+
+function withFluxerNetworkGuard(env = process.env) {
+    const existing = env.NODE_OPTIONS?.trim()
+    if (existing?.includes(fluxerNetworkGuard)) return env
+    return { ...env, NODE_OPTIONS: existing ? `${existing} ${fluxerNetworkGuard}` : fluxerNetworkGuard }
+}
 const require = createRequire(import.meta.url)
 const npmManifest = require("npm/package.json")
 assert.match(source.devDependencies.npm, /^\d+\.\d+\.\d+$/, "Pin the npm consumer-test CLI exactly")
@@ -27,7 +34,13 @@ if (
 const root = realpathSync(tmpdir())
 const temporary = mkdtempSync(join(root, "fluxerly-npm-package-check-"))
 function run(args, cwd, timeout = 120_000) {
-    return execFileSync(process.execPath, args, { cwd, encoding: "utf8", timeout, windowsHide: true })
+    return execFileSync(process.execPath, args, {
+        cwd,
+        encoding: "utf8",
+        env: withFluxerNetworkGuard(process.env),
+        timeout,
+        windowsHide: true,
+    })
 }
 try {
     const npmVersion = run([npm, "--version"], temporary).trim()
@@ -64,6 +77,7 @@ try {
         const result = spawnSync(process.execPath, install, {
             cwd: consumer,
             encoding: "utf8",
+            env: withFluxerNetworkGuard(process.env),
             timeout: 120_000,
             windowsHide: true,
         })

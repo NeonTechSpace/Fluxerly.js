@@ -7,14 +7,20 @@ import { TestClock } from "effect/testing"
 import { FluxerClient } from "../../src/effect.js"
 import { createTestBot, FluxerTestClient } from "../../src/effect-testing.js"
 
-/** Import one TypeScript block of the Effect application guide, supplying its imports from the given modules */
-async function loadGuideBlock<T>(index: number, modules: Record<string, Record<string, unknown>>): Promise<T> {
+/** Import the unique TypeScript block of the Effect application guide that exports the named symbol */
+async function loadGuideBlock<T>(exportName: string, modules: Record<string, Record<string, unknown>>): Promise<T> {
     const guide = readFileSync(
         join(import.meta.dirname, "../../../web/content/guides/effect-application-testing.md"),
         "utf8",
     )
-    const source = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)][index]?.[1]
-    if (!source) throw new Error(`Effect application guide has no TypeScript block ${index}`)
+    const blocks = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)].map((match) => match[1]!)
+    const pattern = new RegExp(`^export\\s+(?:const|function)\\s+${exportName}\\b`, "m")
+    const matches = blocks.filter((block) => pattern.test(block))
+    if (matches.length !== 1)
+        throw new Error(
+            `Expected one TypeScript block exporting ${exportName} in the Effect application guide, found ${matches.length}`,
+        )
+    const source = matches[0]!
     const key = `__fluxerlyEffectRecipe${crypto.randomUUID().replaceAll("-", "")}`
     Object.assign(globalThis, { [key]: modules })
     const injected = source.replace(/^import \{([^}]+)\} from "([^"]+)";?$/gm, (_line, names: string, from: string) => {
@@ -52,13 +58,13 @@ describe("Effect application recipe", () => {
     test("the guide's test replaces application services and advances only application-owned time", async () => {
         const tests = guideTests()
         // The test imports the guide's own bot file, so it checks the handler readers keep, not a copy
-        const bot = await loadGuideBlock<Record<string, unknown>>(0, {
+        const bot = await loadGuideBlock<Record<string, unknown>>("handlePing", {
             effect: { Config, Context, Effect, Layer },
             "@neontechspace/fluxerly/effect": { FluxerClient },
         })
         const recipe = await loadGuideBlock<{
             testPing(message: Ping, replies: Array<string>): Effect.Effect<void>
-        }>(2, {
+        }>("testPing", {
             effect: { Effect, Fiber, Layer },
             "effect/testing": { TestClock },
             "node:test": tests.module,
@@ -97,7 +103,7 @@ describe("Effect application recipe", () => {
             )
         const recipe = await loadGuideBlock<{
             liveApplication(token: string): Effect.Effect<void, { readonly _tag: string }>
-        }>(1, {
+        }>("liveApplication", {
             effect: { Context, Effect, Layer },
             "@neontechspace/fluxerly/effect": { createClient: createClientFixture },
         })
@@ -112,7 +118,7 @@ describe("Effect application recipe", () => {
         const tests = guideTests()
         const recipe = await loadGuideBlock<{
             serviceTest: Effect.Effect<{ readonly body: unknown }, unknown>
-        }>(5, {
+        }>("serviceTest", {
             effect: { Effect },
             "@neontechspace/fluxerly/effect": { FluxerClient },
             "@neontechspace/fluxerly/effect/testing": { FluxerTestClient },
@@ -129,7 +135,7 @@ describe("Effect application recipe", () => {
         const tests = guideTests()
         const recipe = await loadGuideBlock<{
             conversationTest: Effect.Effect<{ readonly question: unknown; readonly replies: readonly unknown[] }>
-        }>(4, {
+        }>("conversationTest", {
             effect: { Effect },
             "@neontechspace/fluxerly/effect/testing": { createTestBot },
             "node:test": tests.module,

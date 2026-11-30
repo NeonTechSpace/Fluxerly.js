@@ -48,7 +48,7 @@ const steps = [
     })),
     { name: "sdk examples", group: "sdk", folder: "sdk", script: "test:examples", after: ["sdk build"], weight: 1, priority: 45 },
     { name: "sdk public contract", group: "sdk", folder: "sdk", script: "test:public-contract", after: ["sdk build"], weight: 2, priority: 55 },
-    { name: "sdk types", group: "sdk", folder: "sdk", script: "test:types", after: ["sdk build"], weight: 3, priority: 65 },
+    { name: "sdk types", group: "sdk", folder: "sdk", script: "test:types", weight: 3, priority: 65 },
     { name: "sdk packaging", group: "sdk", folder: "sdk", script: "test:packaging", after: ["sdk build"], weight: 1, priority: 45 },
 
     // The site lint and build read the SDK's built declarations and examples, and its tests and search check read the built site
@@ -118,30 +118,32 @@ export function failureLine(output) {
  * Computes the slot demand and child concurrency limits for one check step
  * @param {Step} step
  * @param {number} total
+ * @param {NodeJS.ProcessEnv} [processEnv]
  * @returns {{ need: number, exclusive: boolean, env: NodeJS.ProcessEnv }}
  */
-function stepResources(step, total) {
+export function stepResources(step, total, processEnv = process.env) {
     if (step.alone) {
         if (total < 10) return { need: total, exclusive: true, env: {} }
-        // High-core local machine: Allocate over half of the 65% CPU budget so unit and process suites never overlap
-        // each other, while critical-path build and package work shares the remaining slots within the host ceiling
-        const need = Math.max(6, Math.min(total - 6, Math.ceil(total * 0.55)))
-        const env = process.env.VITEST_MAX_WORKERS ? {} : { VITEST_MAX_WORKERS: String(need) }
+        // High-core local machine: Allocate strictly over half of the 65% CPU budget so unit and process suites never
+        // overlap each other, while critical-path build and package work shares the remaining slots within the host ceiling
+        const minExclusive = Math.floor(total / 2) + 1
+        const need = Math.max(minExclusive, Math.min(total - 3, Math.ceil(total * 0.55)))
+        const env = processEnv.VITEST_MAX_WORKERS ? {} : { VITEST_MAX_WORKERS: String(need) }
         return { need, exclusive: false, env }
     }
     const need = Math.max(1, Math.min(total, step.weight ?? 1))
     /** @type {NodeJS.ProcessEnv} */
     const env = {}
-    if (step.script === "test:package" && !process.env.FLUXERLY_PACKAGE_CONCURRENCY && total >= 4) {
+    if (step.script === "test:package" && !processEnv.FLUXERLY_PACKAGE_CONCURRENCY && total >= 4) {
         env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.max(1, Math.min(4, need)))
     }
-    if (step.script === "test:search" && !process.env.FLUXERLY_SEARCH_WORKERS && total >= 4) {
+    if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS && total >= 4) {
         env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, need + 1)))
     }
-    if ((step.script === "lint:effect" || step.script === "lint:code" || step.script === "test:types") && !process.env.GOMAXPROCS && total >= 4) {
+    if ((step.script === "lint:effect" || step.script === "lint:code" || step.script === "test:types") && !processEnv.GOMAXPROCS && total >= 4) {
         env.GOMAXPROCS = String(Math.max(2, Math.min(total, need * 2)))
     }
-    if (step.script === "lint:code" && !process.env.RAYON_NUM_THREADS && total >= 4) {
+    if (step.script === "lint:code" && !processEnv.RAYON_NUM_THREADS && total >= 4) {
         env.RAYON_NUM_THREADS = String(Math.max(2, Math.min(total, need * 2)))
     }
     return { need, exclusive: false, env }
@@ -229,29 +231,55 @@ async function check(groups) {
     return failed.length === 0 && skipped.length === 0
 }
 
-/** Lists changed repository paths relative to HEAD and untracked files */
-function changedFiles() {
+/**
+ * Lists changed repository paths since the merge-base with main, uncommitted changes and untracked files
+ * @param {string} [root]
+ */
+export function changedFiles(root = repoRoot) {
     const read = (/** @type {string[]} */ args) =>
-        execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" })
+        execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
             .split("\0")
             .filter(Boolean)
+    let from = "HEAD"
+    for (const main of ["origin/main", "main"]) {
+        try {
+            const base = execFileSync("git", ["merge-base", "HEAD", main], {
+                cwd: root,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+            }).trim()
+            if (base) {
+                from = base
+                break
+            }
+        } catch {
+            // The next candidate, and finally HEAD, still covers uncommitted changes
+        }
+    }
     const names = new Set([
+        ...(from === "HEAD" ? [] : read(["diff", "--name-only", "-z", from])),
         ...read(["diff", "--name-only", "-z", "HEAD"]),
         ...read(["ls-files", "--others", "--exclude-standard", "-z"]),
     ])
     return [...names]
 }
 
-/** Picks the check groups affected by changed files for fast local iteration */
-function changedGroups() {
-    const files = changedFiles()
+/**
+ * Picks the check groups affected by changed files for fast local iteration
+ * @param {string[]} [files]
+ */
+export function changedGroups(files = changedFiles()) {
     if (files.length === 0) return []
     const groups = new Set()
     for (const file of files) {
+        if (/^projects\/(?:\.oxlintrc\.json|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(file)) {
+            for (const group of ["sdk", "web", "release", "contributions"]) groups.add(group)
+            continue
+        }
         if (file.startsWith(".github/") || file.startsWith("docs/") || file.startsWith("projects/scripts/") || /^(?:AGENTS|REVIEW)\.md$/.test(file))
             groups.add("contributions")
         if (file.startsWith("projects/release/")) groups.add("release")
-        if (file.startsWith("projects/sdk/") || /^projects\/(?:\.oxlintrc\.json|cspell|knip\.jsonc|package\.json|pnpm-)/.test(file))
+        if (file.startsWith("projects/sdk/") || /^projects\/(?:cspell|knip\.jsonc|pnpm-)/.test(file))
             groups.add("sdk")
         if (file.startsWith("projects/web/")) groups.add("web")
     }

@@ -18,8 +18,10 @@ import test from "node:test";
 import {
   checkUpstream,
   documentsHash,
+  download,
   eventChanges,
   gatewayChanges,
+  limitComment,
   openapiChanges,
   rateLimitBuckets,
   renderReport,
@@ -2228,4 +2230,135 @@ test("Watched sourceTrees catch newly added, removed and changed files via listT
     JSON.parse(readFileSync(files.manifestFile, "utf8")).sourceTrees,
     [{ path: gatewayTree, sha256: voiceHash(updatedFiles, gatewayTree) }],
   );
+});
+
+test("limitComment truncates cleanly even when no newline appears within the 60 KB window", () => {
+  const short = "a".repeat(60_000);
+  assert.equal(limitComment(short), short);
+
+  const noNewlines = "x".repeat(70_000);
+  const cut = limitComment(noNewlines);
+  assert.ok(cut.length < 65_536, `Expected truncated comment under GitHub's 65,536-char cap, got ${cut.length}`);
+  assert.ok(cut.startsWith("x".repeat(60_000) + "\n\nThis report is too long"));
+
+  // A lone leading newline does not collapse the comment to an empty prefix
+  const leadingNewline = "\n" + "y".repeat(70_000);
+  const leadingCut = limitComment(leadingNewline);
+  assert.ok(leadingCut.length < 65_536);
+  assert.ok(leadingCut.startsWith("\n" + "y".repeat(59_999) + "\n\nThis report is too long"));
+
+  // Multi-line text still cuts cleanly at the last newline at or before the limit
+  const multiline = "a".repeat(30_000) + "\n" + "b".repeat(40_000);
+  const multilineCut = limitComment(multiline);
+  assert.ok(multilineCut.startsWith("a".repeat(30_000) + "\n\nThis report is too long"));
+
+  // Never splits a UTF-16 surrogate pair at the exact cut boundary
+  const withSurrogate = "a".repeat(59_999) + "😀" + "b".repeat(10_000);
+  const surrogateCut = limitComment(withSurrogate);
+  assert.ok(surrogateCut.startsWith("a".repeat(59_999) + "\n\nThis report is too long"));
+});
+
+test("download enforces the byte limit upfront via Content-Length and while streaming chunks", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  // 1. Oversized Content-Length cancels immediately before pulling a single chunk
+  let pulled = 0;
+  let cancelled = false;
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            pulled += 1;
+            controller.enqueue(new Uint8Array(64));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      { status: 200, headers: { "content-length": "2048" } },
+    );
+  await assert.rejects(
+    () => download("https://example.invalid/large", {}, 1024),
+    /exceeds the byte limit/,
+  );
+  assert.equal(pulled, 0, "Content-Length over limit rejects before reading body chunks");
+  assert.equal(cancelled, true, "Response stream is cancelled on Content-Length rejection");
+
+  // 2. Streaming chunks exceeding the limit cancel immediately without draining remaining chunks
+  let streamedPulls = 0;
+  let streamedCancelled = false;
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            streamedPulls += 1;
+            if (streamedPulls > 10) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(400).fill(streamedPulls));
+          },
+          cancel() {
+            streamedCancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      { status: 200 },
+    );
+  await assert.rejects(
+    () => download("https://example.invalid/stream", {}, 1000),
+    /exceeds the byte limit/,
+  );
+  assert.equal(streamedPulls, 3, "Stream stops at the chunk that crosses 1000 bytes (3 * 400 = 1200)");
+  assert.equal(streamedCancelled, true, "Stream is cancelled once the byte limit is exceeded");
+
+  // 3. Multi-chunk response within the limit concatenates cleanly
+  let okIndex = 0;
+  const parts = [Buffer.from("hello "), Buffer.from("upstream")];
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          if (okIndex >= parts.length) controller.close();
+          else controller.enqueue(parts[okIndex++]);
+        },
+      }),
+      { status: 200 },
+    );
+  const bytes = await download("https://example.invalid/ok", {}, 64);
+  assert.equal(bytes.toString("utf8"), "hello upstream");
+});
+
+test("keepingCopies handles concurrent downloads of the same Git object ID without partial-file collisions", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "fluxerly-upstream-concurrent-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const payload = Buffer.from("concurrent upstream payload\n");
+  const sha = createHash("sha1")
+    .update(`blob ${payload.length}\0`)
+    .update(payload)
+    .digest("hex");
+  const concurrentSource = {
+    resolveCommit: async () => current,
+    listDirectory: async () => [{ path: `${gateway}/events.md`, type: "file", sha }],
+    fetchFile: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return payload;
+    },
+  };
+  const copies = keepingCopies(concurrentSource, folder);
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      copies.fetchFile("fluxerapp/fluxer", current, `${gateway}/events.md`),
+    ),
+  );
+  for (const bytes of results) assert.deepEqual(bytes, payload);
+  assert.deepEqual(readdirSync(folder), [sha], "Only the finalized object copy remains with no stray partial files");
 });

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
+import { parallelLanes, runBounded } from "../../../scripts/concurrency.mjs"
 import { launchBrowser, screens, serveSite, tourKey } from "./lib.mjs"
 
 // The public site built from made-up published versions, with the two things a real one needs from a Pages host read from its own files:
@@ -113,142 +114,164 @@ try {
     expect((await read("docs/nightly/llms.txt")).includes(nightly) && (await read("llms.txt")).includes(stable), "the AI files must name their version")
 
     const site = await serveSite(out)
-    const browser = await launchBrowser(site.url)
-    const page = await browser.newPage()
-    await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
-    const links = page.locator(".version-list [data-docs-version]")
-    expect((await links.count()) === 3, "the menu must offer each version")
-    await page.locator(".version-menu summary").click()
-    expect((await page.locator(".version-list [aria-current] .version-label").textContent()).trim() === "Nightly", "the menu must mark the version on screen")
-    await links.first().click()
-    await page.waitForURL(`${site.url}/docs/commands/`)
-    await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
-    const found = await page.evaluate(async () => {
-        const pagefind = await import("/docs/nightly/pagefind/pagefind.js")
-        await pagefind.options({ baseUrl: "/docs/nightly/" })
-        await pagefind.init()
-        const { results } = await pagefind.search("prefix command")
-        return results.length ? (await results[0].data()).url : ""
-    })
-    expect(found.startsWith("/docs/nightly/"), `search in a version must stay in it, got ${found}`)
-    // Copying a guide as Markdown gives that version's text
-    {
-        const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, permissions: ["clipboard-read", "clipboard-write"] })
-        const copying = await context.newPage()
-        await copying.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
-        await copying.locator("[data-copy-markdown]").click()
-        await copying.locator("[data-copy-markdown][data-copied]").waitFor({ timeout: 5000 }).catch(() => {})
-        const copied = await copying.evaluate(() => navigator.clipboard.readText())
-        expect(copied === (await read("docs/nightly/commands.md")), "Copy as Markdown must copy this version's Markdown")
-        await context.close()
-    }
-    // Hover explanations work on another version's pages
-    await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
-    await page.locator('.docs-article a[href^="/docs/nightly/glossary/"], .docs-article [data-peek]').first().hover()
-    expect(await page.locator(".peek").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false), "a hover explanation must open on another version's pages")
-    await page.locator('.docs-article a[href^="/docs/nightly/glossary/"]').first().hover()
-    expect(await page.getByText("In the glossary").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false), "a glossary hover on another version's pages must say it opens the glossary")
-    await page.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
-    await page.locator(".version-menu summary").click()
-    await page.locator(`.version-list a[data-docs-version="/docs/${older}/"]`).click()
-    await page.waitForURL(`${site.url}/docs/${older}/commands/`)
-    expect((await page.locator(".version-menu summary .version-number").textContent()).trim() === older, "the menu must show the older version")
-    // The version on screen looks chosen, not faded: An older version is its row's only word, and it is as bright as the row
-    await page.locator(".version-menu summary").click()
-    const looks = await page.evaluate(() => {
-        const bright = (number) => getComputedStyle(number).color === getComputedStyle(number.parentElement).color && getComputedStyle(number).opacity === "1"
-        const label = document.querySelector(".version-menu summary .version-label")
-        return { listed: bright(document.querySelector(".version-list a[aria-current] .version-number")), summary: !label.hidden && label.getClientRects().length > 0 && bright(label) }
-    })
-    // The button's accessible name holds the words it shows, so speech input that says "Older Version" reaches it
-    {
-        const cdp = await page.context().newCDPSession(page)
-        const { root } = await cdp.send("DOM.getDocument")
-        const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".version-menu summary" })
-        const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
-        const spoken = String(nodes[0]?.name?.value ?? "").replace(/\s+/g, " ")
-        const shown = await page.evaluate(() =>
-            [...document.querySelectorAll(".version-menu summary :is(.version-label, .version-number, .version-deprecated)")]
-                .filter((part) => part.getClientRects().length > 0)
-                .map((part) => part.textContent.trim())
-                .join(" "),
-        )
-        expect(shown.includes("Older Version") && shown.includes(older) && spoken.includes(shown), `the menu's button must be named with the words it shows: it shows "${shown}" and is named "${spoken}"`)
-        await cdp.detach()
-    }
-    expect(looks.listed, "the menu's chosen older version must be as bright as its row, not faded")
-    expect(looks.summary, "the menu's button must name an older version as brightly as Stable and Nightly")
-    // Every version reads whole in the menu on every screen the screen check covers, a nightly's long number too, and the menu keeps its shape
-    const cutAt = []
-    for (const screen of screens) {
-        const context = await browser.newContext({ viewport: { width: screen.width, height: screen.height }, hasTouch: Boolean(screen.touch), isMobile: Boolean(screen.touch), deviceScaleFactor: screen.dpr ?? 1 })
-        const small = await context.newPage()
-        await small.addInitScript(([key]) => localStorage.setItem(key, "1"), [tourKey])
-        await small.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
-        const menuButton = small.locator(".side-open").first()
-        if (await menuButton.isVisible()) await menuButton.click()
-        await small.locator(".version-menu summary").click()
-        const problem = await small.evaluate(() => {
-            const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1
-            const meets = (a, b) => Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)
-            const menu = document.querySelector(".version-menu")
-            for (const number of menu.querySelectorAll(".version-number")) {
-                if (number.scrollWidth > number.clientWidth + 1 || !inside(number.getBoundingClientRect(), number.parentElement.getBoundingClientRect())) return `${number.textContent} is cut`
-                const lines = document.createRange()
-                lines.selectNodeContents(number)
-                if (lines.getClientRects().length > 1) return `${number.textContent} is split across lines`
+    try {
+        const browser = await launchBrowser(site.url)
+        try {
+            const page = await browser.newPage()
+            await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+            const links = page.locator(".version-list [data-docs-version]")
+            expect((await links.count()) === 3, "the menu must offer each version")
+            await page.locator(".version-menu summary").click()
+            expect((await page.locator(".version-list [aria-current] .version-label").textContent()).trim() === "Nightly", "the menu must mark the version on screen")
+            await links.first().click()
+            await page.waitForURL(`${site.url}/docs/commands/`)
+            await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+            const found = await page.evaluate(async () => {
+                const pagefind = await import("/docs/nightly/pagefind/pagefind.js")
+                await pagefind.options({ baseUrl: "/docs/nightly/" })
+                await pagefind.init()
+                const { results } = await pagefind.search("prefix command")
+                return results.length ? (await results[0].data()).url : ""
+            })
+            expect(found.startsWith("/docs/nightly/"), `search in a version must stay in it, got ${found}`)
+            // Copying a guide as Markdown gives that version's text
+            {
+                const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, permissions: ["clipboard-read", "clipboard-write"] })
+                try {
+                    const copying = await context.newPage()
+                    await copying.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+                    await copying.locator("[data-copy-markdown]").click()
+                    await copying.locator("[data-copy-markdown][data-copied]").waitFor({ timeout: 5000 }).catch(() => {})
+                    const copied = await copying.evaluate(() => navigator.clipboard.readText())
+                    expect(copied === (await read("docs/nightly/commands.md")), "Copy as Markdown must copy this version's Markdown")
+                } finally {
+                    await context.close()
+                }
             }
-            const summary = menu.querySelector("summary")
-            const caret = summary.querySelector(".version-caret").getBoundingClientRect()
-            if (!inside(caret, summary.getBoundingClientRect()) || [...summary.children].some((child) => !child.matches(".version-caret") && meets(child.getBoundingClientRect(), caret))) return "the caret overlaps the version"
-            const list = menu.querySelector(".version-list").getBoundingClientRect()
-            if (!inside(list, document.querySelector(".docs-side").getBoundingClientRect())) return "the list leaves the sidebar"
-            // The open list lies over no row of the sidebar, which its edge would cut in half. A row scrolled out of the course's own
-            // view counts only where that view shows it
-            const view = document.querySelector(".course-scroll").getBoundingClientRect()
-            for (const row of document.querySelectorAll(".docs-side :is(a, summary, button, p)")) {
-                if (menu.contains(row)) continue
-                const box = row.getBoundingClientRect()
-                const seen = row.closest(".course-scroll") ? { left: box.left, right: box.right, top: Math.max(box.top, view.top), bottom: Math.min(box.bottom, view.bottom) } : box
-                if (box.width > 0 && seen.bottom > seen.top && meets(seen, list)) return `the open list lies over ${row.textContent.trim().slice(0, 30)}`
+            // Hover explanations work on another version's pages
+            await page.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+            await page.locator('.docs-article a[href^="/docs/nightly/glossary/"], .docs-article [data-peek]').first().hover()
+            expect(await page.locator(".peek").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false), "a hover explanation must open on another version's pages")
+            await page.locator('.docs-article a[href^="/docs/nightly/glossary/"]').first().hover()
+            expect(await page.getByText("In the glossary").first().waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false), "a glossary hover on another version's pages must say it opens the glossary")
+            await page.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
+            await page.locator(".version-menu summary").click()
+            await page.locator(`.version-list a[data-docs-version="/docs/${older}/"]`).click()
+            await page.waitForURL(`${site.url}/docs/${older}/commands/`)
+            expect((await page.locator(".version-menu summary .version-number").textContent()).trim() === older, "the menu must show the older version")
+            // The version on screen looks chosen, not faded: An older version is its row's only word, and it is as bright as the row
+            await page.locator(".version-menu summary").click()
+            const looks = await page.evaluate(() => {
+                const bright = (number) => getComputedStyle(number).color === getComputedStyle(number.parentElement).color && getComputedStyle(number).opacity === "1"
+                const label = document.querySelector(".version-menu summary .version-label")
+                return { listed: bright(document.querySelector(".version-list a[aria-current] .version-number")), summary: !label.hidden && label.getClientRects().length > 0 && bright(label) }
+            })
+            // The button's accessible name holds the words it shows, so speech input that says "Older Version" reaches it
+            {
+                const cdp = await page.context().newCDPSession(page)
+                const { root } = await cdp.send("DOM.getDocument")
+                const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".version-menu summary" })
+                const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
+                const spoken = String(nodes[0]?.name?.value ?? "").replace(/\s+/g, " ")
+                const shown = await page.evaluate(() =>
+                    [...document.querySelectorAll(".version-menu summary :is(.version-label, .version-number, .version-deprecated)")]
+                        .filter((part) => part.getClientRects().length > 0)
+                        .map((part) => part.textContent.trim())
+                        .join(" "),
+                )
+                expect(shown.includes("Older Version") && shown.includes(older) && spoken.includes(shown), `the menu's button must be named with the words it shows: it shows "${shown}" and is named "${spoken}"`)
+                await cdp.detach()
             }
-            return ""
-        })
-        if (problem) cutAt.push(`${screen.name}: ${problem}`)
-        await context.close()
+            expect(looks.listed, "the menu's chosen older version must be as bright as its row, not faded")
+            expect(looks.summary, "the menu's button must name an older version as brightly as Stable and Nightly")
+            // Every version reads whole in the menu on every screen the screen check covers, a nightly's long number too, and the menu keeps its shape
+            const concurrency = parallelLanes({ envVar: "WORKERS", perLaneCores: 1, max: 6 })
+            const screenProblems = await runBounded(screens, concurrency, async (screen) => {
+                const context = await browser.newContext({ viewport: { width: screen.width, height: screen.height }, hasTouch: Boolean(screen.touch), isMobile: Boolean(screen.touch), deviceScaleFactor: screen.dpr ?? 1 })
+                try {
+                    const small = await context.newPage()
+                    await small.addInitScript(([key]) => localStorage.setItem(key, "1"), [tourKey])
+                    await small.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+                    const menuButton = small.locator(".side-open").first()
+                    if (await menuButton.isVisible()) await menuButton.click()
+                    await small.locator(".version-menu summary").click()
+                    const problem = await small.evaluate(() => {
+                        const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1
+                        const meets = (a, b) => Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)
+                        const menu = document.querySelector(".version-menu")
+                        for (const number of menu.querySelectorAll(".version-number")) {
+                            if (number.scrollWidth > number.clientWidth + 1 || !inside(number.getBoundingClientRect(), number.parentElement.getBoundingClientRect())) return `${number.textContent} is cut`
+                            const lines = document.createRange()
+                            lines.selectNodeContents(number)
+                            if (lines.getClientRects().length > 1) return `${number.textContent} is split across lines`
+                        }
+                        const summary = menu.querySelector("summary")
+                        const caret = summary.querySelector(".version-caret").getBoundingClientRect()
+                        if (!inside(caret, summary.getBoundingClientRect()) || [...summary.children].some((child) => !child.matches(".version-caret") && meets(child.getBoundingClientRect(), caret))) return "the caret overlaps the version"
+                        const list = menu.querySelector(".version-list").getBoundingClientRect()
+                        if (!inside(list, document.querySelector(".docs-side").getBoundingClientRect())) return "the list leaves the sidebar"
+                        // The open list lies over no row of the sidebar, which its edge would cut in half. A row scrolled out of the course's own
+                        // view counts only where that view shows it
+                        const view = document.querySelector(".course-scroll").getBoundingClientRect()
+                        for (const row of document.querySelectorAll(".docs-side :is(a, summary, button, p)")) {
+                            if (menu.contains(row)) continue
+                            const box = row.getBoundingClientRect()
+                            const seen = row.closest(".course-scroll") ? { left: box.left, right: box.right, top: Math.max(box.top, view.top), bottom: Math.min(box.bottom, view.bottom) } : box
+                            if (box.width > 0 && seen.bottom > seen.top && meets(seen, list)) return `the open list lies over ${row.textContent.trim().slice(0, 30)}`
+                        }
+                        return ""
+                    })
+                    return problem ? `${screen.name}: ${problem}` : ""
+                } finally {
+                    await context.close()
+                }
+            })
+            const cutAt = screenProblems.filter(Boolean)
+            expect(!cutAt.length, `every version must read whole in the menu: ${cutAt.slice(0, 6).join(", ")}`)
+            // A long list of versions scrolls inside the menu, doesn't move the page, and stays reachable on short and phone screens
+            const scrollChecks = await runBounded(
+                [[1366, 768, false], [1024, 500, false], [844, 390, true], [390, 844, true]],
+                concurrency,
+                async ([width, height, touch]) => {
+                    const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch })
+                    try {
+                        const small = await context.newPage()
+                        await small.addInitScript(([key]) => localStorage.setItem(key, "1"), [tourKey])
+                        await small.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
+                        // On a narrow screen the sidebar is a sheet behind this button
+                        const menuButton = small.locator(".side-open").first()
+                        if (await menuButton.isVisible()) await menuButton.click()
+                        await small.evaluate(() => {
+                            const list = document.querySelector(".version-list")
+                            const row = list.querySelector("a:last-of-type")
+                            for (let index = 0; index < 30; index++) list.append(row.cloneNode(true))
+                        })
+                        await small.locator(".version-menu summary").click()
+                        const result = await small.evaluate(async () => {
+                            const list = document.querySelector(".version-list")
+                            const page = scrollY
+                            list.scrollTop = list.scrollHeight
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                            const last = list.lastElementChild.getBoundingClientRect()
+                            return { scrolls: list.scrollHeight > list.clientHeight, moved: list.scrollTop > 0, bottom: list.getBoundingClientRect().bottom, last: last.bottom, page: scrollY - page, overscroll: getComputedStyle(list).overscrollBehaviorY, height: innerHeight }
+                        })
+                        return { where: `${width}x${height}`, result }
+                    } finally {
+                        await context.close()
+                    }
+                },
+            )
+            for (const { where, result } of scrollChecks) {
+                expect(result.scrolls && result.moved, `the version list must scroll at ${where}`)
+                expect(result.overscroll === "contain" && result.page === 0, `the version list's scroll must not move the page at ${where}`)
+                expect(result.last <= result.bottom + 1, `the last version must be reachable at ${where}`)
+            }
+        } finally {
+            await browser.close()
+        }
+    } finally {
+        site.close()
     }
-    expect(!cutAt.length, `every version must read whole in the menu: ${cutAt.slice(0, 6).join(", ")}`)
-    // A long list of versions scrolls inside the menu, doesn't move the page, and stays reachable on short and phone screens
-    for (const [width, height, touch] of [[1366, 768, false], [1024, 500, false], [844, 390, true], [390, 844, true]]) {
-        const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch })
-        const small = await context.newPage()
-        await small.addInitScript(([key]) => localStorage.setItem(key, "1"), [tourKey])
-        await small.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
-        // On a narrow screen the sidebar is a sheet behind this button
-        const menuButton = small.locator(".side-open").first()
-        if (await menuButton.isVisible()) await menuButton.click()
-        await small.evaluate(() => {
-            const list = document.querySelector(".version-list")
-            const row = list.querySelector("a:last-of-type")
-            for (let index = 0; index < 30; index++) list.append(row.cloneNode(true))
-        })
-        await small.locator(".version-menu summary").click()
-        const result = await small.evaluate(async () => {
-            const list = document.querySelector(".version-list")
-            const page = scrollY
-            list.scrollTop = list.scrollHeight
-            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-            const last = list.lastElementChild.getBoundingClientRect()
-            return { scrolls: list.scrollHeight > list.clientHeight, moved: list.scrollTop > 0, bottom: list.getBoundingClientRect().bottom, last: last.bottom, page: scrollY - page, overscroll: getComputedStyle(list).overscrollBehaviorY, height: innerHeight }
-        })
-        const where = `${width}x${height}`
-        expect(result.scrolls && result.moved, `the version list must scroll at ${where}`)
-        expect(result.overscroll === "contain" && result.page === 0, `the version list's scroll must not move the page at ${where}`)
-        expect(result.last <= result.bottom + 1, `the last version must be reachable at ${where}`)
-        await context.close()
-    }
-    await browser.close()
-    site.close()
 
     // Before the first Stable there's only Nightly, and npm's plain install wouldn't be what the homepage describes
     const nightlyOnly = join(temporary, "nightly-only")

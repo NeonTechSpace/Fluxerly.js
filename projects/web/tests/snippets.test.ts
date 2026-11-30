@@ -12,6 +12,7 @@ import { clientApp, starterSamples } from "../src/islands/samples.ts"
 
 const web = resolve(import.meta.dirname, "..")
 const sdk = resolve(web, "../sdk")
+const fluxerNetworkGuard = `--import=${new URL("../../scripts/no-fluxer-network.mjs", import.meta.url).href}`
 const snippets = join(web, "src/components/features/snippets")
 const snippet = (file: string) => readFileSync(join(snippets, file), "utf8")
 
@@ -37,7 +38,11 @@ const hangGuard = 120_000
 
 function run(folder: string, args: string[]) {
     // The parent runner's context would make a child runner report to it instead of running. The token stays unset, as in a reader's test
-    const { NODE_TEST_CONTEXT: _context, FLUXER_BOT_TOKEN: _token, ...env } = process.env
+    const { NODE_TEST_CONTEXT: _context, FLUXER_BOT_TOKEN: _token, ...baseEnv } = process.env
+    const existing = baseEnv.NODE_OPTIONS?.trim()
+    const env = existing?.includes(fluxerNetworkGuard)
+        ? baseEnv
+        : { ...baseEnv, NODE_OPTIONS: existing ? `${existing} ${fluxerNetworkGuard}` : fluxerNetworkGuard }
     const { status, signal, stdout, stderr } = spawnSync(process.execPath, args, { cwd: folder, encoding: "utf8", timeout: hangGuard, env })
     return { status, signal, output: `${stdout}\n${stderr}` }
 }

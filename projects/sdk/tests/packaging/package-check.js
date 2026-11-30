@@ -25,7 +25,14 @@ import { guideImportSpecifiers } from "./guide-imports.js"
 
 const sdk = fileURLToPath(new URL("../../", import.meta.url))
 const fixtureDirectory = fileURLToPath(new URL("./consumers/", import.meta.url))
+const fluxerNetworkGuard = `--import=${new URL("../../../scripts/no-fluxer-network.mjs", import.meta.url).href}`
 const manifest = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"))
+
+function withFluxerNetworkGuard(env = process.env) {
+    const existing = env.NODE_OPTIONS?.trim()
+    if (existing?.includes(fluxerNetworkGuard)) return env
+    return { ...env, NODE_OPTIONS: existing ? `${existing} ${fluxerNetworkGuard}` : fluxerNetworkGuard }
+}
 const require = createRequire(import.meta.url)
 const compiler = join(dirname(require.resolve("typescript/package.json")), "bin/tsc")
 const pnpm = process.env.npm_execpath
@@ -81,7 +88,7 @@ function runRaw(command, args, cwd, timeout = 120_000, env = process.env) {
     return new Promise((done, fail) => {
         const child = spawn(command, args, {
             cwd,
-            env,
+            env: withFluxerNetworkGuard(env),
             windowsHide: true,
         })
         const stdoutChunks = []

@@ -134,6 +134,117 @@ test("CI tests only the screens the changed files reach, compared with the pull 
     assert.equal(browser.env.EVENT_NAME, "${{ github.event_name }}")
 })
 
+// Catches: A PR that touches no website inputs still installing pnpm, building the site and installing Chromium, or a PR
+// that touches website inputs or versions.mjs skipping the browser job
+test("CI gates the browser job behind changed.mjs so non-website PRs skip build and Playwright while preserving manual dispatches", () => {
+    const steps = workflows["ci.yml"].jobs.browser.steps
+    const scope = steps.find((step) => step.id === "scope")
+    assert.ok(scope, "browser job must declare a scope detection step")
+    assert.equal(steps.find((step) => step.id === "setup_node").with.install, false)
+    assert.ok(steps.findIndex((step) => step.id === "setup_node") < steps.indexOf(scope))
+    for (const id of ["setup", "fluxer_source_cache", "build", "playwright", "browser_cache", "browser_install", "browser"]) {
+        const step = steps.find((candidate) => candidate.id === id)
+        assert.equal(step.if, "steps.scope.outputs.run == 'true'", `${id} must run only when website inputs changed`)
+    }
+    const repo = mkdtempSync(join(realpathSync(tmpdir()), "browser-scope-"))
+    try {
+        const git = (...args) => {
+            const result = spawnSync("git", args, {
+                cwd: repo,
+                encoding: "utf8",
+                env: {
+                    ...process.env,
+                    GIT_AUTHOR_NAME: "Test",
+                    GIT_AUTHOR_EMAIL: "test@example.invalid",
+                    GIT_COMMITTER_NAME: "Test",
+                    GIT_COMMITTER_EMAIL: "test@example.invalid",
+                },
+            })
+            assert.equal(result.status, 0, result.stderr)
+            return result.stdout.trim()
+        }
+        git("init", "-b", "main")
+        mkdirSync(join(repo, "projects/web/scripts/checks"), { recursive: true })
+        mkdirSync(join(repo, "projects/web/src/pages"), { recursive: true })
+        mkdirSync(join(repo, "docs"), { recursive: true })
+        writeFileSync(
+            join(repo, "projects/web/scripts/checks/changed.mjs"),
+            readFileSync(join(repository, "projects/web/scripts/checks/changed.mjs"), "utf8"),
+        )
+        writeFileSync(join(repo, "projects/web/src/pages/index.astro"), "<h1>Home</h1>\n")
+        writeFileSync(join(repo, "docs/NOTE.md"), "Initial\n")
+        git("add", ".")
+        git("commit", "-m", "base")
+        const base = git("rev-parse", "HEAD")
+
+        const runScope = (event) => {
+            const output = join(repo, ".github-output")
+            writeFileSync(output, "")
+            const result = spawnSync(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", scope.run], {
+                cwd: repo,
+                encoding: "utf8",
+                timeout: 15_000,
+                windowsHide: true,
+                env: {
+                    ...process.env,
+                    GITHUB_OUTPUT: output,
+                    EVENT_NAME: "",
+                    PULL_REQUEST_BASE: "",
+                    PUSH_BEFORE: "",
+                    ...event,
+                },
+            })
+            assert.ifError(result.error)
+            assert.equal(result.status, 0, result.stderr)
+            return readFileSync(output, "utf8").trim()
+        }
+
+        // Non-website change skips browser checks on PRs and pushes, while manual dispatch always runs
+        writeFileSync(join(repo, "docs/NOTE.md"), "Updated\n")
+        git("add", "docs/NOTE.md")
+        git("commit", "-m", "docs only")
+        assert.equal(runScope({ EVENT_NAME: "pull_request", PULL_REQUEST_BASE: base }), "run=false")
+        assert.equal(runScope({ EVENT_NAME: "push", PUSH_BEFORE: base }), "run=false")
+        assert.equal(runScope({ EVENT_NAME: "workflow_dispatch" }), "run=true")
+        assert.equal(runScope({ EVENT_NAME: "pull_request", PULL_REQUEST_BASE: "f".repeat(40) }), "run=true")
+
+        // Editing versions.mjs must still trigger the browser job
+        writeFileSync(join(repo, "projects/web/scripts/checks/versions.mjs"), "// updated\n")
+        git("add", "projects/web/scripts/checks/versions.mjs")
+        git("commit", "-m", "versions check")
+        assert.equal(runScope({ EVENT_NAME: "pull_request", PULL_REQUEST_BASE: base }), "run=true")
+
+        // Editing a website page also triggers the browser job
+        git("reset", "--hard", base)
+        writeFileSync(join(repo, "projects/web/src/pages/index.astro"), "<h1>Updated</h1>\n")
+        git("add", "projects/web/src/pages/index.astro")
+        git("commit", "-m", "home page")
+        assert.equal(runScope({ EVENT_NAME: "pull_request", PULL_REQUEST_BASE: base }), "run=true")
+    } finally {
+        rmSync(repo, { recursive: true, force: true })
+    }
+})
+
+// Catches: Website failure summaries printing duplicate cd projects lines when check.mjs results already supply one
+test("Website delivery summary never duplicates cd projects on workspace check failure", () => {
+    const summaryStep = workflows["website.yml"].jobs.deploy.steps.find((step) => step.uses === "$/.github/actions/summary")
+    const rendered = renderSummary({
+        title: summaryStep.with.title,
+        steps: { snapshots: { outcome: "success" }, build: { outcome: "success" }, workspace: { outcome: "failure" } },
+        checks: JSON.parse(summaryStep.with.checks),
+        results: {
+            workspace: {
+                total: 12_000,
+                checks: [{ name: "public build", result: "failed", ms: 12_000, command: "pnpm --dir web run build:public", error: "Build failed" }],
+            },
+        },
+        failure: summaryStep.with.failure,
+        reproduce: summaryStep.with.reproduce ?? "",
+    })
+    assert.equal(rendered.match(/^cd projects$/gm)?.length, 1)
+    assert.match(rendered, /```sh\ncd projects\npnpm --dir web run build:public\n```/)
+})
+
 // Catches: A deploy delayed by the full screen check, or a push to main that changes what the website builds from
 // without any run testing every screen
 test("Screens tests every screen after pushes to main that change the website's inputs, and Website deploys without it", () => {

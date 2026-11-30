@@ -601,15 +601,19 @@ part("tour", ["/", "/docs/commands/", "/does-not-exist/"], async (entries) => {
                 return kind.includes("webgl") ? null : getContext.call(this, kind, ...rest)
             }
         })
+        await page.clock.install()
         await page.goto(site.url + route, { waitUntil: "load" })
         const where = `${screen.name} ${route}`
         // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
-        await page.waitForTimeout(1400)
+        await page.clock.fastForward(1400)
+        await page.clock.runFor(50)
         if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
             report("first visit tip opened before any user interaction", where)
         }
         // First trusted interaction arms the tip, which then appears around the switch
         await page.keyboard.press("Shift")
+        await page.clock.fastForward(1200)
+        await page.clock.resume()
         const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(() => true, () => false)
         if (!shown) {
             report("first visit tip never showed", where)
@@ -633,10 +637,11 @@ part("tour", ["/", "/docs/commands/", "/does-not-exist/"], async (entries) => {
         for (const problem of problems) report(problem, where)
         // A press anywhere puts it away
         await page.mouse.click(screen.width / 2, screen.height - 8)
+        await page.clock.fastForward(400)
+        await page.clock.resume()
         const gone = await page.waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 }).then(() => true, () => false)
         if (!gone) report("first visit tip won't close", where)
         // After dismissal, interacting again on reload must never bring the tip back
-        await page.clock.install()
         await page.reload({ waitUntil: "load" })
         await page.keyboard.press("Shift")
         await page.clock.runFor(5000)

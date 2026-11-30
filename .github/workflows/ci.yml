@@ -303,13 +303,60 @@ jobs:
           # The screen check compares with a pull request's base or the commit a push started from, so it needs history
           fetch-depth: 0
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        id: setup_node
+        with:
+          working-directory: projects
+          install: false
+      - name: Detect whether changed files reach any website screen or version check
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="$PULL_REQUEST_BASE"
+          elif [ "$EVENT_NAME" = push ] && [ -n "${PUSH_BEFORE//0/}" ]; then
+            base="$PUSH_BEFORE"
+          else
+            base=origin/main
+          fi
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            printf 'run=true\n' >> "$GITHUB_OUTPUT"
+            printf 'Manual dispatch runs documentation browser checks against %s\n' "$base"
+            exit 0
+          fi
+          BASE="$base" node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs"
+          import { areasForChanges, changedPaths, repositoryRoot } from "./projects/web/scripts/checks/changed.mjs"
+          let run = true
+          try {
+            const paths = changedPaths(repositoryRoot, process.env.BASE)
+            const { areas, reasons } = areasForChanges(paths, repositoryRoot)
+            for (const reason of reasons) console.log(reason)
+            const hasWebsiteInput =
+              areas === "all" ||
+              areas.size > 0 ||
+              reasons.length > 0 ||
+              paths.includes("projects/web/scripts/checks/versions.mjs")
+            run = hasWebsiteInput
+            if (!run) console.log("No website inputs changed, skipping browser and version checks")
+          } catch (error) {
+            console.log(`${error instanceof Error ? error.message : error}, running documentation browser checks`)
+            run = true
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `run=${run}\n`)
+          NODE
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         id: setup
+        if: steps.scope.outputs.run == 'true'
         with:
           working-directory: projects
           require-lockfile: true
           cache: true
       - name: Restore Fluxer's pinned OpenAPI document and docs source
         id: fluxer_source_cache
+        if: steps.scope.outputs.run == 'true'
         # Saved here and only restored by the release and website workflows, which never save caches. The endpoint map
         # checks every file against the hash in projects/release/upstream/manifest.json, so the key only saves downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -318,20 +365,24 @@ jobs:
           key: fluxer-source-${{ hashFiles('projects/release/upstream/manifest.json') }}
       - name: Build the SDK and documentation
         id: build
+        if: steps.scope.outputs.run == 'true'
         run: pnpm build
         working-directory: projects
       - name: Read the locked Playwright version
         id: playwright
+        if: steps.scope.outputs.run == 'true'
         run: printf 'version=%s\n' "$(node --print 'require("./web/node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
         working-directory: projects
       - name: Restore Playwright browsers
         id: browser_cache
+        if: steps.scope.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
       - name: Install browser and system dependencies
         id: browser_install
+        if: steps.scope.outputs.run == 'true'
         env:
           BROWSER_CACHED: ${{ steps.browser_cache.outputs.cache-hit }}
         run: |
@@ -371,6 +422,7 @@ jobs:
           key: release-snapshots-${{ hashFiles('projects/web/.cache/releases/*.json') }}
       - name: Check documentation in a browser
         id: browser
+        if: steps.scope.outputs.run == 'true'
         env:
           # Every run tests only what the changed files reach on every screen size. The Screens workflow tests every
           # screen after each push to main that changes the website's inputs
@@ -396,9 +448,10 @@ jobs:
         with:
           title: Documentation browser checks
           steps: ${{ toJSON(steps) }}
-          checks: '{"SDK and documentation build": "build", "Documentation screens in Chromium and version checks": "browser"}'
+          checks: >-
+            ${{ steps.scope.outputs.run == 'false' && '{"Website input change check": "scope"}' || '{"Website input change check": "scope", "SDK and documentation build": "build", "Documentation screens in Chromium and version checks": "browser"}' }}
           details: >-
-            {"Screens tested": "Those the changed files reach, on every screen size"}
+            ${{ steps.scope.outputs.run == 'false' && '{"Screens tested": "None, no website inputs changed"}' || '{"Screens tested": "Those the changed files reach, on every screen size"}' }}
           next: Nothing to fix here. The check job combines this result with the other jobs
           failure: Fix the failed screens or version checks named in the browser step log and push
           reproduce: |-

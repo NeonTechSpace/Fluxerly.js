@@ -1,13 +1,14 @@
-// Loaded by every offline test suite, so no test can reach Fluxer: a request to a Fluxer host throws before it connects,
+// Loaded by every offline test suite, so no test can reach Fluxer: A request to a Fluxer host throws before it connects,
 // and the process ends with an error even when the code under test catches it. The live tests, which talk to Fluxer on
-// purpose, don't load it. Fetch is checked by its URL and every other client by the socket it opens, which covers
-// http, https, WebSocket clients and anything else built on node:net or node:tls
+// purpose, don't load it. Fetch and global WebSocket are checked by their URL and every other client by the socket it
+// opens, which covers http, https, WebSocket clients and anything else built on node:net or node:tls
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
 import tls from "node:tls"
 import { syncBuiltinESMExports } from "node:module"
 
+const installedSymbol = Symbol.for("fluxerly.noFluxerNetworkInstalled")
 const fluxerDomains = ["fluxer.app", "fluxer.com", "fluxer.gg", "fluxerusercontent.com", "fluxerstatic.com"]
 
 /** Whether a host name is Fluxer's or one of its subdomains */
@@ -47,24 +48,43 @@ function guard(module, name) {
     }
 }
 
-for (const [module, names] of [
-    [net, ["connect", "createConnection"]],
-    [tls, ["connect"]],
-    [http, ["request", "get"]],
-    [https, ["request", "get"]],
-])
-    for (const name of names) guard(module, name)
-syncBuiltinESMExports()
-
-const realFetch = globalThis.fetch
-globalThis.fetch = function (input, init) {
-    const url = input instanceof Request ? input.url : String(input)
-    let host
+function urlHost(target) {
     try {
-        host = new URL(url).hostname
+        return new URL(target).hostname
     } catch {
-        host = undefined
+        return undefined
     }
-    if (isFluxerHost(host)) return Promise.reject(refuse(url))
-    return realFetch.call(this, input, init)
+}
+
+if (!globalThis[installedSymbol]) {
+    globalThis[installedSymbol] = true
+
+    for (const [module, names] of [
+        [net, ["connect", "createConnection"]],
+        [tls, ["connect"]],
+        [http, ["request", "get"]],
+        [https, ["request", "get"]],
+    ])
+        for (const name of names) guard(module, name)
+    syncBuiltinESMExports()
+
+    const realFetch = globalThis.fetch
+    globalThis.fetch = function (input, init) {
+        const url = input instanceof Request ? input.url : String(input)
+        if (isFluxerHost(urlHost(url))) return Promise.reject(refuse(url))
+        return realFetch.call(this, input, init)
+    }
+
+    const RealWebSocket = globalThis.WebSocket
+    if (typeof RealWebSocket === "function") {
+        class GuardedWebSocket extends RealWebSocket {
+            constructor(url, ...rest) {
+                const target = String(url)
+                if (isFluxerHost(urlHost(target))) throw refuse(target)
+                super(url, ...rest)
+            }
+        }
+        Object.defineProperty(GuardedWebSocket, "name", { value: "WebSocket" })
+        globalThis.WebSocket = GuardedWebSocket
+    }
 }

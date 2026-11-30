@@ -1,7 +1,7 @@
 // @ts-check
 
 // Comparison of upstream Fluxer protocol documents with a reviewed pin or a previous observation
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
   mkdir,
@@ -1531,16 +1531,23 @@ function sourceReport(repository, commits) {
  * Cuts a comment at a line end when GitHub would refuse it, because a refused comment would stop every later report
  * @param {string} text
  */
-function limitComment(text) {
+export function limitComment(text) {
   if (text.length <= commentLimit) return text;
-  return `${text.slice(0, text.lastIndexOf("\n", commentLimit))}\n\nThis report is too long for one comment. The run's job summary has all of it`;
+  const cut = text.lastIndexOf("\n", commentLimit);
+  let end = cut > 0 ? cut : commentLimit;
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return `${text.slice(0, end)}\n\nThis report is too long for one comment. The run's job summary has all of it`;
 }
 
 /**
  * @param {string} url
  * @param {Record<string, string>} headers
+ * @param {number} [limit]
  */
-async function download(url, headers) {
+export async function download(url, headers, limit = maximumBytes) {
   const response = await fetch(url, {
     headers,
     redirect: "error",
@@ -1550,10 +1557,39 @@ async function download(url, headers) {
     await response.body?.cancel();
     throw new Error(`Upstream request returned HTTP ${response.status}`);
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maximumBytes)
-    throw new Error("Upstream document exceeds the byte limit");
-  return bytes;
+  const contentLength = response.headers.get("content-length");
+  if (contentLength !== null && /^\d+$/.test(contentLength.trim())) {
+    const declared = Number(contentLength.trim());
+    if (declared > limit) {
+      await response.body?.cancel();
+      throw new Error("Upstream document exceeds the byte limit");
+    }
+  }
+  if (!response.body) {
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > limit)
+      throw new Error("Upstream document exceeds the byte limit");
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  /** @type {Uint8Array[]} */
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw new Error("Upstream document exceeds the byte limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }
 
 /** @param {string} accept */
@@ -1772,9 +1808,14 @@ export function keepingCopies(source, folder) {
         );
       // Written beside its place and renamed, so a stopped run leaves no partial copy under the ID
       await mkdir(folder, { recursive: true });
-      const partial = `${copy}.${process.pid}.partial`;
-      await writeFile(partial, bytes);
-      await rename(partial, copy);
+      const partial = `${copy}.${process.pid}.${randomUUID()}.partial`;
+      try {
+        await writeFile(partial, bytes);
+        await rename(partial, copy);
+      } catch (error) {
+        await rm(partial, { force: true }).catch(() => undefined);
+        throw error;
+      }
       return bytes;
     },
     async prune() {

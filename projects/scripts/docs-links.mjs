@@ -53,7 +53,7 @@ export function headingSlugs(text) {
 }
 
 /**
- * Every root-relative Markdown link target in one document, ignoring fenced and inline code
+ * Every root-relative or bare-fragment Markdown link target in one document, ignoring fenced and inline code
  * @param {string} text
  */
 export function extractRootLinks(text) {
@@ -71,7 +71,7 @@ export function extractRootLinks(text) {
         }
         if (fence) continue
         const withoutInlineCode = line.replace(/`[^`]*`/g, "")
-        for (const match of withoutInlineCode.matchAll(/!?\[[^\]]*\]\((\/[^)\s]+)\)/g))
+        for (const match of withoutInlineCode.matchAll(/!?\[[^\]]*\]\((\/[^)\s]+|#[^)\s]*)\)/g))
             links.push({ line: index + 1, target: match[1] })
     }
     return links
@@ -87,6 +87,11 @@ export function checkDocument(file, text, hasPath, readDoc) {
     /** @type {string[]} */
     const problems = []
     for (const { line, target } of extractRootLinks(text)) {
+        if (target.startsWith("#")) {
+            const rootPath = file.replace(/^\/+/, "")
+            problems.push(`${file}:${line} relative fragment ${target} must include the root-relative document path (/${rootPath}${target})`)
+            continue
+        }
         const hash = target.indexOf("#")
         const rawPath = (hash === -1 ? target : target.slice(0, hash)).replace(/^\/+/, "").replace(/\/+$/, "")
         const fragment = hash === -1 ? undefined : target.slice(hash + 1)
@@ -115,14 +120,18 @@ function selfTest() {
         "[broken](/docs/NOPE.md)",
         "[bad anchor](/docs/SAMPLE.md#missing)",
         "[dir anchor](/projects/sdk/#nope)",
+        "[bare anchor](#sub-section)",
+        "[empty anchor](#)",
     ]
     const good = [
         "[ok](/docs/SAMPLE.md)",
         "[ok anchor](/docs/SAMPLE.md#sub-section)",
         "[ok duplicate anchor](/docs/SAMPLE.md#sub-section-1)",
         "[ok dir](/projects/sdk/)",
+        "[external anchor](https://example.com/docs#section)",
         "`[code](/docs/NOT-A-LINK.md)`",
-        "```md\n[fenced](/docs/NOT-A-LINK.md)\n```",
+        "`[code](#not-a-link)`",
+        "```md\n[fenced](/docs/NOT-A-LINK.md)\n[fenced anchor](#not-a-link)\n```",
     ]
     const errors = []
     for (const sample of bad)
