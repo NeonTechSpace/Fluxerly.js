@@ -4,6 +4,7 @@
 // package manager and language choices are applied in the browser by src/lib/docs-client.ts
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { deflateRawSync } from "node:zlib"
 import ts from "typescript"
 import { installCommandFor } from "./install-command.mjs"
 
@@ -46,14 +47,65 @@ function command(metadata, manager) {
 
 const escape = (value) => String(value).replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character])
 
-// Phosphor's Copy and Check, the icons of the homepage's chips
-const icon = (path, name) =>
-    `<svg class="${name}" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>`
+// Phosphor's Copy, Check and Play icons
+const icon = (path, name, size = 17) =>
+    `<svg class="${name}" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>`
 const copyButton =
     `<button class="copy-button" type="button" aria-label="Copy" data-copy>` +
     icon("M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z", "icon-copy") +
     icon("M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z", "icon-done") +
     `</button><span class="sr-only" aria-live="polite" data-copy-status></span>`
+const playIcon = icon(
+    "M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z",
+    "icon-play",
+    14,
+)
+
+const maxShareBytes = 65_536
+const maxShareChars = 65_536
+const playgroundMetaToken = /(?:^|\s)playground(?:=(default|effect))?(?=\s|$)/i
+const playgroundFenceStrip = /^( {0,3}(?:`{3,}|~{3,})[ \t]*(?:js|javascript|ts|typescript))[ \t]+playground(?:=(?:default|effect))?[ \t]*$/gim
+
+/** Active docs SDK channel for Playground share links: Nightly on /docs/nightly/ or prerelease builds, Stable otherwise */
+export function playgroundDocsChannel(env = process.env) {
+    const base = env.PUBLIC_DOCS_BASE ?? "/docs/"
+    const version = env.DOCS_VERSION ?? ""
+    return base === "/docs/nightly/" || version.includes("-nightly.") ? "nightly" : "stable"
+}
+
+/** Synchronous z.<base64url> share-state encoder matching src/lib/playground-share.ts */
+export function encodePlaygroundShareSync({ preset, mode, sdkChannel = "stable", code }) {
+    const normalized = {
+        preset: preset ?? (mode === "effect" ? "effect" : "commands"),
+        mode: mode === "effect" ? "effect" : "default",
+        sdkChannel: sdkChannel === "nightly" ? "nightly" : "stable",
+        code,
+    }
+    const raw = Buffer.from(JSON.stringify(normalized), "utf8")
+    if (raw.byteLength > maxShareBytes) return null
+    const compressed = deflateRawSync(raw)
+    const token = `z.${compressed.toString("base64url")}`
+    if (token.length > maxShareChars) return null
+    return token
+}
+
+/** Parses optional `playground` / `playground=effect` / `playground=default` fence meta */
+export function parsePlaygroundMeta(meta, source) {
+    if (typeof meta !== "string" || !meta.trim()) return null
+    const match = playgroundMetaToken.exec(meta.trim())
+    if (!match) return null
+    const explicit = match[1]?.toLowerCase()
+    const mode = explicit === "effect" ? "effect" : explicit === "default" ? "default" : isEffect(source) ? "effect" : "default"
+    return { mode }
+}
+
+function playgroundLink({ code, mode }) {
+    const sdkChannel = playgroundDocsChannel()
+    const preset = mode === "effect" ? "effect" : "commands"
+    const token = encodePlaygroundShareSync({ preset, mode, sdkChannel, code })
+    if (!token) throw new Error("Playground guide snippet exceeds the 64 KiB share link limit")
+    return `<a class="code-playground" href="/playground/#s=${token}" data-playground-link data-playground-mode="${mode}" data-playground-channel="${sdkChannel}" data-pagefind-ignore>${playIcon}<span>Open in Playground</span></a>`
+}
 
 // Only the first form of a command chip is indexed, so search reads one command instead of three run together
 const chipCode = (text, attributes, indexed = true) => {
@@ -105,9 +157,9 @@ const code = (lang, value) => ({ type: "code", lang, meta: null, value })
 // Code counts for less than prose in search ranking, so a page that explains a word ranks above one that only uses it
 const codeWeight = 'data-pagefind-weight="0.5"'
 
-// A framed code block: an optional bar with the file name and the language switch, then the code, or one code node
-// per language when it has a JavaScript and a TypeScript form
-function codeFrame({ js, ts: typescript, source, lang, file }) {
+// A framed code block: an optional bar with the file name, language switch and Playground link, then the code, or one
+// code node per language when it has a JavaScript and a TypeScript form
+function codeFrame({ js, ts: typescript, source, lang, file, playground }) {
     const twin = js !== undefined && typescript !== undefined
     const fileName = !file
         ? ""
@@ -117,8 +169,10 @@ function codeFrame({ js, ts: typescript, source, lang, file }) {
     const switches = twin
         ? `<div class="seg" data-pagefind-ignore role="group" aria-label="Language"><button type="button" data-set-lang="js" aria-pressed="true">JavaScript</button><button type="button" data-set-lang="ts" aria-pressed="false">TypeScript</button></div>`
         : ""
-    const bar = fileName || switches ? `<div class="code-bar">${fileName}${switches}${copyButton}</div>` : `<div class="code-corner">${copyButton}</div>`
-    const nodes = [html(`<figure class="code-frame${fileName || switches ? " has-bar" : ""}" data-copy-root>${bar}`)]
+    const playgroundAction = playground ? playgroundLink({ code: typescript ?? source, mode: playground.mode }) : ""
+    const hasBar = Boolean(fileName || switches || playgroundAction)
+    const bar = hasBar ? `<div class="code-bar">${fileName}${switches}${playgroundAction}${copyButton}</div>` : `<div class="code-corner">${copyButton}</div>`
+    const nodes = [html(`<figure class="code-frame${hasBar ? " has-bar" : ""}" data-copy-root>${bar}`)]
     if (twin) {
         nodes.push(html('<div class="code-variant" data-lang-variant="js" data-copy-text data-pagefind-ignore>'), code("js", js), html(`</div><div class="code-variant" data-lang-variant="ts" data-copy-text ${codeWeight}>`), code("ts", typescript), html("</div>"))
     } else {
@@ -155,25 +209,28 @@ function renderCode(node, previous) {
     if (starter) {
         const file = `starter/${starter[1]}`
         const source = readExample(file)
-        if (isEffect(source)) return codeFrame({ source, lang: "ts" })
+        const playground = parsePlaygroundMeta(node.meta, source)
+        if (isEffect(source)) return codeFrame({ source, lang: "ts", playground })
         const twin = file.replace(/\.(js|ts)$/, (_, ext) => (ext === "js" ? ".ts" : ".js"))
         const [js, typescript] = file.endsWith(".js") ? [source, readExample(twin)] : [readExample(twin), source]
-        return codeFrame({ js, ts: typescript })
+        return codeFrame({ js, ts: typescript, playground })
     }
     const example = /^\{\{example:([\w-]+\/[\w.-]+)\}\}$/.exec(node.value.trim())
     if (example) {
         const file = example[1]
         const source = readExample(file)
+        const playground = parsePlaygroundMeta(node.meta, source)
         const authoredTwin = resolve(examplesRoot, file.replace(/\.ts$/, ".js"))
         // An example bot ships its own JavaScript file, which its tests run, so that one is shown
         if (file.endsWith(".ts") && !isEffect(source))
-            return codeFrame({ ts: source, js: existsSync(authoredTwin) ? readExample(file.replace(/\.ts$/, ".js")) : javascriptTwin(source), file })
-        return codeFrame({ source, lang: file.endsWith(".js") ? "js" : "ts", file })
+            return codeFrame({ ts: source, js: existsSync(authoredTwin) ? readExample(file.replace(/\.ts$/, ".js")) : javascriptTwin(source), file, playground })
+        return codeFrame({ source, lang: file.endsWith(".js") ? "js" : "ts", file, playground })
     }
     if (node.value.includes("{{")) throw new Error(`Unknown marker in a code block: ${node.value.slice(0, 60)}`)
+    const playground = parsePlaygroundMeta(node.meta, node.value)
     if ((lang === "ts" || lang === "typescript") && !isEffect(node.value)) {
         const js = javascriptTwin(node.value)
-        if (js) return codeFrame({ js, ts: node.value })
+        if (js) return codeFrame({ js, ts: node.value, playground })
     }
     if (lang === "text" || lang === "txt" || lang === "plaintext") {
         const plain = plainBlock(node.value, previous)
@@ -181,7 +238,7 @@ function renderCode(node, previous) {
     }
     // A unit file is fenced as ini, but the systemd grammar keeps a value such as ExecStart whole
     if (lang === "ini" && /^\[(?:Unit|Service|Install)\]/m.test(node.value)) lang = "systemd"
-    return codeFrame({ source: node.value, lang })
+    return codeFrame({ source: node.value, lang, playground })
 }
 
 export default function remarkGuides() {
@@ -197,6 +254,8 @@ export default function remarkGuides() {
                     replacement = [html(commandBlock({ kind: "install" }))]
                 else if (node.type === "paragraph" && node.children.length === 1 && node.children[0].value?.trim() === "{{init}}")
                     replacement = [html(commandBlock({ kind: "init" }))]
+                else if (node.type === "paragraph" && node.children.length === 1 && node.children[0].value?.trim() === "{{invite-builder}}")
+                    replacement = [html("<!--fluxerly:invite-builder-->")]
                 if (replacement) {
                     parent.children.splice(index, 1, ...replacement)
                     index += replacement.length - 1
@@ -210,14 +269,81 @@ export default function remarkGuides() {
     }
 }
 
+const inviteBuilderMarkdown = [
+    "Replace `APPLICATION_ID` in this link with the application ID, then open it in a browser:",
+    "",
+    "```text",
+    "https://fluxer.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot&permissions=68608",
+    "```",
+    "",
+    "With the SDK installed, the CLI builds and validates the same link offline:",
+    "",
+    "```sh",
+    `${command({ kind: "exec", command: "fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory" }, "npm")}`,
+    "```",
+    "",
+    "In code, `links.installation` and `permissionBits.from` check the application ID and permission names locally:",
+    "",
+    "```ts",
+    'import { links, permissionBits } from "@neontechspace/fluxerly"',
+    "",
+    'const permissions = permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"])',
+    'const url = links.installation("1234567890123456789", { permissions })',
+    "```",
+].join("\n")
+
+/** Extracts every playground-tagged code fence from a guide's Markdown source, resolving starter and example markers */
+export function extractPlaygroundSnippets(source, { examplesDirectory = examplesRoot } = {}) {
+    const read = (path) => readFileSync(resolve(examplesDirectory, path), "utf8").trimEnd()
+    const lines = source.replaceAll("\r\n", "\n").split("\n")
+    const snippets = []
+    for (let index = 0; index < lines.length; index++) {
+        const open = /^ {0,3}(`{3,}|~{3,})[ \t]*(\S+)(?:[ \t]+(.*))?$/.exec(lines[index])
+        if (!open) continue
+        const fence = new RegExp(`^ {0,3}${open[1][0]}{${open[1].length},}[ \\t]*$`)
+        const end = lines.findIndex((candidate, lineIndex) => lineIndex > index && fence.test(candidate))
+        if (end < 0) continue
+        const lang = open[2].toLowerCase()
+        const meta = open[3] ?? ""
+        const rawBody = lines.slice(index + 1, end).join("\n")
+        let codeText = rawBody
+        let file
+        const starter = /^\{\{starter:([\w.-]+)\}\}$/.exec(rawBody.trim())
+        const example = /^\{\{example:([\w-]+\/[\w.-]+)\}\}$/.exec(rawBody.trim())
+        if (starter) {
+            const target = `starter/${starter[1]}`
+            const loaded = read(target)
+            codeText = !isEffect(loaded) && target.endsWith(".js") ? read(target.replace(/\.js$/, ".ts")) : loaded
+            file = target
+        } else if (example) {
+            file = example[1]
+            codeText = read(file)
+        }
+        const playground = parsePlaygroundMeta(meta, codeText)
+        if (playground) {
+            snippets.push({
+                lang,
+                mode: playground.mode,
+                code: codeText,
+                line: index + 1,
+                ...(file ? { file } : {}),
+            })
+        }
+        index = end
+    }
+    return snippets
+}
+
 /** A guide as plain Markdown for AI tools and for reading as text, with its markers filled in as the npm commands and the example's code */
 export function guideAsMarkdown(source) {
     const [, head = "", body = source] = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(source) ?? []
     const title = /^title:\s*(.+)$/m.exec(head)?.[1]?.replace(/^["']|["']$/g, "")
     const description = /^description:\s*(.+)$/m.exec(head)?.[1]?.replace(/^["']|["']$/g, "")
     const filled = body
+        .replace(playgroundFenceStrip, "$1")
         .replace(/^\{\{installation\}\}$/gm, () => "```sh\n" + command({ kind: "install" }, "npm") + "\n```")
         .replace(/^\{\{init\}\}$/gm, () => "```sh\n" + command({ kind: "init" }, "npm") + "\n```")
+        .replace(/^\{\{invite-builder\}\}$/gm, () => inviteBuilderMarkdown)
         .replace(/```command\n([\s\S]*?)\n```/g, (_, value) => {
             const metadata = JSON.parse(value)
             return "```sh\n" + (metadata.kind === "run" ? metadata.command : command(metadata, "npm")) + "\n```"

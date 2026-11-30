@@ -1618,6 +1618,57 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     color: var(--ink-muted);
 }
 
+/* Quiet secondary action to launch a runnable guide snippet in the offline browser Playground */
+.docs-prose a.code-playground {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: var(--type-small);
+    font-weight: var(--weight-medium);
+    line-height: 1;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    text-decoration: none;
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(255 255 255 / 0.14);
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    transition:
+        color var(--speed-fast) ease,
+        background-color var(--speed-fast) ease,
+        border-color var(--speed-fast) ease,
+        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.docs-prose a.code-playground::after {
+    content: "";
+    position: absolute;
+    inset: -5px 0;
+}
+
+.docs-prose a.code-playground .icon-play {
+    flex: none;
+    color: var(--accent);
+}
+
+@media (hover: hover) {
+    .docs-prose a.code-playground:hover {
+        color: var(--ink-high);
+        background: var(--tint);
+        border-color: color-mix(in srgb, var(--accent) 48%, var(--hair-strong));
+    }
+}
+
+.docs-prose a.code-playground:focus-visible {
+    color: var(--ink-high);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .code-corner {
     position: absolute;
     top: 8px;
@@ -1659,7 +1710,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .code-frame.has-bar pre.astro-code {
-    padding-top: 8px;
+    padding-top: 12px;
 }
 
 /* A long block shows its start, and the rest is a press away. The rest stays findable: the browser's own find opens it */
@@ -2138,6 +2189,11 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
     .seg button::after {
         inset: auto 10px 8px;
+    }
+
+    .docs-prose a.code-playground {
+        min-height: 44px;
+        padding: 0 12px;
     }
 
     .crumbs a {
@@ -3143,6 +3199,7 @@ html[data-arrive] .docs-article {
 .docs[data-still] .pager-dir::after,
 .docs[data-still] .docs-copy-markdown svg,
 .docs[data-still] .docs-copy-markdown .copy-label > span,
+.docs[data-still] .docs-prose a.code-playground,
 html[data-still] .docs-main,
 html[data-still] .docs-prose summary::before,
 html[data-still] .toc-fold summary::before,
@@ -3153,6 +3210,7 @@ html[data-still] .pager-dir::before,
 html[data-still] .pager-dir::after,
 html[data-still] .docs-copy-markdown svg,
 html[data-still] .docs-copy-markdown .copy-label > span,
+html[data-still] .docs-prose a.code-playground,
 html[data-still] .search-dialog,
 html[data-still] .search-dialog::backdrop {
     transition: none;

@@ -13,6 +13,8 @@ import Course from "../components/docs/Course.astro"
 import CrystalDefs from "../components/CrystalDefs.astro"
 import CourseState from "../components/docs/CourseState.astro"
 import DocsSearch from "../islands/DocsSearch"
+import InviteBuilder from "../islands/InviteBuilder"
+import { loadPermissionsData } from "../lib/permissions-data"
 import { completeDescription, docsPageTitle, openingParagraphs } from "../lib/docs-meta"
 import { docsIcons, iconSrc } from "../lib/art"
 import { aliasKey } from "../lib/docs-search"
@@ -109,6 +111,12 @@ const fluxerPin = fluxerPinOf(endpoints.source)
 
 // The page renders first, so a short description can go on in the page's own words
 const article = await Astro.slots.render("default")
+const inviteMarker = "<!--fluxerly:invite-builder-->"
+const articleParts = article.includes(inviteMarker) ? article.split(inviteMarker) : [article]
+const inviteData = articleParts.length > 1 ? loadPermissionsData() : null
+if (articleParts.length > 1 && !inviteData) {
+    throw new Error("Missing generated content/reference/permissions.json. Run pnpm --filter fluxerly-docs generate first")
+}
 // A guide also exists as Markdown in this version, which the page names for tools and copies for people
 const markdownUrl = guides.some((guide) => guide.slug === slug) ? `${import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"}${slug}.md` : undefined
 
@@ -382,7 +390,18 @@ const graph =
                                 </div>
                             )
                         }
-                        <Fragment set:html={article} />
+                        {
+                            articleParts.map((part, index) => (
+                                <>
+                                    <Fragment set:html={part} />
+                                    {index < articleParts.length - 1 && inviteData && (
+                                        <div class="invite-builder-host" data-pagefind-ignore>
+                                            <InviteBuilder client:idle data={inviteData} />
+                                        </div>
+                                    )}
+                                </>
+                            ))
+                        }
                     </div>
                 </article>
 

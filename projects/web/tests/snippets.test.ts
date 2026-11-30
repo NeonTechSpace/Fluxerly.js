@@ -155,7 +155,7 @@ test("the broken handler test really checks the failure", () => {
 
 // The Reliability guide shows the same retry sample, so a copy from either place has to stop with the bot
 const reliabilityGuide = readFileSync(join(web, "content/guides/reliability.md"), "utf8")
-const guideRetry = [...reliabilityGuide.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map((fence) => fence[1]!).filter((code) => code.includes("errors.isRetryable(first.error)"))
+const guideRetry = [...reliabilityGuide.matchAll(/^```ts(?:[ \t]+[^\n]*)?\n([\s\S]*?)^```$/gm)].map((fence) => fence[1]!).filter((code) => code.includes("errors.isRetryable(first.error)"))
 assert.equal(guideRetry.length, 1, "The Reliability guide's retry sample was not found")
 const retrySamples = { "retry sample": snippet("retry-reply.ts.txt"), "Reliability guide's retry sample": guideRetry[0]! }
 

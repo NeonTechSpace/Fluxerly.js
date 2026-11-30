@@ -279,7 +279,7 @@ A send can still fail when the recipient's privacy settings block it. To reuse t
 
 In a `runBot` bot, each command receives a `reply` helper already bound to the incoming message. This bot answers `!schedule` with an embed and stops cleanly on Ctrl+C
 
-```ts
+```ts playground
 import { builders, runBot } from "@neontechspace/fluxerly"
 
 await runBot({

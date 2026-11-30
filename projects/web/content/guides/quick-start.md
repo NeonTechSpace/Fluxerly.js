@@ -74,7 +74,7 @@ Keep that file out of version control by adding this line to `.gitignore`:
 Save this as <code data-example-filename>bot.js</code>.
 The bot reads its token from `FLUXER_BOT_TOKEN` in the process environment, so the token never appears in the file
 
-```js
+```js playground
 {{starter:bot.js}}
 ```
 

@@ -46,15 +46,13 @@ An invite link opens Fluxer's page for adding the bot to a community. The quick 
 - `SendMessages`, to reply
 - `ReadMessageHistory`, to read earlier messages in the channel
 
-Together these make the permission value 68608. Replace `APPLICATION_ID` in this link with the application ID, then open it in a browser:
+Together these make the permission value 68608. Paste the application ID into the offline builder below to generate the installation link, the matching [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) command and the `links.installation` snippet without leaving the page:
 
-```text
-https://fluxer.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot&permissions=68608
-```
+{{invite-builder}}
 
 Fluxer asks which account to use, then which community to add the bot to, and shows the requested permissions. Choose **Authorise** on the last step. Fluxer creates a role named after the application with exactly these permissions and gives it to the bot
 
-The application's page also has an **OAuth2 URL builder** section that builds such a link from chosen scopes and **Bot permissions**
+The application's page also has an **OAuth2 URL builder** section that builds such a link from chosen scopes and **Bot permissions**. Once the SDK is installed, [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) and `links.installation` validate the application ID and permission names locally so a typo fails instead of producing a broken link
 
 <details>
 <summary>If the bot cannot be added</summary>
@@ -67,18 +65,6 @@ The application's page also has an **OAuth2 URL builder** section that builds su
 The role Fluxer creates for the bot stays in the community if the bot leaves. The [consent step](https://docs.fluxer.com/http-api/oauth2/#grant-oauth2-consent) in Fluxer's API reference lists every outcome
 
 </details>
-
-Optionally, once the quick start has installed the SDK, `links.installation` builds the same link in code. It checks the ID and the permission names, so a typo fails instead of producing a broken link:
-
-```ts
-import { links, permissionBits } from "@neontechspace/fluxerly"
-
-const applicationId = process.argv[2] ?? ""
-const permissions = permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"])
-console.log(links.installation(applicationId, { permissions }))
-```
-
-Save it as `invite.js` in the bot's folder, or `invite.ts` for TypeScript, and run it with the application ID, such as `node invite.js 1234567890123456789`
 
 ## Next
 

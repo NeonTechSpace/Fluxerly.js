@@ -2,6 +2,8 @@
 // Runs the real @neontechspace/fluxerly SDK and createTestBot in memory with zero network access
 import "./shims/install-globals"
 import { sdkMeta, setProcessOutputListener } from "./shims/install-globals"
+import { createNodeTestRunner, nodeAssertStrictModule } from "./shims/node-test-assert"
+import * as nodeTimersPromises from "./shims/node-timers-promises"
 import { inspect } from "./shims/node-util"
 import * as fluxerly from "../../../sdk/dist/index.js"
 import * as fluxerlyTesting from "../../../sdk/dist/testing.js"
@@ -367,6 +369,28 @@ function wrapDefaultTestBot(bot: DefaultTestBot): ActiveBotHandle {
     }
 }
 
+function installDefaultSandboxFixtures(target: {
+    readonly fixtures: DefaultTestBot["fixtures"]
+    readonly rest: DefaultTestBot["rest"]
+}): void {
+    const { guild, channel, user, bot } = target.fixtures.ids
+    target.rest.respond(`GET /guilds/${guild}`, { body: target.fixtures.guild() })
+    target.rest.respond(`GET /guilds/${guild}/members/${user}`, { body: target.fixtures.member() })
+    target.rest.respond(`GET /guilds/${guild}/roles`, { body: [target.fixtures.role({ id: guild, permissions: "0" })] })
+    target.rest.respond(`GET /channels/${channel}`, { body: target.fixtures.channel() })
+    target.rest.respond("GET /oauth2/applications/@me", {
+        body: {
+            id: bot,
+            name: "fluxerly-bot",
+            icon: null,
+            description: "Offline Fluxerly.js sandbox bot",
+            bot_public: true,
+            bot_require_code_grant: false,
+            owner: target.fixtures.user(),
+        },
+    })
+}
+
 async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBotHandle> {
     const scope = Scope.makeUnsafe()
     const mergedOptions = {
@@ -395,6 +419,7 @@ async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBo
                 unknown
             >,
         )
+        installDefaultSandboxFixtures(bot)
         await Effect.runPromise(bot.ready())
         const botName = bot.fixtures.botUser().username ?? "fluxerly-bot"
         const countSends = () =>
@@ -473,6 +498,16 @@ async function disposeBots(bots: readonly DefaultTestBot[], extra?: ActiveBotHan
     }
 }
 
+function sanitizeRunBotOptions(options: unknown): Record<string, unknown> {
+    if (typeof options !== "object" || options === null || Array.isArray(options)) return {}
+    const cleaned: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(options as Record<string, unknown>)) {
+        if (key === "token" || key === "signal" || key === "processSignals" || key === "reportFailure" || key === "drainMs") continue
+        cleaned[key] = value
+    }
+    return cleaned
+}
+
 async function handleRun(runId: number, code: string, mode: SandboxMode): Promise<void> {
     latestRunId = runId
     const isStale = () => runId !== latestRunId
@@ -514,6 +549,28 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     const trackedBots: DefaultTestBot[] = []
     let usedEffectImport = false
     let usedDefaultImport = false
+    let capturedRunBotOptions: Record<string, unknown> | undefined
+    let capturedEffectRunBotOptions: Record<string, unknown> | undefined
+
+    const sandboxFluxerly = Object.freeze({
+        ...fluxerly,
+        runBot: ((options: Record<string, unknown>) => {
+            capturedRunBotOptions = sanitizeRunBotOptions(options)
+            return Promise.resolve({
+                isOk: () => true,
+                isErr: () => false,
+                value: undefined,
+            })
+        }) as unknown as typeof fluxerly.runBot,
+    })
+
+    const sandboxFluxerlyEffect = Object.freeze({
+        ...fluxerlyEffect,
+        runBot: ((options: Record<string, unknown>) => {
+            capturedEffectRunBotOptions = sanitizeRunBotOptions(options)
+            return Effect.void
+        }) as unknown as typeof fluxerlyEffect.runBot,
+    })
 
     const sandboxTesting = Object.freeze({
         ...fluxerlyTesting,
@@ -530,10 +587,12 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         }) as typeof fluxerlyTesting.createTestBot,
     })
 
+    const nodeTestRunner = createNodeTestRunner((level, text) => emitConsole(level, [text], runId))
+
     const moduleMap = new Map<string, unknown>([
-        ["@neontechspace/fluxerly", fluxerly],
+        ["@neontechspace/fluxerly", sandboxFluxerly],
         ["@neontechspace/fluxerly/testing", sandboxTesting],
-        ["@neontechspace/fluxerly/effect", fluxerlyEffect],
+        ["@neontechspace/fluxerly/effect", sandboxFluxerlyEffect],
         ["@neontechspace/fluxerly/effect/testing", fluxerlyEffectTesting],
         ["effect", effectNamespace],
         ["effect/Effect", Effect],
@@ -544,6 +603,10 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         ["effect/Layer", Layer],
         ["effect/Schedule", Schedule],
         ["effect/Scope", Scope],
+        ["node:timers/promises", nodeTimersPromises],
+        ["node:assert/strict", nodeAssertStrictModule],
+        ["node:assert", nodeAssertStrictModule],
+        ["node:test", nodeTestRunner.module],
     ])
 
     const sandboxRequire = (specifier: string): unknown => {
@@ -554,7 +617,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         }
         if (moduleMap.has(specifier)) return moduleMap.get(specifier)
         throw new Error(
-            `Module "${specifier}" is not available in the offline browser sandbox. Supported imports: @neontechspace/fluxerly, @neontechspace/fluxerly/testing, @neontechspace/fluxerly/effect, @neontechspace/fluxerly/effect/testing, effect`,
+            `Module "${specifier}" is not available in the offline browser sandbox. Supported imports: @neontechspace/fluxerly, @neontechspace/fluxerly/testing, @neontechspace/fluxerly/effect, @neontechspace/fluxerly/effect/testing, effect, node:test, node:assert/strict, node:timers/promises`,
         )
     }
 
@@ -580,6 +643,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         ) => Promise<void>
         const fn = new AsyncFunction("require", "exports", "module", "console", compiled)
         await fn(sandboxRequire, mod.exports, mod, sandboxConsole)
+        const testsPassed = nodeTestRunner.count() > 0 ? await nodeTestRunner.runAll() : 0
         if (isStale()) {
             await disposeBots(trackedBots)
             return
@@ -605,11 +669,28 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
                             : {}),
                     },
                 } as Parameters<typeof fluxerlyTesting.createTestBot>[0])
+                installDefaultSandboxFixtures(bot)
                 trackedBots.push(bot)
                 await bot.ready()
                 nextHandle = wrapDefaultTestBot(bot)
             }
-        } else if (trackedBots.length > 0) {
+        } else if (capturedEffectRunBotOptions !== undefined) {
+            nextHandle = await bootEffectBot(capturedEffectRunBotOptions)
+        } else if (capturedRunBotOptions !== undefined) {
+            const bot = fluxerlyTesting.createTestBot({
+                ...capturedRunBotOptions,
+                logging: {
+                    level: "debug",
+                    ...(typeof capturedRunBotOptions.logging === "object" && capturedRunBotOptions.logging !== null
+                        ? (capturedRunBotOptions.logging as Record<string, unknown>)
+                        : {}),
+                },
+            } as Parameters<typeof fluxerlyTesting.createTestBot>[0])
+            installDefaultSandboxFixtures(bot)
+            trackedBots.push(bot)
+            await bot.ready()
+            nextHandle = wrapDefaultTestBot(bot)
+        } else if (testsPassed === 0 && trackedBots.length > 0) {
             const lastBot = trackedBots[trackedBots.length - 1]!
             try {
                 await lastBot.ready()

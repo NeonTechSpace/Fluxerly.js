@@ -10,7 +10,7 @@ This bot fits in one file and combines what most bots need: Commands with an arg
 
 Save this as `bot.js`, or `bot.ts` for TypeScript, in the quick start's folder. Like the JavaScript and TypeScript quick start bots, it exports its options as `bot`, so the test that `fluxerly init` writes for those starters still runs it. A project from `--template effect` needs [the Effect version](/docs/small-bot/#the-effect-version) instead, saved as `bot.ts`:
 
-```ts
+```ts playground
 {{example:small-bot/bot.ts}}
 ```
 
@@ -106,7 +106,7 @@ When the bot could not connect or stopped for another reason, `runBot` logs that
 
 The same bot with the [Effect](/docs/glossary/#effect) API returns an Effect from each handler and command. A failed channel read fails the handler's Effect, which the SDK reports to `onError`. With `processSignals: true`, Ctrl+C completes the program successfully. A failure that stops the bot is logged and sets a failing exit code, as with the default API
 
-```ts
+```ts playground=effect
 {{example:small-bot/bot-effect.ts}}
 ```
 

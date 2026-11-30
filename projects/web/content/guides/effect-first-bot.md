@@ -84,7 +84,7 @@ export function installPing(client: Client) {
 
 This is the bot that `fluxerly init --template effect` writes. Save it as `bot.ts` and start it with `node --env-file=.env bot.ts`, using the `.env` file from the [quick start](/docs/quick-start/). The `defineBot` function holds the bot's options and returns them unchanged, keeping the types of command arguments and the services that handlers require. The runner registers the commands before it connects
 
-```ts
+```ts playground=effect
 {{starter:bot-effect.ts}}
 ```
 

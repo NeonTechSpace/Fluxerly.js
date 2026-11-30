@@ -150,6 +150,8 @@ if (typeof g.Buffer === "undefined") g.Buffer = BrowserBuffer
 if (typeof g.setImmediate === "undefined") g.setImmediate = scheduleImmediate
 if (typeof g.clearImmediate === "undefined") g.clearImmediate = cancelImmediate
 
+const processStartMs = performance.now()
+
 if (typeof g.process === "undefined") {
     const noop = () => g.process
     g.process = {
@@ -157,6 +159,9 @@ if (typeof g.process === "undefined") {
         platform: "linux",
         versions: { node: "26.13.1" },
         exitCode: undefined as number | undefined,
+        uptime() {
+            return Math.max(0, (performance.now() - processStartMs) / 1000)
+        },
         stdout: {
             isTTY: false,
             write(chunk: unknown) {

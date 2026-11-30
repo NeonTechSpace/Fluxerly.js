@@ -609,30 +609,36 @@ function addLegacy(links, module, modulePath, child) {
 
 // Error and log codes
 
-async function codes() {
+async function loadCodeCatalogueModule() {
+    const built = join(sdk, "dist/internal/code-catalogue.js")
+    if (existsSync(built)) return import(pathToFileURL(built).href)
     const source = await readFile(join(sdk, "src/internal/code-catalogue.ts"), "utf8")
     const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
     const temporary = await mkdtemp(join(tmpdir(), "fluxerly-codes-"))
     const file = join(temporary, "code-catalogue.mjs")
     try {
         await writeFile(file, outputText)
-        const { errorCodes, logCodes, operationReasonMeanings } = await import(pathToFileURL(file).href)
-        if (!errorCodes || !logCodes || !operationReasonMeanings) throw new Error("The SDK code catalogue no longer exports errorCodes, logCodes and operationReasonMeanings")
-        const sorted = (record) => Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        return {
-            errors: sorted(errorCodes).map(([code, entry]) => ({
-                code,
-                error: entry.error,
-                ...(errorUrl(entry.error) ? { url: errorUrl(entry.error) } : {}),
-                meaning: entry.meaning,
-                ...(entry.action ? { action: entry.action } : {}),
-                ...(entry.values ? { values: [...entry.values] } : {}),
-            })),
-            reasons: Object.entries(operationReasonMeanings).map(([reason, meaning]) => ({ reason, meaning })),
-            logs: sorted(logCodes).map(([code, entry]) => ({ code, levels: [...entry.levels], meaning: entry.meaning, ...(entry.action ? { action: entry.action } : {}) })),
-        }
+        return await import(pathToFileURL(file).href)
     } finally {
         await rm(temporary, { recursive: true, force: true })
+    }
+}
+
+async function codes() {
+    const { errorCodes, logCodes, operationReasonMeanings } = await loadCodeCatalogueModule()
+    if (!errorCodes || !logCodes || !operationReasonMeanings) throw new Error("The SDK code catalogue no longer exports errorCodes, logCodes and operationReasonMeanings")
+    const sorted = (record) => Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return {
+        errors: sorted(errorCodes).map(([code, entry]) => ({
+            code,
+            error: entry.error,
+            ...(errorUrl(entry.error) ? { url: errorUrl(entry.error) } : {}),
+            meaning: entry.meaning,
+            ...(entry.action ? { action: entry.action } : {}),
+            ...(entry.values ? { values: [...entry.values] } : {}),
+        })),
+        reasons: Object.entries(operationReasonMeanings).map(([reason, meaning]) => ({ reason, meaning })),
+        logs: sorted(logCodes).map(([code, entry]) => ({ code, levels: [...entry.levels], meaning: entry.meaning, ...(entry.action ? { action: entry.action } : {}) })),
     }
 }
 
@@ -645,7 +651,104 @@ function errorUrl(name) {
     return undefined
 }
 
+// Permissions metadata for the interactive invite link builder, derived directly from the built SDK so bits and labels never drift
+const permissionGroupMap = {
+    ViewChannel: "Messages & Channels",
+    SendMessages: "Messages & Channels",
+    ReadMessageHistory: "Messages & Channels",
+    EmbedLinks: "Messages & Channels",
+    AttachFiles: "Messages & Channels",
+    AddReactions: "Messages & Channels",
+    ManageMessages: "Messages & Channels",
+    PinMessages: "Messages & Channels",
+    SendTtsMessages: "Messages & Channels",
+    MentionEveryone: "Messages & Channels",
+    UseExternalEmojis: "Messages & Channels",
+    UseExternalStickers: "Messages & Channels",
+    BypassSlowmode: "Messages & Channels",
+    ViewChannelMembers: "Messages & Channels",
+    SendMessagesInThreads: "Threads",
+    CreatePublicThreads: "Threads",
+    CreatePrivateThreads: "Threads",
+    ManageThreads: "Threads",
+    KickMembers: "Moderation & Members",
+    BanMembers: "Moderation & Members",
+    ModerateMembers: "Moderation & Members",
+    ManageNicknames: "Moderation & Members",
+    ChangeNickname: "Moderation & Members",
+    ViewAuditLog: "Moderation & Members",
+    CreateInstantInvite: "Community & Administration",
+    ManageChannels: "Community & Administration",
+    ManageRoles: "Community & Administration",
+    ManageWebhooks: "Community & Administration",
+    ManageGuild: "Community & Administration",
+    ManageExpressions: "Community & Administration",
+    CreateExpressions: "Community & Administration",
+    Administrator: "Community & Administration",
+    Connect: "Voice",
+    Speak: "Voice",
+    Stream: "Voice",
+    UseVad: "Voice",
+    PrioritySpeaker: "Voice",
+    MuteMembers: "Voice",
+    DeafenMembers: "Voice",
+    MoveMembers: "Voice",
+    UpdateRtcRegion: "Voice",
+}
+
+const permissionGroupOrder = [
+    "Messages & Channels",
+    "Threads",
+    "Moderation & Members",
+    "Community & Administration",
+    "Voice",
+]
+
+const invitePresets = [
+    { id: "starter", label: "Starter Bot", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory"] },
+    { id: "rich-replies", label: "Rich Replies", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "EmbedLinks", "AttachFiles", "AddReactions"] },
+    { id: "moderation", label: "Moderation", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "ManageMessages", "KickMembers", "BanMembers", "ModerateMembers"] },
+]
+
+function bitIndexOf(flag, name) {
+    if (typeof flag !== "bigint" || flag <= 0n || (flag & (flag - 1n)) !== 0n) {
+        throw new Error(`Permission ${name} is not a single-bit bigint flag`)
+    }
+    let bit = 0
+    let remaining = flag
+    while (remaining > 1n) {
+        remaining >>= 1n
+        bit += 1
+    }
+    return bit
+}
+
+async function permissionsMetadata() {
+    const sdkEntry = join(sdk, "dist/index.js")
+    if (!existsSync(sdkEntry)) fail("The SDK build is missing dist/index.js. Build the SDK first", [sdkEntry])
+    const { Permissions, permissionBits } = await import(pathToFileURL(sdkEntry).href)
+    if (!Permissions || typeof permissionBits?.label !== "function") {
+        throw new Error("The SDK dist/index.js no longer exports Permissions and permissionBits.label")
+    }
+    const items = Object.entries(Permissions).map(([name, value]) => ({
+        name,
+        label: permissionBits.label(name),
+        bit: bitIndexOf(value, name),
+        value: value.toString(),
+        group: permissionGroupMap[name] ?? "Other",
+    }))
+    const groups = [...permissionGroupOrder]
+    if (items.some((item) => item.group === "Other")) groups.push("Other")
+    const knownNames = new Set(items.map((item) => item.name))
+    for (const preset of invitePresets) {
+        const missing = preset.permissions.filter((name) => !knownNames.has(name))
+        if (missing.length) fail(`Invite preset ${preset.id} references unknown permissions`, missing)
+    }
+    return { groups, presets: invitePresets, permissions: items }
+}
+
 const codeCatalogue = await codes()
+const permissionCatalogue = await permissionsMetadata()
 
 if (unresolved.length) fail("Unresolved references in SDK comments", [...new Set(unresolved)])
 
@@ -659,7 +762,8 @@ const json = (value) => JSON.stringify(value) + "\n"
 await writeFile(join(output, "model.json"), json(model))
 await writeFile(join(output, "codes.json"), JSON.stringify(codeCatalogue, null, 1) + "\n")
 await writeFile(join(output, "links.json"), JSON.stringify(legacyLinks(), null, 1) + "\n")
+await writeFile(join(output, "permissions.json"), JSON.stringify(permissionCatalogue, null, 1) + "\n")
 
 const size = (Buffer.byteLength(json(model)) / 1024).toFixed(0)
 const counts = model.entries.map((entry) => `${entry.key} ${entry.categories.reduce((sum, category) => sum + category.items.length, 0) + entry.uncategorized.length}`)
-console.log(`Reference extracted: ${counts.join(", ")} symbols, model.json ${size} KB`)
+console.log(`Reference extracted: ${counts.join(", ")} symbols, ${permissionCatalogue.permissions.length} permissions, model.json ${size} KB`)

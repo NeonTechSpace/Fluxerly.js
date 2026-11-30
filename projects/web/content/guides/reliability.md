@@ -12,7 +12,7 @@ The default API returns expected failures, such as a missing permission or a net
 
 The SDK holds a `rest.rejected` Warn for an HTTP 401 or 403 rejection for up to one second. If the handler returns that same failure while the Warn is held and no `onError` hook is configured for it, only the handler's failure record appears. See [rejection logging](/docs/logging/#read-the-default-output)
 
-```ts
+```ts playground
 import { setTimeout as wait } from "node:timers/promises"
 import { errors, runBot } from "@neontechspace/fluxerly"
 

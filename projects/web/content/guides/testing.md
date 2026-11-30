@@ -12,7 +12,7 @@ A bot started with [`runBot`](/docs/starter-lifetime/) is tested with `createTes
 
 The bot file that `fluxerly init` writes, shown in the [quick start](/docs/quick-start/), exports those options without the token as `bot` and starts the bot only when Node.js runs the file:
 
-```js
+```js playground
 {{starter:bot.js}}
 ```
 
@@ -22,7 +22,7 @@ A test imports `bot` from this file, so the bot and its tests run the same event
 
 This test uses `node:test`, the test runner built into Node.js, so nothing else needs installing. A project from `fluxerly init` already has a similar test as `bot.test.js`, or `bot.test.ts` for TypeScript, and runs it with `npm test`, `pnpm test` or `bun run test`
 
-```ts
+```ts playground
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineBot } from "@neontechspace/fluxerly"
@@ -127,7 +127,7 @@ A message send or edit that matches no `rest.respond` route receives the sent me
 
 A test client runs the SDK's timers on real time, so a reminder set for ten minutes takes ten minutes. With `clock: "manual"`, they follow a test clock that starts at 0 and moves only when the test calls `advance(ms)`
 
-```ts
+```ts playground
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineBot } from "@neontechspace/fluxerly"
@@ -180,7 +180,7 @@ The test clock also drives `waitFor` and collector timeouts, cooldowns in the co
 
 A command that waits on the test clock, such as one that awaits `waitFor`, finishes only once the clock moves. The `say` call then resolves with what the bot sent before it started waiting, and `advance` lets the command finish:
 
-```ts
+```ts playground
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineBot } from "@neontechspace/fluxerly"
@@ -218,7 +218,7 @@ test("!quiz gives up after 30 seconds", async () => {
 
 Code that registers handlers on a client with `client.on`, instead of through `runBot`, is tested with `createTestClient`. It creates the same test client without bot options. Unlike `runBot` handlers, `client.on` handlers receive the event itself and have no `reply`, so they send through client methods
 
-```ts
+```ts playground
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Client } from "@neontechspace/fluxerly"
@@ -281,7 +281,7 @@ The `createTestClient` function accepts every `createClient` option except `tran
 
 The default fixture author owns the community and so has every permission. To test a denied permission, give the community a different owner and answer the reads the guard makes
 
-```ts
+```ts playground
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { guards } from "@neontechspace/fluxerly"

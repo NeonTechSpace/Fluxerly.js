@@ -12,7 +12,7 @@ These examples extend [the starter bot](/docs/quick-start/). Add commands to its
 
 Each key of `commands` becomes a command name. Names and aliases use ASCII letters, digits, `_` or `-` and start with a letter or digit, so `!помощь` cannot be a command. The `reply` helper accepts a string or full message content and replies to the incoming message
 
-```ts
+```ts playground
 import { runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -53,7 +53,7 @@ A double quote opens a span anywhere. A single quote opens one only at the start
 
 A word that begins with an apostrophe, such as `'twas`, opens a span, so write `\'twas`. This bot uses it to accept `!greet "Ada Lovelace"` and `!remind 10m Stretch`
 
-```ts
+```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -126,7 +126,7 @@ A message that starts with the prefix but runs no command is ignored by default.
 
 This bot answers a syntax mistake with the parser's own explanation. Without the callback, `!greet "Ada` is ignored
 
-```ts
+```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -160,7 +160,7 @@ Each unmatched message is also logged at Debug with the code `commands.unmatched
 
 A [guard](/docs/glossary/#guard) decides whether a matched command may run. A [cooldown](/docs/glossary/#cooldown) limits how often each user, channel or community can run it. [Middleware](/docs/glossary/#middleware) wraps every command, for example to measure how long it takes
 
-```ts
+```ts playground
 import { guards, runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -238,7 +238,7 @@ A skipped answer still counts as a rejection and is logged at Debug. An `onRejec
 
 The built-in answers are in English. To answer in another language, pass a function as `onReject` and read the rejection's `_tag`:
 
-```ts
+```ts playground
 import { runBot, type PrefixCommandRejection } from "@neontechspace/fluxerly"
 
 function inGerman(rejection: PrefixCommandRejection): string | undefined {
@@ -275,7 +275,7 @@ By default `runBot` runs up to eight commands at a time, and when more messages 
 
 Invalid values throw `ConfigurationError` when `runBot` is called. This bot runs the commands of each channel one at a time in the order they arrived, and stops instead of dropping commands when 64 messages are waiting
 
-```ts
+```ts playground
 import { runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -321,7 +321,7 @@ export function pingAfterSetup(setups: Map<string, Promise<void>>) {
 
 The [Effect](/docs/glossary/#effect) API accepts the same options, with `partitionReady` returning an Effect whose required services become requirements of the program. Each reply stops when the command handler is interrupted and keeps `SendError` in the Effect error channel. Services required by any command remain requirements of the returned program
 
-```ts
+```ts playground=effect
 import { Effect } from "effect"
 import { runBot } from "@neontechspace/fluxerly/effect"
 
@@ -359,7 +359,7 @@ export function attachCommands(client: Client) {
 
 Each command receives a `help` function that builds help pages from the registered descriptions and arguments, and a `sendHelp` function that sends them
 
-```ts
+```ts playground
 import { runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -388,7 +388,7 @@ A command that returns or awaits `sendHelp()` or `paginate()` with several pages
 
 For independent page sessions, build the pages with `help()` and send them through `client.messages.paginate` in a [scheduled task](/docs/starter-lifetime/#run-work-later-or-on-a-schedule). A failure then goes to the client's `onError` or the log
 
-```ts
+```ts playground
 import { runBot } from "@neontechspace/fluxerly"
 
 await runBot({
@@ -421,7 +421,7 @@ For a larger bot, split command definitions by feature and attach one combined r
 
 A complete bot places the router beside the other `runBot` options. This one adds a help command, a per-user cooldown, a larger cooldown store, its own failure hook and a hidden owner-only command
 
-```ts
+```ts playground
 import { guards, runBot } from "@neontechspace/fluxerly"
 
 await runBot({

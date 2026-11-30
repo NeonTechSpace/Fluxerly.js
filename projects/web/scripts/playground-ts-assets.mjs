@@ -200,6 +200,63 @@ interface ImportMeta {
     readonly url: string;
     readonly main?: boolean;
 }
+interface SymbolConstructor {
+    readonly dispose: unique symbol;
+    readonly asyncDispose: unique symbol;
+}
+interface Disposable {
+    [Symbol.dispose](): void;
+}
+interface AsyncDisposable {
+    [Symbol.asyncDispose](): Promise<void>;
+}
+interface SandboxProcess {
+    readonly env: Record<string, string | undefined>;
+    exitCode?: number | string | null;
+    uptime(): number;
+}
+declare var process: SandboxProcess;
+
+declare module "node:timers/promises" {
+    export function setTimeout<T = void>(delay?: number, value?: T, options?: { readonly signal?: AbortSignal }): Promise<T>;
+    export function setImmediate<T = void>(value?: T, options?: { readonly signal?: AbortSignal }): Promise<T>;
+}
+
+declare module "node:test" {
+    export function test(name: string, fn: () => unknown): Promise<void>;
+    export default test;
+}
+
+declare module "node:assert/strict" {
+    export function ok(value: unknown, message?: string | Error): asserts value;
+    export function equal<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T;
+    export function notEqual(actual: unknown, expected: unknown, message?: string | Error): void;
+    export function strictEqual<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T;
+    export function notStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void;
+    export function deepEqual<T>(actual: unknown, expected: T, message?: string | Error): asserts actual is T;
+    export function notDeepEqual(actual: unknown, expected: unknown, message?: string | Error): void;
+    export function match(value: string, pattern: RegExp, message?: string | Error): void;
+    export function doesNotMatch(value: string, pattern: RegExp, message?: string | Error): void;
+    export function throws(fn: () => unknown, error?: unknown, message?: string | Error): void;
+    export function rejects(asyncFn: (() => Promise<unknown>) | Promise<unknown>, error?: unknown, message?: string | Error): Promise<void>;
+    export function fail(message?: string | Error): never;
+    const strictAssert: {
+        (value: unknown, message?: string | Error): asserts value;
+        ok: typeof ok;
+        equal: typeof equal;
+        notEqual: typeof notEqual;
+        strictEqual: typeof strictEqual;
+        notStrictEqual: typeof notStrictEqual;
+        deepEqual: typeof deepEqual;
+        notDeepEqual: typeof notDeepEqual;
+        match: typeof match;
+        doesNotMatch: typeof doesNotMatch;
+        throws: typeof throws;
+        rejects: typeof rejects;
+        fail: typeof fail;
+    };
+    export default strictAssert;
+}
 `
 
 // Matches the exact 8 Effect namespaces exposed by src/playground-runtime/entry.ts so autocomplete and diagnostics stay accurate
