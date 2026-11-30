@@ -432,6 +432,7 @@ export type Operation =
     | import("./rest.js").RestOperation
     | import("./gateway.js").GatewayOperation
     | "gateway.send"
+    | import("./voice.js").VoiceOperation
     | "logging.configure"
     | "cache.onChange"
     | import("./pagination.js").PaginationOperation
@@ -901,6 +902,7 @@ export type DefectReason =
               | import("./counts.js").CountOperationError
               | import("./member-chunks.js").MemberChunkError
               | import("./presence.js").PresenceError
+              | import("./voice.js").VoiceError
               | import("./pagination.js").PaginationError
               | import("./collectors.js").CollectorError
               | import("./attachments.js").AttachmentDownloadFailure

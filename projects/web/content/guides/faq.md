@@ -12,7 +12,7 @@ The SDK ships only ECMAScript modules, so `require("@neontechspace/fluxerly")` f
 
 ## Does Fluxerly support voice?
 
-Not yet. Fluxerly waits for Fluxer's new voice system and does not support voice over LiveKit. Fluxer is replacing LiveKit with its own voice system, which should arrive soon, and bot voice will come with it. Until then, voice states, member voice controls such as move, mute, deafen and disconnect, voice notes, and audio or video attachments work
+For gateway signaling and member controls, yes. Today `client.voice` handles joining, leaving, voice state updates and typed voice grants (`voiceServerUpdate`), signals (`voiceSignal`), states (`voiceStateUpdate`) and refusals (`gatewayError`) cleanly while keeping `gateway.ignoredEvents: "auto"` active, alongside member voice controls, voice notes and audio or video attachments. Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
 
 ## Which Node.js version is required?
 

@@ -350,16 +350,19 @@ const injected: ReadonlySet<string> = new Set(injectedKeys)
 const snowflake = /^(0|[1-9][0-9]*)$/
 
 /** Shape problems in a value the SDK returned or delivered: Leaked wire keys, invalid IDs, dates or numbers */
-function shapeProblems(value: unknown): string[] {
+function shapeProblems(value: unknown, opaqueData = false): string[] {
     const problems: string[] = []
-    const pending: { readonly value: unknown; readonly key: string; readonly path: string }[] = [
-        { value, key: "", path: "" },
-    ]
+    const pending: {
+        readonly value: unknown
+        readonly key: string
+        readonly path: string
+        readonly opaque: boolean
+    }[] = [{ value, key: "", path: "", opaque: false }]
     const seen = new Set<object>()
     while (pending.length > 0 && problems.length < 5) {
-        const { value: item, key, path } = pending.pop()!
+        const { value: item, key, path, opaque } = pending.pop()!
         if (typeof item === "number" && !Number.isFinite(item)) problems.push(`${path} is ${item}`)
-        if (typeof item === "string" && /Ids?$/.test(key) && !opaqueIds.has(key) && !snowflake.test(item))
+        if (!opaque && typeof item === "string" && /Ids?$/.test(key) && !opaqueIds.has(key) && !snowflake.test(item))
             problems.push(`${path} is not a snowflake: ${JSON.stringify(item.slice(0, 40))}`)
         if (typeof item !== "object" || item === null || seen.has(item)) continue
         seen.add(item)
@@ -371,11 +374,17 @@ function shapeProblems(value: unknown): string[] {
         if (prototype !== Object.prototype && prototype !== null && !Array.isArray(item)) continue
         for (const own of Reflect.ownKeys(item)) {
             if (typeof own === "symbol") continue
-            if (injected.has(own)) problems.push(`unknown wire key ${own} reached ${path || "the value"}`)
+            if (!opaque && injected.has(own)) problems.push(`unknown wire key ${own} reached ${path || "the value"}`)
             const child = (item as Record<string, unknown>)[own]
             // An array named like an ID list checks its items as IDs
             const childKey = Array.isArray(item) ? key : own
-            pending.push({ value: child, key: childKey, path: path.length > 200 ? path : `${path}.${own}` })
+            const childPath = path.length > 200 ? path : `${path}.${own}`
+            pending.push({
+                value: child,
+                key: childKey,
+                path: childPath,
+                opaque: opaque || (opaqueData && path === "" && own === "data"),
+            })
         }
     }
     return problems
@@ -405,6 +414,8 @@ const recordedEvents: readonly EventName[] = [
     "threadMemberUpdate",
     "presenceUpdate",
     "voiceStateUpdate",
+    "voiceServerUpdate",
+    "voiceSignal",
     "guildMemberAdd",
     "guildMemberUpdate",
     "guildMemberRemove",
@@ -854,6 +865,49 @@ const gatewayTargets: readonly GatewayTarget[] = [
         // Private calls use the same dispatch with a null guild ID, which the SDK does not deliver
         deliveries: (body) => (isRecord(body) && body.guild_id === null ? 0 : 1),
     },
+    {
+        type: "VOICE_SERVER_UPDATE",
+        bases: (w) => [
+            {
+                connection_id: "conn-sfu-1",
+                channel_id: w.ids.channel,
+                guild_id: w.ids.guild,
+                endpoint: "wss://voice.example.test",
+                token: "fixture-only-voice-token",
+                e2ee_key: "fixture-only-room-key",
+            },
+            {
+                connection_id: "conn-p2p-1",
+                channel_id: w.ids.channel,
+                p2p: true,
+                ice_servers: [
+                    {
+                        urls: ["stun:stun.example.test:3478"],
+                        username: "peer",
+                        credential: "fixture-only-ice-credential",
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        type: "VOICE_SIGNAL",
+        bases: (w) => [
+            {
+                guild_id: w.ids.guild,
+                channel_id: w.ids.channel,
+                from: "conn-peer-1",
+                user_id: w.ids.user,
+                data: { type: "offer", sdp: "v=0", candidates: [{ candidate: "a=candidate:1" }] },
+            },
+            {
+                channel_id: w.ids.channel,
+                from: "conn-peer-2",
+                user_id: w.ids.user,
+                data: { type: "ice", mline: 0 },
+            },
+        ],
+    },
     { type: "GUILD_MEMBER_ADD", bases: (w) => [w.member] },
     { type: "GUILD_MEMBER_UPDATE", bases: (w) => [w.member] },
     { type: "GUILD_MEMBER_REMOVE", bases: (w) => [{ guild_id: w.ids.guild, user: w.mentioned }] },
@@ -1099,7 +1153,10 @@ test.each(both(gatewayTargets))(
             const values = api.delivered.splice(0)
             expect(values.length, `accepted dispatches without their events during:\n${labels}`).toBe(expected)
             for (const { event, value } of values)
-                expect(shapeProblems(value), `${event} value delivered during:\n${labels}`).toEqual([])
+                expect(
+                    shapeProblems(value, event === "voiceSignal"),
+                    `${event} value delivered during:\n${labels}`,
+                ).toEqual([])
             expect(api.counters().eventsDropped.overflow, "events dropped by queue overflow").toBe(0)
             expect(prototypeIntact(), `Object.prototype changed during:\n${labels}`).toBe(true)
         }

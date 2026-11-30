@@ -679,6 +679,8 @@ test("credential names hidden in payloads are hidden in labelled text", () => {
         ["source", "invite", "codes"],
         ["code", "verifier"],
         ["verifier"],
+        ["e2ee", "key"],
+        ["credential"],
     ]
     const canary = "k3y9canary7value2kept"
     for (const words of names)

@@ -58,6 +58,7 @@ import { type Webhooks } from "./webhooks.js"
 import { type ClientCache } from "./cache.js"
 import { type RestRequests } from "./rest.js"
 import { type GatewayCommands } from "./gateway.js"
+import { type Voice } from "./voice.js"
 import { type ClientLogging } from "./logging.js"
 import { type Instance } from "./instance.js"
 import { bindDefault, defaultContext } from "#sdk/internal/binding/default"
@@ -213,6 +214,10 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      * Send gateway commands without an SDK method on this client's ready shards
      */
     readonly gateway: GatewayCommands
+    /**
+     * Send typed gateway voice signaling commands (join, leave and state updates) on each community's owning shard, without opening a media connection or retaining a local voice-state cache
+     */
+    readonly voice: Voice
     /**
      * Change the log level and per-category levels while the client runs
      */
@@ -695,6 +700,7 @@ export function createClient<const F extends MessageFields | undefined = undefin
             messages: namespaces.messages,
             rest: namespaces.rest,
             gateway: namespaces.gateway,
+            voice: namespaces.voice,
             logging: namespaces.logging,
             on: <K extends EventName>(
                 event: K,

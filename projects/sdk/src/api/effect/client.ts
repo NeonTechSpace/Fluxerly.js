@@ -52,6 +52,7 @@ import { type Webhooks } from "./webhooks.js"
 import { type ClientCache } from "./cache.js"
 import { type RestRequests } from "./rest.js"
 import { type GatewayCommands } from "./gateway.js"
+import { type Voice } from "./voice.js"
 import { type ClientLogging } from "./logging.js"
 import { type Presence } from "./presence.js"
 import { type CurrentBotApplication } from "./application.js"
@@ -277,6 +278,10 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * Send gateway commands without an SDK method on this client's ready shards
      */
     readonly gateway: GatewayCommands
+    /**
+     * Send typed gateway voice signaling commands (join, leave and state updates) on each community's owning shard, without opening a media connection or retaining a local voice-state cache
+     */
+    readonly voice: Voice
     /**
      * Change the log level and per-category levels while the client runs
      */
@@ -746,6 +751,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                 messages: namespaces.messages,
                 rest: namespaces.rest,
                 gateway: namespaces.gateway,
+                voice: namespaces.voice,
                 logging: namespaces.logging,
                 on: <E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(
                     event: K,

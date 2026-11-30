@@ -78,6 +78,7 @@ const shared = {
         "SupervisorChildError",
         "SupervisorError",
         "UserOperationError",
+        "VoiceError",
         "WebhookOperationError",
     ],
     "error tools": ["describeError", "errors"],

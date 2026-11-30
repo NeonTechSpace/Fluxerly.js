@@ -52,6 +52,9 @@ const sensitiveKeys = new Set([
     "codeverifier",
     // The verifier that oauth.createPkce returns, and a PKCE verifier stored under that name
     "verifier",
+    // Voice grant room key (e2ee_key / e2eeKey) and ICE server authentication credential
+    "e2eekey",
+    "credential",
     ...signingParameters.map((name) => policyKey(name)),
 ])
 /** The signature of an Azure SAS link, sig, and of a Google V2 or CloudFront signed link, Signature. Their names are too
@@ -161,7 +164,7 @@ const credentialLabel = "(?:token|secret|password|passwd|api[-_]?key|secret[-_]?
  * parameters, which text hides only after ? or &
  */
 const credentialName =
-    "(?:vanity[-_]?url[-_]?code|upload[-_]?url|source[-_]?invite[-_]?codes?|signed[-_]?cookies|(?:code[-_]?)?verifier|set[-_]?cookies?|cookies?)"
+    "(?:vanity[-_]?url[-_]?code|upload[-_]?url|source[-_]?invite[-_]?codes?|signed[-_]?cookies|(?:code[-_]?)?verifier|e2ee[-_]?key|credential|set[-_]?cookies?|cookies?)"
 /** A key in free text that labels a credential */
 const keyLabel = `(?:[A-Za-z0-9_]*${credentialLabel}|${credentialName})`
 

@@ -203,14 +203,6 @@
         "category": "unhandled user-account event",
         "reason": "Account-wide settings of the signed-in user's account"
     },
-    "VOICE_SERVER_UPDATE": {
-        "category": "unhandled voice event",
-        "reason": "Voice connection grant, and the SDK opens no voice connections"
-    },
-    "VOICE_SIGNAL": {
-        "category": "unhandled voice event",
-        "reason": "Peer-to-peer voice signalling, and the SDK opens no voice connections"
-    },
     "WEBAUTHN_CREDENTIALS_UPDATE": {
         "category": "unhandled user-account event",
         "reason": "Passkeys of the signed-in user's account"

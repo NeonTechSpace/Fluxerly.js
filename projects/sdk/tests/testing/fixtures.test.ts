@@ -5,6 +5,7 @@ import { decodeChannelEvent, decodeThread } from "../../src/internal/channel-dec
 import { decodeGuild, decodeGuildEvent, decodeGuildLifecycleEvent, decodeMember } from "../../src/internal/guilds.js"
 import { decodeMessage } from "../../src/internal/message.js"
 import { decodeUser } from "../../src/internal/users.js"
+import { decodeVoiceServerUpdate, decodeVoiceSignal } from "../../src/internal/decode/voice.js"
 
 // Wire round trips through JSON, as the fake gateway and HTTP transport deliver them
 const wire = <A>(value: A): unknown => JSON.parse(JSON.stringify(value))
@@ -72,6 +73,23 @@ test("every fixture builder produces a wire payload the SDK's real decoders acce
         guildId: ids.guild,
         content: "hello",
         author: { id: ids.user },
+    })
+    expect(decodeVoiceServerUpdate(wire(set.voiceServerUpdate()))).toMatchObject({
+        connectionId: "fixture-voice-connection",
+        channelId: ids.channel,
+        guildId: ids.guild,
+        endpoint: "wss://voice.example.test",
+        token: "fixture-only-voice-token",
+        p2p: false,
+        iceServers: [],
+        e2eeKey: null,
+    })
+    expect(decodeVoiceSignal(wire(set.voiceSignal()))).toMatchObject({
+        guildId: ids.guild,
+        channelId: ids.channel,
+        from: "fixture-peer-connection",
+        userId: ids.user,
+        data: { type: "offer", sdp: "v=0" },
     })
 })
 

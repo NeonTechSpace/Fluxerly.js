@@ -1,0 +1,218 @@
+import { FluxerlyError, operationDetails, type ClientClosedError } from "./errors.js"
+import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
+
+/**
+ * Input for joining a community voice channel through client.voice.join.
+ * Sends an opcode 4 Voice State Update on the community's owning shard without opening a media connection or retaining
+ * a local voice-state cache
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceJoinInput {
+    /** Community that owns the target voice channel, as a positive decimal ID */
+    readonly guildId: string
+    /** Target voice channel ID, as a positive decimal ID */
+    readonly channelId: string
+    /** Whether the bot reports its microphone as self-muted. Defaults to false */
+    readonly selfMute?: boolean
+    /** Whether the bot reports its audio output as self-deafened. Defaults to false */
+    readonly selfDeaf?: boolean
+    /** Whether the bot advertises camera video on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
+    readonly selfVideo?: boolean
+    /** Whether the bot advertises a screen-share track on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
+    readonly selfStream?: boolean
+}
+
+/**
+ * Input for updating, moving or disconnecting the bot's voice state in a community through client.voice.updateState.
+ * Pass channelId as null to disconnect, optionally naming connectionId to target one voice connection rather than
+ * every voice connection the session holds in that community
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceStateUpdateInput {
+    /** Community that owns the voice state, as a positive decimal ID */
+    readonly guildId: string
+    /** Target voice channel ID as a positive decimal string, or null to disconnect */
+    readonly channelId: string | null
+    /** Existing voice connection ID to update, move or disconnect. Omission opens a new connection when channelId is a string, or disconnects every session connection in the community when channelId is null */
+    readonly connectionId?: string
+    /** Whether the bot reports its microphone as self-muted. Defaults to false */
+    readonly selfMute?: boolean
+    /** Whether the bot reports its audio output as self-deafened. Defaults to false */
+    readonly selfDeaf?: boolean
+    /** Whether the bot advertises camera video on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
+    readonly selfVideo?: boolean
+    /** Whether the bot advertises a screen-share track on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
+    readonly selfStream?: boolean
+}
+
+/**
+ * One STUN or ICE server entry delivered inside a peer-to-peer VoiceServerUpdate grant.
+ * Hosted Fluxer currently supplies STUN URLs only. Optional username and credential fields are preserved when an
+ * instance supplies them, and credential values are masked if they appear in SDK logs or error output
+ *
+ * @category Events and collectors
+ */
+export interface VoiceIceServer {
+    /** ICE server URLs, such as stun: addresses, frozen in received order */
+    readonly urls: readonly string[]
+    /** Optional ICE authentication username when supplied by the instance */
+    readonly username?: string
+    /** Optional ICE authentication credential when supplied by the instance. Treat as secret and keep out of logs */
+    readonly credential?: string
+}
+
+/**
+ * Frozen voice connection grant delivered by Fluxer's VOICE_SERVER_UPDATE dispatch to the session that requested voice.
+ * A server-relayed grant carries endpoint and token, while a peer-to-peer grant carries p2p true and iceServers.
+ * A new grant arrives when the connection opens, moves channels, switches regions or converts from peer-to-peer to
+ * server-relayed media.
+ * The token, e2eeKey and any ICE credential grant media access, so treat them as secrets and keep them out of logs.
+ * The SDK decodes and delivers this grant without opening a media connection or caching voice state, so bots needing
+ * audio today can pass the typed grant straight to their own media client
+ *
+ * @category Events and collectors
+ */
+export interface VoiceServerUpdate {
+    /** Voice connection ID that this grant applies to */
+    readonly connectionId: string
+    /** Voice channel or private call channel ID that this grant applies to */
+    readonly channelId: string
+    /** Community that owns the channel, or null when the grant is for a private call */
+    readonly guildId: string | null
+    /** Media server WebSocket URL when Fluxer issued a server-relayed grant, otherwise null */
+    readonly endpoint: string | null
+    /** Media server access token when Fluxer issued a server-relayed grant, otherwise null. Treat as secret */
+    readonly token: string | null
+    /** Whether this grant selects peer-to-peer media rather than a media server. Defaults to false when omitted */
+    readonly p2p: boolean
+    /** Frozen STUN or ICE server entries for peer-to-peer connections, empty when omitted or none are configured */
+    readonly iceServers: readonly VoiceIceServer[]
+    /** Server-issued room key when encrypted call media is enabled on the channel, otherwise null. Treat as secret */
+    readonly e2eeKey: string | null
+}
+
+/**
+ * Frozen peer-to-peer voice signaling message delivered by Fluxer's VOICE_SIGNAL dispatch to the target connection's
+ * session.
+ * The data object is a deep-frozen copy of the signaling payload relayed unread from the sender, so validate its
+ * contents before passing them to a peer connection and ignore signals whose sender is no longer in the channel roster.
+ * The SDK delivers this event without caching it or opening a peer connection
+ *
+ * @category Events and collectors
+ */
+export interface VoiceSignal {
+    /** Community that owns the channel, or null when the signal belongs to a private call */
+    readonly guildId: string | null
+    /** Voice channel or private call channel ID shared by both connections */
+    readonly channelId: string
+    /** Sender's voice connection ID */
+    readonly from: string
+    /** Account ID that owns the sending connection */
+    readonly userId: string
+    /** Deep-frozen signaling payload object relayed from the sender */
+    readonly data: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Voice signaling operation names included in VoiceError and default-API SdkDefect attribution
+ *
+ * @category Errors
+ */
+export type VoiceOperation = "voice.join" | "voice.leave" | "voice.updateState"
+
+/**
+ * Why a client.voice signaling command did not hand a Voice State Update frame to the owning shard's connection.
+ * The reason input means the community ID, channel ID, connection ID, flags or options are invalid.
+ * The reason notOwned means the community routes to a shard this client does not run.
+ * The reason notReady means the owning shard is not currently Connected, lost its connection before the frame reached
+ * the socket, or has not resolved an automatic shard plan yet.
+ * The reason busy means 500 earlier paced commands on that shard are still waiting for the pacing budget.
+ * None of these failures sent anything to Fluxer.
+ * A refusal from Fluxer after sending arrives as an opcode 12 gatewayError event instead of a VoiceError
+ *
+ * @category Errors
+ */
+export class VoiceError extends FluxerlyError {
+    /** Stable expected-failure discriminator */
+    readonly _tag = "VoiceError"
+    /** Requested voice signaling operation */
+    readonly operation: VoiceOperation
+    /** Why the voice signaling command was not sent */
+    readonly reason: "input" | "notOwned" | "notReady" | "busy"
+    /** Validated community ID targeted by the command, or null when the supplied guildId was invalid */
+    readonly guildId: string | null
+    /** Owning shard ID resolved from the client's shard plan, or null when unavailable */
+    readonly shardId: number | null
+    /** Safe explanation of the invalid argument for reason input, otherwise null. It never contains the rejected value */
+    readonly inputValidation: InputValidationDetail | null
+
+    /** Describe a voice signaling command that was not sent. Construction has no side effects */
+    constructor(options: {
+        /** Requested voice signaling operation */
+        readonly operation: VoiceOperation
+        /** Why the voice signaling command was not sent */
+        readonly reason: VoiceError["reason"]
+        /** Validated community ID, or null when invalid. Defaults to null */
+        readonly guildId?: string | null | undefined
+        /** Resolved owning shard ID, or null when unavailable. Defaults to null */
+        readonly shardId?: number | null | undefined
+        /** Safe input detail for reason input. Defaults to null */
+        readonly inputValidation?: InputValidationDetail | null | undefined
+        /** Underlying failure retained as the error's cause */
+        readonly cause?: unknown
+    }) {
+        const { operation, reason, guildId = null, shardId = null, inputValidation = null } = options
+        super(
+            `Voice operation ${operation} was not sent: ${
+                reason === "input" && inputValidation !== null ? inputValidation.explanation : explanations[reason]
+            }`,
+            {
+                code: `voice.${reason}`,
+                hint:
+                    reason === "input" && inputValidation?.path
+                        ? `Correct ${inputValidation.path}. Nothing was sent to Fluxer`
+                        : hints[reason],
+                cause: options.cause,
+                details: operationDetails({
+                    operation,
+                    reason,
+                    guildId,
+                    shardId,
+                    inputPath: inputValidation?.path,
+                    inputConstraint: inputValidation?.constraint,
+                }),
+            },
+        )
+        this.name = this._tag
+        this.operation = operation
+        this.reason = reason
+        this.guildId = guildId
+        this.shardId = shardId
+        this.inputValidation = freezeInputValidationDetail(inputValidation)
+    }
+}
+
+const explanations: Record<VoiceError["reason"], string> = {
+    input: "The voice signaling input is invalid",
+    notOwned: "The community belongs to a shard this client does not run",
+    notReady: "The community's shard is not connected",
+    busy: "Too many earlier commands are waiting, because the SDK sends at most 500 commands per minute on each connection",
+}
+
+const hints: Record<VoiceError["reason"], string> = {
+    input: "Pass valid community and channel IDs and boolean flags. Nothing was sent to Fluxer",
+    notOwned:
+        "Send voice commands from the client that owns this community's shard. Use client.shardIdForGuild(guildId) to check ownership",
+    notReady: "Connect the client and retry after the community's shard is Connected again",
+    busy: "Wait for earlier gateway commands on this shard to complete before sending more",
+}
+
+/**
+ * Expected client.voice signaling failures in both APIs.
+ * The Effect API reports interruption in its Cause. The default API can also return CancelledError or ConfigurationError
+ *
+ * @category Errors
+ */
+export type VoiceFailure = VoiceError | ClientClosedError

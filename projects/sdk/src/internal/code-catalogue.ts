@@ -277,6 +277,13 @@ export const errorCodes = {
         meaning: "A raw gateway send was invalid, used an opcode the SDK manages, or had no ready shard to use",
         action: "Send only application opcodes to a shard this client owns after it is ready",
     },
+    "voice.<reason>": {
+        error: "VoiceError",
+        values: ["input", "notOwned", "notReady", "busy"],
+        meaning:
+            "A voice signaling command was invalid, targeted a community whose shard this client does not run, or had no ready shard to send on",
+        action: "Pass valid community and channel IDs for a shard this client owns while that shard is connected, or wait for earlier queued commands to send",
+    },
     "helper.<reason>": {
         error: "HelperError",
         values: [

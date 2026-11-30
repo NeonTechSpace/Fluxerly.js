@@ -104,6 +104,9 @@ export {
     type WireRole,
     type WireThread,
     type WireUser,
+    type WireVoiceIceServer,
+    type WireVoiceServerUpdate,
+    type WireVoiceSignal,
 } from "./internal/testing/fixtures.js"
 export type {
     TestRequest,

@@ -26,6 +26,7 @@ import type { CountOperationError } from "#sdk/counts"
 import type { BotApplicationOperationError } from "#sdk/application"
 import type { GatewayOperationError } from "#sdk/gateway"
 import type { PresenceError } from "#sdk/presence"
+import type { VoiceError } from "#sdk/voice"
 import type { UserOperationError } from "#sdk/users"
 import type { WebhookOperationError } from "#sdk/webhooks"
 import type { PaginationError, PaginationOperation } from "#sdk/pagination"
@@ -66,6 +67,7 @@ export type OperationFailure =
     | CountOperationError
     | MemberChunkError
     | PresenceError
+    | VoiceError
     | PaginationError
     | AttachmentDownloadFailure
     | AttachmentRefreshFailure

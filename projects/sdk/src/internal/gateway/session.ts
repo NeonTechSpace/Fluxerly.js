@@ -192,11 +192,16 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     readonly onGatewayError?: ((body: unknown, bytes: number) => void) | undefined
     /** Optional Identify fields, read each time this session sends Identify */
     readonly identifyFields?: (() => IdentifyFields) | undefined
-    /** Lend the paced gateway.send path to the client once ready, and withdraw it when the session ends */
+    /** Lend the paced application command path to the client once ready, and withdraw it when the session ends */
     readonly application?:
         | {
               readonly attach: (
-                  submit: (op: number, d: unknown, sent?: () => void) => Effect.Effect<void, SubmitFailure>,
+                  submit: (
+                      op: number,
+                      d: unknown,
+                      sent?: () => void,
+                      logApplication?: boolean,
+                  ) => Effect.Effect<void, SubmitFailure>,
               ) => void
               readonly detach: () => void
           }

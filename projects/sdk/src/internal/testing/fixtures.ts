@@ -414,6 +414,62 @@ export interface WireMessage {
 }
 
 /**
+ * An ICE server entry in the wire shape of VOICE_SERVER_UPDATE
+ *
+ * @category Testing
+ */
+export interface WireVoiceIceServer {
+    /** ICE server URLs, such as stun: addresses */
+    readonly urls: readonly string[]
+    /** Optional ICE authentication username */
+    readonly username?: string
+    /** Optional ICE authentication credential */
+    readonly credential?: string
+}
+
+/**
+ * A voice connection grant in the wire shape of VOICE_SERVER_UPDATE
+ *
+ * @category Testing
+ */
+export interface WireVoiceServerUpdate {
+    /** Voice connection ID the grant belongs to */
+    readonly connection_id: string
+    /** Voice or call channel ID */
+    readonly channel_id: string
+    /** Community ID, omitted for a private call */
+    readonly guild_id?: string
+    /** Media server WebSocket URL on a server-relayed grant */
+    readonly endpoint?: string
+    /** Media server access token on a server-relayed grant */
+    readonly token?: string
+    /** True on a peer-to-peer grant */
+    readonly p2p?: boolean
+    /** STUN or ICE server entries on a peer-to-peer grant */
+    readonly ice_servers?: readonly WireVoiceIceServer[]
+    /** Server-issued room key when encrypted call media is enabled */
+    readonly e2ee_key?: string
+}
+
+/**
+ * A peer-to-peer voice signaling message in the wire shape of VOICE_SIGNAL
+ *
+ * @category Testing
+ */
+export interface WireVoiceSignal {
+    /** Community ID, omitted for a private call */
+    readonly guild_id?: string
+    /** Voice or call channel ID */
+    readonly channel_id: string
+    /** Sender's voice connection ID */
+    readonly from: string
+    /** Sender's account snowflake ID */
+    readonly user_id: string
+    /** Signaling payload object relayed from the sender */
+    readonly data: Readonly<Record<string, unknown>>
+}
+
+/**
  * Overrides for a GUILD_CREATE fixture. The guild field merges into the default community record, and the other fields
  * replace the default body fields
  *
@@ -478,6 +534,10 @@ export interface Fixtures {
     member(overrides?: WireOverrides<WireMember>): WireMember
     /** Build a message with a new ID from the default author in the default channel and community */
     message(overrides?: WireOverrides<WireMessage>): WireMessage
+    /** Build a VOICE_SERVER_UPDATE grant for the default channel and community, defaulting to a server-relayed grant */
+    voiceServerUpdate(overrides?: WireOverrides<WireVoiceServerUpdate>): WireVoiceServerUpdate
+    /** Build a VOICE_SIGNAL relay from the default author in the default channel and community */
+    voiceSignal(overrides?: WireOverrides<WireVoiceSignal>): WireVoiceSignal
 }
 
 function merge<T>(defaults: T, overrides: WireOverrides<T> | undefined): T {
@@ -702,6 +762,28 @@ export function createFixtures(): Fixtures {
             },
             overrides,
         )
+    const voiceServerUpdate = (overrides?: WireOverrides<WireVoiceServerUpdate>): WireVoiceServerUpdate =>
+        merge<WireVoiceServerUpdate>(
+            {
+                connection_id: "fixture-voice-connection",
+                channel_id: ids.channel,
+                guild_id: ids.guild,
+                endpoint: "wss://voice.example.test",
+                token: "fixture-only-voice-token",
+            },
+            overrides,
+        )
+    const voiceSignal = (overrides?: WireOverrides<WireVoiceSignal>): WireVoiceSignal =>
+        merge<WireVoiceSignal>(
+            {
+                guild_id: ids.guild,
+                channel_id: ids.channel,
+                from: "fixture-peer-connection",
+                user_id: ids.user,
+                data: { type: "offer", sdp: "v=0" },
+            },
+            overrides,
+        )
     return Object.freeze({
         ids,
         nextId,
@@ -715,6 +797,8 @@ export function createFixtures(): Fixtures {
         role,
         member,
         message,
+        voiceServerUpdate,
+        voiceSignal,
     })
 }
 

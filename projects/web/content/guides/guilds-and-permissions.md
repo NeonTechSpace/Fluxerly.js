@@ -344,13 +344,11 @@ Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAudi
 
 ## Voice controls versus a voice connection
 
-Fluxerly supports observing voice states in communities and moving, disconnecting, community muting and community deafening members who are already in a voice channel. These controls remain subject to Fluxer's permissions
+Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) together with typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` refusal events, all while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (`members.move`, `members.disconnect`, `members.setMute`, `members.setDeafen`) also work subject to Fluxer's permissions
 
 A voice state, whether from `voiceStateUpdate`, a `voiceStateSnapshot` or a private call, also reports `isE2eeCapable` for a client that supports encrypted call media, `isPeerToPeer` for a connection that does not pass through LiveKit, and `version`, Fluxer's counter for that participant's state. An omitted flag reads as `false`. Fluxer's server issues the key for that encryption, so it is not end-to-end encryption
 
-Fluxerly does not implement voice connections or audio and video transport. Fluxerly waits for Fluxer's new voice system and does not support voice over LiveKit. Fluxer is replacing LiveKit with its own voice system, which should arrive soon, and bot voice will come with it. A `Connect` or `Speak` permission describes what Fluxer allows, not an SDK feature, and the bot's gateway `connect()` receives events rather than opening a voice connection. See [member voice controls](/docs/api/js-ts/guilds-and-members/#members-move) for the current operations
-
-A bot can still ask to join a voice channel with a raw Voice State Update through `client.gateway.send`. The SDK opens no voice connection for it, but the answer is visible. A grant arrives as the `VOICE_SERVER_UPDATE` [raw event](/docs/raw-requests-and-events/#read-an-event-without-a-type), and a join that Fluxer refuses, for example because the channel is full, arrives as the [`gatewayError` event](/docs/raw-requests-and-events/#read-a-refused-voice-join) with a code such as `VOICE_CHANNEL_FULL`
+Built-in audio transport and playback are planned for Fluxer's own upcoming voice engine so bots avoid lock-in to a temporary media layer. Bots needing audio today can pass the typed `voiceServerUpdate` grant straight to their own media client, while Fluxerly keeps signaling, shard routing and refusal handling typed and engine-agnostic. A `Connect` or `Speak` permission describes what Fluxer allows, and the bot's gateway `connect()` opens the gateway session rather than a media stream. See [voice signaling](/docs/api/js-ts/events-and-collectors/#voice) and [member voice controls](/docs/api/js-ts/guilds-and-members/#members-move) for the current operations
 
 ## Wire it up
 

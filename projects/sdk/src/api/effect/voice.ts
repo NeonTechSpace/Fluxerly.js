@@ -1,0 +1,111 @@
+import type * as Effect from "effect/Effect"
+import type { VoiceFailure, VoiceJoinInput, VoiceStateUpdateInput } from "#sdk/voice"
+
+/**
+ * Send typed gateway voice signaling commands on the shard that owns a community.
+ * This namespace handles joining, leaving and updating voice state, paired with typed `voiceServerUpdate` grants,
+ * `voiceSignal` peer relays, `voiceStateUpdate` observations and opcode 12 `gatewayError` refusals while keeping
+ * `gateway.ignoredEvents: "auto"` active.
+ * Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a
+ * temporary media layer. Bots needing audio today can pass the typed `VoiceServerUpdate` grant straight to their own
+ * media client.
+ * This is a pure gateway signaling namespace: No local voice-state cache is created, and `voiceStateUpdate`,
+ * `voiceServerUpdate`, `voiceSignal` and `gatewayError` deliver server events directly.
+ * Commands share the owning shard's outbound gateway pacing (at most 500 paced commands per rolling 60 seconds per
+ * session, with up to 500 waiting submissions per shard). Completion means the opcode 4 frame was handed to the
+ * shard's connection, not that Fluxer admitted the bot to the channel
+ *
+ * @category Client and lifecycle
+ */
+export interface Voice {
+    /**
+     * Request joining a community voice channel by sending an opcode 4 Voice State Update on the community's owning
+     * shard.
+     * Subscribe to `voiceServerUpdate`, `voiceStateUpdate` and `gatewayError` before calling so the voice grant,
+     * voice state or refusal cannot be missed. Keeping `gateway.ignoredEvents: "auto"` active works cleanly once those
+     * handlers are registered before connecting.
+     * The `guildId` and `channelId` fields must be positive canonical decimal IDs no greater than 9223372036854775807.
+     * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
+     * No voice-state cache is updated and no media connection is opened.
+     * Completion means the frame was handed to the owning shard's connection, not that Fluxer admitted the join: A
+     * refused join arrives as an opcode 12 `gatewayError` event with codes such as `VOICE_PERMISSION_DENIED` or
+     * `VOICE_CHANNEL_FULL`.
+     * Fails with `VoiceError` reason `input` for invalid arguments or unknown keys, `notOwned` when the community
+     * routes to a shard this client does not run, `notReady` when the owning shard is not Connected or disconnects
+     * before sending, and `busy` when 500 paced commands are already waiting on that shard. Fails with
+     * `ClientClosedError` when the client is closing or closed. None of those failures send a frame to Fluxer
+     *
+     * @remarks
+     * Interrupting the Effect withdraws a command still waiting for the pacing budget and releases its queue capacity
+     * at once. A command already handed to the connection cannot be withdrawn. A throw from an input getter dies with
+     * the thrown value, and other unexpected defects remain in the Effect Cause
+     *
+     * @example
+     * ```ts
+     * import { Effect, Fiber } from "effect"
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export const joinVoiceChannel = (client: Client, guildId: string, channelId: string) =>
+     *     Effect.gen(function* () {
+     *         const grant = yield* Effect.forkChild(
+     *             client.waitFor("voiceServerUpdate", {
+     *                 filter: (update) => update.guildId === guildId && update.channelId === channelId,
+     *                 timeoutMs: 10_000,
+     *             }),
+     *         )
+     *         yield* client.voice.join({ guildId, channelId, selfDeaf: true })
+     *         return yield* Fiber.join(grant)
+     *     })
+     * ```
+     */
+    join(input: VoiceJoinInput): Effect.Effect<void, VoiceFailure>
+
+    /**
+     * Request leaving voice in a community by sending an opcode 4 Voice State Update with `channel_id: null`,
+     * `self_mute: false` and `self_deaf: false` on the community's owning shard.
+     * Sending without a `connectionId` disconnects every voice connection the current session holds in that community.
+     * Use `updateState` with `channelId: null` and a specific `connectionId` to disconnect only one connection.
+     * The `guildId` argument must be a positive canonical decimal ID no greater than 9223372036854775807.
+     * No voice-state cache is updated and no media connection is closed by the SDK.
+     * Completion means the frame was handed to the owning shard's connection, not that Fluxer finished disconnecting.
+     * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when the client
+     * is closing or closed. None of those failures send a frame to Fluxer
+     *
+     * @remarks
+     * Interrupting the Effect withdraws a command still waiting for the pacing budget and releases its queue capacity
+     * at once. Unexpected defects remain in the Effect Cause
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export const leaveVoiceChannel = (client: Client, guildId: string) => client.voice.leave(guildId)
+     * ```
+     */
+    leave(guildId: string): Effect.Effect<void, VoiceFailure>
+
+    /**
+     * Send an opcode 4 Voice State Update on the community's owning shard to join, move, toggle self flags or
+     * disconnect.
+     * Pass `channelId` as a positive canonical decimal ID to join or move, or `null` to disconnect.
+     * Pass `connectionId` to target an existing voice connection rather than opening a new connection or disconnecting
+     * every session connection in the community.
+     * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
+     * No voice-state cache is updated and no media connection is managed by the SDK.
+     * Completion means the frame was handed to the owning shard's connection, not that Fluxer applied the update: A
+     * refusal arrives as an opcode 12 `gatewayError` event.
+     * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when the client
+     * is closing or closed. None of those failures send a frame to Fluxer
+     *
+     * @remarks
+     * Interrupting the Effect withdraws a command still waiting for the pacing budget and releases its queue capacity
+     * at once. A throw from an input getter dies with the thrown value, and other unexpected defects remain in the
+     * Effect Cause
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export const toggleSelfMute = (client: Client, guildId: string, channelId: string, selfMute: boolean) =>
+     *     client.voice.updateState({ guildId, channelId, selfMute, selfDeaf: false })
+     * ```
+     */
+    updateState(input: VoiceStateUpdateInput): Effect.Effect<void, VoiceFailure>
+}

@@ -37,6 +37,7 @@ import { decodePresenceUpdate, type PresenceGatewayOwner } from "../presence.js"
 import type { CountGatewayOwner } from "../counts.js"
 import type { MemberChunkOwner } from "../member-chunks.js"
 import { decodeCallCreate, decodeCallDelete, decodeCallUpdate, decodeEntranceSoundPlay } from "../calls.js"
+import { decodeVoiceServerUpdate, decodeVoiceSignal } from "../decode/voice.js"
 
 /** Decoder result for a well-formed dispatch the SDK deliberately does not deliver */
 const ignored: unique symbol = Symbol("ignored dispatch")
@@ -218,6 +219,17 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         // Private calls use the same dispatch name with an explicit null guild ID
         decode: (body) => (record(body) && body.guild_id === null ? ignored : decodeVoiceState(body)),
         project: (voiceState, sinks) => sinks.emit("voiceStateUpdate", voiceState),
+    }),
+    // Voice grants and peer signals deliver directly and never write a cache
+    VOICE_SERVER_UPDATE: entry({
+        event: "voiceServerUpdate",
+        decode: decodeVoiceServerUpdate,
+        project: (grant, sinks) => sinks.emit("voiceServerUpdate", grant),
+    }),
+    VOICE_SIGNAL: entry({
+        event: "voiceSignal",
+        decode: decodeVoiceSignal,
+        project: (signal, sinks) => sinks.emit("voiceSignal", signal),
     }),
     // Private calls and entrance sounds are notices only and never write a cache
     CALL_CREATE: entry({

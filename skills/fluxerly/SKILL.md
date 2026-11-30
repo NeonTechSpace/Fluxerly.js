@@ -76,7 +76,7 @@ Keep `FLUXER_BOT_TOKEN` in `.env` (never in code, logs or commits) and start wit
 - Event handlers in `runBot` receive a context object `{ message, reply, client, signal }`, not a bare message
 - Bot authors use `message.author.isBot`, not `message.author.bot` (`runBot` already skips bot messages unless `ignoreBots: false`)
 - Communities are named guilds in SDK identifiers such as `guildId`
-- No voice channel connections over LiveKit yet (voice states, member voice controls, voice notes and audio or video attachments work)
+- Voice signaling works cleanly today through `client.voice` (`join`, `leave`, `updateState`) plus typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` refusal events while keeping `gateway.ignoredEvents: "auto"` active. Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed `voiceServerUpdate` grant straight to their own media client (member voice controls, voice notes and audio or video attachments also work)
 
 ## Minimal testable TypeScript bot
 

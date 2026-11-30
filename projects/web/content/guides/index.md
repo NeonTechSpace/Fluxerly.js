@@ -25,7 +25,7 @@ The [core concepts](/docs/core-concepts/) explain the few ideas behind every gui
 
 ## Voice
 
-Fluxerly waits for Fluxer's new voice system and does not support voice over LiveKit. Fluxer is replacing LiveKit with its own voice system, which should arrive soon, and bot voice will come with it. Until then, voice states, member voice controls such as move, mute, deafen and disconnect, voice notes, and audio or video attachments work. The [voice controls](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection) cover what works today
+Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) plus typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and `gatewayError` refusal events, alongside member voice controls, voice notes and audio or video attachments. Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
 
 ## Find a method
 

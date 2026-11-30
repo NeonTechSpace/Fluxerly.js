@@ -53,6 +53,20 @@ import { CacheChangeHub } from "./cache-changes.js"
 import type { RestRequest, RestRequestFailure, RestResponse } from "#sdk/rest"
 import type { RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import { GatewaySendError, type GatewaySendFailure } from "#sdk/gateway"
+import {
+    VoiceError,
+    type VoiceFailure,
+    type VoiceJoinInput,
+    type VoiceOperation,
+    type VoiceStateUpdateInput,
+} from "#sdk/voice"
+import {
+    validateVoiceJoin,
+    validateVoiceLeave,
+    validateVoiceOptions,
+    validateVoiceStateUpdate,
+    type GatewayVoiceStateUpdate,
+} from "./decode/voice.js"
 import { UserCache, type UserResources } from "./user-cache.js"
 import { PresenceOwner } from "./presence.js"
 import { PresenceError, type PresenceInput, type PresenceFailure } from "#sdk/presence"
@@ -1430,6 +1444,54 @@ export class ClientOwner<M extends MessageCore = Message> {
                             opcode: op,
                         }),
                 ),
+            )
+        })
+    }
+
+    /** Request joining a community voice channel by sending opcode 4 on the community's owning shard */
+    voiceJoin(input: VoiceJoinInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
+        return this.#voiceSend("voice.join", () => validateVoiceJoin(input), options)
+    }
+
+    /** Request leaving voice in a community by sending opcode 4 with channel_id null on the owning shard */
+    voiceLeave(guildId: string, options?: unknown): Effect.Effect<void, VoiceFailure> {
+        return this.#voiceSend("voice.leave", () => validateVoiceLeave(guildId), options)
+    }
+
+    /** Request updating, moving or disconnecting the bot's voice state on the community's owning shard */
+    voiceUpdateState(input: VoiceStateUpdateInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
+        return this.#voiceSend("voice.updateState", () => validateVoiceStateUpdate(input), options)
+    }
+
+    #voiceSend(
+        operation: VoiceOperation,
+        build: () => GatewayVoiceStateUpdate | InputValidationFailure,
+        options?: unknown,
+    ): Effect.Effect<void, VoiceFailure> {
+        return suspendMarked((): Effect.Effect<void, VoiceFailure> => {
+            if (this.#closingOrClosed()) return Effect.fail(new ClientClosedError())
+            const payload = readCaller(build)
+            if (payload instanceof InputValidationFailure)
+                return Effect.fail(new VoiceError({ operation, reason: "input", inputValidation: payload.detail }))
+            const guildId = payload.guild_id
+            const optionError = readCaller(() => validateVoiceOptions(options))
+            if (optionError)
+                return Effect.fail(
+                    new VoiceError({ operation, reason: "input", guildId, inputValidation: optionError.detail }),
+                )
+            if (this.#plan === undefined) return Effect.fail(new VoiceError({ operation, reason: "notReady", guildId }))
+            const shardId = guildShardId(guildId, this.#plan.totalShards)
+            const shard = this.#shards.get(shardId)
+            if (!shard) return Effect.fail(new VoiceError({ operation, reason: "notOwned", guildId, shardId }))
+            if (shard.state !== "Connected" || shard.submit === undefined)
+                return Effect.fail(new VoiceError({ operation, reason: "notReady", guildId, shardId }))
+            return shard.submit(Opcode.voiceStateUpdate, payload, undefined, false).pipe(
+                mapFailureCause(isSubmitFailure, (reason): VoiceFailure => {
+                    if (reason === "busy") return new VoiceError({ operation, reason: "busy", guildId, shardId })
+                    return this.#closingOrClosed()
+                        ? new ClientClosedError()
+                        : new VoiceError({ operation, reason: "notReady", guildId, shardId })
+                }),
             )
         })
     }

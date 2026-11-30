@@ -8,6 +8,8 @@
 // word ending in s also matches its form without the s, so listeners finds handler
 
 export const synonyms: Readonly<Record<string, readonly string[]>> = {
+    // What Fluxer calls a community and the SDK names a guild
+    server: ["guild", "community"],
     // What the docs call a handler
     listener: ["handler"],
     // A failure, which the docs call an error, and which the default API returns as a Result instead of throwing

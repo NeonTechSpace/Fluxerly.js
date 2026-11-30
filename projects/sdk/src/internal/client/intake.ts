@@ -386,6 +386,8 @@ function feedsNoCache(type: string): boolean {
         type.startsWith("INVITE_") ||
         type === "WEBHOOKS_UPDATE" ||
         type === "VOICE_STATE_UPDATE" ||
+        type === "VOICE_SERVER_UPDATE" ||
+        type === "VOICE_SIGNAL" ||
         type === "GUILD_AUDIT_LOG_ENTRY_CREATE" ||
         type === "GUILD_HEALTH_UPDATE" ||
         // Calls and entrance sounds feed no cache category

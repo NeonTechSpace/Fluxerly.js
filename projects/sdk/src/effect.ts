@@ -292,6 +292,17 @@ export type {
     GatewaySendFailure,
     GatewaySessionStartLimit,
 } from "./gateway.js"
+export type { Voice } from "./api/effect/voice.js"
+export { VoiceError } from "./voice.js"
+export type {
+    VoiceFailure,
+    VoiceIceServer,
+    VoiceJoinInput,
+    VoiceOperation,
+    VoiceServerUpdate,
+    VoiceSignal,
+    VoiceStateUpdateInput,
+} from "./voice.js"
 export type { RestRequests } from "./api/effect/rest.js"
 export { RestRequestError } from "./rest.js"
 export type { RestRoutes } from "./rest-routes.js"

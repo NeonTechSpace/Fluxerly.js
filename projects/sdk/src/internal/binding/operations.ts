@@ -53,6 +53,7 @@ import type {
 } from "#sdk/guilds"
 import type { DiscoveryApplicationEdit, DiscoveryApplicationInput, DiscoverySearchQuery } from "#sdk/discovery"
 import type { PresenceInput } from "#sdk/presence"
+import type { VoiceJoinInput, VoiceStateUpdateInput } from "#sdk/voice"
 import type { DirectMessageGroupEdit, UserProfileQuery } from "#sdk/users"
 import type { WebhookCreate, WebhookEdit } from "#sdk/webhooks"
 import type {
@@ -359,6 +360,18 @@ function defineOperations<M extends MessageCore>() {
             // The default API passes its options as a fourth argument, which the public Effect member does not have
             send: op(3, (owner: Owner, shardId: number, opcode: number, data: unknown, ...options: readonly []) =>
                 owner.gatewaySend(shardId, opcode, data, (options as readonly unknown[])[0]),
+            ),
+        },
+        voice: {
+            // The default API passes OperationOptions as a second argument, which the public Effect member does not have
+            join: op(1, (owner: Owner, input: VoiceJoinInput, ...options: readonly []) =>
+                owner.voiceJoin(input, (options as readonly unknown[])[0]),
+            ),
+            leave: op(1, (owner: Owner, guildId: string, ...options: readonly []) =>
+                owner.voiceLeave(guildId, (options as readonly unknown[])[0]),
+            ),
+            updateState: op(1, (owner: Owner, input: VoiceStateUpdateInput, ...options: readonly []) =>
+                owner.voiceUpdateState(input, (options as readonly unknown[])[0]),
             ),
         },
         application: {

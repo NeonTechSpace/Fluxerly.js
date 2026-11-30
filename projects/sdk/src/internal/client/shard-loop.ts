@@ -60,8 +60,10 @@ export interface ShardRuntime {
     latency: number | null
     recovery: { phase: "startup" | "recovery"; attempt: number; retryDelayMs: number | null } | null
     session: Session
-    /** Paced gateway.send path of the current ready session, or undefined while the shard is not ready */
-    submit: ((op: number, d: unknown, sent?: () => void) => Effect.Effect<void, SubmitFailure>) | undefined
+    /** Paced application command path of the current ready session, or undefined while the shard is not ready */
+    submit:
+        | ((op: number, d: unknown, sent?: () => void, logApplication?: boolean) => Effect.Effect<void, SubmitFailure>)
+        | undefined
     /** Gateway URL this shard's sessions use, known after discovery and recorded in saved session snapshots */
     gatewayUrl: string | undefined
     /** The client-wide number of this shard's current session, assigned at each READY that starts a new session */

@@ -7,6 +7,7 @@ import type { InviteMetadata } from "./invites.js"
 import type { AuditLogEntry } from "./audit-logs.js"
 import type { GuildChannel, GuildThreadChannel, ThreadMember } from "./channels.js"
 import type { GatewayDispatchPayloads, GatewayErrorData } from "./gateway-payloads.js"
+import type { VoiceServerUpdate, VoiceSignal } from "./voice.js"
 
 /** Notice that the webhooks in a channel changed.
  * No webhook details or token are included. Fetch the current set explicitly if needed.
@@ -757,6 +758,10 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
     readonly voiceStateSnapshot: VoiceStateSnapshot
     /** A visible voice connection joined, changed or disconnected. A move can produce multiple phases, and no voice-state cache is updated */
     readonly voiceStateUpdate: VoiceState
+    /** Voice connection grant sent to this session after a voice join, move or region change, carrying endpoint/token or peer-to-peer ICE servers without opening a media connection or caching state */
+    readonly voiceServerUpdate: VoiceServerUpdate
+    /** Peer-to-peer voice signaling message relayed from another connection in the same channel, without caching state or opening a peer connection */
+    readonly voiceSignal: VoiceSignal
     /** A private conversation closed, was left, or was deleted for this bot. Other accounts may still have access.
      * Clears the enabled private-conversation cache and evicts this channel's cached messages
      */
@@ -947,7 +952,7 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
  * A raw dispatch is offered before its decoded event, but its handler runs after the SDK has updated caches for it, so it cannot read the values the dispatch replaced.
  * The body object is shared by every raw subscriber, so treat it as read-only.
  * A raw subscriber turns off automatic event suppression. Types in an explicit gateway.ignoredEvents list do not arrive, apart from the mention and reaction batch exceptions that GatewayOptions.ignoredEvents describes.
- * Some dispatches have no typed event, such as VOICE_SERVER_UPDATE and USER_SETTINGS_UPDATE. Read them here and validate their data before relying on it.
+ * Some dispatches have no typed event, such as USER_SETTINGS_UPDATE and SESSIONS_REPLACE. Read them here and validate their data before relying on it.
  * The raw event delivers each one as a RawDispatchEvent, which adds documented and types d for documented dispatch types.
  * An opcode 12 Gateway Error frame is not a dispatch and arrives as the gatewayError event instead
  *
@@ -1016,7 +1021,7 @@ export interface UndocumentedRawDispatch extends RawDispatch {
 }
 
 /** One opcode 12 Gateway Error frame as Fluxer sent it, delivered as the gatewayError event.
- * Fluxer sends it to the session that sent a Voice State Update, such as one sent with client.gateway.send, when it
+ * Fluxer sends it to the session that sent a Voice State Update, such as one sent with client.voice.join or client.gateway.send, when it
  * refuses the join. At the SDK's reviewed Fluxer commit the gateway sends VOICE_PERMISSION_DENIED,
  * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
  * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,

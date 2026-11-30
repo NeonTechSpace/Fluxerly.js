@@ -111,10 +111,16 @@ export interface CommandPacer {
     /** Send now or queue within the bounded internal budget. The owner may withdraw or replace unsent work */
     readonly send: PacedSend
     /**
-     * Queue one gateway.send command. Succeeds once the socket took the frame, and calls sent at that moment, even if
-     * the caller is interrupted before it resumes. Interruption withdraws an unsent command
+     * Queue one application gateway command. Succeeds once the socket took the frame, and calls sent at that moment,
+     * even if the caller is interrupted before it resumes. Interruption withdraws an unsent command. Set logApplication
+     * to false for typed SDK commands such as client.voice that do not emit the gateway.commandSent debug record
      */
-    readonly submit: (op: number, d: unknown, sent?: () => void) => Effect.Effect<void, SubmitFailure>
+    readonly submit: (
+        op: number,
+        d: unknown,
+        sent?: () => void,
+        logApplication?: boolean,
+    ) => Effect.Effect<void, SubmitFailure>
     /** Background loop that sends queued commands as the rolling budget frees. Fork it in the session scope */
     readonly run: Effect.Effect<never>
     /** Stop accepting commands and abandon queued ones, failing waiting submissions with closed */
@@ -126,6 +132,7 @@ interface PendingCommand {
     d: unknown
     settled: ((sent: boolean) => void) | undefined
     readonly application: boolean
+    readonly logApplication: boolean
     pending: boolean
 }
 
@@ -180,7 +187,7 @@ export function commandPacer(options: {
         release(item)
         const sent = send(item.op, item.d)
         if (sent) sentAt.push(now())
-        if (sent && item.application)
+        if (sent && item.logApplication)
             logger?.log(
                 {
                     level: "debug",
@@ -223,7 +230,7 @@ export function commandPacer(options: {
         send: (op, d, settled) => {
             if (closed) return "closed"
             if (pendingInternal >= maxPendingInternalCommands) return "busy"
-            const item: PendingCommand = { op, d, settled, application: false, pending: true }
+            const item: PendingCommand = { op, d, settled, application: false, logApplication: false, pending: true }
             enqueue(item)
             return {
                 cancel: () => cancel(item),
@@ -234,7 +241,7 @@ export function commandPacer(options: {
                 },
             }
         },
-        submit: (op, d, sent) =>
+        submit: (op, d, sent, logApplication = true) =>
             Effect.suspend(() => {
                 if (closed) return Effect.fail("closed" as const)
                 if (pendingApplication >= maxPendingApplicationCommands) return Effect.fail("busy" as const)
@@ -247,6 +254,7 @@ export function commandPacer(options: {
                         Deferred.doneUnsafe(done, Effect.succeed(taken))
                     },
                     application: true,
+                    logApplication,
                     pending: true,
                 }
                 enqueue(item)

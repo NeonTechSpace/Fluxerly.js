@@ -28,6 +28,7 @@ import { MessageCleanupError } from "../../src/message-cleanup.js"
 import { PaginationError } from "../../src/pagination.js"
 import { PresenceError } from "../../src/presence.js"
 import { SupervisorError } from "../../src/supervisor.js"
+import { VoiceError } from "../../src/voice.js"
 
 // Plain lowercase words that are exact option values, such as `confirm: true`, may follow a colon
 const exactValues = new Set(["true", "false", "null"])
@@ -238,6 +239,9 @@ test("connection, gateway command, collector, pagination and supervisor errors f
                     )
     for (const reason of ["input", "reserved", "notOwned", "notReady", "busy"] as const)
         for (const opcode of [null, 1]) errors.push(new GatewaySendError({ reason, shardId: 0, opcode }))
+    for (const operation of ["voice.join", "voice.leave", "voice.updateState"] as const)
+        for (const reason of ["input", "notOwned", "notReady", "busy"] as const)
+            errors.push(new VoiceError({ operation, reason, guildId: "1", shardId: 0 }))
     for (const reason of ["notConnected", "connectionLost", "filter", "handler", "overflow"] as const)
         for (const limit of [null, "maxBytes", "maxPendingMessages", "maxPendingBytes"] as const)
             for (const capacity of [null, 1, 2]) errors.push(new CollectorError(reason, limit, capacity))
