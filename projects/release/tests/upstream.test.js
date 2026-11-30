@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1441,9 +1442,10 @@ test("The command exits 0 when Fluxer changed and 1 when the check itself breaks
     new URL("../upstream-cache.js", import.meta.url),
     join(directory, "release", "upstream-cache.js"),
   );
-  copyFileSync(
-    new URL("../upstream/manifest.json", import.meta.url),
-    join(directory, "release", "upstream", "manifest.json"),
+  cpSync(
+    new URL("../upstream", import.meta.url),
+    join(directory, "release", "upstream"),
+    { recursive: true },
   );
   // A copy no run reads, which the command's own copies folder loses after a run
   const copies = join(directory, "release", ".cache", "upstream");

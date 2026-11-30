@@ -1,0 +1,419 @@
+import { titleCase } from "../../../src/lib/title-case.ts"
+import { experienceKey } from "../lib.mjs"
+import { blankPicture, calm, frames, routes } from "./runtime.mjs"
+
+export function registerChromeParts(ctx) {
+    const { sizes, builtPages, covers, report, inParallel, part, serial, newContext, openPage } = ctx
+
+    part("tour", ["/", "/docs/commands/", "/does-not-exist/"], async (entries) => {
+        // A first visit on each screen: the tip shows, around the switch, whole on the screen and goes for good
+        await inParallel(sizes, async (screen) => {
+            const route = entries[sizes.indexOf(screen) % entries.length]
+            const { context, page } = await openPage(screen, null, true)
+            await context.route(/\.(webp|png|jpg)(\?|$)/, (request) => request.fulfill({ contentType: "image/png", body: blankPicture }))
+            // The tip has nothing to do with the 3D sky, which on a machine without a graphics card can hold a huge screen for many seconds
+            await page.addInitScript(() => {
+                const getContext = HTMLCanvasElement.prototype.getContext
+                HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+                    return kind.includes("webgl") ? null : getContext.call(this, kind, ...rest)
+                }
+            })
+            await page.clock.install()
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            const where = `${screen.name} ${route}`
+            // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
+            await page.clock.fastForward(1400)
+            await page.clock.runFor(50)
+            if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
+                report("first visit tip opened before any user interaction", where)
+            }
+            // First trusted interaction arms the tip, which then appears around the switch
+            await page.keyboard.press("Shift")
+            await page.clock.fastForward(1200)
+            await page.clock.resume()
+            const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(() => true, () => false)
+            if (!shown) {
+                report("first visit tip never showed", where)
+                await context.close()
+                return
+            }
+            // The dark and the card come in with a transition, so they are read where they come to rest
+            await calm(page, ".tour")
+            const problems = await page.evaluate(() => {
+                const list = []
+                const round = (value) => Math.round(value * 10) / 10
+                const card = document.querySelector(".tour-card").getBoundingClientRect()
+                if (card.left < 0 || card.top < 0 || card.right > innerWidth || card.bottom > innerHeight) list.push(`first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`)
+                const light = document.querySelector(".tour-light").getBoundingClientRect()
+                const toggle = document.querySelector(".motion").getBoundingClientRect()
+                if (light.left > toggle.left || light.right < toggle.right || light.top > toggle.top || light.bottom < toggle.bottom) list.push("first visit light misses the switch")
+                const at = document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2)
+                if (!at?.closest(".motion")) list.push("the switch can't be pressed through the first visit tip")
+                return list
+            })
+            for (const problem of problems) report(problem, where)
+            // A press anywhere puts it away
+            await page.mouse.click(screen.width / 2, screen.height - 8)
+            await page.clock.fastForward(400)
+            await page.clock.resume()
+            const gone = await page.waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 }).then(() => true, () => false)
+            if (!gone) report("first visit tip won't close", where)
+            // After dismissal, interacting again on reload must never bring the tip back
+            await page.reload({ waitUntil: "load" })
+            await page.keyboard.press("Shift")
+            await page.clock.runFor(5000)
+            if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) report("first visit tip came back", where)
+            await context.close()
+        })
+    })
+
+    part("parts", ["/", "/commands/", "/effect/", "/first-reply/", "/testing/", "/production/", "/data/", "/results/", "/logs/", "/raw/"], async (pages) => {
+        // A multi-part icon at rest, with its shadow, must look like the whole picture it takes over from, on the page, not only on its own
+        const screen = sizes.find((candidate) => !candidate.touch && candidate.width >= 1280) ?? sizes[0]
+        await inParallel(pages.filter(covers), async (route) => {
+            const { context, page } = await openPage(screen, "immersive")
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            await page.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" })
+            for (const figure of await page.$$(".companion[data-parts]")) {
+                await figure.scrollIntoViewIfNeeded()
+                // Bounded only so a broken page can't hang the run. A busy machine took more than 8 s for the homepage's first icon
+                const live = await figure.evaluate((element) => new Promise((done) => {
+                    const started = Date.now()
+                    const look = () => (element.dataset.live !== undefined ? done(true) : Date.now() - started > 60000 ? done(false) : setTimeout(look, 50))
+                    look()
+                }))
+                const name = await figure.evaluate((element) => element.querySelector(".part")?.dataset.src?.split("/").at(-2) ?? "?")
+                if (!live) {
+                    report("a moving icon never took over", `${route} ${name}`)
+                    continue
+                }
+                // Each picture shown is whole and drawn before it is taken
+                const drawn = () => figure.evaluate((element) => Promise.all([...element.querySelectorAll("img")].map((picture) => picture.decode().catch(() => {})))).then(() => frames(page))
+                await drawn()
+                const box = await figure.boundingBox()
+                if (!box) continue
+                const clip = { x: Math.max(0, box.x - box.width * 0.3), y: Math.max(0, box.y - box.height * 0.3), width: box.width * 1.6, height: box.height * 1.6 }
+                const parts = await page.screenshot({ clip })
+                await figure.evaluate((element) => delete element.dataset.live)
+                await drawn()
+                const whole = await page.screenshot({ clip })
+                await figure.evaluate((element) => (element.dataset.live = ""))
+                const sharp = (await import("sharp")).default
+                // Soft focus, so a browser smoothing thin edges its own way doesn't count, and a wrong shadow or a shifted part still does
+                const [a, b] = await Promise.all([sharp(parts).removeAlpha().blur(2).raw().toBuffer(), sharp(whole).removeAlpha().blur(2).raw().toBuffer()])
+                let total = 0
+                for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i])
+                const mean = total / a.length
+                if (mean > 2) report(`a moving icon doesn't match its whole picture at rest: ${mean.toFixed(1)} levels`, `${route} ${name}`)
+            }
+            await context.close()
+        })
+    })
+
+    part("menus", ["/docs/commands/"], async () => {
+        await inParallel(sizes, async (screen) => {
+            const { context, page } = await openPage(screen)
+            await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
+            await page.waitForFunction(() => !document.querySelector("astro-island[ssr]"), null, { timeout: 15000 })
+            const trigger = await page.$("header .trigger")
+            if (trigger && (await trigger.isVisible())) {
+                await trigger.click({ force: true })
+                // A click opens the menu at once, and it is read where its way in ends
+                await calm(page)
+                const problem = await page.evaluate(() => {
+                    const panel = [...document.querySelectorAll("header .panel")].find((element) => element.getBoundingClientRect().width > 0)
+                    if (!panel) return "did not open"
+                    const rect = panel.getBoundingClientRect()
+                    return rect.right > innerWidth + 1 || rect.left < -1 ? "off screen" : ""
+                })
+                if (problem) report(`Discover menu ${problem}`, screen.name)
+                await page.keyboard.press("Escape")
+                // Escape closes the menu as the key goes down, so only its way out is left to end
+                await calm(page)
+            } else report("Discover button missing", screen.name)
+            await page.keyboard.press("Control+k")
+            // The search box, once it shows and its dialog has come to rest. One that never shows is reported below
+            const searchBox = () => [...document.querySelectorAll("input")].find((element) => element.offsetWidth > 0 && /search/i.test(`${element.placeholder}${element.type}${element.getAttribute("aria-label") ?? ""}`))
+            if (await page.waitForFunction(searchBox, null, { timeout: 15000 }).then(() => true, () => false)) await calm(page)
+            const search = await (await page.evaluateHandle(searchBox)).evaluate((input) => {
+                if (!input) return "did not open"
+                const rect = input.getBoundingClientRect()
+                return rect.right > innerWidth + 1 || rect.left < -1 || rect.top < -1 || rect.bottom > innerHeight + 1 ? "off screen" : ""
+            })
+            if (search) report(`search ${search}`, screen.name)
+            await context.close()
+        })
+    })
+
+    part("titles", builtPages, async (pages) => {
+        const { context: titleContext } = await openPage({ width: 1440, height: 900 })
+        await titleContext.route(/\.(webp|png|jpg)(\?|$)/, (request) => request.fulfill({ contentType: "image/png", body: blankPicture }))
+        await inParallel(pages.filter(covers), async (route) => {
+            const page = await titleContext.newPage()
+            await page.goto(ctx.site.url + route, { waitUntil: "domcontentloaded" })
+            const titles = await page.evaluate(() => {
+                const seen = new Set()
+                for (const element of document.querySelectorAll("h1,h2,h3,h4,nav a,.control,.go-link,.nav-item,.trigger,.next-title,.pager-title,.part-tab,.station-head,.course-list a,.toc-list a,.outline-title,summary,.side-open,.search-open,.way,.fr-tab")) {
+                    if (element.closest("pre,.mode-tip,header .panel a") || element.matches(".next-link")) continue
+                    let text = ""
+                    for (const node of element.childNodes) {
+                        if (node.nodeType === 3) text += node.textContent
+                        else if (node.tagName === "CODE") text += " \u0000 "
+                        else if (node.tagName !== "svg" && !node.matches?.(".sr-only,.anchor,[aria-hidden=true]")) text += node.textContent
+                    }
+                    text = text.trim().replace(/\s+/g, " ").replace(/#$/, "").trim()
+                    if (text.length > 2) seen.add(text)
+                }
+                return [...seen]
+            })
+            for (const title of titles) {
+                // A single lower case word is a name from the code, such as an option, and keeps its spelling
+                if (/^[a-z_][\w.-]*$/.test(title) || /[{}()<>=]/.test(title)) continue
+                const parts = title.split(" \u0000 ")
+                const cased = parts.map((part, index) => titleCase(part, { first: index === 0, last: index === parts.length - 1 })).join(" \u0000 ")
+                if (cased !== title) report(`not in Title Case: ${title.replaceAll("\u0000", "code")}`, route)
+            }
+            await page.close()
+        })
+        await titleContext.close()
+    })
+
+    serial("choice", ["/", "/commands/", "/docs/commands/"], async (pages) => {
+        // A press of the switch wins over the system asking for less motion: still with nothing saved, moving after a press and after a reload,
+        // on each kind of page, with no moment of the other mode, and still again after a second press
+        const { width, height } = sizes.find((candidate) => !candidate.touch && candidate.width >= 1280) ?? sizes[0]
+        const open = async (extra) => {
+            const context = await newContext({ viewport: { width, height }, reducedMotion: "reduce" })
+            const page = await context.newPage()
+            page.on("pageerror", (error) => report(`page error: ${error.message.slice(0, 120)}`, "choice"))
+            // Every mode this page load has shown, from the first moment the body exists
+            await page.addInitScript(() => {
+                const seen = (window.seenStill = [])
+                let started = false
+                new MutationObserver(() => {
+                    if (!document.body) return
+                    if (!started) seen.push(document.documentElement.hasAttribute("data-still"))
+                    started = true
+                    for (const element of document.querySelectorAll("[data-still]:not(.peek-card)")) if (!seen.includes(element.tagName)) seen.push(element.tagName)
+                }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-still"] })
+            })
+            if (extra) await page.addInitScript(extra)
+            return { context, page }
+        }
+        // Whether each moving thing on the page is running, once the header's switch knows the state
+        const reading = async (page) => {
+            await page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
+            return page.evaluate(() => {
+                const running = (element, subtree = false) => element.getAnimations({ subtree }).filter((animation) => animation.playState === "running").length > 0
+                const world = document.querySelector(".night, .docs-night")
+                return {
+                    still: document.documentElement.hasAttribute("data-still"),
+                    held: document.querySelectorAll("[data-still]:not(html):not(.peek-card)").length > 0,
+                    checked: document.querySelector(".motion").getAttribute("aria-checked") === "true",
+                    logo: running(document.querySelector(".home-waves")),
+                    wave: running(document.querySelector(".motion-strip")),
+                    world: running(world, true),
+                    seen: window.seenStill,
+                }
+            })
+        }
+        const expectMode = (state, moving, where) => {
+            if (state.still === moving) report(`<html> has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
+            if (state.held === moving) report(`a page part has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
+            if (state.checked !== moving) report(`the switch reads ${state.checked ? "on" : "off"}`, where)
+            if (state.logo !== moving) report(`the logo's waves ${moving ? "stand still" : "move"}`, where)
+            if (state.wave !== moving) report(`the switch's waves ${moving ? "stand still" : "move"}`, where)
+            if (state.world !== moving) report(`the page's world ${moving ? "stands still" : "moves"}`, where)
+        }
+        // On the homepage, whether the sky has reached the state asked for. The live scene takes over from the frozen frame in its own time
+        const skyIs = (page, mode) => page.waitForFunction((want) => (document.querySelector("[data-hero]").dataset.scene === "live") === (want === "immersive"), mode, { timeout: 60000 }).then(() => true, () => false)
+
+        const { context, page } = await open()
+        for (const route of pages) {
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            expectMode(await reading(page), false, `nothing saved ${route}`)
+        }
+        await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+        await reading(page)
+        await page.click(".motion")
+        expectMode(await reading(page), true, "after a press /")
+        if (!(await skyIs(page, "immersive"))) report("the hero's sky stays frozen after a press", "/")
+        if ((await page.evaluate((key) => localStorage.getItem(key), experienceKey)) !== "immersive") report("a press isn't saved", "/")
+        for (const route of pages) {
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            const state = await reading(page)
+            expectMode(state, true, `after a reload ${route}`)
+            if (state.seen.some(Boolean)) report(`a saved press to run shows still for a moment: ${state.seen.filter(Boolean).join(",")}`, route)
+        }
+        await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+        if (!(await skyIs(page, "immersive"))) report("the hero's sky stays frozen after a reload with a saved press", "/")
+        await page.click(".motion[data-ready]")
+        expectMode(await reading(page), false, "after a second press /")
+        if (!(await skyIs(page, "still"))) report("the hero's sky keeps moving after a second press", "/")
+        for (const route of pages) {
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            const state = await reading(page)
+            expectMode(state, false, `after a second press and a reload ${route}`)
+            if (state.seen[0] !== true) report("a saved still shows motion for a moment", route)
+        }
+        await context.close()
+
+        // With storage blocked a press lasts for the page, and the system decides again on the next
+        const blocked = await open(() => Object.defineProperty(window, "localStorage", { get: () => { throw new DOMException("blocked", "SecurityError") } }))
+        await blocked.page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+        expectMode(await reading(blocked.page), false, "storage blocked")
+        await blocked.page.click(".motion")
+        expectMode(await reading(blocked.page), true, "storage blocked, after a press")
+        await blocked.page.reload({ waitUntil: "load" })
+        expectMode(await reading(blocked.page), false, "storage blocked, after a reload")
+        await blocked.context.close()
+
+        // Nothing is left turning once a page goes still, whichever way it got there. Moving icons are the ones to watch, so each case waits for them
+        const forever = (page) => page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === "running" && animation.effect.getTiming().iterations === Infinity).map((animation) => `${animation.animationName} on ${animation.effect.target.getAttribute("class")?.split(" ")[0]}`))
+        const iconMoving = (page) => page.waitForSelector(".motion[data-ready]", { timeout: 30000 }).then(() => page.waitForFunction(() => document.querySelector(".companion[data-live] .part[data-move]")?.getAnimations().length > 0, null, { timeout: 30000 })).then(() => true, () => false)
+        const expectStopped = async (page, how) => {
+            await page.waitForFunction(() => document.documentElement.hasAttribute("data-still"), null, { timeout: 15000 }).catch(() => report(`<html> isn't still ${how}`, "/commands/"))
+            // A frame for the styles to apply, and asked of the animations themselves
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+            for (const left of await forever(page)) report(`${left} keeps running ${how}`, "/commands/")
+        }
+        {
+            const pressed = await open()
+            await pressed.page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load" })
+            await pressed.page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
+            await pressed.page.click(".motion")
+            if (!(await iconMoving(pressed.page))) report("a moving icon never moved after a press", "/commands/")
+            await pressed.page.click(".motion")
+            await expectStopped(pressed.page, "after a press to run and a press to still")
+            await pressed.context.close()
+        }
+        {
+            const context = await newContext({ viewport: { width, height } })
+            const page = await context.newPage()
+            await page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load" })
+            if (!(await iconMoving(page))) report("a moving icon never moved", "/commands/")
+            await page.emulateMedia({ reducedMotion: "reduce" })
+            await expectStopped(page, "after the system asks for less motion")
+            await context.close()
+        }
+        {
+            // The system's setting changes while the page's scripts are still on their way
+            const context = await newContext({ viewport: { width, height } })
+            const page = await context.newPage()
+            let letThrough = () => {}
+            const held = new Promise((done) => (letThrough = done))
+            await context.route(/\/_astro\/.*\.js$/, async (route) => {
+                await held
+                await route.continue()
+            })
+            // Waiting modules hold up DOMContentLoaded, so this waits for the page's markup instead
+            await page.goto(`${ctx.site.url}/commands/`, { waitUntil: "commit" })
+            await page.waitForSelector(".motion", { state: "attached", timeout: 30000 })
+            await page.emulateMedia({ reducedMotion: "reduce" })
+            letThrough()
+            await page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
+            await expectStopped(page, "after the system asks for less motion while the scripts load")
+            await context.close()
+        }
+    })
+
+    part("noscript", routes, async () => {
+        // Without script nothing can read a saved choice, so the system asking for less motion stops everything, and that includes what a * rule can't reach
+        await inParallel(routes.filter(covers), async (route) => {
+            const context = await newContext({ viewport: { width: 1366, height: 768 }, reducedMotion: "reduce", javaScriptEnabled: false })
+            const page = await context.newPage()
+            await page.goto(ctx.site.url + route, { waitUntil: "load" })
+            const moving = await page.evaluate(() => ({
+                running: document.getAnimations().filter((animation) => animation.playState === "running").map((animation) => animation.animationName ?? animation.transitionProperty),
+                drawn: [...document.querySelectorAll("animate,animateMotion,animateTransform")].filter((animation) => getComputedStyle(animation.parentElement).display !== "none").length,
+                gliding: [...document.querySelectorAll("details")].filter((details) => getComputedStyle(details, "::details-content").transitionDuration.split(", ").some((time) => parseFloat(time) > 0)).length,
+            }))
+            for (const name of new Set(moving.running)) report(`without script ${name} runs under reduced motion`, route)
+            if (moving.drawn) report(`without script ${moving.drawn} SVG animations stay on screen under reduced motion`, route)
+            if (moving.gliding) report(`without script ${moving.gliding} folding sections glide open under reduced motion`, route)
+            await context.close()
+        })
+    })
+
+    serial("pages", ["/", "/logs/", "/results/", "/no-such-page/"], async () => {
+        // Nothing in a log panel scrolls, so all of its text has to fit
+        for (const width of [320, 390]) {
+            const { context, page } = await openPage({ width, height: 800, touch: true })
+            for (const route of ["/logs/", "/results/"]) {
+                await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                const cut = await page.evaluate(() => {
+                    const over = []
+                    const range = document.createRange()
+                    for (const panel of document.querySelectorAll(".log-panel")) {
+                        const edge = panel.getBoundingClientRect().right
+                        const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT)
+                        while (walker.nextNode()) {
+                            if (!walker.currentNode.textContent.trim()) continue
+                            range.selectNodeContents(walker.currentNode)
+                            const right = Math.max(...[...range.getClientRects()].map((rect) => rect.right))
+                            if (right > edge + 0.5) over.push(`${walker.currentNode.textContent.trim().slice(0, 30)} by ${Math.round(right - edge)} px`)
+                        }
+                    }
+                    return over
+                })
+                for (const text of cut) report(`a log panel cuts off text: ${text}`, `${width} ${route}`)
+            }
+            await context.close()
+        }
+
+        // The missing page fills one screen with whatever height its footer wraps to, without a scroll or a gap
+        for (const size of [{ width: 900, height: 700 }, { width: 1100, height: 700 }, { width: 1366, height: 768 }, { width: 2560, height: 1440 }]) {
+            const { context, page } = await openPage(size)
+            await page.goto(`${ctx.site.url}/no-such-page/`, { waitUntil: "load" })
+            // Until the page's script has measured its footer the page has the styles' guess, so a busy machine that ran the script late
+            // read the guess as a scroll. Bounded only so a broken page can't hang the run
+            const measured = await page.waitForFunction(() => document.querySelector("[data-lost]")?.style.getPropertyValue("--footer"), null, { timeout: 60000 }).then(() => true, () => false)
+            const fit = await page.evaluate(() => ({ page: document.documentElement.scrollHeight, screen: innerHeight }))
+            if (!measured) report("the missing page never measures its footer", `${size.width}x${size.height}`)
+            else if (fit.page > fit.screen + 1) report(`the missing page scrolls by ${fit.page - fit.screen} px`, `${size.width}x${size.height}`)
+            await context.close()
+        }
+
+        const { context, page } = await openPage({ width: 1366, height: 768 }, "immersive")
+        await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+
+        // The demo runs one message at a time, and Send says so
+        await page.locator(".fr-input").scrollIntoViewIfNeeded()
+        await page.waitForFunction(() => Object.keys(document.querySelector(".fr-input")).some((key) => key.startsWith("__react")), null, { timeout: 30000 })
+        await page.fill(".fr-input", "!ping")
+        // Watched from inside the page, since a slow runner can let the whole run end between two of this script's steps. React
+        // writes busy and disabled in one commit, so each change seen here has both. The draft stays after Send, so only busy can
+        // turn the button off
+        await page.evaluate(() => {
+            const send = document.querySelector(".fr-send")
+            const seen = (window.sendSeen = { busy: false, busyOn: false })
+            new MutationObserver(() => {
+                if (send.dataset.busy === undefined) return
+                seen.busy = true
+                if (!send.disabled) seen.busyOn = true
+            }).observe(send, { attributes: true, attributeFilter: ["data-busy", "disabled"] })
+        })
+        await page.click(".fr-send")
+        await page.waitForFunction(() => window.sendSeen.busy, null, { timeout: 10000 }).catch(() => {})
+        await page.waitForSelector(".fr-send:not([data-busy])", { timeout: 30000 })
+        const sendSeen = await page.evaluate(() => window.sendSeen)
+        if (!sendSeen.busy) report("Send never shows the demo running", "/")
+        if (sendSeen.busyOn) report("Send looks available while the demo runs", "/")
+        if (await page.locator(".fr-send").isDisabled()) report("Send stays off after the demo ends", "/")
+
+        // The install menu's choices follow the arrow keys, in both groups
+        await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }))
+        await page.click("[data-pick]")
+        await page.locator('[data-group="pm"] input:checked').focus()
+        const pmBefore = await page.locator('[data-group="pm"] input:checked').inputValue()
+        await page.keyboard.press("ArrowRight")
+        const pmAfter = await page.evaluate(() => ({ focused: document.activeElement.value, checked: document.querySelector('[data-group="pm"] input:checked').value, command: document.querySelector("[data-waterline] [data-tool]").textContent }))
+        if (pmAfter.checked === pmBefore || pmAfter.focused !== pmAfter.checked) report("the install menu's package managers ignore the arrow keys", "/")
+        if (!pmAfter.command.startsWith(pmAfter.checked)) report("an arrow key changes the package manager without changing the command", "/")
+        await page.locator('[data-group="mode"] input:checked').focus()
+        await page.keyboard.press("ArrowRight")
+        const modeAfter = await page.evaluate(() => ({ focused: document.activeElement.value, checked: document.querySelector('[data-group="mode"] input:checked').value }))
+        if (modeAfter.checked !== "init" || modeAfter.focused !== "init") report("the install menu's commands ignore the arrow keys", "/")
+        await context.close()
+    })
+}

@@ -1,0 +1,308 @@
+import { blankPicture, routes, settle, watchLine } from "./runtime.mjs"
+
+// Runs in the page. Every rule here is one a reader would notice on that screen
+export function auditLayout(touch) {
+    const problems = []
+    const box = (element) => element.getBoundingClientRect()
+    const name = (element) => element.className?.toString?.().split(" ").find((part) => part && !part.startsWith("astro")) || element.tagName?.toLowerCase()
+    const shown = (element) => {
+        const rect = box(element)
+        const style = getComputedStyle(element)
+        return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0.02
+    }
+    const touching = (a, b, margin = 2) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > margin && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > margin
+    const width = document.documentElement.clientWidth
+    const height = innerHeight
+    const zoom = Number.parseFloat(getComputedStyle(document.body).zoom) || 1
+
+    if (document.documentElement.scrollWidth > width + 1) {
+        const wide = [...document.querySelectorAll("body *")].filter((element) => shown(element) && box(element).right > width + 1 && !element.closest("svg,canvas,.depth,.near,.motes,.field,.rays,.nebula,pre,table,.docs-night"))
+        problems.push(`page scrolls sideways: ${wide.slice(0, 3).map(name).join(",") || "unknown"}`)
+    }
+
+    // A turning ring reaches its whole circle in time, whatever one moment shows
+    const ring = document.querySelector("#neonflux .orbit")
+    if (ring && shown(ring)) {
+        const icon = ring.querySelector("img")?.offsetWidth ?? 0
+        const center = { x: box(ring).left + box(ring).width / 2, y: box(ring).top + box(ring).height / 2 }
+        const reach = ring.offsetWidth / 2 + icon / 2
+        for (const element of document.querySelectorAll("#neonflux .head *, #neonflux .tabs, #neonflux .deck")) {
+            const rect = box(element)
+            if (rect.width === 0 || rect.height === 0) continue
+            const nearX = Math.max(rect.left, Math.min(center.x, rect.right))
+            const nearY = Math.max(rect.top, Math.min(center.y, rect.bottom))
+            if (Math.hypot(nearX - center.x, nearY - center.y) < reach - 1) problems.push(`the NeonFlux ring reaches over ${name(element)}`)
+        }
+    }
+
+    // The signal line never passes through a far body
+    const thread = document.querySelector("[data-thread] path[d^='M']")
+    if (thread) {
+        // Where each sits on the page, since its plane is far from there at the top of the page
+        const bodies = [...document.querySelectorAll(".far:not([data-clear])")].filter(shown).map((element) => {
+            const holder = element.offsetParent.getBoundingClientRect()
+            const top = holder.top + element.offsetTop * zoom
+            return { left: box(element).left, right: box(element).right, top, bottom: top + box(element).height }
+        })
+        const origin = thread.ownerSVGElement.getBoundingClientRect()
+        const length = thread.getTotalLength()
+        for (let along = 0; along < length && bodies.length; along += 24) {
+            const point = thread.getPointAtLength(along)
+            const x = origin.left + point.x * zoom
+            const y = origin.top + point.y * zoom
+            if (bodies.some((body) => x > body.left && x < body.right && y > body.top && y < body.bottom)) {
+                problems.push("the signal line passes through a far body")
+                break
+            }
+        }
+    }
+
+    // A rich hero's orbits stay whole on the screen and off the words beside them
+    for (const scope of document.querySelectorAll(".feature-hero .scope")) {
+        if (!shown(scope)) continue
+        // The rings themselves, since the picture around them has empty corners
+        const rings = [...scope.querySelectorAll(".scope-ring")].map(box)
+        if (!rings.length) continue
+        const rect = { left: Math.min(...rings.map((ring) => ring.left)), right: Math.max(...rings.map((ring) => ring.right)), top: Math.min(...rings.map((ring) => ring.top)), bottom: Math.max(...rings.map((ring) => ring.bottom)) }
+        if (rect.left < 0 || rect.right > width) problems.push("a feature page's orbits run off the screen")
+        for (const words of document.querySelectorAll(".feature-hero .hero-text a, .feature-hero .hero-line, .feature-hero .page-title")) {
+            if (shown(words) && touching(rect, box(words))) problems.push(`a feature page's orbits cross ${name(words)}`)
+        }
+    }
+
+    const scrollsItself = (element) => {
+        for (let parent = element; parent && parent !== document.body; parent = parent.parentElement) {
+            if (["auto", "scroll", "hidden", "clip"].includes(getComputedStyle(parent).overflowX)) return true
+        }
+        return false
+    }
+    const scrollsHorizontally = (element) => {
+        for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+            if (["auto", "scroll"].includes(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) {
+                const parentRect = box(parent)
+                if (parentRect.left >= -1 && parentRect.right <= width + 1) return true
+            }
+        }
+        return false
+    }
+    for (const element of document.querySelectorAll("h1,h2,h3,h4,p,li,a,button,summary,label,td,th,dt,dd,figcaption")) {
+        if (!shown(element) || !element.textContent?.trim() || element.closest(".skip-link,.sr-only,[aria-hidden=true]")) continue
+        const rect = box(element)
+        if ((rect.right > width + 1 || rect.left < -1) && !scrollsItself(element)) problems.push(`text past the edge: ${name(element)}`)
+    }
+    // Interactive controls clipped by an ancestor's overflow-x: hidden still get cut off on screen
+    for (const element of document.querySelectorAll("a,button,summary,input,select,[role=tab]")) {
+        if (!shown(element) || element.closest(".skip-link,.sr-only,[aria-hidden=true],[inert],[hidden]")) continue
+        const rect = box(element)
+        if ((rect.left < -1 || rect.right > width + 1) && !scrollsHorizontally(element)) problems.push(`control clipped at viewport edge: ${name(element)}`)
+    }
+
+    const header = document.querySelector("header")
+    if (header && shown(header)) {
+        const controls = [...header.querySelectorAll("a,button")].filter((element) => shown(element) && !element.closest(".mode-tip,.panel"))
+        controls.forEach((control, index) => {
+            const rect = box(control)
+            if (rect.right > width + 1 || rect.left < -1) problems.push(`header control off screen: ${name(control)}`)
+            for (const other of controls.slice(index + 1)) {
+                if (!control.contains(other) && !other.contains(control) && touching(rect, box(other))) problems.push(`header controls collide: ${name(control)}, ${name(other)}`)
+            }
+        })
+    }
+
+    const hero = document.querySelector("[data-hero]")
+    if (hero && header) {
+        const heroBox = box(hero)
+        const title = box(hero.querySelector(".wordmark"))
+        const controls = [...hero.querySelectorAll(".control")].map(box)
+        const npm = box(hero.querySelector("[data-waterline]"))
+        const mascot = box(hero.querySelector("[data-mascot]"))
+        const words = [title, ...[".tagline", ".subline"].map((selector) => hero.querySelector(selector)).filter((element) => element && shown(element)).map(box), ...controls, npm]
+        const lowest = Math.max(...controls.map((control) => control.bottom))
+        if (title.top < box(header).bottom - 6) problems.push("hero: title under the header")
+        if (mascot.top < box(header).bottom - 34) problems.push("hero: hat under the header")
+        if (lowest > box(hero.querySelector("[data-waterline] .coin")).top - 4 && npm.left < controls[0].right) problems.push("hero: buttons touch the npm row")
+        if (words.some((rect) => touching(mascot, rect, 8))) problems.push("hero: mascot over the words")
+        if (lowest > height) problems.push("hero: buttons below the first screen")
+        if (controls.some((control) => control.left < -1 || control.right > width + 1)) problems.push("hero: buttons cut off")
+        if (npm.bottom > height + 1) problems.push("hero: npm row below the first screen")
+        if (mascot.right > width + 1 || mascot.left < -1 || mascot.bottom > Math.max(heroBox.bottom, height) + 1) problems.push("hero: mascot cut off")
+        if (heroBox.height < height - 2) problems.push("hero: shorter than the screen")
+    }
+
+    for (const intro of document.querySelectorAll(".split > .intro")) {
+        if (!shown(intro) || getComputedStyle(intro).position !== "sticky") continue
+        if (box(intro).height / zoom + (Number.parseFloat(getComputedStyle(intro).top) || 0) > height / zoom) problems.push("pinned heading taller than the screen")
+    }
+
+    for (const figure of document.querySelectorAll("section figure.companion")) {
+        if (!shown(figure)) continue
+        const image = box(figure.querySelector("img"))
+        const section = figure.closest("section")
+        for (const text of section.querySelectorAll("h1,h2,h3,p,li")) {
+            if (figure.contains(text) || !shown(text)) continue
+            const range = document.createRange()
+            range.selectNodeContents(text)
+            if ([...range.getClientRects()].some((line) => line.width > 2 && touching(image, line, 6))) problems.push(`icon over text: ${section.id || name(section)}`)
+        }
+    }
+
+    // Text keeps clear of its box's top and bottom edges, however many lines it wraps to: a box of its own, such as a command chip,
+    // button or pill, by 6 px, and a chip inside running text by 2 px. Only the text counts, not the buttons beside it
+    const textRects = (element) => {
+        const rects = []
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+        const range = document.createRange()
+        while (walker.nextNode()) {
+            if (!walker.currentNode.textContent.trim() || walker.currentNode.parentElement.closest(".sr-only")) continue
+            range.selectNodeContents(walker.currentNode)
+            rects.push(...[...range.getClientRects()].filter((rect) => rect.width > 0.5))
+        }
+        return rects
+    }
+    // A box's own text counts even when it escapes the box. A chip of inline code wraps, so only its first line's text counts
+    const clearOfEdges = (element, edge, need, firstLineOnly = false) => {
+        const inside = textRects(element).filter((rect) => !firstLineOnly || (rect.top >= edge.top - 1 && rect.bottom <= edge.bottom + 1))
+        if (!inside.length) return
+        const room = Math.min(Math.min(...inside.map((rect) => rect.top)) - edge.top, edge.bottom - Math.max(...inside.map((rect) => rect.bottom)))
+        if (room < need * zoom - 0.05) problems.push(`text ${Math.round(room * 10) / 10} px from its box's edge: ${name(element)}`)
+    }
+    for (const element of document.querySelectorAll("[data-waterline] .chip-wrap > .chip, .cmd-chip, .control:not(.github), [data-menu] .option, .fr-tab[aria-selected=true], .pager-link, .side-open, .code-more")) {
+        if (shown(element)) clearOfEdges(element, box(element), 6)
+    }
+    // The pager's arrow keeps clear room from its label rather than sitting flush against it when styled as a box
+    for (const link of document.querySelectorAll(".pager-link")) {
+        const dir = link.querySelector(".pager-dir")
+        if (!dir || !shown(dir)) continue
+        const label = textRects(dir)[0]
+        if (!label) continue
+        const next = link.classList.contains("next")
+        const arrowWidth = parseFloat(getComputedStyle(dir, next ? "::after" : "::before").width)
+        if (!Number.isFinite(arrowWidth) || arrowWidth <= 0) continue
+        const gap = next ? box(dir).right - label.right - arrowWidth * zoom : label.left - box(dir).left - arrowWidth * zoom
+        if (gap < 4 * zoom) problems.push(`pager arrow ${Math.round((gap / zoom) * 10) / 10} px from its label: ${name(link)}`)
+    }
+    for (const element of document.querySelectorAll(".docs-prose :is(p, li) > code, .docs-prose a.peek > code, .inline-code, a.peek-level")) {
+        if (shown(element) && element.getClientRects().length) clearOfEdges(element, element.getClientRects()[0], 2, true)
+    }
+
+    const title = document.querySelector(".docs-title")
+    if (title && scrollY === 0) {
+        if (header && box(title).top < box(header).bottom - 8) problems.push("docs: title under the header")
+        if (box(title).top > height * 0.75) problems.push("docs: title low on the first screen")
+    }
+    // The docs stand in the header's frame: The sidebar starts under the wordmark, and the outline ends under the header's last control
+    const side = document.querySelector(".docs-side")
+    if (header && side && getComputedStyle(side).position === "fixed" && getComputedStyle(side).visibility !== "hidden" && box(side).width > 0) {
+        if (Math.abs(box(side).left - box(header.querySelector(".home")).left) > 2) problems.push("docs: the sidebar doesn't line up with the wordmark")
+        const outline = document.querySelector(".docs-outline")
+        const controls = [...header.querySelectorAll(".nav > *")].filter((element) => box(element).width > 0)
+        if (outline && box(outline).width > 0 && controls.length && Math.abs(box(outline).right - box(controls.at(-1)).right) > 2) problems.push("docs: the outline doesn't line up with the header's last control")
+    }
+    // A title that wraps has nearly the whole column. Beside the page's icon on a phone it broke into three short lines
+    if (title && shown(title)) {
+        const lines = document.createRange()
+        lines.selectNodeContents(title)
+        const wraps = new Set([...lines.getClientRects()].map((rect) => Math.round(rect.top))).size > 1
+        if (wraps && box(title).width < box(title.parentElement).width * 0.8) problems.push("docs: a wrapping title shares its lines with the icon")
+    }
+    // A comma, period or closing bracket never starts a line: It stays with the code, link or other inline element before it. An
+    // inline block of code let it wrap alone. Only text right after an element can, since text alone never breaks before them
+    {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+        const stranded = []
+        while (walker.nextNode() && stranded.length < 3) {
+            const text = walker.currentNode
+            const before = text.previousSibling
+            if (!(before instanceof Element) || !/^[.,;:!?)\]]/.test(text.data) || !text.parentElement.closest(".docs-prose, .ref") || !shown(text.parentElement)) continue
+            if (before.tagName === "BR" || !getComputedStyle(before).display.startsWith("inline")) continue
+            const last = [...before.getClientRects()].filter((rect) => rect.width > 0).at(-1)
+            const range = document.createRange()
+            range.setStart(text, 0)
+            range.setEnd(text, 1)
+            const mark = range.getClientRects()[0]
+            if (last && mark && mark.top >= last.bottom - 2) stranded.push(`${before.textContent.slice(-30)}${text.data.slice(0, 10)}`)
+        }
+        for (const line of stranded) problems.push(`a line starts with punctuation: ${line}`)
+    }
+    // A name in On This Page breaks only between its parts, before a dot or after a slash. A part breaks inside, at a camelCase hump,
+    // only when it is wider than the line, and the outline is wide enough for a part as long as AttachmentDownloadOptions
+    for (const link of document.querySelectorAll(".docs-outline .toc-list a")) {
+        if (!shown(link) || /\s/.test(link.textContent.trim())) continue
+        const characters = []
+        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) {
+            for (let index = 0; index < walker.currentNode.length; index++) {
+                const range = document.createRange()
+                range.setStart(walker.currentNode, index)
+                range.setEnd(walker.currentNode, index + 1)
+                const rect = range.getClientRects()[0]
+                if (rect) characters.push({ character: walker.currentNode.data[index], top: rect.top })
+            }
+        }
+        const text = characters.map((entry) => entry.character).join("")
+        for (let index = 1; index < characters.length; index++) {
+            if (characters[index].top <= characters[index - 1].top + 2 || characters[index].character === "." || /[/(,]/.test(characters[index - 1].character)) continue
+            const part = text.slice(0, index).split(/(?=\.)|(?<=[/(,])/).at(-1) + text.slice(index).split(/(?=\.)|(?<=[/(,])/)[0]
+            const measure = document.createElement("span")
+            measure.style.cssText = "position: absolute; white-space: nowrap"
+            measure.textContent = part
+            link.append(measure)
+            const width = measure.getBoundingClientRect().width / zoom
+            measure.remove()
+            const style = getComputedStyle(link)
+            const line = box(link).width / zoom - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
+            if (width <= Math.max(line, 224)) problems.push(`docs: ${part} breaks inside in On This Page`)
+            break
+        }
+    }
+
+    for (const element of document.querySelectorAll("main *, header *, footer *")) {
+        if (![...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()) || !shown(element) || element.closest("svg,.station,.log,[aria-hidden=true],.sr-only")) continue
+        if (Number.parseFloat(getComputedStyle(element).fontSize) < 14.5) problems.push(`text under 15 px: ${name(element)}`)
+    }
+
+    if (touch) {
+        for (const element of document.querySelectorAll("a,button,summary,select,input:not([type=radio]):not([type=checkbox]),[role=tab],label:has(input)")) {
+            if (!shown(element) || element.closest(".skip-link,[hidden],p,.docs-prose li,.docs-prose td,.answer p,.peek-card,figcaption,.lead,.text,.caption,.more")) continue
+            if (getComputedStyle(element).display === "inline" || element.matches(".peek,.entry-mark,.ref-mark,[class*=mark]")) continue
+            const rect = box(element)
+            let targetWidth = rect.width
+            let targetHeight = rect.height
+            for (const pseudo of ["::before", "::after"]) {
+                const layer = getComputedStyle(element, pseudo)
+                if (layer.content === "none" || layer.position !== "absolute") continue
+                const outside = (value) => Math.max(0, -(Number.parseFloat(value) || 0))
+                targetHeight = Math.max(targetHeight, rect.height + outside(layer.top) + outside(layer.bottom))
+                targetWidth = Math.max(targetWidth, rect.width + outside(layer.left) + outside(layer.right))
+            }
+            if (targetHeight < 43.5 || targetWidth < 24) problems.push(`touch target small: ${name(element.parentElement)} > ${name(element)}`)
+        }
+    }
+    return [...new Set(problems)]
+}
+
+export function registerLayoutPart(ctx) {
+    const { sizes, covers, report, inParallel, part, openPage } = ctx
+
+    part("layout", routes, async () => {
+        // One page for each route and kind of device, resized through every screen, and a blank picture for each picture: they
+        // have their sizes in the markup. Reloading every route for every screen was most of this check's time. The tour part
+        // below still loads the homepage fresh on every screen
+        const kinds = [...new Set(sizes.map((screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}`))].map((kind) => sizes.filter((screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}` === kind))
+        await inParallel(
+            routes.filter(covers).flatMap((route) => kinds.map((screens) => ({ route, screens }))),
+            async ({ route, screens }) => {
+                const { context, page } = await openPage(screens[0])
+                await context.route(/\.(webp|png|jpg)(\?|$)/, (request) => request.fulfill({ contentType: "image/png", body: blankPicture }))
+                await page.addInitScript(watchLine)
+                await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                for (const screen of screens) {
+                    await page.setViewportSize({ width: screen.width, height: screen.height })
+                    await settle(page)
+                    for (const problem of await page.evaluate(auditLayout, Boolean(screen.touch))) report(problem, `${screen.name} ${route}`)
+                }
+                await context.close()
+            },
+        )
+    })
+}
