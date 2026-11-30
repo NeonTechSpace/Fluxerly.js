@@ -724,7 +724,8 @@ export interface GuildListQuery {
 }
 
 /**
- * Settings for members.fetchCanManage: Whose rank to check, and the shared deadline of its reads
+ * Settings for members.fetchCanManage and roles.fetchCanManage: Whose rank to check, whether enabled caches may
+ * replace remote reads and the shared deadline of any remote reads
  *
  * @category Options
  */
@@ -733,6 +734,16 @@ export interface CanManageOptions extends RequestOptions {
      * Omit to check the bot itself. The actor must be a member of the target's community, or the read fails with notFound
      */
     readonly actorUserId?: string
+    /**
+     * Read each observation from an enabled cache before fetching it. Default false, which fetches every observation fresh.
+     * The guild and member snapshots come from their caches when present, and roles come from cache when every needed
+     * role (the target role and every explicit role of the checked members) is cached, otherwise one list read replaces
+     * all of them. Only remote fetches count toward the deadline.
+     * Cached observations reflect the last applied gateway events, so they can differ from Fluxer, and snapshots can
+     * come from different moments.
+     * With the caches disabled, the call behaves as it does by default. A value that is not a boolean fails with reason input
+     */
+    readonly preferCache?: boolean
 }
 
 /**
@@ -1145,6 +1156,7 @@ export type GuildOperation =
     | "members.addRole"
     | "members.removeRole"
     | "roles.fetchAll"
+    | "roles.fetchCanManage"
     | "roles.create"
     | "roles.edit"
     | "roles.delete"

@@ -24,11 +24,11 @@ import {
 } from "../guilds.js"
 import { decodeChannelEvent, channelEvents, decodeThread } from "../channel-decode.js"
 import {
-    decodeOwnThreadMemberUpdate,
     decodeThreadCreate,
     decodeThreadDeletion,
     decodeThreadListSync,
     decodeThreadMembersUpdate,
+    decodeThreadMemberUpdate,
 } from "../thread-events.js"
 import { decodeExpressionUpdate } from "../expressions.js"
 import { decodeInviteDelete, decodeInviteMetadata } from "../invites.js"
@@ -307,11 +307,11 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         decode: decodeThreadMembersUpdate,
         project: (update, sinks) => sinks.emit("threadMembersUpdate", update),
     }),
-    // The bot's own thread membership changed. No public event carries it, so only the channel cache reads it
     THREAD_MEMBER_UPDATE: entry({
-        decode: decodeOwnThreadMemberUpdate,
+        event: "threadMemberUpdate",
+        decode: decodeThreadMemberUpdate,
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
-        project: () => undefined,
+        project: (update, sinks) => sinks.emit("threadMemberUpdate", update),
     }),
     GUILD_AUDIT_LOG_ENTRY_CREATE: entry({
         event: "guildAuditLogEntryCreate",

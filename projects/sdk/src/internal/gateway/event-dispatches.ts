@@ -41,6 +41,7 @@ const eventDispatchMap = {
     threadDelete: ["THREAD_DELETE"],
     threadListSync: ["THREAD_LIST_SYNC"],
     threadMembersUpdate: ["THREAD_MEMBERS_UPDATE"],
+    threadMemberUpdate: ["THREAD_MEMBER_UPDATE"],
     channelPinsUpdate: ["CHANNEL_PINS_UPDATE"],
     guildMemberAdd: ["GUILD_MEMBER_ADD"],
     guildMemberUpdate: ["GUILD_MEMBER_UPDATE"],
@@ -131,8 +132,7 @@ const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> =
         "GUILD_ROLE_DELETE",
     ],
     roles: ["GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE", "GUILD_ROLE_UPDATE_BULK", "GUILD_ROLE_DELETE"],
-    // The channel cache also holds threads. THREAD_MEMBER_UPDATE has no public event, so it is never filtered
-    // automatically, and listing it here keeps an explicit ignored list from dropping it
+    // The channel cache also holds threads, so it needs every thread lifecycle and membership dispatch
     channels: [
         "CHANNEL_CREATE",
         "CHANNEL_UPDATE",

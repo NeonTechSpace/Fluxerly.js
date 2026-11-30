@@ -89,7 +89,8 @@ export interface OAuthAuthorizationInput {
      * Duplicates are removed in first-occurrence order before serialization
      */
     readonly scopes: readonly OAuthScope[]
-    /** Unpredictable caller-generated value of 1–256 well-formed UTF-16 units, verified by the application on callback.
+    /** Unpredictable caller-generated value of 1–256 well-formed UTF-16 units, such as one from oauth.createState,
+     * verified by the application on callback.
      * Surrounding whitespace, U+000C and U+202E are rejected, not removed, so accepted state is preserved exactly
      */
     readonly state: string
@@ -284,6 +285,55 @@ export interface OAuthActiveIntrospection {
 export type OAuthIntrospection = OAuthInactiveIntrospection | OAuthActiveIntrospection
 
 /**
+ * One delegated REST request sent with a user's OAuth access token through an OAuthClient.
+ * The path is relative to the instance's discovered /v1 API base, and the client attaches Authorization: Bearer
+ * automatically without retaining the access token
+ *
+ * @category OAuth
+ */
+export interface OAuthRequestInput {
+    /** HTTP method. Only POST, PUT, PATCH and DELETE may carry a JSON body */
+    readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+    /** API path after /v1, such as /users/@me, of at most 2,048 characters. It must start with one slash and contain
+     * only URL path characters with valid percent escapes, without empty, dot or dot-dot segments, encoded slashes, a
+     * query, a fragment or a /v1 prefix. Token-authenticated webhook routes are rejected
+     */
+    readonly path: string
+    /** Query parameters appended to the path in insertion order. Undefined values are omitted, numbers must be finite,
+     * and booleans are sent as true or false. An array sends its name once per item in order, and the encoded query may
+     * contain at most 8,192 characters
+     */
+    readonly query?: Readonly<
+        Record<string, string | number | boolean | readonly (string | number | boolean)[] | undefined>
+    >
+    /** JSON-serializable body for POST, PUT, PATCH or DELETE. Omitted or undefined sends no body, and GET rejects a body */
+    readonly body?: unknown
+    /** Additional HTTP request headers. Reserved headers (Authorization, Proxy-Authorization, Cookie, Host,
+     * Content-Length, Transfer-Encoding, Connection and Upgrade) are rejected, and Content-Type is rejected when body
+     * is provided. Header names must be unique case-insensitively, and values must not contain CR, LF or NUL characters
+     */
+    readonly headers?: Readonly<Record<string, string>>
+}
+
+/**
+ * One accepted 2xx response from OAuthClient.request.
+ * The object and its headers map are frozen. Empty responses return undefined as body, JSON responses are parsed, and
+ * text/* responses return UTF-8 text
+ *
+ * @category OAuth
+ */
+export interface OAuthRequestResponse<T = unknown> {
+    /** Accepted 2xx HTTP status code */
+    readonly status: number
+    /** Response headers with lower-case names. Repeated headers are joined with a comma and space as fetch does */
+    readonly headers: Readonly<Record<string, string>>
+    /** Parsed JSON value, UTF-8 text for text/* responses, or undefined for an empty response.
+     * The type parameter is not checked at runtime, so decode the value before trusting its shape
+     */
+    readonly body: T
+}
+
+/**
  * Public OAuth call identified by operation-error metadata
  *
  * @category Errors
@@ -298,6 +348,7 @@ export type OAuthOperation =
     | "oauth.fetchGuilds"
     | "oauth.fetchConnections"
     | "oauth.introspect"
+    | "oauth.request"
 
 /** Calls that send the user's access token. The others authenticate with the application's client ID and secret */
 const userTokenOperations: ReadonlySet<OAuthOperation> = new Set<OAuthOperation>([
@@ -305,6 +356,7 @@ const userTokenOperations: ReadonlySet<OAuthOperation> = new Set<OAuthOperation>
     "oauth.fetchAuthorization",
     "oauth.fetchGuilds",
     "oauth.fetchConnections",
+    "oauth.request",
 ])
 
 /** @internal The credential an OAuth call sent, for its rejection hint and log record */
@@ -363,6 +415,11 @@ export class OAuthOperationError extends FluxerlyError {
          * details.responseField and named in the message, never with its value. Defaults to null
          */
         readonly responseField?: string | null | undefined
+        /**
+         * Whether the failed request only read data, so even an unknown outcome cannot have changed remote state.
+         * Defaults to true for read-only OAuth operations and false otherwise
+         */
+        readonly read?: boolean | undefined
         readonly cause?: unknown
     }) {
         const operation = options.operation
@@ -376,11 +433,12 @@ export class OAuthOperationError extends FluxerlyError {
         const providerCode = safeProviderCode(apiError, options.providerCode ?? null)
         const responseField = safeResponseField(options.responseField ?? null)
         const read =
-            operation === "oauth.fetchIdentity" ||
-            operation === "oauth.fetchAuthorization" ||
-            operation === "oauth.fetchGuilds" ||
-            operation === "oauth.fetchConnections" ||
-            operation === "oauth.introspect"
+            options.read ??
+            (operation === "oauth.fetchIdentity" ||
+                operation === "oauth.fetchAuthorization" ||
+                operation === "oauth.fetchGuilds" ||
+                operation === "oauth.fetchConnections" ||
+                operation === "oauth.introspect")
         super(
             operationErrorMessage({
                 subject: "OAuth",
@@ -465,4 +523,11 @@ export function createPkce(): OAuthPkce {
     const verifier = randomBytes(32).toString("base64url")
     const challenge = createHash("sha256").update(verifier).digest("base64url")
     return Object.freeze({ verifier, challenge })
+}
+
+/** Generate an unpredictable 256-bit base64url OAuth state string for CSRF correlation.
+ * Both entry points expose it as oauth.createState
+ */
+export function createState(): string {
+    return randomBytes(32).toString("base64url")
 }

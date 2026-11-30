@@ -519,6 +519,18 @@ export interface ThreadListSync {
 }
 
 /**
+ * Updated thread membership for the bot itself, delivered on THREAD_MEMBER_UPDATE.
+ * Before delivery, the enabled channel cache evicts the thread because GuildThreadChannel.membership is now out of date.
+ * Fluxer's muted and mute_config fields are not kept, as ThreadMember describes
+ *
+ * @category Events and collectors
+ */
+export interface ThreadMemberUpdate extends ThreadMember {
+    /** Community that holds the thread, as a decimal ID */
+    readonly guildId: string
+}
+
+/**
  * Accounts that joined or left one thread, including the bot itself
  *
  * @category Events and collectors
@@ -828,6 +840,10 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
      * so a resumed shard's cached threads are evicted instead
      */
     readonly threadListSync: ThreadListSync
+    /** The bot's own membership in a thread changed. Before delivery, the enabled channel cache evicts the thread,
+     * because its membership field is now out of date
+     */
+    readonly threadMemberUpdate: ThreadMemberUpdate
     /** Accounts joined or left a thread. When the bot is one of them, or before the bot's account ID is known, the
      * enabled channel cache evicts the thread, because its membership changed. Otherwise the cached memberCount is not
      * updated
@@ -931,7 +947,7 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
  * A raw dispatch is offered before its decoded event, but its handler runs after the SDK has updated caches for it, so it cannot read the values the dispatch replaced.
  * The body object is shared by every raw subscriber, so treat it as read-only.
  * A raw subscriber turns off automatic event suppression. Types in an explicit gateway.ignoredEvents list do not arrive, apart from the mention and reaction batch exceptions that GatewayOptions.ignoredEvents describes.
- * Some dispatches have no typed event, such as THREAD_MEMBER_UPDATE and VOICE_SERVER_UPDATE. Read them here and validate their data before relying on it.
+ * Some dispatches have no typed event, such as VOICE_SERVER_UPDATE and USER_SETTINGS_UPDATE. Read them here and validate their data before relying on it.
  * The raw event delivers each one as a RawDispatchEvent, which adds documented and types d for documented dispatch types.
  * An opcode 12 Gateway Error frame is not a dispatch and arrives as the gatewayError event instead
  *
@@ -959,11 +975,11 @@ export interface RawDispatch {
  * @example
  * ```ts
  * import type { Client } from "@neontechspace/fluxerly"
- * export function logOwnThreadMembership(client: Client) {
+ * export function logVoiceServerUpdates(client: Client) {
  *     return client.on("raw", (dispatch) => {
- *         if (!dispatch.documented || dispatch.t !== "THREAD_MEMBER_UPDATE") return
- *         // d has the thread member object's fields and guild_id, under Fluxer's own names
- *         console.log(`The bot's membership of thread ${dispatch.d.id} in guild ${dispatch.d.guild_id} changed`)
+ *         if (!dispatch.documented || dispatch.t !== "VOICE_SERVER_UPDATE") return
+ *         // Fluxer's own field names are typed on dispatch.d for documented dispatches
+ *         console.log(`Voice server updated for guild ${dispatch.d.guild_id ?? "DM"}`)
  *     })
  * }
  * ```

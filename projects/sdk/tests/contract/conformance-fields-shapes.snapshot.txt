@@ -36,6 +36,7 @@ operation|default|ClientCache.entries|<K extends CacheKind>(kind: K, options?: C
 operation|default|ClientCache.onChange|(listener: (change: CacheChange) => unknown, options?: CacheObserverOptions | undefined) => CacheObserver
 operation|default|ClientLogging.configure|(settings: LogLevelSettings) => void
 operation|default|CurrentBotApplication.fetch|(options?: RequestOptions | undefined) => ResultAsync<BotApplication, CancelledError | ConfigurationError | BotApplicationOperationFailure>
+operation|default|CurrentBotApplication.fetchPublic|(applicationId: string, options?: RequestOptions | undefined) => ResultAsync<PublicApplication, CancelledError | ConfigurationError | BotApplicationOperationFailure>
 operation|default|DirectMessages.close|(id: string, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | UserOperationFailure>
 operation|default|DirectMessages.editGroup|(id: string, input: DirectMessageGroupEdit, options?: RequestOptions | undefined) => ResultAsync<DirectMessageChannel, CancelledError | ConfigurationError | UserOperationFailure>
 operation|default|DirectMessages.fetch|(id: string, options?: RequestOptions | undefined) => ResultAsync<DirectMessageChannel, CancelledError | ConfigurationError | UserOperationFailure>
@@ -60,6 +61,7 @@ operation|default|Emojis.fetchAll|(guildId: string, options?: RequestOptions | u
 operation|default|Emojis.fetchMetadata|(id: string, options?: RequestOptions | undefined) => ResultAsync<ExpressionMetadata, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Emojis.fetchSource|(id: string, options?: RequestOptions | undefined) => ResultAsync<ExpressionSourceGuild, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Emojis.get|(target: ExpressionReference) => GuildEmoji | undefined
+operation|default|GatewayCommands.fetchBot|(options?: RequestOptions | undefined) => ResultAsync<GatewayBotInfo, CancelledError | ConfigurationError | GatewayOperationFailure>
 operation|default|GatewayCommands.send|(shardId: number, op: number, d: unknown, options?: OperationOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | GatewaySendFailure>
 operation|default|Guilds.deleteOwnMessages|(guildId: string, options: OwnMessageDeletionOptions) => ResultAsync<void, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Guilds.edit|(guildId: string, input: GuildEdit, options?: AuditedRequestOptions | undefined) => ResultAsync<Guild, CancelledError | ConfigurationError | GuildOperationFailure>
@@ -148,6 +150,7 @@ operation|default|OAuthClient.fetchGuilds|(accessToken: string, query?: GuildLis
 operation|default|OAuthClient.fetchIdentity|(accessToken: string, options?: RequestOptions | undefined) => ResultAsync<OAuthIdentity, CancelledError | ConfigurationError | OAuthOperationFailure>
 operation|default|OAuthClient.introspect|(token: string, options?: RequestOptions | undefined) => ResultAsync<OAuthIntrospection, CancelledError | ConfigurationError | OAuthOperationFailure>
 operation|default|OAuthClient.refresh|(refreshToken: string, options?: RequestOptions | undefined) => ResultAsync<OAuthTokens, CancelledError | ConfigurationError | OAuthOperationFailure>
+operation|default|OAuthClient.request|<T = unknown>(accessToken: string, input: OAuthRequestInput, options?: RequestOptions | undefined) => ResultAsync<OAuthRequestResponse<T>, CancelledError | ConfigurationError | OAuthOperationFailure>
 operation|default|OAuthClient.revoke|(input: { readonly token: string; readonly tokenTypeHint?: "access_token" | "refresh_token"; }, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | OAuthOperationFailure>
 operation|default|OAuthClient.shutdown|() => ResultAsync<void, never>
 operation|default|PermissionHelpers.calculate|(input: PermissionInput) => bigint
@@ -161,6 +164,7 @@ operation|default|Roles.create|(guildId: string, input: RoleCreate, options?: Au
 operation|default|Roles.delete|(role: RoleReference, options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.edit|(role: RoleReference, input: RoleEdit, options?: AuditedRequestOptions | undefined) => ResultAsync<GuildRole, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.fetchAll|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<readonly GuildRole[], CancelledError | ConfigurationError | GuildOperationFailure>
+operation|default|Roles.fetchCanManage|(role: RoleReference, options?: CanManageOptions | undefined) => ResultAsync<boolean, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.get|(role: RoleReference) => GuildRole | undefined
 operation|default|Roles.getAll|(guildId: string) => readonly GuildRole[] | undefined
 operation|default|Roles.reorder|(guildId: string, positions: readonly RolePosition[], options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | GuildOperationFailure>
@@ -248,6 +252,7 @@ operation|native|ClientCache.entries|<K extends CacheKind>(kind: K, options?: Ca
 operation|native|ClientCache.onChange|<E = never, R = never>(listener: (change: CacheChange) => Effect<unknown, E, R>, options?: CacheObserverOptions | undefined) => Effect<CacheObserver, never, R | Scope>
 operation|native|ClientLogging.configure|(settings: LogLevelSettings) => void
 operation|native|CurrentBotApplication.fetch|(options?: RequestOptions | undefined) => Effect<BotApplication, BotApplicationOperationFailure, never>
+operation|native|CurrentBotApplication.fetchPublic|(applicationId: string, options?: RequestOptions | undefined) => Effect<PublicApplication, BotApplicationOperationFailure, never>
 operation|native|DirectMessages.close|(id: string, options?: RequestOptions | undefined) => Effect<void, UserOperationFailure, never>
 operation|native|DirectMessages.editGroup|(id: string, input: DirectMessageGroupEdit, options?: RequestOptions | undefined) => Effect<DirectMessageChannel, UserOperationFailure, never>
 operation|native|DirectMessages.fetch|(id: string, options?: RequestOptions | undefined) => Effect<DirectMessageChannel, UserOperationFailure, never>
@@ -272,6 +277,7 @@ operation|native|Emojis.fetchAll|(guildId: string, options?: RequestOptions | un
 operation|native|Emojis.fetchMetadata|(id: string, options?: RequestOptions | undefined) => Effect<ExpressionMetadata, GuildOperationFailure, never>
 operation|native|Emojis.fetchSource|(id: string, options?: RequestOptions | undefined) => Effect<ExpressionSourceGuild, GuildOperationFailure, never>
 operation|native|Emojis.get|(target: ExpressionReference) => Effect<GuildEmoji | undefined, never, never>
+operation|native|GatewayCommands.fetchBot|(options?: RequestOptions | undefined) => Effect<GatewayBotInfo, GatewayOperationFailure, never>
 operation|native|GatewayCommands.send|(shardId: number, op: number, d: unknown) => Effect<void, GatewaySendFailure, never>
 operation|native|Guilds.deleteOwnMessages|(guildId: string, options: OwnMessageDeletionOptions) => Effect<void, GuildOperationFailure, never>
 operation|native|Guilds.edit|(guildId: string, input: GuildEdit, options?: AuditedRequestOptions | undefined) => Effect<Guild, GuildOperationFailure, never>
@@ -360,6 +366,7 @@ operation|native|OAuthClient.fetchGuilds|(accessToken: string, query?: GuildList
 operation|native|OAuthClient.fetchIdentity|(accessToken: string, options?: RequestOptions | undefined) => Effect<OAuthIdentity, OAuthOperationFailure, never>
 operation|native|OAuthClient.introspect|(token: string, options?: RequestOptions | undefined) => Effect<OAuthIntrospection, OAuthOperationFailure, never>
 operation|native|OAuthClient.refresh|(refreshToken: string, options?: RequestOptions | undefined) => Effect<OAuthTokens, OAuthOperationFailure, never>
+operation|native|OAuthClient.request|<T = unknown>(accessToken: string, input: OAuthRequestInput, options?: RequestOptions | undefined) => Effect<OAuthRequestResponse<T>, OAuthOperationFailure, never>
 operation|native|OAuthClient.revoke|(input: { readonly token: string; readonly tokenTypeHint?: "access_token" | "refresh_token"; }, options?: RequestOptions | undefined) => Effect<void, OAuthOperationFailure, never>
 operation|native|OAuthClient.shutdown|() => Effect<void, never, never>
 operation|native|PermissionHelpers.calculate|(input: PermissionInput) => bigint
@@ -373,6 +380,7 @@ operation|native|Roles.create|(guildId: string, input: RoleCreate, options?: Aud
 operation|native|Roles.delete|(role: RoleReference, options?: AuditedRequestOptions | undefined) => Effect<void, GuildOperationFailure, never>
 operation|native|Roles.edit|(role: RoleReference, input: RoleEdit, options?: AuditedRequestOptions | undefined) => Effect<GuildRole, GuildOperationFailure, never>
 operation|native|Roles.fetchAll|(guildId: string, options?: RequestOptions | undefined) => Effect<readonly GuildRole[], GuildOperationFailure, never>
+operation|native|Roles.fetchCanManage|(role: RoleReference, options?: CanManageOptions | undefined) => Effect<boolean, GuildOperationFailure, never>
 operation|native|Roles.get|(role: RoleReference) => Effect<GuildRole | undefined, never, never>
 operation|native|Roles.getAll|(guildId: string) => Effect<readonly GuildRole[] | undefined, never, never>
 operation|native|Roles.reorder|(guildId: string, positions: readonly RolePosition[], options?: AuditedRequestOptions | undefined) => Effect<void, GuildOperationFailure, never>
@@ -496,10 +504,11 @@ union|default|ConnectionFailure|AuthenticationError || ConnectionError || Connec
 union|default|CountOperationFailure|ClientClosedError || CountOperationError
 union|default|CustomStatusEmoji|{ readonly id: string; } || { readonly name: string; }
 union|default|EditMessageInput|EditMessageOptions & { readonly flags: number; readonly content?: never; readonly embeds?: never; readonly attachments?: never; } || { readonly content: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions || { readonly content?: string | null; readonly embeds: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions
-union|default|EventInvocation|EventInvocationOf<"callCreate", M> || EventInvocationOf<"callDelete", M> || EventInvocationOf<"callUpdate", M> || EventInvocationOf<"channelPinsUpdate", M> || EventInvocationOf<"directMessageCreate", M> || EventInvocationOf<"directMessageDelete", M> || EventInvocationOf<"directMessageRecipientAdd", M> || EventInvocationOf<"directMessageRecipientRemove", M> || EventInvocationOf<"directMessageUpdate", M> || EventInvocationOf<"entranceSoundPlay", M> || EventInvocationOf<"gatewayError", M> || EventInvocationOf<"guildAuditLogEntryCreate", M> || EventInvocationOf<"guildBanAdd", M> || EventInvocationOf<"guildBanRemove", M> || EventInvocationOf<"guildChannelCreate", M> || EventInvocationOf<"guildChannelDelete", M> || EventInvocationOf<"guildChannelUpdate", M> || EventInvocationOf<"guildChannelUpdateBulk", M> || EventInvocationOf<"guildCreate", M> || EventInvocationOf<"guildDelete", M> || EventInvocationOf<"guildEmojisUpdate", M> || EventInvocationOf<"guildHealthUpdate", M> || EventInvocationOf<"guildMemberAdd", M> || EventInvocationOf<"guildMemberRemove", M> || EventInvocationOf<"guildMemberUpdate", M> || EventInvocationOf<"guildRoleCreate", M> || EventInvocationOf<"guildRoleDelete", M> || EventInvocationOf<"guildRoleUpdate", M> || EventInvocationOf<"guildRoleUpdateBulk", M> || EventInvocationOf<"guildStickersUpdate", M> || EventInvocationOf<"guildUpdate", M> || EventInvocationOf<"inviteCreate", M> || EventInvocationOf<"inviteDelete", M> || EventInvocationOf<"messageCreate", M> || EventInvocationOf<"messageDelete", M> || EventInvocationOf<"messageDeleteBulk", M> || EventInvocationOf<"messageReactionAdd", M> || EventInvocationOf<"messageReactionAddMany", M> || EventInvocationOf<"messageReactionRemove", M> || EventInvocationOf<"messageReactionRemoveAll", M> || EventInvocationOf<"messageReactionRemoveEmoji", M> || EventInvocationOf<"messageUpdate", M> || EventInvocationOf<"presenceUpdate", M> || EventInvocationOf<"raw", M> || EventInvocationOf<"threadCreate", M> || EventInvocationOf<"threadDelete", M> || EventInvocationOf<"threadListSync", M> || EventInvocationOf<"threadMembersUpdate", M> || EventInvocationOf<"threadUpdate", M> || EventInvocationOf<"typingStart", M> || EventInvocationOf<"userUpdate", M> || EventInvocationOf<"voiceStateSnapshot", M> || EventInvocationOf<"voiceStateUpdate", M> || EventInvocationOf<"webhooksUpdate", M>
+union|default|EventInvocation|EventInvocationOf<"callCreate", M> || EventInvocationOf<"callDelete", M> || EventInvocationOf<"callUpdate", M> || EventInvocationOf<"channelPinsUpdate", M> || EventInvocationOf<"directMessageCreate", M> || EventInvocationOf<"directMessageDelete", M> || EventInvocationOf<"directMessageRecipientAdd", M> || EventInvocationOf<"directMessageRecipientRemove", M> || EventInvocationOf<"directMessageUpdate", M> || EventInvocationOf<"entranceSoundPlay", M> || EventInvocationOf<"gatewayError", M> || EventInvocationOf<"guildAuditLogEntryCreate", M> || EventInvocationOf<"guildBanAdd", M> || EventInvocationOf<"guildBanRemove", M> || EventInvocationOf<"guildChannelCreate", M> || EventInvocationOf<"guildChannelDelete", M> || EventInvocationOf<"guildChannelUpdate", M> || EventInvocationOf<"guildChannelUpdateBulk", M> || EventInvocationOf<"guildCreate", M> || EventInvocationOf<"guildDelete", M> || EventInvocationOf<"guildEmojisUpdate", M> || EventInvocationOf<"guildHealthUpdate", M> || EventInvocationOf<"guildMemberAdd", M> || EventInvocationOf<"guildMemberRemove", M> || EventInvocationOf<"guildMemberUpdate", M> || EventInvocationOf<"guildRoleCreate", M> || EventInvocationOf<"guildRoleDelete", M> || EventInvocationOf<"guildRoleUpdate", M> || EventInvocationOf<"guildRoleUpdateBulk", M> || EventInvocationOf<"guildStickersUpdate", M> || EventInvocationOf<"guildUpdate", M> || EventInvocationOf<"inviteCreate", M> || EventInvocationOf<"inviteDelete", M> || EventInvocationOf<"messageCreate", M> || EventInvocationOf<"messageDelete", M> || EventInvocationOf<"messageDeleteBulk", M> || EventInvocationOf<"messageReactionAdd", M> || EventInvocationOf<"messageReactionAddMany", M> || EventInvocationOf<"messageReactionRemove", M> || EventInvocationOf<"messageReactionRemoveAll", M> || EventInvocationOf<"messageReactionRemoveEmoji", M> || EventInvocationOf<"messageUpdate", M> || EventInvocationOf<"presenceUpdate", M> || EventInvocationOf<"raw", M> || EventInvocationOf<"threadCreate", M> || EventInvocationOf<"threadDelete", M> || EventInvocationOf<"threadListSync", M> || EventInvocationOf<"threadMemberUpdate", M> || EventInvocationOf<"threadMembersUpdate", M> || EventInvocationOf<"threadUpdate", M> || EventInvocationOf<"typingStart", M> || EventInvocationOf<"userUpdate", M> || EventInvocationOf<"voiceStateSnapshot", M> || EventInvocationOf<"voiceStateUpdate", M> || EventInvocationOf<"webhooksUpdate", M>
 union|default|EventReadError|EventOverflowError || EventReadBusyError
 union|default|EventWaitFailure|ClientClosedError || ConfigurationError || EventOverflowError || EventWaitError
 union|default|ForumPostMessage|{ readonly content: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; readonly stickerIds: readonly string[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags">
+union|default|GatewayOperationFailure|ClientClosedError || GatewayOperationError
 union|default|GatewaySendFailure|ClientClosedError || GatewaySendError
 union|default|GuildChannel|GuildAnnouncementChannel || GuildAnnouncementThreadChannel || GuildCategoryChannel || GuildForumChannel || GuildLinkChannel || GuildMediaChannel || GuildPrivateThreadChannel || GuildPublicThreadChannel || GuildTextChannel || GuildUnknownChannel || GuildVoiceChannel
 union|default|GuildOperationFailure|ClientClosedError || GuildOperationError
@@ -546,9 +555,10 @@ union|native|ConnectionFailure|AuthenticationError || ConnectionError || Connect
 union|native|CountOperationFailure|ClientClosedError || CountOperationError
 union|native|CustomStatusEmoji|{ readonly id: string; } || { readonly name: string; }
 union|native|EditMessageInput|EditMessageOptions & { readonly flags: number; readonly content?: never; readonly embeds?: never; readonly attachments?: never; } || { readonly content: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions || { readonly content?: string | null; readonly embeds: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments: readonly (AttachmentReference | AttachmentInput)[]; } & EditMessageOptions
-union|native|EventInvocation|EventInvocationOf<"callCreate", M> || EventInvocationOf<"callDelete", M> || EventInvocationOf<"callUpdate", M> || EventInvocationOf<"channelPinsUpdate", M> || EventInvocationOf<"directMessageCreate", M> || EventInvocationOf<"directMessageDelete", M> || EventInvocationOf<"directMessageRecipientAdd", M> || EventInvocationOf<"directMessageRecipientRemove", M> || EventInvocationOf<"directMessageUpdate", M> || EventInvocationOf<"entranceSoundPlay", M> || EventInvocationOf<"gatewayError", M> || EventInvocationOf<"guildAuditLogEntryCreate", M> || EventInvocationOf<"guildBanAdd", M> || EventInvocationOf<"guildBanRemove", M> || EventInvocationOf<"guildChannelCreate", M> || EventInvocationOf<"guildChannelDelete", M> || EventInvocationOf<"guildChannelUpdate", M> || EventInvocationOf<"guildChannelUpdateBulk", M> || EventInvocationOf<"guildCreate", M> || EventInvocationOf<"guildDelete", M> || EventInvocationOf<"guildEmojisUpdate", M> || EventInvocationOf<"guildHealthUpdate", M> || EventInvocationOf<"guildMemberAdd", M> || EventInvocationOf<"guildMemberRemove", M> || EventInvocationOf<"guildMemberUpdate", M> || EventInvocationOf<"guildRoleCreate", M> || EventInvocationOf<"guildRoleDelete", M> || EventInvocationOf<"guildRoleUpdate", M> || EventInvocationOf<"guildRoleUpdateBulk", M> || EventInvocationOf<"guildStickersUpdate", M> || EventInvocationOf<"guildUpdate", M> || EventInvocationOf<"inviteCreate", M> || EventInvocationOf<"inviteDelete", M> || EventInvocationOf<"messageCreate", M> || EventInvocationOf<"messageDelete", M> || EventInvocationOf<"messageDeleteBulk", M> || EventInvocationOf<"messageReactionAdd", M> || EventInvocationOf<"messageReactionAddMany", M> || EventInvocationOf<"messageReactionRemove", M> || EventInvocationOf<"messageReactionRemoveAll", M> || EventInvocationOf<"messageReactionRemoveEmoji", M> || EventInvocationOf<"messageUpdate", M> || EventInvocationOf<"presenceUpdate", M> || EventInvocationOf<"raw", M> || EventInvocationOf<"threadCreate", M> || EventInvocationOf<"threadDelete", M> || EventInvocationOf<"threadListSync", M> || EventInvocationOf<"threadMembersUpdate", M> || EventInvocationOf<"threadUpdate", M> || EventInvocationOf<"typingStart", M> || EventInvocationOf<"userUpdate", M> || EventInvocationOf<"voiceStateSnapshot", M> || EventInvocationOf<"voiceStateUpdate", M> || EventInvocationOf<"webhooksUpdate", M>
+union|native|EventInvocation|EventInvocationOf<"callCreate", M> || EventInvocationOf<"callDelete", M> || EventInvocationOf<"callUpdate", M> || EventInvocationOf<"channelPinsUpdate", M> || EventInvocationOf<"directMessageCreate", M> || EventInvocationOf<"directMessageDelete", M> || EventInvocationOf<"directMessageRecipientAdd", M> || EventInvocationOf<"directMessageRecipientRemove", M> || EventInvocationOf<"directMessageUpdate", M> || EventInvocationOf<"entranceSoundPlay", M> || EventInvocationOf<"gatewayError", M> || EventInvocationOf<"guildAuditLogEntryCreate", M> || EventInvocationOf<"guildBanAdd", M> || EventInvocationOf<"guildBanRemove", M> || EventInvocationOf<"guildChannelCreate", M> || EventInvocationOf<"guildChannelDelete", M> || EventInvocationOf<"guildChannelUpdate", M> || EventInvocationOf<"guildChannelUpdateBulk", M> || EventInvocationOf<"guildCreate", M> || EventInvocationOf<"guildDelete", M> || EventInvocationOf<"guildEmojisUpdate", M> || EventInvocationOf<"guildHealthUpdate", M> || EventInvocationOf<"guildMemberAdd", M> || EventInvocationOf<"guildMemberRemove", M> || EventInvocationOf<"guildMemberUpdate", M> || EventInvocationOf<"guildRoleCreate", M> || EventInvocationOf<"guildRoleDelete", M> || EventInvocationOf<"guildRoleUpdate", M> || EventInvocationOf<"guildRoleUpdateBulk", M> || EventInvocationOf<"guildStickersUpdate", M> || EventInvocationOf<"guildUpdate", M> || EventInvocationOf<"inviteCreate", M> || EventInvocationOf<"inviteDelete", M> || EventInvocationOf<"messageCreate", M> || EventInvocationOf<"messageDelete", M> || EventInvocationOf<"messageDeleteBulk", M> || EventInvocationOf<"messageReactionAdd", M> || EventInvocationOf<"messageReactionAddMany", M> || EventInvocationOf<"messageReactionRemove", M> || EventInvocationOf<"messageReactionRemoveAll", M> || EventInvocationOf<"messageReactionRemoveEmoji", M> || EventInvocationOf<"messageUpdate", M> || EventInvocationOf<"presenceUpdate", M> || EventInvocationOf<"raw", M> || EventInvocationOf<"threadCreate", M> || EventInvocationOf<"threadDelete", M> || EventInvocationOf<"threadListSync", M> || EventInvocationOf<"threadMemberUpdate", M> || EventInvocationOf<"threadMembersUpdate", M> || EventInvocationOf<"threadUpdate", M> || EventInvocationOf<"typingStart", M> || EventInvocationOf<"userUpdate", M> || EventInvocationOf<"voiceStateSnapshot", M> || EventInvocationOf<"voiceStateUpdate", M> || EventInvocationOf<"webhooksUpdate", M>
 union|native|EventWaitFailure|ClientClosedError || ConfigurationError || EventOverflowError || EventWaitError
 union|native|ForumPostMessage|{ readonly content: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments: readonly AttachmentInput[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags"> || { readonly content?: string | null; readonly embeds?: readonly (EmbedBuilder | EmbedInput)[]; readonly attachments?: readonly AttachmentInput[]; readonly stickerIds: readonly string[]; } & { readonly stickerIds?: readonly string[] | null; } & Pick<MessageInput, "allowedMentions" | "flags">
+union|native|GatewayOperationFailure|ClientClosedError || GatewayOperationError
 union|native|GatewaySendFailure|ClientClosedError || GatewaySendError
 union|native|GuildChannel|GuildAnnouncementChannel || GuildAnnouncementThreadChannel || GuildCategoryChannel || GuildForumChannel || GuildLinkChannel || GuildMediaChannel || GuildPrivateThreadChannel || GuildPublicThreadChannel || GuildTextChannel || GuildUnknownChannel || GuildVoiceChannel
 union|native|GuildOperationFailure|ClientClosedError || GuildOperationError
@@ -841,7 +851,7 @@ field|shared|BotApplicationOperationError.code|string|optional=false|nullable=fa
 field|shared|BotApplicationOperationError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
 field|shared|BotApplicationOperationError.hint|string | undefined|optional=true|nullable=false
 field|shared|BotApplicationOperationError.inputValidation|InputValidationDetail | null|optional=false|nullable=true
-field|shared|BotApplicationOperationError.operation|"application.fetch"|optional=false|nullable=false
+field|shared|BotApplicationOperationError.operation|BotApplicationOperation|optional=false|nullable=false
 field|shared|BotApplicationOperationError.outcome|OperationOutcome|optional=false|nullable=false
 field|shared|BotApplicationOperationError.reason|OperationReason|optional=false|nullable=false
 field|shared|BotApplicationOperationError.retryAfterMs|null | number|optional=false|nullable=true
@@ -853,7 +863,7 @@ field|shared|BotApplicationOperationFailure.code|string|optional=false|nullable=
 field|shared|BotApplicationOperationFailure.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
 field|shared|BotApplicationOperationFailure.hint|string | undefined|optional=true|nullable=false
 field|shared|BotApplicationOperationFailure.inputValidation|InputValidationDetail | null | undefined|optional=true|nullable=true
-field|shared|BotApplicationOperationFailure.operation|"application.fetch" | undefined|optional=true|nullable=false
+field|shared|BotApplicationOperationFailure.operation|BotApplicationOperation | undefined|optional=true|nullable=false
 field|shared|BotApplicationOperationFailure.outcome|OperationOutcome | undefined|optional=true|nullable=false
 field|shared|BotApplicationOperationFailure.reason|OperationReason | undefined|optional=true|nullable=false
 field|shared|BotApplicationOperationFailure.retryAfterMs|null | number | undefined|optional=true|nullable=true
@@ -916,6 +926,7 @@ field|shared|CallVoiceState.userId|string|optional=false|nullable=false
 field|shared|CallVoiceState.version|number | undefined|optional=true|nullable=false
 field|shared|CallVoiceState.viewerStreamKeys|readonly string[]|optional=false|nullable=false
 field|shared|CanManageOptions.actorUserId|string | undefined|optional=true|nullable=false
+field|shared|CanManageOptions.preferCache|boolean | undefined|optional=true|nullable=false
 field|default|CanManageOptions.signal|OperationSignal | undefined|optional=true|nullable=false
 field|shared|CanManageOptions.timeoutMs|number | undefined|optional=true|nullable=false
 field|default|CancelledError._tag|"CancelledError"|optional=false|nullable=false
@@ -1405,9 +1416,9 @@ field|shared|EventHandlerOptions.overflow|"dropNewest" | "dropOldest" | "stop" |
 field|shared|EventHandlerOptions.partition|"channel" | "guild" | ((event: T) => string | undefined) | undefined|optional=true|nullable=false
 field|default|EventHandlerOptions.partitionReady|((key: string, signal: AbortSignal) => unknown) | undefined|optional=true|nullable=false
 field|native|EventHandlerOptions.partitionReady|((key: string) => Effect<unknown, E, R>) | undefined|optional=true|nullable=false
-field|shared|EventInvocation.context|EventContext<"callCreate", M> | EventContext<"callDelete", M> | EventContext<"callUpdate", M> | EventContext<"channelPinsUpdate", M> | EventContext<"directMessageCreate", M> | EventContext<"directMessageDelete", M> | EventContext<"directMessageRecipientAdd", M> | EventContext<"directMessageRecipientRemove", M> | EventContext<"directMessageUpdate", M> | EventContext<"entranceSoundPlay", M> | EventContext<"gatewayError", M> | EventContext<"guildAuditLogEntryCreate", M> | EventContext<"guildBanAdd", M> | EventContext<"guildBanRemove", M> | EventContext<"guildChannelCreate", M> | EventContext<"guildChannelDelete", M> | EventContext<"guildChannelUpdate", M> | EventContext<"guildChannelUpdateBulk", M> | EventContext<"guildCreate", M> | EventContext<"guildDelete", M> | EventContext<"guildEmojisUpdate", M> | EventContext<"guildHealthUpdate", M> | EventContext<"guildMemberAdd", M> | EventContext<"guildMemberRemove", M> | EventContext<"guildMemberUpdate", M> | EventContext<"guildRoleCreate", M> | EventContext<"guildRoleDelete", M> | EventContext<"guildRoleUpdate", M> | EventContext<"guildRoleUpdateBulk", M> | EventContext<"guildStickersUpdate", M> | EventContext<"guildUpdate", M> | EventContext<"inviteCreate", M> | EventContext<"inviteDelete", M> | EventContext<"messageCreate", M> | EventContext<"messageDelete", M> | EventContext<"messageDeleteBulk", M> | EventContext<"messageReactionAdd", M> | EventContext<"messageReactionAddMany", M> | EventContext<"messageReactionRemove", M> | EventContext<"messageReactionRemoveAll", M> | EventContext<"messageReactionRemoveEmoji", M> | EventContext<"messageUpdate", M> | EventContext<"presenceUpdate", M> | EventContext<"raw", M> | EventContext<"threadCreate", M> | EventContext<"threadDelete", M> | EventContext<"threadListSync", M> | EventContext<"threadMembersUpdate", M> | EventContext<"threadUpdate", M> | EventContext<"typingStart", M> | EventContext<"userUpdate", M> | EventContext<"voiceStateSnapshot", M> | EventContext<"voiceStateUpdate", M> | EventContext<"webhooksUpdate", M>|optional=false|nullable=false
-field|shared|EventInvocation.event|"callCreate" | "callDelete" | "callUpdate" | "channelPinsUpdate" | "directMessageCreate" | "directMessageDelete" | "directMessageRecipientAdd" | "directMessageRecipientRemove" | "directMessageUpdate" | "entranceSoundPlay" | "gatewayError" | "guildAuditLogEntryCreate" | "guildBanAdd" | "guildBanRemove" | "guildChannelCreate" | "guildChannelDelete" | "guildChannelUpdate" | "guildChannelUpdateBulk" | "guildCreate" | "guildDelete" | "guildEmojisUpdate" | "guildHealthUpdate" | "guildMemberAdd" | "guildMemberRemove" | "guildMemberUpdate" | "guildRoleCreate" | "guildRoleDelete" | "guildRoleUpdate" | "guildRoleUpdateBulk" | "guildStickersUpdate" | "guildUpdate" | "inviteCreate" | "inviteDelete" | "messageCreate" | "messageDelete" | "messageDeleteBulk" | "messageReactionAdd" | "messageReactionAddMany" | "messageReactionRemove" | "messageReactionRemoveAll" | "messageReactionRemoveEmoji" | "messageUpdate" | "presenceUpdate" | "raw" | "threadCreate" | "threadDelete" | "threadListSync" | "threadMembersUpdate" | "threadUpdate" | "typingStart" | "userUpdate" | "voiceStateSnapshot" | "voiceStateUpdate" | "webhooksUpdate"|optional=false|nullable=false
-field|shared|EventInvocation.payload|CallCreate | CallDelete | CallUpdate | ChannelPinsUpdate | DirectMessageChannel | DirectMessageRecipientChange | EntranceSoundPlay | GatewayErrorEvent | Guild | GuildAuditLogEntryCreate | GuildChannel | GuildChannelUpdateBulk | GuildCreate | GuildDeletion | GuildEmojisUpdate | GuildHealthUpdate | GuildMember | GuildRole | GuildRoleUpdateBulk | GuildStickersUpdate | GuildThreadChannel | InviteDeleteEvent | InviteMetadata | M | MemberReference | MessageBulkDeletion | MessageDeletion | MessageReaction | MessageReactionBatch | MessageReactionEmojiRemoval | PresenceUpdate | RawDispatchEvent | ReactionTarget | RoleReference | ThreadCreateEvent | ThreadDeletion | ThreadListSync | ThreadMembersUpdate | TypingStart | User | VoiceState | VoiceStateSnapshot | WebhooksUpdate | { readonly id: string; }|optional=false|nullable=false
+field|shared|EventInvocation.context|EventContext<"callCreate", M> | EventContext<"callDelete", M> | EventContext<"callUpdate", M> | EventContext<"channelPinsUpdate", M> | EventContext<"directMessageCreate", M> | EventContext<"directMessageDelete", M> | EventContext<"directMessageRecipientAdd", M> | EventContext<"directMessageRecipientRemove", M> | EventContext<"directMessageUpdate", M> | EventContext<"entranceSoundPlay", M> | EventContext<"gatewayError", M> | EventContext<"guildAuditLogEntryCreate", M> | EventContext<"guildBanAdd", M> | EventContext<"guildBanRemove", M> | EventContext<"guildChannelCreate", M> | EventContext<"guildChannelDelete", M> | EventContext<"guildChannelUpdate", M> | EventContext<"guildChannelUpdateBulk", M> | EventContext<"guildCreate", M> | EventContext<"guildDelete", M> | EventContext<"guildEmojisUpdate", M> | EventContext<"guildHealthUpdate", M> | EventContext<"guildMemberAdd", M> | EventContext<"guildMemberRemove", M> | EventContext<"guildMemberUpdate", M> | EventContext<"guildRoleCreate", M> | EventContext<"guildRoleDelete", M> | EventContext<"guildRoleUpdate", M> | EventContext<"guildRoleUpdateBulk", M> | EventContext<"guildStickersUpdate", M> | EventContext<"guildUpdate", M> | EventContext<"inviteCreate", M> | EventContext<"inviteDelete", M> | EventContext<"messageCreate", M> | EventContext<"messageDelete", M> | EventContext<"messageDeleteBulk", M> | EventContext<"messageReactionAdd", M> | EventContext<"messageReactionAddMany", M> | EventContext<"messageReactionRemove", M> | EventContext<"messageReactionRemoveAll", M> | EventContext<"messageReactionRemoveEmoji", M> | EventContext<"messageUpdate", M> | EventContext<"presenceUpdate", M> | EventContext<"raw", M> | EventContext<"threadCreate", M> | EventContext<"threadDelete", M> | EventContext<"threadListSync", M> | EventContext<"threadMemberUpdate", M> | EventContext<"threadMembersUpdate", M> | EventContext<"threadUpdate", M> | EventContext<"typingStart", M> | EventContext<"userUpdate", M> | EventContext<"voiceStateSnapshot", M> | EventContext<"voiceStateUpdate", M> | EventContext<"webhooksUpdate", M>|optional=false|nullable=false
+field|shared|EventInvocation.event|"callCreate" | "callDelete" | "callUpdate" | "channelPinsUpdate" | "directMessageCreate" | "directMessageDelete" | "directMessageRecipientAdd" | "directMessageRecipientRemove" | "directMessageUpdate" | "entranceSoundPlay" | "gatewayError" | "guildAuditLogEntryCreate" | "guildBanAdd" | "guildBanRemove" | "guildChannelCreate" | "guildChannelDelete" | "guildChannelUpdate" | "guildChannelUpdateBulk" | "guildCreate" | "guildDelete" | "guildEmojisUpdate" | "guildHealthUpdate" | "guildMemberAdd" | "guildMemberRemove" | "guildMemberUpdate" | "guildRoleCreate" | "guildRoleDelete" | "guildRoleUpdate" | "guildRoleUpdateBulk" | "guildStickersUpdate" | "guildUpdate" | "inviteCreate" | "inviteDelete" | "messageCreate" | "messageDelete" | "messageDeleteBulk" | "messageReactionAdd" | "messageReactionAddMany" | "messageReactionRemove" | "messageReactionRemoveAll" | "messageReactionRemoveEmoji" | "messageUpdate" | "presenceUpdate" | "raw" | "threadCreate" | "threadDelete" | "threadListSync" | "threadMemberUpdate" | "threadMembersUpdate" | "threadUpdate" | "typingStart" | "userUpdate" | "voiceStateSnapshot" | "voiceStateUpdate" | "webhooksUpdate"|optional=false|nullable=false
+field|shared|EventInvocation.payload|CallCreate | CallDelete | CallUpdate | ChannelPinsUpdate | DirectMessageChannel | DirectMessageRecipientChange | EntranceSoundPlay | GatewayErrorEvent | Guild | GuildAuditLogEntryCreate | GuildChannel | GuildChannelUpdateBulk | GuildCreate | GuildDeletion | GuildEmojisUpdate | GuildHealthUpdate | GuildMember | GuildRole | GuildRoleUpdateBulk | GuildStickersUpdate | GuildThreadChannel | InviteDeleteEvent | InviteMetadata | M | MemberReference | MessageBulkDeletion | MessageDeletion | MessageReaction | MessageReactionBatch | MessageReactionEmojiRemoval | PresenceUpdate | RawDispatchEvent | ReactionTarget | RoleReference | ThreadCreateEvent | ThreadDeletion | ThreadListSync | ThreadMemberUpdate | ThreadMembersUpdate | TypingStart | User | VoiceState | VoiceStateSnapshot | WebhooksUpdate | { readonly id: string; }|optional=false|nullable=false
 field|shared|EventInvocation.subscriptionId|string|optional=false|nullable=false
 field|shared|EventInvocationOf.context|EventContext<K, M>|optional=false|nullable=false
 field|shared|EventInvocationOf.event|K|optional=false|nullable=false
@@ -1460,6 +1471,7 @@ field|shared|EventMap.raw|RawDispatchEvent|optional=false|nullable=false
 field|shared|EventMap.threadCreate|ThreadCreateEvent|optional=false|nullable=false
 field|shared|EventMap.threadDelete|ThreadDeletion|optional=false|nullable=false
 field|shared|EventMap.threadListSync|ThreadListSync|optional=false|nullable=false
+field|shared|EventMap.threadMemberUpdate|ThreadMemberUpdate|optional=false|nullable=false
 field|shared|EventMap.threadMembersUpdate|ThreadMembersUpdate|optional=false|nullable=false
 field|shared|EventMap.threadUpdate|GuildThreadChannel|optional=false|nullable=false
 field|shared|EventMap.typingStart|TypingStart|optional=false|nullable=false
@@ -1606,6 +1618,9 @@ field|shared|ForwardMessageInput.attachmentIds|readonly string[] | undefined|opt
 field|shared|ForwardMessageInput.embedIndices|readonly number[] | undefined|optional=true|nullable=false
 field|shared|ForwardMessageInput.nonce|MessageNonce | undefined|optional=true|nullable=false
 field|shared|ForwardMessageInput.source|MessageReference|optional=false|nullable=false
+field|shared|GatewayBotInfo.sessionStartLimit|GatewaySessionStartLimit|optional=false|nullable=false
+field|shared|GatewayBotInfo.shards|number|optional=false|nullable=false
+field|shared|GatewayBotInfo.url|string|optional=false|nullable=false
 field|shared|GatewayDispatchPayloads.AUTH_SESSION_CHANGE|AuthSessionChangePayload|optional=false|nullable=false
 field|shared|GatewayDispatchPayloads.CALL_CREATE|CallCreatePayload|optional=false|nullable=false
 field|shared|GatewayDispatchPayloads.CALL_DELETE|CallDeletePayload|optional=false|nullable=false
@@ -1692,6 +1707,30 @@ field|shared|GatewayErrorData.code|string|optional=false|nullable=false
 field|shared|GatewayErrorData.message|string|optional=false|nullable=false
 field|shared|GatewayErrorEvent.d|GatewayErrorData|optional=false|nullable=false
 field|shared|GatewayErrorEvent.shardId|number|optional=false|nullable=false
+field|shared|GatewayOperationError._tag|"GatewayOperationError"|optional=false|nullable=false
+field|shared|GatewayOperationError.apiError|ApiErrorDetail | null|optional=false|nullable=true
+field|shared|GatewayOperationError.code|string|optional=false|nullable=false
+field|shared|GatewayOperationError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
+field|shared|GatewayOperationError.hint|string | undefined|optional=true|nullable=false
+field|shared|GatewayOperationError.inputValidation|InputValidationDetail | null|optional=false|nullable=true
+field|shared|GatewayOperationError.operation|"gateway.fetchBot"|optional=false|nullable=false
+field|shared|GatewayOperationError.outcome|OperationOutcome|optional=false|nullable=false
+field|shared|GatewayOperationError.reason|OperationReason|optional=false|nullable=false
+field|shared|GatewayOperationError.retryAfterMs|null | number|optional=false|nullable=true
+field|shared|GatewayOperationError.status|null | number|optional=false|nullable=true
+field|shared|GatewayOperationError.toJSON|() => FluxerlyErrorJson|optional=false|nullable=false
+field|shared|GatewayOperationFailure._tag|"ClientClosedError" | "GatewayOperationError"|optional=false|nullable=false
+field|shared|GatewayOperationFailure.apiError|ApiErrorDetail | null | undefined|optional=true|nullable=true
+field|shared|GatewayOperationFailure.code|string|optional=false|nullable=false
+field|shared|GatewayOperationFailure.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
+field|shared|GatewayOperationFailure.hint|string | undefined|optional=true|nullable=false
+field|shared|GatewayOperationFailure.inputValidation|InputValidationDetail | null | undefined|optional=true|nullable=true
+field|shared|GatewayOperationFailure.operation|"gateway.fetchBot" | undefined|optional=true|nullable=false
+field|shared|GatewayOperationFailure.outcome|OperationOutcome | undefined|optional=true|nullable=false
+field|shared|GatewayOperationFailure.reason|OperationReason | undefined|optional=true|nullable=false
+field|shared|GatewayOperationFailure.retryAfterMs|null | number | undefined|optional=true|nullable=true
+field|shared|GatewayOperationFailure.status|null | number | undefined|optional=true|nullable=true
+field|shared|GatewayOperationFailure.toJSON|() => FluxerlyErrorJson|optional=false|nullable=false
 field|shared|GatewaySendError._tag|"GatewaySendError"|optional=false|nullable=false
 field|shared|GatewaySendError.code|string|optional=false|nullable=false
 field|shared|GatewaySendError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
@@ -1711,6 +1750,10 @@ field|shared|GatewaySendFailure.outcome|OperationOutcome | undefined|optional=tr
 field|shared|GatewaySendFailure.reason|"busy" | "input" | "notOwned" | "notReady" | "reserved" | undefined|optional=true|nullable=false
 field|shared|GatewaySendFailure.shardId|null | number | undefined|optional=true|nullable=true
 field|shared|GatewaySendFailure.toJSON|() => FluxerlyErrorJson|optional=false|nullable=false
+field|shared|GatewaySessionStartLimit.maxConcurrency|number|optional=false|nullable=false
+field|shared|GatewaySessionStartLimit.remaining|number|optional=false|nullable=false
+field|shared|GatewaySessionStartLimit.resetAfterMs|number|optional=false|nullable=false
+field|shared|GatewaySessionStartLimit.total|number|optional=false|nullable=false
 field|shared|Guild.afkChannelId|null | string | undefined|optional=true|nullable=true
 field|shared|Guild.afkTimeoutSeconds|number | undefined|optional=true|nullable=false
 field|shared|Guild.badgeIds|readonly string[] | undefined|optional=true|nullable=false
@@ -2753,6 +2796,14 @@ field|shared|OAuthOperationFailure.reason|"busy" | "input" | "network" | "rateLi
 field|shared|OAuthOperationFailure.retryAfterMs|null | number | undefined|optional=true|nullable=true
 field|shared|OAuthOperationFailure.status|null | number | undefined|optional=true|nullable=true
 field|shared|OAuthOperationFailure.toJSON|() => FluxerlyErrorJson|optional=false|nullable=false
+field|shared|OAuthRequestInput.body|unknown|optional=false|nullable=false
+field|shared|OAuthRequestInput.headers|Readonly<Record<string, string>> | undefined|optional=true|nullable=false
+field|shared|OAuthRequestInput.method|"DELETE" | "GET" | "PATCH" | "POST" | "PUT"|optional=false|nullable=false
+field|shared|OAuthRequestInput.path|string|optional=false|nullable=false
+field|shared|OAuthRequestInput.query|Readonly<Record<string, string | number | boolean | readonly (string | number | boolean)[] | undefined>> | undefined|optional=true|nullable=false
+field|shared|OAuthRequestResponse.body|T|optional=false|nullable=false
+field|shared|OAuthRequestResponse.headers|Readonly<Record<string, string>>|optional=false|nullable=false
+field|shared|OAuthRequestResponse.status|number|optional=false|nullable=false
 field|shared|OAuthTokens.accessToken|string|optional=false|nullable=false
 field|shared|OAuthTokens.expiresInSeconds|number|optional=false|nullable=false
 field|shared|OAuthTokens.refreshToken|string|optional=false|nullable=false
@@ -2867,6 +2918,21 @@ field|shared|ProfileBadge.kind|"bug_hunter" | "custom" | "operator_pass" | "part
 field|shared|ProfileBadge.label|string|optional=false|nullable=false
 field|shared|ProfileBadge.quote|string | undefined|optional=true|nullable=false
 field|shared|ProfileBadge.smallAsset|string | undefined|optional=true|nullable=false
+field|shared|PublicApplication.bot|PublicApplicationBot | null|optional=false|nullable=true
+field|shared|PublicApplication.botPublic|boolean|optional=false|nullable=false
+field|shared|PublicApplication.description|null | string|optional=false|nullable=true
+field|shared|PublicApplication.icon|null | string|optional=false|nullable=true
+field|shared|PublicApplication.id|string|optional=false|nullable=false
+field|shared|PublicApplication.name|string|optional=false|nullable=false
+field|shared|PublicApplication.redirectUris|readonly string[]|optional=false|nullable=false
+field|shared|PublicApplication.scopes|readonly string[]|optional=false|nullable=false
+field|shared|PublicApplicationBot.avatar|null | string|optional=false|nullable=true
+field|shared|PublicApplicationBot.banner|null | string|optional=false|nullable=true
+field|shared|PublicApplicationBot.bio|null | string|optional=false|nullable=true
+field|shared|PublicApplicationBot.discriminator|string|optional=false|nullable=false
+field|shared|PublicApplicationBot.flags|number|optional=false|nullable=false
+field|shared|PublicApplicationBot.id|string|optional=false|nullable=false
+field|shared|PublicApplicationBot.username|string|optional=false|nullable=false
 field|shared|RateLimitError._tag|"RateLimitError"|optional=false|nullable=false
 field|shared|RateLimitError.code|string|optional=false|nullable=false
 field|shared|RateLimitError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
@@ -3301,6 +3367,12 @@ field|shared|ThreadMemberPageQuery.after|string | undefined|optional=true|nullab
 field|shared|ThreadMemberPageQuery.limit|number | undefined|optional=true|nullable=false
 field|shared|ThreadMemberPageQuery.withMember|boolean | undefined|optional=true|nullable=false
 field|shared|ThreadMemberQuery.withMember|boolean | undefined|optional=true|nullable=false
+field|shared|ThreadMemberUpdate.flags|number|optional=false|nullable=false
+field|shared|ThreadMemberUpdate.guildId|string|optional=false|nullable=false
+field|shared|ThreadMemberUpdate.joinedAt|string|optional=false|nullable=false
+field|shared|ThreadMemberUpdate.member|GuildMember | undefined|optional=true|nullable=false
+field|shared|ThreadMemberUpdate.threadId|string|optional=false|nullable=false
+field|shared|ThreadMemberUpdate.userId|string|optional=false|nullable=false
 field|shared|ThreadMembersUpdate.added|readonly ThreadMember[]|optional=false|nullable=false
 field|shared|ThreadMembersUpdate.guildId|string|optional=false|nullable=false
 field|shared|ThreadMembersUpdate.memberCount|number|optional=false|nullable=false

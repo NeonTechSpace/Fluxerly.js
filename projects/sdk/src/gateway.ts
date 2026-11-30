@@ -1,6 +1,103 @@
 import type { ClientClosedError } from "./errors.js"
-import { FluxerlyError, operationDetails } from "./errors.js"
+import { operationErrorFields, operationErrorSettings, operationErrorText, type ApiErrorDetail } from "./api-errors.js"
+import {
+    FluxerlyError,
+    operationDetails,
+    type OperationErrorOptions,
+    type OperationOutcome,
+    type OperationReason,
+} from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
+
+/**
+ * Session start limit values reported by Fluxer's GET /gateway/bot response.
+ * The object is frozen and reflects the values returned by that single fresh read
+ *
+ * @category Client and lifecycle
+ */
+export interface GatewaySessionStartLimit {
+    /** Total session starts reported for the window */
+    readonly total: number
+    /** Remaining session starts reported for the window */
+    readonly remaining: number
+    /** Milliseconds until the reported limit resets. Fluxer names it reset_after */
+    readonly resetAfterMs: number
+    /** Maximum concurrent Identify requests reported by Fluxer. Fluxer names it max_concurrency */
+    readonly maxConcurrency: number
+}
+
+/**
+ * Gateway connection guidance returned by gateway.fetchBot from GET /gateway/bot.
+ * The object is frozen and never cached, because the URL, recommended shard count and session start limits are live server state
+ *
+ * @category Client and lifecycle
+ */
+export interface GatewayBotInfo {
+    /** WebSocket URL (ws or wss) for connecting to the gateway */
+    readonly url: string
+    /** Recommended shard count for this bot token, at least 1 */
+    readonly shards: number
+    /** Session start limit values reported by Fluxer. Fluxer names it session_start_limit */
+    readonly sessionStartLimit: GatewaySessionStartLimit
+}
+
+/**
+ * Operation name included in gateway HTTP read failures
+ *
+ * @category Errors
+ */
+export type GatewayOperation = "gateway.fetchBot"
+
+/**
+ * The SDK could not read bot gateway information from Fluxer.
+ * Local input checks, the connection, the deadline or an unusable Fluxer response stopped the read.
+ * Metadata includes no credentials or upstream response bodies.
+ * This read cannot modify remote state, even when its request outcome is unknown
+ *
+ * @category Errors
+ */
+export class GatewayOperationError extends FluxerlyError {
+    /** Stable expected-failure discriminator */
+    readonly _tag = "GatewayOperationError"
+    /** Requested operation */
+    readonly operation: GatewayOperation
+    /** Input validation, full local capacity, HTTP 404 or another rejection, network failure, invalid response, deadline expiry or rate limit */
+    readonly reason: OperationReason
+    /** Whether the request may have reached Fluxer, described by {@link OperationOutcome}.
+     * The failed operation only reads, so even an unknown outcome cannot have changed remote state
+     */
+    readonly outcome: OperationOutcome
+    /** HTTP status when received, otherwise null */
+    readonly status: number | null
+    /** Fluxer's retry delay in milliseconds when usable, otherwise null */
+    readonly retryAfterMs: number | null
+    /** Reviewed Fluxer rejection detail, or null when no safe classification is available */
+    readonly apiError: ApiErrorDetail | null
+    /** Safe explanation of the locally invalid property, or null when no input problem could be identified */
+    readonly inputValidation: InputValidationDetail | null
+
+    /** Create the failure from its operation, reason and outcome, with optional status, retry wait, API detail, input detail and cause */
+    constructor(options: OperationErrorOptions<GatewayOperation>) {
+        const fields = operationErrorFields(options)
+        super(operationErrorText("Gateway", fields), operationErrorSettings("gateway", fields, options.cause))
+        this.operation = fields.operation
+        this.reason = fields.reason
+        this.outcome = fields.outcome
+        this.status = fields.status
+        this.retryAfterMs = fields.retryAfterMs
+        this.apiError = fields.apiError
+        this.inputValidation = freezeInputValidationDetail(fields.inputValidation)
+        this.name = this._tag
+    }
+}
+
+/**
+ * Expected gateway HTTP read failures in both APIs.
+ * The Effect API reports interruption in its Cause. The default API can also return CancelledError
+ *
+ * @category Errors
+ */
+export type GatewayOperationFailure = GatewayOperationError | ClientClosedError
 
 /**
  * Why gateway.send did not hand a command to the shard's connection.

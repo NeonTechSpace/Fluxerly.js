@@ -61,6 +61,7 @@ const shared = {
         "EventReadBusyError",
         "EventWaitError",
         "FluxerlyError",
+        "GatewayOperationError",
         "GatewaySendError",
         "GuildOperationError",
         "HelperError",

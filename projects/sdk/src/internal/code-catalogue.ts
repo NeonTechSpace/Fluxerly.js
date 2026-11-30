@@ -265,6 +265,12 @@ export const errorCodes = {
         meaning: "A message or reaction collector failed instead of ending normally",
         action: "Start collectors after the client is ready, start a new one after a lost connection, fix a failing filter or callback, or raise the limit named in the message",
     },
+    "gateway.<reason>": {
+        error: "GatewayOperationError",
+        values: operationReasons,
+        meaning: operationMeaning("gateway"),
+        action: operationAction,
+    },
     "gateway.send.<reason>": {
         error: "GatewaySendError",
         values: ["input", "reserved", "notOwned", "notReady", "busy"],

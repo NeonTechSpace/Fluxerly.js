@@ -169,6 +169,7 @@ export class HelperError extends FluxerlyError {
             | "permissionBits.inspect"
             | "permissionBits.toDecimal"
             | "permissionBits.label"
+            | "permissionBits.overwrite"
             | "permissionBits.patchOverwrite"
             | "permissionBits.refusedGrants"
             | "permissionBits.sameOverwrites"
@@ -243,6 +244,8 @@ function helperHint(operation: HelperError["operation"], reason: HelperError["re
                 return "Pass a valid Date or finite Unix epoch milliseconds within the Date range"
             return "Pass a valid Date on or after 1970-01-01T00:00:00Z"
         case "permissionBits":
+            if (operation === "permissionBits.overwrite")
+                return 'Pass { id, type, allow?, deny? } with a decimal ID, type set to "role" or "member", and optional bigint bitfields or Permissions name arrays'
             if (operation === "permissionBits.patchOverwrite")
                 return "Pass undefined or an overwrite with bigint allow and deny, and put each permission name from Permissions in at most one of allow, deny or inherit"
             if (operation === "permissionBits.refusedGrants")
@@ -301,6 +304,8 @@ function helperExplanation(operation: HelperError["operation"], reason: HelperEr
             if (operation === "format.timestamp") return "The Date must be valid and after the Unix epoch"
             return "The Date must be valid"
         case "permissionBits":
+            if (operation === "permissionBits.overwrite")
+                return "The overwrite input must be an object with a decimal ID, type of role or member, and optional allow and deny as bigints from 0 through 18,446,744,073,709,551,615 or arrays of Permissions keys"
             if (operation === "permissionBits.patchOverwrite")
                 return "The current overwrite must be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the change may hold only allow, deny and inherit lists of Permissions keys, with each permission in at most one list"
             if (operation === "permissionBits.refusedGrants")
@@ -355,6 +360,31 @@ export interface PermissionBitInspection {
 }
 
 /**
+ * Permission flags for permissionBits.overwrite, accepted either as an unsigned 64-bit bigint mask or a list of
+ * Permissions keys
+ *
+ * @category Roles and permissions
+ */
+export type PermissionOverwriteBits = bigint | readonly PermissionName[]
+
+/**
+ * Input for permissionBits.overwrite to construct a frozen PermissionOverwrite for one role or member.
+ * Omitted allow and deny default to 0n
+ *
+ * @category Roles and permissions
+ */
+export interface PermissionOverwriteInput {
+    /** Decimal role or member ID */
+    readonly id: string
+    /** Whether id identifies a role or a community member */
+    readonly type: PermissionOverwrite["type"]
+    /** Permissions explicitly granted, as an unsigned 64-bit bigint mask or list of Permissions keys. Defaults to 0n */
+    readonly allow?: PermissionOverwriteBits | undefined
+    /** Permissions explicitly denied, as an unsigned 64-bit bigint mask or list of Permissions keys. Defaults to 0n */
+    readonly deny?: PermissionOverwriteBits | undefined
+}
+
+/**
  * Changes for permissionBits.patchOverwrite: Which permissions to allow, deny or return to inheritance.
  * Every list is optional, and a permission may appear in at most one of them
  *
@@ -390,7 +420,33 @@ function namedPermissions(
     return ok(bits)
 }
 
+const overwriteKeys = ["id", "type", "allow", "deny"] as const
 const patchKeys = ["allow", "deny", "inherit"] as const
+
+function overwriteMask(value: unknown, operation: HelperError["operation"]): Result<bigint, HelperError> {
+    if (value === undefined) return ok(0n)
+    if (typeof value === "bigint")
+        return validPermissionBits(value) ? ok(value) : err(helperError(operation, "permissionBits"))
+    return namedPermissions(value as readonly PermissionName[], operation)
+}
+
+function buildOverwrite(value: unknown): Result<PermissionOverwrite, HelperError> {
+    const operation = "permissionBits.overwrite"
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return err(helperError(operation, "permissionBits"))
+    if (Object.keys(value).some((key) => !overwriteKeys.includes(key as (typeof overwriteKeys)[number])))
+        return err(helperError(operation, "permissionBits"))
+    // Read each caller field once, so the validated fields are the ones returned
+    const { id: rawId, type, allow: rawAllow, deny: rawDeny } = value as Record<string, unknown>
+    const id = inputId(rawId)
+    if (id === undefined) return err(helperError(operation, "id"))
+    if (type !== "role" && type !== "member") return err(helperError(operation, "permissionBits"))
+    const allow = overwriteMask(rawAllow, operation)
+    if (allow.isErr()) return err(allow.error)
+    const deny = overwriteMask(rawDeny, operation)
+    if (deny.isErr()) return err(deny.error)
+    return ok(Object.freeze({ id, type, allow: allow.value, deny: deny.value }))
+}
 
 function patchedOverwrite(
     current: Pick<PermissionOverwrite, "allow" | "deny"> | undefined,
@@ -928,6 +984,26 @@ export type PermissionBitHelpers = Readonly<{
      */
     label(name: PermissionName): string
     /**
+     * Build a frozen PermissionOverwrite for one role or member, accepting either bigint masks or Permissions name arrays
+     * for allow and deny and defaulting omitted masks to 0n.
+     * Trims surrounding whitespace from id, as Fluxer trims IDs.
+     * Throws HelperError when input is not a plain object, contains unsupported keys, has an invalid decimal ID or
+     * overwrite type, or has invalid permission bits or unknown permission names.
+     * This builds an overwrite value locally without checking whether Fluxer will accept those grants
+     *
+     * @example
+     * ```ts
+     * import { permissionBits, Permissions } from "@neontechspace/fluxerly"
+     * export const readOnly = permissionBits.overwrite({
+     *     id: "20",
+     *     type: "role",
+     *     allow: Permissions.ViewChannel,
+     *     deny: ["SendMessages", "AddReactions"],
+     * })
+     * ```
+     */
+    overwrite(input: PermissionOverwriteInput): PermissionOverwrite
+    /**
      * Change some permissions of a channel overwrite's allow and deny bits and keep the rest, for channels.setPermissionOverwrite,
      * which replaces both bit sets.
      * `current` is the overwrite as read, or undefined when there is none, which counts as nothing allowed or denied.
@@ -1058,6 +1134,7 @@ export const permissionBits: PermissionBitHelpers = Object.freeze({
             throw helperError("permissionBits.label", "permissionBits")
         return permissionLabel(name)
     },
+    overwrite: (input: PermissionOverwriteInput): PermissionOverwrite => valueOrThrow(buildOverwrite(input)),
     patchOverwrite: (
         current: Pick<PermissionOverwrite, "allow" | "deny"> | undefined,
         change: OverwritePatch,

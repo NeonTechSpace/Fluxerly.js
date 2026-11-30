@@ -278,11 +278,18 @@ export type {
     ThreadDeletion,
     ThreadListSync,
     ThreadMembersUpdate,
+    ThreadMemberUpdate,
 } from "./events.js"
 export type { GatewayDispatchPayloads, GatewayErrorData, GatewayPayloadObjects } from "./gateway-payloads.js"
 export type { GatewayCommands } from "./api/effect/gateway.js"
-export { GatewaySendError } from "./gateway.js"
-export type { GatewaySendFailure } from "./gateway.js"
+export { GatewayOperationError, GatewaySendError } from "./gateway.js"
+export type {
+    GatewayBotInfo,
+    GatewayOperation,
+    GatewayOperationFailure,
+    GatewaySendFailure,
+    GatewaySessionStartLimit,
+} from "./gateway.js"
 export type { RestRequests } from "./api/effect/rest.js"
 export { RestRequestError } from "./rest.js"
 export type { RestRoutes } from "./rest-routes.js"
@@ -695,6 +702,8 @@ export type {
     OAuthOperation,
     OAuthOperationFailure,
     OAuthPkce,
+    OAuthRequestInput,
+    OAuthRequestResponse,
     OAuthScope,
     OAuthTokens,
 } from "./oauth.js"
@@ -716,7 +725,13 @@ export type {
 } from "./users.js"
 export type { CurrentBotApplication } from "./api/effect/application.js"
 export { BotApplicationOperationError } from "./application.js"
-export type { BotApplication, BotApplicationOperation, BotApplicationOperationFailure } from "./application.js"
+export type {
+    BotApplication,
+    BotApplicationOperation,
+    BotApplicationOperationFailure,
+    PublicApplication,
+    PublicApplicationBot,
+} from "./application.js"
 export type { Instance, ResolvedInstance } from "./api/effect/instance.js"
 export type {
     InstanceBadge,
@@ -761,6 +776,8 @@ export type {
     Mention,
     PermissionBitInspection,
     PermissionName,
+    PermissionOverwriteBits,
+    PermissionOverwriteInput,
     OverwritePatch,
     TimestampMarkup,
     TimestampStyle,

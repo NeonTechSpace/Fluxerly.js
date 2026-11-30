@@ -396,3 +396,5 @@ export async function readRestResponse<T>(response: Response, signal: AbortSigna
     const body = (await readBody(response, signal)) as T
     return Object.freeze({ status: response.status, headers: Object.freeze(headers), body })
 }
+
+export { encodeQuery as encodeCallerQuery, pathFailure as validateCallerPath }

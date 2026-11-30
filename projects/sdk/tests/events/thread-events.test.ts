@@ -119,6 +119,7 @@ test.each(modes)("%s delivers each thread event as a frozen typed payload", asyn
     const deleted = await api.collect("threadDelete")
     const synced = await api.collect("threadListSync")
     const members = await api.collect("threadMembersUpdate")
+    const ownMember = await api.collect("threadMemberUpdate")
     await api.ready()
 
     const thread = fixtures.thread({ name: "plans" })
@@ -144,8 +145,18 @@ test.each(modes)("%s delivers each thread event as a frozen typed payload", asyn
         removed_member_ids: ["99"],
     })
     await api.emit("THREAD_MEMBERS_UPDATE", { id: thread.id, guild_id: guildId, member_count: 1 })
-    // The bot's own membership change has no public event
-    await api.emit("THREAD_MEMBER_UPDATE", { ...api.ownMember(thread.id), guild_id: guildId })
+    await api.emit("THREAD_MEMBER_UPDATE", {
+        ...api.ownMember(thread.id),
+        guild_id: guildId,
+        muted: true,
+        mute_config: null,
+    })
+    await api.emit("THREAD_MEMBER_UPDATE", {
+        ...api.ownMember(thread.id),
+        flags: 4,
+        guild_id: guildId,
+        member: guildMember,
+    })
     await api.idle()
 
     expect(created).toEqual([
@@ -196,7 +207,26 @@ test.each(modes)("%s delivers each thread event as a frozen typed payload", asyn
         },
         { threadId: thread.id, guildId, memberCount: 1, added: [], removedUserIds: [] },
     ])
-    for (const payload of [...created, ...updated, ...deleted, ...synced, ...members])
+    expect(ownMember).toEqual([
+        {
+            threadId: thread.id,
+            guildId,
+            userId: fixtures.ids.bot,
+            joinedAt: joined.join_timestamp,
+            flags: 2,
+        },
+        {
+            threadId: thread.id,
+            guildId,
+            userId: fixtures.ids.bot,
+            joinedAt: joined.join_timestamp,
+            flags: 4,
+            member: expect.objectContaining({ guildId, userId: fixtures.ids.user }),
+        },
+    ])
+    expect(ownMember[0]).not.toHaveProperty("muted")
+    expect(ownMember[0]).not.toHaveProperty("muteConfig")
+    for (const payload of [...created, ...updated, ...deleted, ...synced, ...members, ...ownMember])
         expect(Object.isFrozen(payload)).toBe(true)
     expect(api.logs().filter((record) => record.code === "gateway.dispatchRejected")).toEqual([])
 })
@@ -208,6 +238,7 @@ test.each(modes)(
         const { fixtures } = api
         const guildId = fixtures.ids.guild
         const updates = await api.collect("threadUpdate")
+        const ownUpdates = await api.collect("threadMemberUpdate")
         await api.ready()
         await api.emit("GUILD_CREATE", fixtures.guildCreate())
         const thread = fixtures.thread()
@@ -232,6 +263,7 @@ test.each(modes)(
             expect(await api.channel(thread.id), type).toBeUndefined()
         }
         expect(updates).toEqual([])
+        expect(ownUpdates).toEqual([])
         // None of them changes messages or other channels
         expect(await api.message(reference(inThread))).toBeDefined()
         expect(await api.channel(fixtures.ids.channel)).toBeDefined()
@@ -367,6 +399,7 @@ test.each(modes)("%s evicts a thread when the bot's membership in it changes", a
     const api = await open(mode, { cache: { channels: true } })
     const { fixtures } = api
     const guildId = fixtures.ids.guild
+    const ownUpdates = await api.collect("threadMemberUpdate")
     await api.ready()
     const thread = fixtures.thread({ member: { ...joined } })
     const store = async () => {
@@ -379,6 +412,15 @@ test.each(modes)("%s evicts a thread when the bot's membership in it changes", a
     await api.emit("THREAD_MEMBER_UPDATE", { ...api.ownMember(thread.id), flags: 8, guild_id: guildId })
     await api.idle()
     expect(await api.channel(thread.id)).toBeUndefined()
+    expect(ownUpdates).toEqual([
+        {
+            threadId: thread.id,
+            guildId,
+            userId: fixtures.ids.bot,
+            joinedAt: joined.join_timestamp,
+            flags: 8,
+        },
+    ])
 
     // Another account's change leaves the cached thread, including its memberCount, as observed
     await store()
@@ -555,6 +597,7 @@ test.each(modes)(
             "THREAD_DELETE",
             "THREAD_LIST_SYNC",
             "THREAD_MEMBERS_UPDATE",
+            "THREAD_MEMBER_UPDATE",
         ]
         const ignored = async (options: TestClientOptions, register?: EventName) => {
             const api = await open(mode, { ...options, gateway: { ignoredEvents: "auto" } })
@@ -563,7 +606,7 @@ test.each(modes)(
             const identify = api.commands().find((command) => command.op === 2)?.d as
                 { readonly ignored_events?: readonly string[] } | undefined
             const list = identify?.ignored_events ?? []
-            return [...threadTypes, "THREAD_MEMBER_UPDATE"].filter((type) => list.includes(type))
+            return threadTypes.filter((type) => list.includes(type))
         }
         expect(await ignored({})).toEqual(threadTypes)
         expect(await ignored({ cache: { channels: true } })).toEqual([])
@@ -572,6 +615,9 @@ test.each(modes)(
         )
         expect(await ignored({}, "threadMembersUpdate")).toEqual(
             threadTypes.filter((type) => type !== "THREAD_MEMBERS_UPDATE"),
+        )
+        expect(await ignored({}, "threadMemberUpdate")).toEqual(
+            threadTypes.filter((type) => type !== "THREAD_MEMBER_UPDATE"),
         )
     },
 )
@@ -614,4 +660,26 @@ test("the channel partition orders one thread's member changes while other threa
     await vi.waitFor(() => expect(started).toEqual([`${first}:1`, `${second}:1`, `${first}:2`]))
     gate(`${second}:1`).resolve()
     gate(`${first}:2`).resolve()
+})
+
+test("threadMemberUpdate evicts the cached thread before the handler sees the event", async () => {
+    const test = createDefaultTestClient({ cache: { channels: true } })
+    onTestFinished(() => test.shutdown())
+    const observed: { readonly threadId: string; readonly cached: unknown }[] = []
+    test.client.on("threadMemberUpdate", (update) => {
+        observed.push({ threadId: update.threadId, cached: test.client.channels.get(update.threadId) })
+    })
+    await test.ready()
+    const guildId = test.fixtures.ids.guild
+    const thread = test.fixtures.thread({ member: { ...joined } })
+    test.emit("THREAD_CREATE", thread)
+    await test.idle()
+    expect(test.client.channels.get(thread.id)).toBeDefined()
+    test.emit("THREAD_MEMBER_UPDATE", {
+        id: thread.id,
+        user_id: test.fixtures.ids.bot,
+        ...joined,
+        guild_id: guildId,
+    })
+    await vi.waitFor(() => expect(observed).toEqual([{ threadId: thread.id, cached: undefined }]))
 })

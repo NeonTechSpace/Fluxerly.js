@@ -7,7 +7,13 @@
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
 import { ChannelType, type GuildThreadChannel, type ThreadMember } from "#sdk/channels"
-import type { ThreadCreateEvent, ThreadDeletion, ThreadListSync, ThreadMembersUpdate } from "#sdk/events"
+import type {
+    ThreadCreateEvent,
+    ThreadDeletion,
+    ThreadListSync,
+    ThreadMembersUpdate,
+    ThreadMemberUpdate,
+} from "#sdk/events"
 import { decodeThread, decodeThreadList, decodeThreadMember } from "./channel-decode.js"
 import { count, identifier, record } from "./decode/primitives.js"
 
@@ -99,11 +105,11 @@ export function decodeThreadMembersUpdate(value: unknown): ThreadMembersUpdate |
     })
 }
 
-/** The thread whose own membership THREAD_MEMBER_UPDATE reports. The payload is the bot's thread member with guild_id */
-export function decodeOwnThreadMemberUpdate(value: unknown): { readonly threadId: string } | undefined {
+/** The bot's updated membership in one thread. The payload is the bot's thread member with guild_id */
+export function decodeThreadMemberUpdate(value: unknown): ThreadMemberUpdate | undefined {
     if (!record(value) || !identifier(value.guild_id)) return undefined
     const member = decodeThreadMember(value, value.guild_id)
-    return member && Object.freeze({ threadId: member.threadId })
+    return member && Object.freeze({ ...member, guildId: value.guild_id })
 }
 
 /**

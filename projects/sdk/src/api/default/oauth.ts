@@ -5,6 +5,7 @@ import { ResultAsync } from "neverthrow"
 import { suspendInput } from "#sdk/internal/defects"
 import {
     createPkce,
+    createState,
     type OAuthPkce,
     type OAuthAuthorizationInput,
     type OAuthAuthorization,
@@ -14,6 +15,8 @@ import {
     type OAuthIdentity,
     type OAuthIntrospection,
     type OAuthOperationFailure,
+    type OAuthRequestInput,
+    type OAuthRequestResponse,
     type OAuthTokens,
 } from "#sdk/oauth"
 import { makeOAuthOwner } from "#sdk/internal/oauth"
@@ -34,9 +37,9 @@ function oauthOwnerOptions(options: RequestOptions | undefined) {
  * It does not open a browser, handle callbacks, compare state, store tokens or run a gateway.
  * The application owns those steps and coordinates refreshes
  *
- * The fetchGuilds and fetchConnections methods read the user's communities and connections. Reading one delegated
- * community, its roles or the fuller current-user profile needs a server-side request with the access token.
- * The client.rest.request method always sends the bot token. The Webhooks & OAuth guide's section Reading with a user token shows the request
+ * The fetchGuilds and fetchConnections methods read the user's communities and connections. Use request to call
+ * additional delegated Fluxer API routes with the user's access token, because client.rest.request always sends the
+ * bot token
  *
  * @remarks
  * The secret is copied until shutdown.
@@ -170,6 +173,24 @@ export interface OAuthClient extends AsyncDisposable {
         options?: RequestOptions,
     ): ResultAsync<OAuthIntrospection, OAuthOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Send one delegated REST request to this instance's Fluxer API using the supplied user access token as Bearer
+     * authorization, without retaining or logging the token.
+     * Reuses this OAuth client's instance discovery, concurrency limit of eight, 30,000 ms default timeout and 1 MiB
+     * response cap.
+     * Validates the relative path, query, JSON body and headers locally before sending, rejecting reserved headers and
+     * token-authenticated webhook paths.
+     * Accepted 2xx responses return a frozen status, lower-case headers map and parsed JSON, UTF-8 text or undefined
+     * body.
+     * Failures of GET requests mark details.read for errors.isRetryable, while write failures mark unknown outcomes
+     * where Fluxer may have applied the change. Requests are not retried automatically, and network causes retain only
+     * sanitized transport facts
+     */
+    request<T = unknown>(
+        accessToken: string,
+        input: OAuthRequestInput,
+        options?: RequestOptions,
+    ): ResultAsync<OAuthRequestResponse<T>, OAuthOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Permanently stop OAuth work, reject new work, release the client's copied secret and abort active requests.
      * Shutdown waits for fetch and response-reader cleanup.
      * A response-cleanup failure in an active operation fails that operation, while shutdown waits for it and may itself succeed.
@@ -187,14 +208,15 @@ export interface OAuthClient extends AsyncDisposable {
 }
 
 /**
- * Create confidential OAuth clients and generate PKCE values for authorization-code flows.
+ * Create confidential OAuth clients and generate PKCE and state values for authorization-code flows.
  * Use these helpers on a trusted server where the client secret is not exposed to a browser
  *
  * @remarks
  * The application handles browser navigation, callbacks, state correlation, consent and token storage.
  * It also decides installation policy and coordinates refreshes.
  * The create method returns the client synchronously without making a request, and throws ConfigurationError for invalid settings.
- * The createPkce method returns a new verifier and S256 challenge for the same authorization flow.
+ * The createPkce method returns a new verifier and S256 challenge for the same authorization flow, and createState
+ * returns a fresh 256-bit base64url state string for CSRF correlation.
  * PKCE links authorization to the code exchange using a private random verifier and its public SHA-256 hash challenge.
  * Keep the verifier private and send only the challenge to authorizationUrl
  *
@@ -241,6 +263,13 @@ export const oauth: Readonly<{
      * It does not generate or verify the callback's state value
      */
     createPkce: () => OAuthPkce
+    /**
+     * Generate an unpredictable 256-bit base64url state string for one authorization-code flow.
+     * Pass the returned 43-character value to authorizationUrl, store it with the user session and verify it when the
+     * callback arrives.
+     * This synchronous helper returns immediately without a request or storage
+     */
+    createState: () => string
 }> = Object.freeze({
     create(config: OAuthConfig): OAuthClient {
         const scope = Scope.makeUnsafe()
@@ -306,6 +335,12 @@ export const oauth: Readonly<{
                     "oauth.introspect",
                     options,
                 ),
+            request: <T = unknown>(accessToken: string, input: OAuthRequestInput, options?: RequestOptions) =>
+                executeOperation(
+                    suspendInput(() => owner.request<T>(accessToken, input, oauthOwnerOptions(options))),
+                    "oauth.request",
+                    options,
+                ),
             shutdown,
             [Symbol.asyncDispose]: async () => {
                 await shutdown()
@@ -313,4 +348,5 @@ export const oauth: Readonly<{
         })
     },
     createPkce,
+    createState,
 })

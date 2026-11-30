@@ -112,7 +112,7 @@ Every step runs on the application server, which holds the client secret. The Ef
 | I want to | Use |
 | --- | --- |
 | Create a client for the application's ID and secret | [`oauth.create`](/docs/api/js-ts/oauth/#oauth-create) |
-| Send a user to Fluxer's consent page | [`oauth.createPkce`](/docs/api/js-ts/oauth/#oauth-createpkce), then [`authorizationUrl`](/docs/api/js-ts/oauth/#oauthclient-authorizationurl) |
+| Send a user to Fluxer's consent page | [`oauth.createState`](/docs/api/js-ts/oauth/#oauth-createstate) and [`oauth.createPkce`](/docs/api/js-ts/oauth/#oauth-createpkce), then [`authorizationUrl`](/docs/api/js-ts/oauth/#oauthclient-authorizationurl) |
 | Turn the callback's code into tokens | [`exchangeCode`](/docs/api/js-ts/oauth/#oauthclient-exchangecode) |
 | Get a new token pair before the access token expires | [`refresh`](/docs/api/js-ts/oauth/#oauthclient-refresh) |
 | End a user's tokens for the application | [`revoke`](/docs/api/js-ts/oauth/#oauthclient-revoke) |
@@ -121,7 +121,7 @@ Every step runs on the application server, which holds the client secret. The Ef
 | List the user's communities | [`fetchGuilds`](/docs/api/js-ts/oauth/#oauthclient-fetchguilds) |
 | List the user's connected accounts | [`fetchConnections`](/docs/api/js-ts/oauth/#oauthclient-fetchconnections) |
 | Check whether a token is still active, with the client secret | [`introspect`](/docs/api/js-ts/oauth/#oauthclient-introspect) |
-| Read one community, its roles or the fuller profile | A server-side request with the access token, as [reading with a user token](/docs/webhooks-and-oauth/#reading-with-a-user-token) shows |
+| Read one community, its roles or another delegated user route | [`request`](/docs/api/js-ts/oauth/#oauthclient-request), as [reading with a user token](/docs/webhooks-and-oauth/#reading-with-a-user-token) shows |
 | Stop the client and release its copy of the secret | [`shutdown`](/docs/api/js-ts/oauth/#oauthclient-shutdown), or `await using` |
 
 ## Create a user-consent URL
@@ -206,11 +206,11 @@ Revoking a token revokes every access and refresh token for that user and applic
 
 ### Reading with a user token
 
-The OAuth client does not wrap `GET /guilds/{guild_id}`, `GET /guilds/{guild_id}/roles` or the fuller profile that `GET /users/@me` returns. A raw `client.rest.request` cannot replace them, because it always sends the bot token
+The dedicated OAuth helpers cover identity, authorization metadata, guild lists and connections. For another delegated user route such as `GET /guilds/{guild_id}`, `GET /guilds/{guild_id}/roles` or `GET /users/@me`, call `client.request(accessToken, { method: "GET", path })` on the OAuth client instead of `client.rest.request`, which always sends the bot token
 
-From the application server, call `fetch` with an `Authorization` header of `Bearer` followed by the user's access token. Build the URL from the selected instance's API base, such as `endpoints.apiPublic` from a bot client's `client.instance.resolve()`, then `/v1` and the route. The community routes need the `guilds` scope, and the current-user route needs `identify`, plus `email` for the email fields
+The `request` method reuses the OAuth client's instance discovery, concurrency limit, timeout, 1 MiB response cap and secret masking without retaining or logging the access token. Community routes need the `guilds` scope, and the current-user route needs `identify`, plus `email` for email fields
 
-Check the response status and validate the body before using it, since the SDK neither decodes nor retries these requests. Keep the access token out of logs, error messages and URLs
+Check the returned status and validate the body before relying on it, since the SDK neither decodes custom route payloads nor retries OAuth requests. Keep the access token out of logs, error messages and URLs
 
 ## Wire it up
 

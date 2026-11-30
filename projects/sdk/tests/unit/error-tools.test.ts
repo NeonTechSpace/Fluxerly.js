@@ -23,6 +23,7 @@ import {
     describeError,
     errors,
     FluxerlyError,
+    GatewayOperationError,
     GuildOperationError,
     HelperError,
     MessageCleanupError,
@@ -565,6 +566,10 @@ const outcomeErrors: readonly (readonly [string, (outcome: (typeof outcomes)[num
     [
         "BotApplicationOperationError",
         (outcome) => new BotApplicationOperationError({ operation: "application.fetch", reason: "network", outcome }),
+    ],
+    [
+        "GatewayOperationError",
+        (outcome) => new GatewayOperationError({ operation: "gateway.fetchBot", reason: "network", outcome }),
     ],
     ["RestRequestError", (outcome) => new RestRequestError({ operation: "rest.request", reason: "network", outcome })],
     [

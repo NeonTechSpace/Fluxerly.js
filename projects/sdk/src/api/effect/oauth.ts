@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
 import {
     createPkce,
+    createState,
     type OAuthPkce,
     type OAuthAuthorizationInput,
     type OAuthAuthorization,
@@ -12,6 +13,8 @@ import {
     type OAuthIdentity,
     type OAuthIntrospection,
     type OAuthOperationFailure,
+    type OAuthRequestInput,
+    type OAuthRequestResponse,
     type OAuthTokens,
 } from "#sdk/oauth"
 import { makeOAuthOwner } from "#sdk/internal/oauth"
@@ -23,9 +26,9 @@ import type { RequestOptions } from "#sdk/client"
  *
  * The application handles consent, browser callbacks, state checks, token storage and refresh coordination
  *
- * The fetchGuilds and fetchConnections methods read the user's communities and connections. Reading one delegated
- * community, its roles or the fuller current-user profile needs a server-side request with the access token.
- * The client.rest.request method always sends the bot token. The Webhooks & OAuth guide's section Reading with a user token shows the request
+ * The fetchGuilds and fetchConnections methods read the user's communities and connections. Use request to call
+ * additional delegated Fluxer API routes with the user's access token, because client.rest.request always sends the
+ * bot token
  *
  * The client keeps a copy of the secret until shutdown and runs at most eight operations at once.
  * While eight are running, another operation fails at once with OAuthOperationError reason busy instead of waiting.
@@ -147,6 +150,24 @@ export interface OAuthClient {
      */
     introspect(token: string, options?: RequestOptions): Effect.Effect<OAuthIntrospection, OAuthOperationFailure>
     /**
+     * Send one delegated REST request to this instance's Fluxer API using the supplied user access token as Bearer
+     * authorization, without retaining or logging the token.
+     * Reuses this OAuth client's instance discovery, concurrency limit of eight, 30,000 ms default timeout and 1 MiB
+     * response cap.
+     * Validates the relative path, query, JSON body and headers locally before sending, rejecting reserved headers and
+     * token-authenticated webhook paths.
+     * Accepted 2xx responses return a frozen status, lower-case headers map and parsed JSON, UTF-8 text or undefined
+     * body.
+     * Failures of GET requests mark details.read for errors.isRetryable, while write failures mark unknown outcomes
+     * where Fluxer may have applied the change. Requests are not retried automatically, and network causes retain only
+     * sanitized transport facts
+     */
+    request<T = unknown>(
+        accessToken: string,
+        input: OAuthRequestInput,
+        options?: RequestOptions,
+    ): Effect.Effect<OAuthRequestResponse<T>, OAuthOperationFailure>
+    /**
      * Permanently stop OAuth work, reject new work, release the client's copied secret and abort active requests.
      * Shutdown waits for fetch and response-reader cleanup.
      * A response-cleanup failure in an active operation fails that operation, while shutdown waits for it and may itself succeed.
@@ -159,7 +180,7 @@ export interface OAuthClient {
 }
 
 /**
- * Create a server-side OAuth client, or generate an S256 PKCE challenge for an authorization request.
+ * Create a server-side OAuth client, or generate S256 PKCE and state values for an authorization request.
  * The create method returns an Effect that requires Scope. Invalid configuration is misuse and dies with ConfigurationError.
  * The application owns consent, callback correlation, state validation, token storage, installation policy and coordinated refresh
  *
@@ -202,6 +223,13 @@ export const oauth: Readonly<{
      * It does not generate or verify the callback's state value
      */
     createPkce: () => OAuthPkce
+    /**
+     * Generate an unpredictable 256-bit base64url state string for one authorization-code flow.
+     * Pass the returned 43-character value to authorizationUrl, store it with the user session and verify it when the
+     * callback arrives.
+     * This synchronous helper returns immediately without a request or storage
+     */
+    createState: () => string
 }> = Object.freeze({
     create: (config: OAuthConfig): Effect.Effect<OAuthClient, never, Scope.Scope> =>
         Effect.gen(function* () {
@@ -226,8 +254,11 @@ export const oauth: Readonly<{
                 fetchConnections: (accessToken: string, options?: RequestOptions) =>
                     owner.fetchConnections(accessToken, options),
                 introspect: (token: string, options?: RequestOptions) => owner.introspect(token, options),
+                request: <T = unknown>(accessToken: string, input: OAuthRequestInput, options?: RequestOptions) =>
+                    owner.request<T>(accessToken, input, options),
                 shutdown: () => owner.shutdown(),
             })
         }),
     createPkce,
+    createState,
 })

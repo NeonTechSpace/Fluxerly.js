@@ -1327,10 +1327,14 @@ export class ClientOwner<M extends MessageCore = Message> {
 
     application<A>(
         operation: BotApplicationOperation,
-        build: () => BotApplicationRequest<A>,
+        build: () => BotApplicationRequest<A> | InputValidationFailure,
         options?: RequestOptions,
     ) {
         return this.#open((token) => this.rest.application(token, operation, build, options))
+    }
+
+    gatewayBot(options?: RequestOptions) {
+        return this.#open((token) => this.rest.gatewayBot(token, options))
     }
 
     getUserResource<K extends "users" | "directMessages">(kind: K, rawId: string) {

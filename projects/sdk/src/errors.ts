@@ -424,6 +424,7 @@ export type Operation =
     | import("./channels.js").ChannelOperation
     | import("./guilds.js").GuildOperation
     | import("./rest.js").RestOperation
+    | import("./gateway.js").GatewayOperation
     | "gateway.send"
     | "logging.configure"
     | "cache.onChange"
@@ -888,6 +889,7 @@ export type DefectReason =
               | import("./webhooks.js").WebhookOperationError
               | import("./users.js").UserOperationError
               | import("./application.js").BotApplicationOperationError
+              | import("./gateway.js").GatewayOperationError
               | import("./oauth.js").OAuthOperationError
               | import("./counts.js").CountOperationError
               | import("./member-chunks.js").MemberChunkError

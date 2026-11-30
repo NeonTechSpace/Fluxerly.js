@@ -108,7 +108,7 @@ import {
     archivedThreadPagination,
     type Pagination,
 } from "#sdk/internal/pagination"
-import { applicationCurrent } from "#sdk/internal/application"
+import { applicationCurrent, applicationPublic } from "#sdk/internal/application"
 import { auditLogPage } from "#sdk/internal/audit-logs"
 import {
     channelCreate,
@@ -187,7 +187,7 @@ import {
 } from "#sdk/internal/moderation"
 import { calculatePermissions, fetchChannelPermissions, fetchPermissions } from "#sdk/internal/permissions"
 import { memberTimeoutState } from "#sdk/internal/timeout-state"
-import { fetchCanManage } from "#sdk/internal/role-hierarchy-workflow"
+import { fetchCanManage, fetchCanManageRole } from "#sdk/internal/role-hierarchy-workflow"
 import {
     directMessageClose,
     directMessageEdit,
@@ -353,6 +353,7 @@ function defineOperations<M extends MessageCore>() {
             call: custom(defaultRestCall<M>, nativeRestCall<M>),
         },
         gateway: {
+            fetchBot: op(0, (owner: Owner, options?: RequestOptions) => owner.gatewayBot(options)),
             // The default API passes its options as a fourth argument, which the public Effect member does not have
             send: op(3, (owner: Owner, shardId: number, opcode: number, data: unknown, ...options: readonly []) =>
                 owner.gatewaySend(shardId, opcode, data, (options as readonly unknown[])[0]),
@@ -361,6 +362,9 @@ function defineOperations<M extends MessageCore>() {
         application: {
             fetch: op(0, (owner: Owner, options?: RequestOptions) =>
                 owner.application("application.fetch", () => applicationCurrent(), options),
+            ),
+            fetchPublic: op(1, (owner: Owner, applicationId: string, options?: RequestOptions) =>
+                owner.application("application.fetchPublic", () => applicationPublic(applicationId), options),
             ),
         },
         users: {
@@ -776,6 +780,9 @@ function defineOperations<M extends MessageCore>() {
             getAll: get((owner: Owner, guildId: string) => owner.getRoleList(guildId)),
             fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.guild("roles.fetchAll", () => roleList(guildId), options),
+            ),
+            fetchCanManage: op(1, (owner: Owner, role: RoleReference, options?: CanManageOptions) =>
+                fetchCanManageRole(owner, role, options),
             ),
             create: op(2, (owner: Owner, guildId: string, input: RoleCreate, options?: AuditedRequestOptions) =>
                 owner.guild("roles.create", () => roleCreate(guildId, input), options),

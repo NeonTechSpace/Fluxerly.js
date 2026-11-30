@@ -119,10 +119,7 @@ const answersRequest = new Set([
     "CHANNEL_MEMBER_COUNTS_UPDATE",
 ])
 /** Dispatches that deliver no event on purpose, so a cache is the only place their fields can show */
-const silent: Readonly<Record<string, string>> = {
-    THREAD_MEMBER_UPDATE:
-        "The bot's own thread membership has no public event, and the update only evicts a cached thread",
-}
+const silent: Readonly<Record<string, string>> = {}
 const handled = new Set(handledDispatchTypes)
 
 /** The public events the built body of a Dispatch delivers, which is none for a silent one */
@@ -381,12 +378,7 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
 }
 
 /** Dispatches that must have reached the client first, for fields that act on what it already holds */
-const setups: Readonly<Record<string, (body: Record<string, any>, f: Fixtures) => Step[]>> = {
-    // The update evicts the cached thread it names, so the thread must be cached for the fields that name it to matter
-    THREAD_MEMBER_UPDATE: (body, f) => [
-        { event: "THREAD_CREATE", payload: f.thread({ id: body.id, guild_id: body.guild_id }) },
-    ],
-}
+const setups: Readonly<Record<string, (body: Record<string, any>, f: Fixtures) => Step[]>> = {}
 
 /** A participant of a call, whose voice state has neither a guild nor a member */
 const callVoiceState = (f: Fixtures) => complete({ guild_id: null, member: null }, voiceStateFields(), f)

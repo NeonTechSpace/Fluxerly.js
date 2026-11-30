@@ -225,9 +225,6 @@ export function fallbackOf(operation) {
 
 /** Routes that no SDK method sends, whose general rule above would mislead. Each states its own fallback and what its row says */
 export const routeExceptions = new Map([
-    // Fluxer's documents list no security for this route, but fluxer_api/src/api/gateway/GatewayRequestService.ts requires a bot
-    // token, divides the bot's guild count by 2,500 (rounded up, minimum 1) for shards and answers with fixed session-start numbers
-    ["GET /gateway/bot", { fallback: "rest", note: "Use client.rest.call. The shard count divides the bot's communities by 2,500, rounded up with a minimum of one, while the session-start numbers remain fixed values rather than measured capacity" }],
     // The SDK calls these two itself when it sends attachments
     ["POST /channels/{}/attachments", { fallback: "rest", note: "Used automatically when sending attachments. Use client.rest.call for a standalone upload plan" }],
     ["POST /channels/{}/attachments/complete", { fallback: "rest", note: "Used automatically for multipart uploads. Use client.rest.call for a standalone completion" }],
@@ -251,8 +248,6 @@ export const routeExceptions = new Map([
     // fluxer_api/src/api/channel/controllers/ChannelController.ts guards it with a captcha check that has no bot exemption, and
     // GroupDmOperationsService.ts requires a friendship, which a bot cannot ask for
     ["PUT /channels/{}/recipients/{}", { fallback: "rest", note: "Needs a friendship with the person, and a solved captcha where Fluxer turns captcha on, which the SDK cannot send. Otherwise use client.rest.call" }],
-    // fluxer_api/src/api/oauth/OAuth2Controller.ts serves it without a token check, so the bot token a raw request sends does no harm
-    ["GET /oauth2/applications/{}/public", { fallback: "rest", note: "Reads another application's public name, icon, scopes and bot. No method sends it. Use client.rest.call" }],
     // fluxer_api/src/api/webhook/WebhookController.ts turns a GitHub, Slack, Instatus or LibreDesk notification into a message.
     // The service posts to the webhook's URL itself, and client.rest.request refuses webhook token paths
     ...["POST /webhooks/{}/{}/github", "POST /webhooks/{}/{}/slack", "POST /webhooks/{}/{}/instatus", "POST /webhooks/{}/{}/libredesk"].map((route) => [
@@ -417,7 +412,7 @@ async function main() {
     const effectGaps = operations.filter((operation) => operation.routes.length && !effect(referencePath(operation.name))).map((operation) => operation.name)
     if (effectGaps.length) throw new Error(`The Effect reference lacks ${effectGaps.join(", ")}`)
 
-    const escapeHatches = new Set(["client.rest.request", "client.rest.call"])
+    const escapeHatches = new Set(["client.rest.request", "client.rest.call", "OAuthClient.request"])
     const mapped = operations.filter((operation) => !escapeHatches.has(operation.name))
     const typedRoutes = typedRestRoutes(await readFile(join(sdk, "src/rest-routes.ts"), "utf8"))
     const { map, missingDocs, unknownRoutes } = endpointMap({ kept, docs, operations: mapped, reference, typedRoutes })

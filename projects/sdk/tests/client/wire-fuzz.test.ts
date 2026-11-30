@@ -402,6 +402,7 @@ const recordedEvents: readonly EventName[] = [
     "threadDelete",
     "threadListSync",
     "threadMembersUpdate",
+    "threadMemberUpdate",
     "presenceUpdate",
     "voiceStateUpdate",
     "guildMemberAdd",
@@ -843,10 +844,8 @@ const gatewayTargets: readonly GatewayTarget[] = [
         ],
     },
     {
-        // The bot's own thread membership has no public event and only updates the channel cache
         type: "THREAD_MEMBER_UPDATE",
         bases: (w) => [{ ...w.ownMember(w.thread.id), muted: false, mute_config: null, guild_id: w.ids.guild }],
-        deliveries: () => 0,
     },
     { type: "PRESENCE_UPDATE", bases: (w) => [w.presence] },
     {

@@ -19,6 +19,8 @@ import type {
     OAuthIntrospection,
     OAuthOperation,
     OAuthOperationError,
+    OAuthRequestInput,
+    OAuthRequestResponse,
     OAuthTokens,
 } from "#sdk/oauth"
 import { OAuthOperationError as OAuthError, oauthCredential } from "#sdk/oauth"
@@ -27,12 +29,14 @@ import type * as Context from "effect/Context"
 import { apiErrorDetail, unrecognizedProviderCode } from "#sdk/api-errors"
 import { ClientClosedError, ConfigurationError, ConnectionError, RateLimitError } from "#sdk/errors"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
+import { encodeCallerQuery, validateCallerPath } from "#sdk/internal/rest/request"
+import { callerRouteTemplate } from "#sdk/internal/rate-limits"
 import { failures, mapFailureCause, TransportError, withDeadline } from "#sdk/internal/effect-failures"
 import { nowMs } from "#sdk/internal/clock"
 import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
 import { InstanceResolver, instanceConfiguration } from "#sdk/internal/instance"
 import { guildList } from "#sdk/internal/guild-lifecycle"
-import { identifier, inputId, int32, record } from "#sdk/internal/decode/primitives"
+import { fieldsOnce, identifier, inputId, int32, record } from "#sdk/internal/decode/primitives"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { failingFieldPath } from "#sdk/internal/decode/trace"
 import { readCaller, suspendInput, suspendMarked } from "#sdk/internal/defects"
@@ -296,14 +300,23 @@ function inputError(
     })
 }
 
-function responseError(operation: OAuthOperation, status: number, responseField?: string): OAuthOperationError {
-    const mutation = operation === "oauth.exchangeCode" || operation === "oauth.refresh" || operation === "oauth.revoke"
+function responseError(
+    operation: OAuthOperation,
+    status: number,
+    responseField?: string,
+    read?: boolean,
+): OAuthOperationError {
+    const mutation =
+        read === undefined
+            ? operation === "oauth.exchangeCode" || operation === "oauth.refresh" || operation === "oauth.revoke"
+            : !read
     return new OAuthError({
         operation,
         reason: "response",
         outcome: mutation ? "unknown" : "rejected",
         status,
         responseField,
+        read,
     })
 }
 
@@ -311,9 +324,9 @@ function operationError(
     operation: OAuthOperation,
     response: Response | undefined,
     cause: "notDispatched" | "unknown",
-    details: { readonly body?: unknown; readonly cause?: unknown } = {},
+    details: { readonly body?: unknown; readonly cause?: unknown; readonly read?: boolean | undefined } = {},
 ): OAuthOperationError {
-    const { body, cause: networkCause } = details
+    const { body, cause: networkCause, read } = details
     const apiError = apiErrorDetail(body)
     const providerCode = unrecognizedProviderCode(body)
     const oauthError =
@@ -330,7 +343,13 @@ function operationError(
             ? body.error
             : null
     if (!response)
-        return new OAuthError({ operation, reason: "network", outcome: cause, cause: new TransportError(networkCause) })
+        return new OAuthError({
+            operation,
+            reason: "network",
+            outcome: cause,
+            read,
+            cause: new TransportError(networkCause),
+        })
     if (response.status === 429)
         return new OAuthError({
             operation,
@@ -341,8 +360,12 @@ function operationError(
             oauthError,
             apiError,
             providerCode,
+            read,
         })
-    const mutation = operation === "oauth.exchangeCode" || operation === "oauth.refresh" || operation === "oauth.revoke"
+    const mutation =
+        read === undefined
+            ? operation === "oauth.exchangeCode" || operation === "oauth.refresh" || operation === "oauth.revoke"
+            : !read
     return new OAuthError({
         operation,
         reason: "rejected",
@@ -351,7 +374,118 @@ function operationError(
         oauthError,
         apiError,
         providerCode,
+        read,
     })
+}
+
+const requestMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const
+const requestInputKeys = ["method", "path", "query", "body", "headers"]
+const forbiddenRequestHeaders = new Set([
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+])
+const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const headerUnsafeValuePattern = /[\r\n\0]/
+
+function validateRequestHeaders(rawHeaders: unknown, hasBody: boolean): Record<string, string> | OAuthOperationError {
+    const headers: Record<string, string> = {}
+    if (rawHeaders === undefined) return headers
+    if (!record(rawHeaders))
+        return inputError(
+            "oauth.request",
+            "headers",
+            "type",
+            "OAuth request headers must be an object of string values",
+        )
+    const seen = new Set<string>()
+    for (const [name, value] of Object.entries(rawHeaders)) {
+        if (!headerNamePattern.test(name))
+            return inputError(
+                "oauth.request",
+                "headers",
+                "format",
+                "OAuth request header names must be valid HTTP header tokens",
+            )
+        const lower = name.toLowerCase()
+        if (seen.has(lower))
+            return inputError(
+                "oauth.request",
+                "headers",
+                "unique",
+                "OAuth request headers must not repeat a header name with different casing",
+            )
+        seen.add(lower)
+        if (forbiddenRequestHeaders.has(lower))
+            return inputError(
+                "oauth.request",
+                "headers",
+                "allowedValue",
+                "Reserved request headers such as Authorization, Cookie and Host are managed by the SDK and cannot be overridden",
+            )
+        if (hasBody && lower === "content-type")
+            return inputError(
+                "oauth.request",
+                "headers",
+                "relationship",
+                "OAuth request headers cannot set Content-Type when body is provided",
+            )
+        if (typeof value !== "string")
+            return inputError("oauth.request", "headers", "type", "OAuth request header values must be strings")
+        if (headerUnsafeValuePattern.test(value))
+            return inputError(
+                "oauth.request",
+                "headers",
+                "format",
+                "OAuth request header values must not contain CR, LF or NUL characters",
+            )
+        headers[lower] = value
+    }
+    return headers
+}
+
+async function decodeRawResponse<T>(
+    response: Response,
+    state: { reader: ReadableStreamDefaultReader<Uint8Array> | undefined; done: boolean },
+): Promise<OAuthRequestResponse<T>> {
+    const headers: Record<string, string> = {}
+    response.headers.forEach((value, name) => {
+        headers[name.toLowerCase()] = value
+    })
+    const frozenHeaders = Object.freeze(headers)
+    if (response.status === 204 || response.status === 205 || response.body === null)
+        return Object.freeze({ status: response.status, headers: frozenHeaders, body: undefined as T })
+    const bytes = await body(response, state)
+    if (bytes.byteLength === 0)
+        return Object.freeze({ status: response.status, headers: frozenHeaders, body: undefined as T })
+    const mediaType = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase()
+    const decodedText = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    if (mediaType === "application/json" || mediaType.endsWith("+json"))
+        return Object.freeze({
+            status: response.status,
+            headers: frozenHeaders,
+            body: JSON.parse(decodedText) as T,
+        })
+    if (mediaType.startsWith("text/"))
+        return Object.freeze({ status: response.status, headers: frozenHeaders, body: decodedText as T })
+    if (mediaType === "") {
+        try {
+            return Object.freeze({
+                status: response.status,
+                headers: frozenHeaders,
+                body: JSON.parse(decodedText) as T,
+            })
+        } catch {
+            // allow-silent: Absent content-type falls back to UTF-8 text when the body is not JSON
+            return Object.freeze({ status: response.status, headers: frozenHeaders, body: decodedText as T })
+        }
+    }
+    throw new Error("unsupported response content type")
 }
 
 async function body(
@@ -484,6 +618,7 @@ export class OAuthOwner {
             secret: string,
             progress: { knownResponseFailure: OAuthOperationError | undefined },
         ) => Effect.Effect<A, OAuthOperationError>,
+        read?: boolean,
     ): Effect.Effect<A, OAuthOperationError | ClientClosedError> {
         return Clock.clockWith((clock) =>
             suspendMarked<A, OAuthOperationError | ClientClosedError, never>(() => {
@@ -510,20 +645,26 @@ export class OAuthOwner {
                             reason: "input",
                             outcome: "notDispatched",
                             inputValidation: limit.detail,
+                            read,
                         }),
                     )
                 if (limit === "invalid")
                     return Effect.fail(
-                        inputError(
+                        new OAuthError({
                             operation,
-                            "options",
-                            "format",
-                            "OAuth operation options may contain only a timeoutMs integer from 1 through 2,147,483,647",
-                        ),
+                            reason: "input",
+                            outcome: "notDispatched",
+                            inputValidation: inputValidationFailure(
+                                "options",
+                                "format",
+                                "OAuth operation options may contain only a timeoutMs integer from 1 through 2,147,483,647",
+                            ).detail,
+                            read,
+                        }),
                     )
                 if (this.#closed || !this.#secret) return Effect.fail(closedBeforeSend())
                 if (this.#active >= maximumConcurrentRequests)
-                    return Effect.fail(new OAuthError({ operation, reason: "busy", outcome: "notDispatched" }))
+                    return Effect.fail(new OAuthError({ operation, reason: "busy", outcome: "notDispatched", read }))
                 this.#active += 1
                 const completed = Deferred.makeUnsafe<void>()
                 this.#operations.add(completed)
@@ -535,7 +676,7 @@ export class OAuthOwner {
                 return this.instance.resolve().pipe(
                     withDeadline(
                         deadline,
-                        () => new OAuthError({ operation, reason: "timeout", outcome: "notDispatched" }),
+                        () => new OAuthError({ operation, reason: "timeout", outcome: "notDispatched", read }),
                     ),
                     mapFailureCause(
                         failures(OAuthError, ClientClosedError, RateLimitError, ConnectionError),
@@ -556,11 +697,13 @@ export class OAuthOwner {
                                             outcome: "notDispatched",
                                             status: 429,
                                             retryAfterMs: error.retryAfterMs,
+                                            read,
                                         })
                                       : new OAuthError({
                                             operation,
                                             reason: "network",
                                             outcome: "notDispatched",
+                                            read,
                                             cause: new TransportError(error),
                                         }),
                     ),
@@ -572,7 +715,7 @@ export class OAuthOwner {
                                       Math.max(1, deadline - (nowMs(clock) - started)),
                                       () =>
                                           progress.knownResponseFailure ??
-                                          new OAuthError({ operation, reason: "timeout", outcome: "unknown" }),
+                                          new OAuthError({ operation, reason: "timeout", outcome: "unknown", read }),
                                   ),
                               ),
                     ),
@@ -787,6 +930,11 @@ export class OAuthOwner {
         decode: (body: unknown) => A | undefined,
         progress: { knownResponseFailure: OAuthOperationError | undefined },
         emptyResponse = false,
+        settings?: {
+            readonly read?: boolean
+            readonly rawResponse?: boolean
+            readonly logRoute?: string
+        },
     ): Effect.Effect<A, OAuthOperationError> {
         // What the Debug request record reports: The status and the time until response headers, as REST records it
         const seen: { status: number | null; durationMs: number | null } = { status: null, durationMs: null }
@@ -796,13 +944,24 @@ export class OAuthOwner {
                 seen.status = status
                 seen.durationMs = Math.round(nowMs(clock) - started)
             }
-            return this.#exchange(operation, api, path, init, decode, progress, emptyResponse, responded).pipe(
+            return this.#exchange(
+                operation,
+                api,
+                path,
+                init,
+                decode,
+                progress,
+                emptyResponse,
+                responded,
+                settings?.read,
+                settings?.rawResponse ?? false,
+            ).pipe(
                 Effect.onExit((exit) =>
                     Effect.withFiber((fiber) =>
                         Effect.sync(() =>
                             this.#logRequest(
                                 init.method ?? "GET",
-                                path,
+                                settings?.logRoute ?? path.split("?")[0]!,
                                 seen.status,
                                 seen.durationMs ?? Math.round(nowMs(clock) - started),
                                 exit,
@@ -819,14 +978,13 @@ export class OAuthOwner {
      * form, body or Authorization value */
     #logRequest(
         method: string,
-        path: string,
+        route: string,
         status: number | null,
         durationMs: number,
         exit: Exit.Exit<unknown, unknown>,
         context: Context.Context<never>,
     ) {
         if (!this.logging.enabled("debug", "rest")) return
-        const route = path.split("?")[0]!
         const outcome =
             status !== null
                 ? `returned ${status}`
@@ -858,6 +1016,8 @@ export class OAuthOwner {
         progress: { knownResponseFailure: OAuthOperationError | undefined },
         emptyResponse: boolean,
         responded: (status: number) => void,
+        read?: boolean,
+        rawResponse = false,
     ): Effect.Effect<A, OAuthOperationError> {
         return Effect.acquireUseRelease(
             Effect.sync(
@@ -910,10 +1070,12 @@ export class OAuthOwner {
                                         operation,
                                         response,
                                         "unknown",
+                                        { read },
                                     )
                                 state.settleResponse()
                                 if (state.controller.signal.aborted)
-                                    throw operationError(operation, response, "unknown")
+                                    throw operationError(operation, response, "unknown", { read })
+                                if (rawResponse && response.ok) return (await decodeRawResponse(response, state)) as A
                                 const decoded =
                                     response.status === 204
                                         ? undefined
@@ -921,12 +1083,17 @@ export class OAuthOwner {
                                           ? (await body(response, state), undefined)
                                           : await json(response, state)
                                 if (!response.ok)
-                                    throw operationError(operation, response, "unknown", { body: decoded })
+                                    throw operationError(operation, response, "unknown", { body: decoded, read })
                                 if (emptyResponse) return true as A
                                 const result = decode(decoded)
                                 // Name the field the decoder stopped at, as REST does, without keeping any value
                                 if (result === undefined)
-                                    throw responseError(operation, response.status, failingFieldPath(decode, decoded))
+                                    throw responseError(
+                                        operation,
+                                        response.status,
+                                        failingFieldPath(decode, decoded),
+                                        read,
+                                    )
                                 return result
                             } catch (error) {
                                 if (error instanceof OAuthError) throw error
@@ -938,14 +1105,15 @@ export class OAuthOwner {
                                               reason: "network",
                                               outcome: "unknown",
                                               status: response.status,
+                                              read,
                                               cause: error,
                                           })
-                                        : responseError(operation, response.status)
+                                        : responseError(operation, response.status, undefined, read)
                                 throw operationError(
                                     operation,
                                     response,
                                     state.dispatched ? "unknown" : "notDispatched",
-                                    { cause: error },
+                                    { cause: error, read },
                                 )
                             } finally {
                                 state.settleResponse()
@@ -978,6 +1146,7 @@ export class OAuthOwner {
                                   operation,
                                   reason: "network",
                                   outcome: "unknown",
+                                  read,
                                   cause: new TransportError(error),
                               }),
                 }),
@@ -1323,6 +1492,133 @@ export class OAuthOwner {
                 progress,
             ),
         )
+    }
+
+    request<T = unknown>(
+        accessToken: string,
+        input: OAuthRequestInput,
+        options?: RequestOptions,
+    ): Effect.Effect<OAuthRequestResponse<T>, OAuthOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
+                return Effect.fail(
+                    inputError(
+                        "oauth.request",
+                        "accessToken",
+                        "format",
+                        "Access token must be a non-empty string without CR, LF or NUL characters",
+                    ),
+                )
+            if (!record(input))
+                return Effect.fail(
+                    inputError("oauth.request", "input", "type", "OAuth request input must be an object"),
+                )
+            const unsupported = unsupportedKeyFailure(input, requestInputKeys, "input", "the OAuth request")
+            if (unsupported) return Effect.fail(unsupportedInput("oauth.request", unsupported))
+            const field = fieldsOnce(input)
+            const method = field("method")
+            if (typeof method !== "string" || !(requestMethods as readonly string[]).includes(method))
+                return Effect.fail(
+                    inputError(
+                        "oauth.request",
+                        "method",
+                        "allowedValue",
+                        "OAuth request method must be GET, POST, PUT, PATCH or DELETE",
+                    ),
+                )
+            const isRead = method === "GET"
+            const rawPath = field("path")
+            const pathInvalid = validateCallerPath(rawPath)
+            if (pathInvalid)
+                return Effect.fail(
+                    new OAuthError({
+                        operation: "oauth.request",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: pathInvalid.detail,
+                        read: isRead,
+                    }),
+                )
+            const pathname = rawPath as string
+            const encodedQuery = encodeCallerQuery(field("query"))
+            if (encodedQuery instanceof InputValidationFailure)
+                return Effect.fail(
+                    new OAuthError({
+                        operation: "oauth.request",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: encodedQuery.detail,
+                        read: isRead,
+                    }),
+                )
+            const rawBody = field("body")
+            if (isRead && rawBody !== undefined)
+                return Effect.fail(
+                    new OAuthError({
+                        operation: "oauth.request",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: inputValidationFailure(
+                            "body",
+                            "relationship",
+                            "GET requests cannot have a body",
+                        ).detail,
+                        read: true,
+                    }),
+                )
+            let jsonBody: string | undefined
+            if (rawBody !== undefined) {
+                try {
+                    jsonBody = JSON.stringify(rawBody)
+                } catch {
+                    // allow-silent: An unserializable body becomes the typed input failure returned below
+                    jsonBody = undefined
+                }
+                if (jsonBody === undefined)
+                    return Effect.fail(
+                        new OAuthError({
+                            operation: "oauth.request",
+                            reason: "input",
+                            outcome: "notDispatched",
+                            inputValidation: inputValidationFailure(
+                                "body",
+                                "type",
+                                "OAuth request bodies must be JSON-serializable",
+                            ).detail,
+                            read: false,
+                        }),
+                    )
+            }
+            const validatedHeaders = validateRequestHeaders(field("headers"), jsonBody !== undefined)
+            if (validatedHeaders instanceof OAuthError) return Effect.fail(validatedHeaders)
+            const headers: Record<string, string> = {
+                ...validatedHeaders,
+                authorization: `Bearer ${accessToken}`,
+                ...(jsonBody === undefined ? {} : { "content-type": "application/json" }),
+            }
+            const targetPath = encodedQuery ? `${pathname}?${encodedQuery}` : pathname
+            const logRoute = callerRouteTemplate(pathname)
+            return this.#run(
+                "oauth.request",
+                options,
+                (api, _webapp, _secret, progress) =>
+                    this.#request<OAuthRequestResponse<T>>(
+                        "oauth.request",
+                        `${api}/v1`,
+                        targetPath,
+                        {
+                            method,
+                            headers,
+                            ...(jsonBody === undefined ? {} : { body: jsonBody }),
+                        },
+                        () => undefined,
+                        progress,
+                        false,
+                        { read: isRead, rawResponse: true, logRoute },
+                    ),
+                isRead,
+            )
+        })
     }
 }
 

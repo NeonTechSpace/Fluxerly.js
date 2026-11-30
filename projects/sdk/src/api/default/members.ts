@@ -539,10 +539,11 @@ export interface Members {
     /**
      * Check whether the bot, or the member named by options.actorUserId, is above a target member in the community's role hierarchy.
      * Pass actorUserId to check a moderator who ran a command, such as `{ actorUserId: message.author.id }`.
-     * The helper fetches fresh guild, actor member, target member and role data in parallel, then applies hierarchy.canManage.
-     * One default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers those reads.
+     * By default the helper fetches fresh guild, actor member, target member and role data in parallel, then applies hierarchy.canManage.
+     * Pass `{ preferCache: true }` to reuse enabled guild, member and role caches when every required snapshot is present.
+     * One default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers any remote reads.
      * Failure or cancellation waits for sibling request cleanup.
-     * No cache is read first and no helper result is retained, but underlying reads can still populate enabled resource caches.
+     * No helper result is retained, while underlying reads can still populate enabled resource caches.
      * A true result covers only hierarchy using four separate observations that may change before an action.
      * It does not check permission bits or MFA, authorize an action or perform it
      *

@@ -24,6 +24,7 @@ import {
 import type { MemberChunkError } from "#sdk/member-chunks"
 import type { CountOperationError } from "#sdk/counts"
 import type { BotApplicationOperationError } from "#sdk/application"
+import type { GatewayOperationError } from "#sdk/gateway"
 import type { PresenceError } from "#sdk/presence"
 import type { UserOperationError } from "#sdk/users"
 import type { WebhookOperationError } from "#sdk/webhooks"
@@ -61,6 +62,7 @@ export type OperationFailure =
     | WebhookOperationError
     | UserOperationError
     | BotApplicationOperationError
+    | GatewayOperationError
     | CountOperationError
     | MemberChunkError
     | PresenceError

@@ -1,11 +1,12 @@
 import type { ResultAsync } from "neverthrow"
 import type { OperationOptions } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { GatewaySendFailure } from "#sdk/gateway"
+import type { GatewayBotInfo, GatewayOperationFailure, GatewaySendFailure } from "#sdk/gateway"
+import type { RequestOptions } from "./options.js"
 
 /**
- * Send gateway commands that have no SDK method, on this client's ready shards.
- * This is an advanced escape hatch: The SDK validates the frame locally but does not know the command's meaning,
+ * Read bot gateway guidance from Fluxer and send gateway commands that have no SDK method on this client's ready shards.
+ * Sending commands is an advanced escape hatch: The SDK validates the frame locally but does not know the command's meaning,
  * and Fluxer closes the connection, ending the client, for commands it rejects.
  * Observe dispatch replies to these commands through the raw event, subscribing before sending.
  * The raw event receives only opcode 0 dispatches. Observe an opcode 12 Gateway Error reply through `client.on("gatewayError", ...)` instead
@@ -13,6 +14,33 @@ import type { GatewaySendFailure } from "#sdk/gateway"
  * @category Client and lifecycle
  */
 export interface GatewayCommands {
+    /**
+     * Fetch live gateway connection guidance from GET /gateway/bot for this bot token.
+     * No gateway connection is required. The GET uses shared request limits, the client's default deadline
+     * (rest.defaultTimeoutMs, 30,000 ms unless configured) and at most two transient read retries.
+     * The frozen result holds the gateway WebSocket URL, recommended shard count and session start limit values without
+     * caching, because all three describe live server state.
+     * The timeoutMs option bounds this read only and does not change the gateway startup deadline.
+     * Cancelling it affects only this read and never changes connection state
+     *
+     * @remarks
+     * Input, HTTP and malformed-response failures return GatewayOperationError. Closure returns ClientClosedError.
+     * Abort waits for cleanup and returns CancelledError. A malformed signal returns ConfigurationError before anything
+     * is sent. Unexpected failures reject with SdkDefect
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly"
+     * export async function gatewayBotExample(client: Client) {
+     *     const info = await client.gateway.fetchBot()
+     *     return info.isErr() ? info : { url: info.value.url, shards: info.value.shards }
+     * }
+     * ```
+     */
+    fetchBot(
+        options?: RequestOptions,
+    ): ResultAsync<GatewayBotInfo, GatewayOperationFailure | CancelledError | ConfigurationError>
+
     /**
      * Send one command frame { op, d } on a Connected local shard.
      * The data is copied through JSON encoding when the operation starts, so later changes to it have no effect, and the

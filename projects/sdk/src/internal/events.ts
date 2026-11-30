@@ -1002,6 +1002,7 @@ export class EventBus<M extends MessageCore = Message> {
         threadDelete: new Set(),
         threadListSync: new Set(),
         threadMembersUpdate: new Set(),
+        threadMemberUpdate: new Set(),
         channelPinsUpdate: new Set(),
         guildMemberAdd: new Set(),
         guildMemberUpdate: new Set(),

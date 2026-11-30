@@ -530,3 +530,84 @@ test("format.escapeMarkdown rejects non-string input with HelperError in both en
         })
     }
 })
+
+test("permissionBits.overwrite builds frozen overwrites from masks or names and defaults omitted masks to 0n", () => {
+    expect(native.permissionBits.overwrite).toBe(defaultApi.permissionBits.overwrite)
+
+    const emptyRole = defaultApi.permissionBits.overwrite({ id: " 20 ", type: "role" })
+    expect(emptyRole).toEqual({ id: "20", type: "role", allow: 0n, deny: 0n })
+    expect(Object.isFrozen(emptyRole)).toBe(true)
+
+    const namedAndMasked = defaultApi.permissionBits.overwrite({
+        id: "123456789012345678",
+        type: "member",
+        allow: defaultApi.Permissions.ViewChannel | defaultApi.Permissions.ReadMessageHistory,
+        deny: ["SendMessages", "AddReactions", "SendMessages"],
+    })
+    expect(namedAndMasked).toEqual({
+        id: "123456789012345678",
+        type: "member",
+        allow: defaultApi.Permissions.ViewChannel | defaultApi.Permissions.ReadMessageHistory,
+        deny: defaultApi.Permissions.SendMessages | defaultApi.Permissions.AddReactions,
+    })
+    expect(Object.isFrozen(namedAndMasked)).toBe(true)
+
+    const fullMask = (1n << 64n) - 1n
+    const explicitUndefined = native.permissionBits.overwrite({
+        id: "0",
+        type: "role",
+        allow: undefined,
+        deny: fullMask,
+    })
+    expect(explicitUndefined).toEqual({ id: "0", type: "role", allow: 0n, deny: fullMask })
+    expect(defaultApi.permissionBits.sameOverwrites([namedAndMasked], [namedAndMasked])).toBe(true)
+
+    // Each property is read once so mutating getters cannot bypass validation
+    let reads = 0
+    const singleRead = defaultApi.permissionBits.overwrite({
+        get id() {
+            reads += 1
+            return reads === 1 ? "42" : "invalid"
+        },
+        type: "role",
+        allow: ["ViewChannel"],
+    })
+    expect(singleRead).toEqual({ id: "42", type: "role", allow: defaultApi.Permissions.ViewChannel, deny: 0n })
+    expect(reads).toBe(1)
+})
+
+test("permissionBits.overwrite rejects invalid objects, IDs, types and permission masks with HelperError", () => {
+    for (const badId of ["", "01", "abc", 42, null, undefined, "9223372036854775808"]) {
+        expect(thrown(() => defaultApi.permissionBits.overwrite({ id: badId as never, type: "role" }))).toMatchObject({
+            _tag: "HelperError",
+            operation: "permissionBits.overwrite",
+            reason: "id",
+        })
+    }
+
+    for (const invalid of [
+        undefined,
+        null,
+        [],
+        "role",
+        { id: "20", type: "role", extra: true },
+        { id: "20", type: "user" },
+        { id: "20", type: 0 },
+        { id: "20" },
+        { id: "20", type: "role", allow: -1n },
+        { id: "20", type: "role", allow: 1n << 64n },
+        { id: "20", type: "role", deny: -1n },
+        { id: "20", type: "role", deny: 1n << 64n },
+        { id: "20", type: "role", allow: "ViewChannel" },
+        { id: "20", type: "role", deny: 123 },
+        { id: "20", type: "role", allow: null },
+        { id: "20", type: "role", allow: ["UnknownPermission"] },
+        { id: "20", type: "role", deny: [42] },
+    ]) {
+        expect(thrown(() => defaultApi.permissionBits.overwrite(invalid as never))).toMatchObject({
+            _tag: "HelperError",
+            operation: "permissionBits.overwrite",
+            reason: "permissionBits",
+        })
+    }
+})

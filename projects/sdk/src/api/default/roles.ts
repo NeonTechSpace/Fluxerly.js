@@ -9,7 +9,7 @@ import type {
     GuildOperationFailure,
 } from "#sdk/guilds"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { RequestOptions, AuditedRequestOptions } from "./options.js"
+import type { RequestOptions, AuditedRequestOptions, CanManageOptions } from "./options.js"
 
 /**
  * Create, edit, order and delete community roles, or read their current or cached data.
@@ -25,7 +25,7 @@ import type { RequestOptions, AuditedRequestOptions } from "./options.js"
  * Inputs are copied when called.
  * Results are snapshots, not gateway acknowledgement.
  * Role permissions use bigint, which requires explicit conversion before JSON serialization.
- * Every remote role mutation accepts AuditedRequestOptions. The fetchAll method rejects auditReason
+ * Every remote role mutation accepts AuditedRequestOptions. The fetchAll and fetchCanManage methods reject auditReason
  *
  * @category Roles and permissions
  */
@@ -82,6 +82,29 @@ export interface Roles {
         guildId: string,
         options?: RequestOptions,
     ): ResultAsync<readonly GuildRole[], GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Check whether the bot, or the member named by options.actorUserId, can manage a target role in the community's role hierarchy.
+     * Pass actorUserId to check a moderator who ran a command, such as `{ actorUserId: message.author.id }`.
+     * By default the helper fetches fresh guild, actor member and role data in parallel, then applies hierarchy.canManageRole.
+     * Pass `{ preferCache: true }` to reuse enabled guild, member and role caches when every required snapshot is present.
+     * Fails with reason notFound when the community's role list does not contain the requested role ID.
+     * One default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers any remote reads.
+     * Failure or cancellation waits for sibling request cleanup.
+     * No helper result is retained, while underlying reads can still populate enabled resource caches.
+     * A true result covers only hierarchy using separate observations that may change before an action.
+     * It does not check permission bits or MFA, authorize an action or perform it
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly"
+     * export const canManageRoleExample = (client: Client, guildId: string, id: string) =>
+     *     client.roles.fetchCanManage({ guildId, id })
+     * ```
+     */
+    fetchCanManage(
+        role: RoleReference,
+        options?: CanManageOptions,
+    ): ResultAsync<boolean, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Create a role with a name, optional color and permission flags.
      * The permissions input defaults to 0n, rather than copying the everyone role's grants.

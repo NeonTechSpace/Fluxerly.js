@@ -28,13 +28,61 @@ export interface BotApplication {
 }
 
 /**
+ * Public bot account metadata embedded in a public application lookup.
+ * The object is frozen and never exposes authentication tokens
+ *
+ * @category Client and lifecycle
+ */
+export interface PublicApplicationBot {
+    /** Decimal ID of the bot user */
+    readonly id: string
+    /** Bot username */
+    readonly username: string
+    /** Bot discriminator */
+    readonly discriminator: string
+    /** Bot avatar hash, or null when absent */
+    readonly avatar: string | null
+    /** Bot banner hash, or null when absent */
+    readonly banner: string | null
+    /** Bot bio, or null when absent */
+    readonly bio: string | null
+    /** Bot user flags bitmask reported by Fluxer */
+    readonly flags: number
+}
+
+/**
+ * Public OAuth2 application details returned by application.fetchPublic.
+ * The SDK freezes this result without caching it, and excludes current_user and any bot token field
+ *
+ * @category Client and lifecycle
+ */
+export interface PublicApplication {
+    /** Decimal application ID */
+    readonly id: string
+    /** Provider application name */
+    readonly name: string
+    /** Provider application icon hash, or null when absent */
+    readonly icon: string | null
+    /** Provider application description, or null when absent */
+    readonly description: string | null
+    /** Registered OAuth2 redirect URIs */
+    readonly redirectUris: readonly string[]
+    /** Available OAuth2 scopes */
+    readonly scopes: readonly string[]
+    /** Whether Fluxer currently permits non-owners to install this bot */
+    readonly botPublic: boolean
+    /** Public bot user metadata, or null when the application has no bot user */
+    readonly bot: PublicApplicationBot | null
+}
+
+/**
  * Operation name included in application-read failures
  *
  * @category Errors
  */
-export type BotApplicationOperation = "application.fetch"
+export type BotApplicationOperation = "application.fetch" | "application.fetchPublic"
 
-/** The SDK could not read the current bot application.
+/** The SDK could not read bot application details.
  * Local input checks, the connection, the deadline or an unusable Fluxer response stopped the read.
  * Metadata includes no credentials, private application fields or upstream response bodies.
  * This read cannot modify the application, even when its request outcome is unknown

@@ -1,4 +1,4 @@
-import { Effect, Exit, Scope } from "effect"
+import { Cause, Effect, Exit, Scope } from "effect"
 import { afterEach, expect, test, vi } from "vitest"
 import {
     SdkDefect,
@@ -525,5 +525,305 @@ test("highestRole and canManageRole reject malformed input in both APIs", () => 
             undefined as never,
         ]
         for (const value of badInput) expectInputError(() => helpers.canManageRole(value), "hierarchy.canManageRole")
+    }
+})
+
+test.each(modes)(
+    "%s roles.fetchCanManage evaluates owner, higher, equal, tied, lower, everyone and explicit actors",
+    async (mode) => {
+        const calls: string[] = []
+        let ownerId = "1"
+        let selfRoles: readonly string[] = ["100"]
+        let actorRoles: readonly string[] = ["101"]
+        let rolesPayload = [
+            wireRole("20", 0),
+            wireRole("99", 2),
+            wireRole("100", 2),
+            wireRole("101", 1),
+            wireRole("102", 3),
+        ]
+        stubFetchWithHostedDiscovery(async (url: string) => {
+            const path = new URL(url).pathname
+            calls.push(path)
+            if (path === "/api/v1/guilds/20")
+                return Response.json({ id: "20", owner_id: ownerId, name: "fixture", features: [] })
+            if (path === "/api/v1/guilds/20/members/@me")
+                return Response.json({
+                    user: { id: "2", username: "bot", bot: true },
+                    roles: selfRoles,
+                    joined_at: "2026-09-08T12:00:00.000Z",
+                })
+            if (path === "/api/v1/guilds/20/members/1")
+                return Response.json({
+                    user: { id: "1", username: "owner" },
+                    roles: [],
+                    joined_at: "2026-09-08T12:00:00.000Z",
+                })
+            if (path === "/api/v1/guilds/20/members/5")
+                return Response.json({
+                    user: { id: "5", username: "mod" },
+                    roles: actorRoles,
+                    joined_at: "2026-09-08T12:00:00.000Z",
+                })
+            if (path === "/api/v1/guilds/20/roles") return Response.json(rolesPayload)
+            return new Response(null, { status: 404 })
+        })
+
+        const run = async (
+            target: { guildId: string; id: string },
+            options?: { actorUserId?: string; preferCache?: boolean; timeoutMs?: number },
+        ) => {
+            if (mode === "default") {
+                const client = createClient({ token: "fixture" })
+                try {
+                    const result = await client.roles.fetchCanManage(target, options)
+                    return result.isOk() ? { answer: result.value } : { failure: result.error }
+                } finally {
+                    await client.shutdown()
+                }
+            }
+            return Effect.runPromise(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const client = yield* createNative({ token: "fixture" })
+                        return yield* client.roles.fetchCanManage(target, options).pipe(
+                            Effect.match({
+                                onFailure: (failure) => ({ failure }),
+                                onSuccess: (answer) => ({ answer }),
+                            }),
+                        )
+                    }),
+                ),
+            )
+        }
+
+        // Bot holds role 100 (pos 2): Manages lower role 101 (pos 1) and everyone role 20 (pos 0)
+        expect(await run({ guildId: "20", id: "101" })).toEqual({ answer: true })
+        expect(new Set(calls)).toEqual(
+            new Set(["/api/v1/guilds/20", "/api/v1/guilds/20/members/@me", "/api/v1/guilds/20/roles"]),
+        )
+        expect(await run({ guildId: "20", id: "20" })).toEqual({ answer: true })
+        // Same role (100), higher tied ID (99 at pos 2 < 100), and higher pos (102 at pos 3) are not manageable
+        expect(await run({ guildId: "20", id: "100" })).toEqual({ answer: false })
+        expect(await run({ guildId: "20", id: "99" })).toEqual({ answer: false })
+        expect(await run({ guildId: "20", id: "102" })).toEqual({ answer: false })
+
+        // Explicit moderator actor (user 5) with role 101 (pos 1) vs role 100 (pos 2)
+        calls.length = 0
+        expect(await run({ guildId: "20", id: "100" }, { actorUserId: "5" })).toEqual({ answer: false })
+        expect(new Set(calls)).toEqual(
+            new Set(["/api/v1/guilds/20", "/api/v1/guilds/20/members/5", "/api/v1/guilds/20/roles"]),
+        )
+
+        // Community owner manages any role, including highest and everyone, with no explicit roles
+        expect(await run({ guildId: "20", id: "102" }, { actorUserId: "1" })).toEqual({ answer: true })
+        expect(await run({ guildId: "20", id: "20" }, { actorUserId: "1" })).toEqual({ answer: true })
+
+        // Non-owner with no explicit roles cannot manage even the everyone role
+        selfRoles = []
+        expect(await run({ guildId: "20", id: "20" })).toEqual({ answer: false })
+        selfRoles = ["100"]
+
+        // Missing role fails with notFound
+        expect((await run({ guildId: "20", id: "999" })).failure).toMatchObject({
+            _tag: "GuildOperationError",
+            operation: "roles.fetchCanManage",
+            reason: "notFound",
+            outcome: "rejected",
+            details: expect.objectContaining({ read: true }),
+        })
+
+        // Local input validation rejects before sending any request
+        calls.length = 0
+        expect((await run({ guildId: "bad", id: "101" })).failure).toMatchObject({
+            _tag: "GuildOperationError",
+            operation: "roles.fetchCanManage",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "role.guildId", constraint: "format" },
+        })
+        expect((await run({ guildId: "20", id: "bad" })).failure).toMatchObject({
+            _tag: "GuildOperationError",
+            operation: "roles.fetchCanManage",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "role.id", constraint: "format" },
+        })
+        expect(
+            (await run({ guildId: "20", id: "101" }, { preferCache: "yes" as unknown as boolean })).failure,
+        ).toMatchObject({
+            _tag: "GuildOperationError",
+            operation: "roles.fetchCanManage",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "options.preferCache", constraint: "type" },
+        })
+        expect(calls).toEqual([])
+
+        // Remote failure is wrapped under roles.fetchCanManage
+        ownerId = "1"
+        actorRoles = ["101"]
+        rolesPayload = [wireRole("20", 0)]
+        expect((await run({ guildId: "20", id: "20" }, { actorUserId: "404" })).failure).toMatchObject({
+            _tag: "GuildOperationError",
+            operation: "roles.fetchCanManage",
+            reason: "notFound",
+            outcome: "rejected",
+            status: 404,
+        })
+    },
+)
+
+test.each(modes)(
+    "%s roles.fetchCanManage and members.fetchCanManage reuse enabled caches only when preferCache is true",
+    async (mode) => {
+        const calls: string[] = []
+        stubFetchWithHostedDiscovery(async (url: string) => {
+            const path = new URL(url).pathname
+            calls.push(path)
+            if (path === "/api/v1/guilds/20")
+                return Response.json({ id: "20", owner_id: "1", name: "fixture", features: [] })
+            if (path === "/api/v1/guilds/20/members/@me")
+                return Response.json({
+                    user: { id: "2", username: "bot", bot: true },
+                    roles: ["100"],
+                    joined_at: "2026-09-08T12:00:00.000Z",
+                })
+            if (path === "/api/v1/guilds/20/members/3")
+                return Response.json({
+                    user: { id: "3", username: "target" },
+                    roles: ["101"],
+                    joined_at: "2026-09-08T12:00:00.000Z",
+                })
+            if (path === "/api/v1/guilds/20/roles")
+                return Response.json([wireRole("20", 0), wireRole("100", 2), wireRole("101", 1)])
+            return new Response(null, { status: 404 })
+        })
+
+        const cache = { guilds: true, members: true, roles: true } as const
+        if (mode === "default") {
+            const client = createClient({ token: "fixture", cache })
+            try {
+                // Warm caches through fresh default calls
+                expect(value(await client.roles.fetchCanManage({ guildId: "20", id: "101" }))).toBe(true)
+                expect(value(await client.members.fetchCanManage({ guildId: "20", userId: "3" }))).toBe(true)
+                expect(calls.length).toBeGreaterThan(0)
+
+                // preferCache: true reuses guild, member and role caches with zero HTTP calls
+                calls.length = 0
+                expect(
+                    value(await client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true })),
+                ).toBe(true)
+                expect(
+                    value(await client.members.fetchCanManage({ guildId: "20", userId: "3" }, { preferCache: true })),
+                ).toBe(true)
+                expect(calls).toEqual([])
+
+                // Evicting one needed role causes only roles.fetchAll to run under preferCache: true
+                client.cache.delete("roles", "20:101")
+                expect(
+                    value(await client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true })),
+                ).toBe(true)
+                expect(calls).toEqual(["/api/v1/guilds/20/roles"])
+
+                // Default (without preferCache) still fetches fresh
+                calls.length = 0
+                expect(value(await client.roles.fetchCanManage({ guildId: "20", id: "101" }))).toBe(true)
+                expect(calls.length).toBe(3)
+
+                // Closed client returns ClientClosedError even when preferCache is true
+                await client.shutdown()
+                const closed = await client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true })
+                expect(closed.isErr() && closed.error).toMatchObject({
+                    _tag: "ClientClosedError",
+                    outcome: "notDispatched",
+                })
+            } finally {
+                await client.shutdown()
+            }
+        } else {
+            const scope = Scope.makeUnsafe()
+            const client = await Effect.runPromise(createNative({ token: "fixture", cache }).pipe(Scope.provide(scope)))
+            try {
+                expect(await Effect.runPromise(client.roles.fetchCanManage({ guildId: "20", id: "101" }))).toBe(true)
+                expect(await Effect.runPromise(client.members.fetchCanManage({ guildId: "20", userId: "3" }))).toBe(
+                    true,
+                )
+
+                calls.length = 0
+                expect(
+                    await Effect.runPromise(
+                        client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true }),
+                    ),
+                ).toBe(true)
+                expect(
+                    await Effect.runPromise(
+                        client.members.fetchCanManage({ guildId: "20", userId: "3" }, { preferCache: true }),
+                    ),
+                ).toBe(true)
+                expect(calls).toEqual([])
+
+                client.cache.delete("roles", "20:101")
+                expect(
+                    await Effect.runPromise(
+                        client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true }),
+                    ),
+                ).toBe(true)
+                expect(calls).toEqual(["/api/v1/guilds/20/roles"])
+
+                await Effect.runPromise(client.shutdown())
+                const closed = await Effect.runPromiseExit(
+                    client.roles.fetchCanManage({ guildId: "20", id: "101" }, { preferCache: true }),
+                )
+                expect(Exit.isFailure(closed)).toBe(true)
+                if (Exit.isFailure(closed)) {
+                    const fail = Cause.findErrorOption(closed.cause)
+                    expect(fail._tag === "Some" && fail.value).toMatchObject({
+                        _tag: "ClientClosedError",
+                        outcome: "notDispatched",
+                    })
+                }
+            } finally {
+                await Effect.runPromise(Scope.close(scope, Exit.void))
+            }
+        }
+    },
+)
+
+test.each(modes)("%s roles.fetchCanManage cancels cleanly", async (mode) => {
+    let started = 0
+    stubFetchWithHostedDiscovery(
+        (_url: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+                started += 1
+                init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+            }),
+    )
+    const controller = new AbortController()
+    if (mode === "default") {
+        const client = createClient({ token: "fixture" })
+        try {
+            const pending = client.roles.fetchCanManage({ guildId: "20", id: "101" }, { signal: controller.signal })
+            await vi.waitFor(() => expect(started).toBeGreaterThan(0))
+            controller.abort()
+            const result = await pending
+            expect(result.isErr() && result.error).toMatchObject({ _tag: "CancelledError" })
+        } finally {
+            await client.shutdown()
+        }
+    } else {
+        const scope = Scope.makeUnsafe()
+        const client = await Effect.runPromise(createNative({ token: "fixture" }).pipe(Scope.provide(scope)))
+        try {
+            const pending = Effect.runPromiseExit(client.roles.fetchCanManage({ guildId: "20", id: "101" }), {
+                signal: controller.signal,
+            })
+            await vi.waitFor(() => expect(started).toBeGreaterThan(0))
+            controller.abort()
+            const exit = await pending
+            expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        } finally {
+            await Effect.runPromise(Scope.close(scope, Exit.void))
+        }
     }
 })

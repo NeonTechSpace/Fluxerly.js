@@ -305,11 +305,18 @@ export type {
     ThreadDeletion,
     ThreadListSync,
     ThreadMembersUpdate,
+    ThreadMemberUpdate,
 } from "./events.js"
 export type { GatewayDispatchPayloads, GatewayErrorData, GatewayPayloadObjects } from "./gateway-payloads.js"
 export type { GatewayCommands } from "./api/default/gateway.js"
-export { GatewaySendError } from "./gateway.js"
-export type { GatewaySendFailure } from "./gateway.js"
+export { GatewayOperationError, GatewaySendError } from "./gateway.js"
+export type {
+    GatewayBotInfo,
+    GatewayOperation,
+    GatewayOperationFailure,
+    GatewaySendFailure,
+    GatewaySessionStartLimit,
+} from "./gateway.js"
 export type { RestCallInput, RestRequest, RestRequests } from "./api/default/rest.js"
 export { RestRequestError } from "./rest.js"
 export type { RestRoutes } from "./rest-routes.js"
@@ -706,6 +713,8 @@ export type {
     OAuthOperation,
     OAuthOperationFailure,
     OAuthPkce,
+    OAuthRequestInput,
+    OAuthRequestResponse,
     OAuthScope,
     OAuthTokens,
 } from "./oauth.js"
@@ -727,7 +736,13 @@ export type {
 } from "./users.js"
 export type { CurrentBotApplication } from "./api/default/application.js"
 export { BotApplicationOperationError } from "./application.js"
-export type { BotApplication, BotApplicationOperation, BotApplicationOperationFailure } from "./application.js"
+export type {
+    BotApplication,
+    BotApplicationOperation,
+    BotApplicationOperationFailure,
+    PublicApplication,
+    PublicApplicationBot,
+} from "./application.js"
 export type { Instance } from "./api/default/instance.js"
 export type {
     InstanceBadge,
@@ -767,6 +782,8 @@ export type {
     PermissionBitHelpers,
     PermissionBitInspection,
     PermissionName,
+    PermissionOverwriteBits,
+    PermissionOverwriteInput,
     OverwritePatch,
     SnowflakeHelpers,
     TimestampMarkup,

@@ -46,6 +46,7 @@ import { ChannelOperationError, type ChannelOperation } from "#sdk/channels"
 import { WebhookOperationError, type WebhookOperation } from "#sdk/webhooks"
 import { UserOperationError, type UserOperation } from "#sdk/users"
 import { BotApplicationOperationError, type BotApplicationOperation } from "#sdk/application"
+import { GatewayOperationError, type GatewayBotInfo } from "#sdk/gateway"
 import { maximumTimerMs } from "../clock.js"
 import { inputId, inputIds, record, snapshotArray } from "../decode/primitives.js"
 import { failingFieldPath } from "../decode/trace.js"
@@ -79,6 +80,7 @@ import type { UserRequest } from "../users.js"
 import { directMessageOpen } from "../users.js"
 import type { UserCache } from "../user-cache.js"
 import type { BotApplicationRequest } from "../application.js"
+import { gatewayBot } from "../gateway/bot.js"
 import { attachmentRefresh } from "../attachment-refresh.js"
 import type { ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
@@ -1705,18 +1707,20 @@ export class RestOwner<M extends MessageCore = Message> {
     application<A>(
         token: Redacted.Redacted<string>,
         operation: BotApplicationOperation,
-        build: () => BotApplicationRequest<A>,
+        build: () => BotApplicationRequest<A> | InputValidationFailure,
         options?: RequestOptions,
     ) {
         return suspendInput((): Effect.Effect<A, RestFailure | ClientClosedError> => {
             if (this.#runtime.closed) return Effect.fail(closedBeforeSend())
             const input = build()
+            if (input instanceof InputValidationFailure) return Effect.fail(inputFailure(input.detail))
             return this.#execute(
                 token,
                 {
                     channel: "application",
-                    bucket: "application:current",
+                    bucket: operation,
                     cache: false,
+                    read: true,
                     path: input.path,
                     method: input.method,
                     status: input.status,
@@ -1729,6 +1733,34 @@ export class RestOwner<M extends MessageCore = Message> {
             )
         }).pipe(
             mapFailureCause(restFailures, (error) => operationFailure(error, BotApplicationOperationError, operation)),
+        )
+    }
+
+    gatewayBot(token: Redacted.Redacted<string>, options?: RequestOptions) {
+        return suspendInput((): Effect.Effect<GatewayBotInfo, RestFailure | ClientClosedError> => {
+            if (this.#runtime.closed) return Effect.fail(closedBeforeSend())
+            const input = gatewayBot()
+            return this.#execute(
+                token,
+                {
+                    channel: "gateway",
+                    bucket: "gateway:bot",
+                    cache: false,
+                    read: true,
+                    path: input.path,
+                    method: input.method,
+                    status: input.status,
+                    body: undefined,
+                    decode: async (response, _instance, signal) => {
+                        return readDecoded(response, signal, (value) => input.decode(value))
+                    },
+                },
+                options,
+            )
+        }).pipe(
+            mapFailureCause(restFailures, (error) =>
+                operationFailure(error, GatewayOperationError, "gateway.fetchBot"),
+            ),
         )
     }
 
