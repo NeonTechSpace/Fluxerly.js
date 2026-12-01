@@ -33,6 +33,7 @@ import {
     type SupervisorStatus,
     type SupervisorWaitOptions,
 } from "#sdk/supervisor"
+import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
 import type { Client } from "./index.js"
 
 /**
@@ -40,9 +41,9 @@ import type { Client } from "./index.js"
  *
  * @category Sharding and supervision
  */
-export interface SupervisorChildContext {
+export interface SupervisorChildContext<M extends MessageCore = Message> {
     /** Client created and owned by child.run. Register application behavior here rather than starting or stopping this client */
-    readonly client: Client
+    readonly client: Client<M>
     /** Fixed assignment for this child process. It cannot be changed during this run */
     readonly assignment: SupervisorAssignment
     /** Signal aborted when the parent requests shutdown or its message channel disconnects.
@@ -53,11 +54,12 @@ export interface SupervisorChildContext {
 
 /**
  * Bot credentials, client settings and setup callback for a JavaScript module launched by a supervisor.
+ * F selects optional message fields on the created client, defaulting to full Message objects when omitted.
  * Unknown option keys fail with ConfigurationError before waiting for the parent, with a suggested name when one is close
  *
  * @category Sharding and supervision
  */
-export interface SupervisorChildOptions {
+export interface SupervisorChildOptions<F extends MessageFields | undefined = undefined> {
     /** Bot token for the client created by child.run, such as `process.env.FLUXER_BOT_TOKEN`. The parent assignment does
      * not supply this credential. A missing or blank value fails child.run with ConfigurationError once the assignment arrives,
      * as createClient does, and the parent sees the child fail during configuration
@@ -68,7 +70,7 @@ export interface SupervisorChildOptions {
      * Runtime validation rejects a token, a shard plan or identify coordinator in sharding, and any other own key that
      * is not a client option, with ConfigurationError
      */
-    readonly clientOptions?: Omit<ClientOptions, "token" | "sharding"> & {
+    readonly clientOptions?: Omit<ClientOptions<F>, "token" | "sharding"> & {
         /** Session storage and cache refill for the assigned shards. The parent assigns the shards and paces Identify, so only sessions and refillCaches are accepted */
         readonly sharding?: SupervisorChildSharding
     }
@@ -78,7 +80,7 @@ export interface SupervisorChildOptions {
      * cause is an ApplicationError with source "supervisor child configure" and the original value as its cause.
      * A parent stop can finish child.run without waiting for this promise. Setup must check context.signal to avoid continuing afterward
      */
-    readonly configure: (context: SupervisorChildContext) => unknown
+    readonly configure: (context: SupervisorChildContext<NoInfer<SelectedMessage<F>>>) => unknown
 }
 
 /**
@@ -155,8 +157,8 @@ export interface SupervisorTools {
          * Defects reject with SdkDefect, retaining accompanying typed failures without private error text.
          * Expected failures are returned in the Result, not printed. Check the result in the child module, print describeError(result.error) and set process.exitCode so the reason reaches the parent's output
          */
-        run(
-            options: SupervisorChildOptions,
+        run<const F extends MessageFields | undefined = undefined>(
+            options: SupervisorChildOptions<F>,
         ): ResultAsync<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError>
     }
 }
@@ -233,13 +235,18 @@ function readyResult(owner: SupervisorOwner, options?: SupervisorWaitOptions) {
 }
 
 /** Build default-API supervisor tools around this entry point's client creator */
-export function makeDefaultSupervisor(createClient: (options: ClientOptions) => Client): SupervisorTools {
-    const child = Object.freeze({
-        run: (options: SupervisorChildOptions) =>
+export function makeDefaultSupervisor(
+    createClient: <const F extends MessageFields | undefined = undefined>(
+        options: ClientOptions<F>,
+    ) => Client<SelectedMessage<F>>,
+): SupervisorTools {
+    const child: SupervisorTools["child"] = Object.freeze({
+        run: <const F extends MessageFields | undefined = undefined>(options: SupervisorChildOptions<F>) =>
             new ResultAsync<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError>(
                 (async () => {
+                    type M = SelectedMessage<F>
                     let bridge: ChildBridge | undefined
-                    let client: Client | undefined
+                    let client: Client<M> | undefined
                     let stateObserver: { close(): void } | undefined
                     let shutdownAttempted = false
                     let outcome: Result<
@@ -266,9 +273,9 @@ export function makeDefaultSupervisor(createClient: (options: ClientOptions) => 
                     }
                     try {
                         main: {
-                            let settings: ChildSettings<ClientOptions, SupervisorChildOptions["configure"]>
+                            let settings: ChildSettings<ClientOptions<F>, SupervisorChildOptions<F>["configure"]>
                             try {
-                                const read = readChildOptions<ClientOptions, SupervisorChildOptions["configure"]>(
+                                const read = readChildOptions<ClientOptions<F>, SupervisorChildOptions<F>["configure"]>(
                                     options,
                                 )
                                 if (read instanceof ConfigurationError) {
@@ -303,7 +310,7 @@ export function makeDefaultSupervisor(createClient: (options: ClientOptions) => 
                             }
                             if (initial.value.kind === "stop") break main
                             const assigned = initial.value.assignment
-                            let createdClient: Client
+                            let createdClient: Client<M>
                             try {
                                 createdClient = createClient(childClientOptions(settings, assigned, bridge))
                             } catch (error) {

@@ -19,10 +19,14 @@ export type CustomStatusEmoji =
     | {
           /** Decimal ID of an existing custom emoji. Fluxer checks availability for the bot's account */
           readonly id: string
+          /** Not accepted with id. Supply either a custom-emoji ID or a Unicode emoji */
+          readonly name?: never
       }
     | {
           /** One Unicode emoji. Fluxer validates that it is a supported single emoji */
           readonly name: string
+          /** Not accepted with name. Supply either a custom-emoji ID or a Unicode emoji */
+          readonly id?: never
       }
 
 /** Text, emoji and optional expiration for the bot's custom status.

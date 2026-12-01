@@ -268,6 +268,12 @@ export interface AttachmentReference {
     readonly contentType?: never
     /** The existing attachment's spoiler flag cannot be replaced */
     readonly spoiler?: never
+    /** The existing attachment's explicit-media mark cannot be replaced */
+    readonly explicitMedia?: never
+    /** The existing attachment's duration cannot be replaced */
+    readonly duration?: never
+    /** The existing attachment's waveform cannot be replaced */
+    readonly waveform?: never
 }
 
 /** Information about a file attached to a received message. Use client.attachments to refresh its URL explicitly, then download or stream its bytes.

@@ -1102,3 +1102,129 @@ test.each(modes)(
         })
     },
 )
+
+test.each(modes)(
+    "%s MessageBuilder.embed, addEmbeds and build preserve server-only embed keys for local validation while EmbedBuilder.from strips them",
+    async (mode) => {
+        const fetch = vi.fn(async () =>
+            Response.json({
+                id: "100",
+                channel_id: "20",
+                content: "",
+                author: { id: "30", username: "bot", bot: true },
+            }),
+        )
+        vi.stubGlobal("fetch", fetch)
+        const client = await setup(mode)
+        const entry = mode === "default" ? builders : nativeBuilders
+
+        const rawServerEmbed = {
+            video: { url: "https://example.com/v.mp4" },
+            nsfw: true,
+            image: { url: "https://example.com/a.png", width: 400, flags: 32 },
+        }
+
+        // MessageBuilder.embed and build preserve both top-level and nested server-only keys
+        const viaEmbedBuilder = entry.message().embed(rawServerEmbed as unknown as EmbedInput)
+        const builtViaEmbed = viaEmbedBuilder.build()
+        expect(builtViaEmbed).toEqual({ embeds: [rawServerEmbed] })
+        expect(await expectErr(client.messages.send("20", builtViaEmbed))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
+        })
+        expect(await expectErr(client.messages.send("20", viaEmbedBuilder))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
+        })
+
+        // MessageBuilder.addEmbeds preserves server-only keys the same way
+        const viaAddEmbeds = entry.message().addEmbeds(rawServerEmbed as unknown as EmbedInput)
+        expect(viaAddEmbeds.build()).toEqual({ embeds: [rawServerEmbed] })
+        expect(await expectErr(client.messages.send("20", viaAddEmbeds))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
+        })
+
+        // Nested-only server read-only keys also stay intact so local validation rejects their exact nested path
+        const nestedReadOnlyCases = [
+            {
+                path: "embeds[].image",
+                embed: { image: { url: "https://example.com/a.png", width: 400, flags: 32 } },
+            },
+            {
+                path: "embeds[].thumbnail",
+                embed: { thumbnail: { url: "https://example.com/t.png", proxyUrl: "https://media.example.com/t.png" } },
+            },
+            {
+                path: "embeds[].author",
+                embed: { author: { name: "Author", proxyIconUrl: "https://media.example.com/a.png" } },
+            },
+            {
+                path: "embeds[].footer",
+                embed: { footer: { text: "Footer", proxyIconUrl: "https://media.example.com/f.png" } },
+            },
+        ] as const
+        for (const { path, embed } of nestedReadOnlyCases) {
+            const built = entry
+                .message()
+                .embed(embed as unknown as EmbedInput)
+                .build()
+            expect(built).toEqual({ embeds: [embed] })
+            expect(await expectErr(client.messages.send("20", built))).toMatchObject({
+                _tag: "MessageError",
+                reason: "input",
+                inputValidation: { path, constraint: "allowedFields" },
+            })
+        }
+
+        // Own __proto__ keys stay own data properties and getters are read only once
+        const protoPayload = JSON.parse('{"title":"Proto","__proto__":{"polluted":true}}') as EmbedInput
+        const builtProto = entry.message().embed(protoPayload).build()
+        expect(Object.hasOwn(builtProto.embeds![0]!, "__proto__")).toBe(true)
+        expect(Object.getPrototypeOf(builtProto.embeds![0]!)).toBe(Object.prototype)
+        expect(await expectErr(client.messages.send("20", builtProto))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
+        })
+
+        let reads = 0
+        const singleReadEmbed = {
+            get video() {
+                reads += 1
+                return { url: "https://example.com/v.mp4" }
+            },
+        }
+        const singleReadBuilt = entry
+            .message()
+            .embed(singleReadEmbed as unknown as EmbedInput)
+            .build()
+        expect(reads).toBe(1)
+        expect(singleReadBuilt).toEqual({ embeds: [{ video: { url: "https://example.com/v.mp4" } }] })
+        expect(fetch).not.toHaveBeenCalled()
+
+        // Copying a received Embed through EmbedBuilder.from strips read-only keys so MessageBuilder.embed sends cleanly
+        const received = decodeEmbeds([
+            {
+                type: "rich",
+                title: "Received",
+                video: { url: "https://example.com/v.mp4", flags: 0 },
+                nsfw: true,
+                image: { url: "https://example.com/a.png", width: 400, flags: 32 },
+            },
+        ])![0]!
+        stubFetchWithHostedDiscovery(async () =>
+            Response.json({
+                id: "100",
+                channel_id: "20",
+                content: "",
+                author: { id: "30", username: "bot", bot: true },
+            }),
+        )
+        const sent = await settle(client.messages.send("20", entry.message().embed(EmbedBuilder.from(received))))
+        expect(sent.id).toBe("100")
+    },
+)

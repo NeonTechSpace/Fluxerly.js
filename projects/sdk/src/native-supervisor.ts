@@ -21,6 +21,7 @@ import {
     type SupervisorOptions,
     type SupervisorStatus,
 } from "#sdk/supervisor"
+import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
 import type { Client, ClientOptions } from "./effect.js"
 
 /**
@@ -28,22 +29,30 @@ import type { Client, ClientOptions } from "./effect.js"
  *
  * @category Sharding and supervision
  */
-export interface SupervisorChildContext {
+export interface SupervisorChildContext<M extends MessageCore = Message> {
     /** Native client created and owned by child.run. Register application behavior rather than starting or stopping this client */
-    readonly client: Client
+    readonly client: Client<M>
     /** Fixed assignment for this child process. It cannot be changed during this run */
     readonly assignment: SupervisorAssignment
 }
 
 /**
  * Bot credentials, native client settings and setup Effect for a module launched by a supervisor.
- * E represents application failures and R represents required services.
+ * E represents application failures from configure and R represents services required by configure.
+ * F selects optional message fields on the created client, defaulting to full Message objects when omitted.
+ * OptionsError and OptionsServices come from clientOptions.onError, whose failures are reported and logged rather than failing child.run.
  * The helper provides Scope, which closes resources when this child run ends. Other services remain caller-provided.
  * Unknown option keys fail with ConfigurationError before waiting for the parent, with a suggested name when one is close
  *
  * @category Sharding and supervision
  */
-export interface SupervisorChildOptions<E = never, R = never> {
+export interface SupervisorChildOptions<
+    E = never,
+    R = never,
+    F extends MessageFields | undefined = undefined,
+    OptionsError = never,
+    OptionsServices = never,
+> {
     /** Bot token for the client created by child.run, such as `process.env.FLUXER_BOT_TOKEN`. The parent assignment does
      * not supply this credential. A missing or blank value fails child.run with ConfigurationError once the assignment arrives,
      * as createClient does, and the parent sees the child fail during configuration
@@ -54,7 +63,7 @@ export interface SupervisorChildOptions<E = never, R = never> {
      * Runtime validation rejects a token, a shard plan or identify coordinator in sharding, and any other own key that
      * is not a client option, with ConfigurationError
      */
-    readonly clientOptions?: Omit<ClientOptions<E, R>, "token" | "sharding"> & {
+    readonly clientOptions?: Omit<ClientOptions<OptionsError, OptionsServices, F>, "token" | "sharding"> & {
         /** Session storage and cache refill for the assigned shards. The parent assigns the shards and paces Identify, so only sessions and refillCaches are accepted */
         readonly sharding?: SupervisorChildSharding
     }
@@ -64,7 +73,9 @@ export interface SupervisorChildOptions<E = never, R = never> {
      * Parent stop interrupts unfinished configuration and awaits its cleanup without starting the client afterward.
      * Application failures remain typed as E. Defects and cleanup failures remain in the Effect cause
      */
-    readonly configure: (context: SupervisorChildContext) => Effect.Effect<void, E, R | Scope.Scope>
+    readonly configure: (
+        context: SupervisorChildContext<NoInfer<SelectedMessage<F>>>,
+    ) => Effect.Effect<unknown, E, R | Scope.Scope>
 }
 
 /**
@@ -127,7 +138,7 @@ export interface SupervisorTools {
         /** Receive the parent's assignment, create a client, finish configure, then run the client until stop or failure
          *
          * A nested Scope owns the client, configuration resources and parent-message listeners until this Effect settles.
-         * The helper supplies Scope and requires any remaining R services from the caller
+         * The helper supplies Scope and requires any remaining R and OptionsServices services from the caller
          *
          * Normal parent stop drains running handlers, queued handler events and REST requests for the parent's drain allowance, then succeeds.
          * Failure or interruption stops the client without draining. Cleanup is awaited, including interrupted configuration branches
@@ -141,23 +152,48 @@ export interface SupervisorTools {
          * Defects remain in the cause, including failures during cleanup. Effect reports a typed failure that occurs together
          * with a defect as a defect that keeps the failure's value
          */
-        run<E = never, R = never>(
-            options: SupervisorChildOptions<E, R>,
-        ): Effect.Effect<void, ConfigurationError | ConnectError | SupervisorChildError | E, Exclude<R, Scope.Scope>>
+        run<
+            E = never,
+            R = never,
+            const F extends MessageFields | undefined = undefined,
+            OptionsError = never,
+            OptionsServices = never,
+        >(
+            options: SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>,
+        ): Effect.Effect<
+            void,
+            ConfigurationError | ConnectError | SupervisorChildError | E,
+            Exclude<R | OptionsServices, Scope.Scope>
+        >
     }
 }
 
 /** Build native supervisor tools around this entry point's scoped client creator */
 export function makeNativeSupervisor(
-    createClient: <E, R>(options: ClientOptions<E, R>) => Effect.Effect<Client, ConfigurationError, Scope.Scope | R>,
+    createClient: <E = never, R = never, const F extends MessageFields | undefined = undefined>(
+        options: ClientOptions<E, R, F>,
+    ) => Effect.Effect<Client<SelectedMessage<F>>, ConfigurationError, Scope.Scope | R>,
 ): SupervisorTools {
-    const child = Object.freeze({
-        run: <E, R>(
-            options: SupervisorChildOptions<E, R>,
-        ): Effect.Effect<void, ConfigurationError | ConnectError | SupervisorChildError | E, Exclude<R, Scope.Scope>> =>
+    const child: SupervisorTools["child"] = Object.freeze({
+        run: <
+            E = never,
+            R = never,
+            const F extends MessageFields | undefined = undefined,
+            OptionsError = never,
+            OptionsServices = never,
+        >(
+            options: SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>,
+        ): Effect.Effect<
+            void,
+            ConfigurationError | ConnectError | SupervisorChildError | E,
+            Exclude<R | OptionsServices, Scope.Scope>
+        > =>
             // Reading the caller options is marked as application input
             readInput(() =>
-                readChildOptions<ClientOptions<E, R>, SupervisorChildOptions<E, R>["configure"]>(options),
+                readChildOptions<
+                    ClientOptions<OptionsError, OptionsServices, F>,
+                    SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>["configure"]
+                >(options),
             ).pipe(
                 Effect.flatMap((settings) => {
                     if (settings instanceof ConfigurationError) return Effect.fail(settings)
@@ -261,7 +297,7 @@ export function makeNativeSupervisor(
             ) as Effect.Effect<
                 void,
                 ConfigurationError | ConnectError | SupervisorChildError | E,
-                Exclude<R, Scope.Scope>
+                Exclude<R | OptionsServices, Scope.Scope>
             >,
     })
     return Object.freeze({

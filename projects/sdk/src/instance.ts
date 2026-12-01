@@ -129,6 +129,10 @@ export type InstanceBadgeQuery = InstanceBadgeLookup | InstanceBadgePageQuery
 export interface InstanceBadgeLookup {
     /** 1 through 100 decimal badge IDs. Fluxer leaves out unknown and deleted IDs */
     readonly ids: readonly string[]
+    /** Not accepted with ids. Look up specific IDs or page through every badge */
+    readonly after?: never
+    /** Not accepted with ids. Look up specific IDs or page through every badge */
+    readonly limit?: never
 }
 
 /** Read one page of every community badge on the instance, in display order
@@ -140,6 +144,8 @@ export interface InstanceBadgePageQuery {
     readonly after?: string
     /** Maximum badges in the page, an integer from 1 through 200, default 100 */
     readonly limit?: number
+    /** Not accepted with pagination options. Look up specific IDs or page through every badge */
+    readonly ids?: never
 }
 
 /** One custom badge that communities on the instance can show. The badge is frozen

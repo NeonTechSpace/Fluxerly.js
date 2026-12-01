@@ -69,7 +69,7 @@ export class EmbedBuilder {
         if (embed instanceof EmbedBuilder) return embed.clone()
         if (!structuralRecord(embed))
             throw new ConfigurationError("embed", "EmbedBuilder.from requires an embed object or EmbedBuilder")
-        const source = copyEmbed(embed)
+        const source = copyReceivedEmbed(embed)
         if (source.fields !== undefined && !Array.isArray(source.fields))
             throw new ConfigurationError("embed", "EmbedBuilder.from fields must be an array")
         const builder = new EmbedBuilder()
@@ -258,7 +258,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
      * Copies the embed's nested objects and fields now. Later changes to the supplied embed or EmbedBuilder do not change this message
      */
     embed(value: EmbedInput | EmbedBuilder): MessageBuilder<true> {
-        this.embedValues.push(copyEmbed(value instanceof EmbedBuilder ? value.build() : value))
+        this.embedValues.push(copyEmbedInput(value instanceof EmbedBuilder ? value.build() : value))
         return this as unknown as MessageBuilder<true>
     }
 
@@ -270,7 +270,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
     addEmbeds(...values: readonly (EmbedInput | EmbedBuilder)[]): MessageBuilder<HasBody>
     addEmbeds(...values: readonly (EmbedInput | EmbedBuilder)[]): MessageBuilder<true> | MessageBuilder<HasBody> {
         this.embedValues.push(
-            ...values.map((value) => copyEmbed(value instanceof EmbedBuilder ? value.build() : value)),
+            ...values.map((value) => copyEmbedInput(value instanceof EmbedBuilder ? value.build() : value)),
         )
         return this as unknown as MessageBuilder<true>
     }
@@ -382,7 +382,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
     readonly build = (() => {
         return {
             ...(this.contentValue === undefined ? {} : { content: this.contentValue }),
-            ...(this.embedValues.length === 0 ? {} : { embeds: this.embedValues.map(copyEmbed) }),
+            ...(this.embedValues.length === 0 ? {} : { embeds: this.embedValues.map(copyEmbedInput) }),
             ...(this.attachmentValues.length === 0 ? {} : { attachments: this.attachmentValues.map(copyAttachment) }),
             ...(this.stickerValues.length === 0 ? {} : { stickerIds: [...this.stickerValues] }),
             ...(this.allowedMentionsValue === undefined
@@ -464,19 +464,40 @@ const embedMediaReadOnlyKeys: ReadonlySet<PropertyKey> = new Set([
     "flags",
 ])
 
-function copyEmbed(value: EmbedInput | Embed | EmbedChild): EmbedInput {
+const embedPropertyNames: readonly (keyof EmbedInput)[] = [
+    "title",
+    "description",
+    "url",
+    "color",
+    "timestamp",
+    "author",
+    "footer",
+    "image",
+    "thumbnail",
+    "fields",
+]
+
+function copyReceivedEmbed(value: EmbedInput | Embed | EmbedChild): EmbedInput {
+    return copyEmbedRecord(value as EmbedInput, true)
+}
+
+function copyEmbedInput(value: EmbedInput): EmbedInput {
+    return copyEmbedRecord(value, false)
+}
+
+function copyEmbedRecord(value: EmbedInput, stripReadOnly: boolean): EmbedInput {
     const copied = copyStructuralInput<EmbedInput>(
-        value as EmbedInput,
-        ["title", "description", "url", "color", "timestamp", "author", "footer", "image", "thumbnail", "fields"],
-        embedReadOnlyKeys,
+        value,
+        embedPropertyNames,
+        stripReadOnly ? embedReadOnlyKeys : undefined,
     )
     if (!structuralRecord(copied)) return copied
     return {
         ...copied,
-        ...(copied.author === undefined ? {} : { author: copyEmbedAuthor(copied.author) }),
-        ...(copied.footer === undefined ? {} : { footer: copyEmbedFooter(copied.footer) }),
-        ...(copied.image === undefined ? {} : { image: copyEmbedMedia(copied.image) }),
-        ...(copied.thumbnail === undefined ? {} : { thumbnail: copyEmbedMedia(copied.thumbnail) }),
+        ...(copied.author === undefined ? {} : { author: copyEmbedAuthor(copied.author, stripReadOnly) }),
+        ...(copied.footer === undefined ? {} : { footer: copyEmbedFooter(copied.footer, stripReadOnly) }),
+        ...(copied.image === undefined ? {} : { image: copyEmbedMedia(copied.image, stripReadOnly) }),
+        ...(copied.thumbnail === undefined ? {} : { thumbnail: copyEmbedMedia(copied.thumbnail, stripReadOnly) }),
         ...(Array.isArray(copied.fields) ? { fields: copied.fields.map(copyEmbedField) } : {}),
     }
 }
@@ -491,27 +512,27 @@ function copyAllowedMentions(value: AllowedMentions): AllowedMentions {
     }
 }
 
-function copyEmbedAuthor(value: EmbedAuthorInput | EmbedAuthor): EmbedAuthorInput {
+function copyEmbedAuthor(value: EmbedAuthorInput | EmbedAuthor, stripReadOnly = true): EmbedAuthorInput {
     return copyStructuralInput<EmbedAuthorInput>(
         value as EmbedAuthorInput,
         ["name", "url", "iconUrl"],
-        embedAuthorReadOnlyKeys,
+        stripReadOnly ? embedAuthorReadOnlyKeys : undefined,
     )
 }
 
-function copyEmbedFooter(value: EmbedFooterInput | EmbedFooter): EmbedFooterInput {
+function copyEmbedFooter(value: EmbedFooterInput | EmbedFooter, stripReadOnly = true): EmbedFooterInput {
     return copyStructuralInput<EmbedFooterInput>(
         value as EmbedFooterInput,
         ["text", "iconUrl"],
-        embedFooterReadOnlyKeys,
+        stripReadOnly ? embedFooterReadOnlyKeys : undefined,
     )
 }
 
-function copyEmbedMedia(value: EmbedMediaInput | EmbedMedia): EmbedMediaInput {
+function copyEmbedMedia(value: EmbedMediaInput | EmbedMedia, stripReadOnly = true): EmbedMediaInput {
     return copyStructuralInput<EmbedMediaInput>(
         value as EmbedMediaInput,
         ["url", "description"],
-        embedMediaReadOnlyKeys,
+        stripReadOnly ? embedMediaReadOnlyKeys : undefined,
     )
 }
 

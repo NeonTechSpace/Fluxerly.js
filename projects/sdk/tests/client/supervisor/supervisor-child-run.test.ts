@@ -528,3 +528,75 @@ test.each(["default", "native"] as const)(
         expect(created).toEqual([])
     },
 )
+
+test("default child.run accepts typed clientOptions.messageFields and passes a narrowed client to configure", async () => {
+    const bridge = controlledBridge()
+    const created: Record<string, unknown>[] = []
+    const on = vi.fn(() => ({ id: "sub-1", close: () => undefined }))
+    mockBridge(bridge)
+    const { makeDefaultSupervisor } = await import("../../../src/default-supervisor.js")
+    const child = makeDefaultSupervisor((options) => {
+        created.push(options as unknown as Record<string, unknown>)
+        const stopped = Promise.withResolvers<void>()
+        return {
+            on,
+            observeState: () => ({ close: () => undefined }),
+            run: () => stopped.promise.then(() => ok(undefined)),
+            shutdown: vi.fn(async () => stopped.resolve()),
+            diagnostics: () => clientDiagnostics,
+            state: "Disconnected",
+        } as never
+    }).child
+
+    const running = child.run({
+        token: "fixture-only-not-a-credential",
+        clientOptions: { messageFields: ["attachments"] },
+        configure: ({ client }) => {
+            client.on("messageCreate", (message) => message.attachments.length)
+        },
+    })
+    await vi.waitFor(() => expect(bridge.ready).toHaveBeenCalledTimes(1))
+    expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ messageFields: ["attachments"] })
+    expect(on).toHaveBeenCalledWith("messageCreate", expect.any(Function))
+    bridge.stop()
+    const result = await running
+    expect(result.isOk()).toBe(true)
+})
+
+test("native child.run accepts typed messageFields, isolates clientOptions.onError failures and accepts direct client.on configure results", async () => {
+    const bridge = controlledBridge()
+    const created: Record<string, unknown>[] = []
+    const subscription = { id: "sub-1", close: () => Effect.void }
+    const on = vi.fn(() => Effect.succeed(subscription))
+    mockBridge(bridge)
+    const { makeNativeSupervisor } = await import("../../../src/native-supervisor.js")
+    const child = makeNativeSupervisor((options) => {
+        created.push(options as unknown as Record<string, unknown>)
+        return Effect.succeed({
+            on,
+            observeState: () => Stream.empty,
+            run: () => Effect.never,
+            shutdown: () => Effect.void,
+            diagnostics: () => clientDiagnostics,
+            state: "Disconnected",
+        } as never)
+    }).child
+
+    const onError = () => Effect.fail(new Error("hook-only failure"))
+    const running = Effect.runPromiseExit(
+        child.run({
+            token: "fixture-only-not-a-credential",
+            clientOptions: { messageFields: ["attachments"], onError },
+            configure: ({ client }) =>
+                client.on("messageCreate", (message) => Effect.sync(() => message.attachments.length)),
+        }),
+    )
+    await vi.waitFor(() => expect(bridge.ready).toHaveBeenCalledTimes(1))
+    expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ messageFields: ["attachments"], onError })
+    expect(on).toHaveBeenCalledWith("messageCreate", expect.any(Function))
+    bridge.stop()
+    const exit = await running
+    expect(Exit.isSuccess(exit)).toBe(true)
+})

@@ -4,5 +4,12 @@
         "exactOptionalPropertyTypes": false
     },
     "include": [],
-    "files": ["command-services.ts", "bot-commands.ts", "guard-narrowing.ts", "on-many.ts"]
+    "files": [
+        "command-services.ts",
+        "bot-commands.ts",
+        "guard-narrowing.ts",
+        "on-many.ts",
+        "supervisor-child.ts",
+        "exclusive-unions.ts"
+    ]
 }
