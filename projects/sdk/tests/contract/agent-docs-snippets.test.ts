@@ -1,10 +1,11 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test } from "vitest"
+import { expect, test } from "vitest"
+import { goMaxProcsFor, parsePositiveInt } from "../../../scripts/concurrency.mjs"
 import {
     canonicalSkillPath,
     readCanonicalSkill,
@@ -20,12 +21,6 @@ const agentsGuidePath = join(sdkRoot, "agents/AGENTS.md")
 const webAiDocsPath = join(repoRoot, "projects/web/src/lib/ai-docs.ts")
 const require = createRequire(import.meta.url)
 const tscPath = join(dirname(require.resolve("typescript/package.json")), "bin/tsc")
-
-const temporaryDirs: string[] = []
-
-afterEach(() => {
-    for (const directory of temporaryDirs.splice(0)) rmSync(directory, { recursive: true, force: true })
-})
 
 interface CodeBlock {
     readonly lang: "ts" | "js"
@@ -76,51 +71,15 @@ function extractCodeBlocks(markdown: string): readonly CodeBlock[] {
     return blocks
 }
 
-function hasCompleteDistDeclarations(): boolean {
-    if (process.env.CI || process.env.FLUXERLY_CLEAN_BUILD === "1") return false
-    return [
-        "dist/index.d.ts",
-        "dist/effect.d.ts",
-        "dist/testing.d.ts",
-        "dist/effect-testing.d.ts",
-        "dist/api/default/bot.d.ts",
-    ].every((file) => existsSync(join(sdkRoot, file)))
-}
-
 function linkDirectory(target: string, linkPath: string): void {
     mkdirSync(dirname(linkPath), { recursive: true })
     symlinkSync(target, linkPath, process.platform === "win32" ? "junction" : "dir")
 }
 
-function typecheckSnippets(
-    groups: readonly SnippetGroup[],
-    mode: "dist" | "source",
-): { readonly ok: boolean; readonly output: string } {
-    const workspace = mkdtempSync(join(tmpdir(), "fluxerly-agent-snippets-"))
-    temporaryDirs.push(workspace)
-
-    writeFileSync(join(workspace, "package.json"), JSON.stringify({ private: true, type: "module" }, null, 2))
-    linkDirectory(sdkRoot, join(workspace, "node_modules/@neontechspace/fluxerly"))
-    linkDirectory(dirname(require.resolve("effect/package.json")), join(workspace, "node_modules/effect"))
-    linkDirectory(dirname(require.resolve("neverthrow/package.json")), join(workspace, "node_modules/neverthrow"))
-    linkDirectory(dirname(require.resolve("@types/node/package.json")), join(workspace, "node_modules/@types/node"))
-
-    const files: string[] = []
-    for (const group of groups) {
-        const groupDir = join(workspace, group.name)
-        mkdirSync(groupDir, { recursive: true })
-        let wroteBotModule = false
-        for (const [index, block] of group.blocks.entries()) {
-            const isBotExport = !wroteBotModule && /\bexport\s+const\s+bot\s*=\s*defineBot\b/.test(block.code)
-            const fileName = isBotExport ? `bot.${block.lang}` : `snippet-${index + 1}-line-${block.line}.${block.lang}`
-            if (isBotExport) wroteBotModule = true
-            const filePath = join(groupDir, fileName)
-            writeFileSync(filePath, block.code, "utf8")
-            files.push(`${group.name}/${fileName}`)
-        }
-    }
-
-    const compilerOptions: Record<string, unknown> = {
+// Unit tests always resolve snippets against SDK source so concurrent sdk build runs never race on dist declarations.
+// Packed dist declarations for agents/AGENTS.md are verified separately by tests/packaging/package-check.js
+function sourceCompilerOptions(): Record<string, unknown> {
+    return {
         target: "ES2024",
         module: "NodeNext",
         moduleResolution: "NodeNext",
@@ -131,28 +90,100 @@ function typecheckSnippets(
         allowImportingTsExtensions: true,
         noEmit: true,
         skipLibCheck: true,
-    }
-    if (mode === "source") {
-        compilerOptions.customConditions = ["fluxerly-source"]
-        compilerOptions.paths = {
+        customConditions: ["fluxerly-source"],
+        paths: {
             "@neontechspace/fluxerly": ["./node_modules/@neontechspace/fluxerly/src/index.ts"],
             "@neontechspace/fluxerly/effect": ["./node_modules/@neontechspace/fluxerly/src/effect.ts"],
             "@neontechspace/fluxerly/testing": ["./node_modules/@neontechspace/fluxerly/src/testing.ts"],
             "@neontechspace/fluxerly/effect/testing": ["./node_modules/@neontechspace/fluxerly/src/effect-testing.ts"],
-        }
+        },
     }
+}
 
-    const tsconfigPath = join(workspace, "tsconfig.json")
-    writeFileSync(tsconfigPath, JSON.stringify({ compilerOptions, files }, null, 2), "utf8")
+function compilerEnv(lanes: number): NodeJS.ProcessEnv {
+    const incoming = parsePositiveInt(process.env.GOMAXPROCS)
+    const perLane = incoming !== undefined ? Math.max(1, Math.floor(incoming / lanes)) : goMaxProcsFor(lanes)
+    const bounded = Math.max(1, Math.min(4, perLane))
+    return { ...process.env, GOMAXPROCS: String(bounded) }
+}
 
-    const result = spawnSync(process.execPath, [tscPath, "-p", tsconfigPath, "--pretty", "false"], {
-        cwd: workspace,
-        encoding: "utf8",
-        timeout: 45_000,
-        windowsHide: true,
+function runTsc(
+    workspace: string,
+    tsconfigPath: string,
+    env: NodeJS.ProcessEnv,
+): Promise<{ readonly ok: boolean; readonly output: string }> {
+    return new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(process.execPath, [tscPath, "-p", tsconfigPath, "--pretty", "false"], {
+            cwd: workspace,
+            env,
+            windowsHide: true,
+        })
+        const chunks: Buffer[] = []
+        let settled = false
+        const timer = setTimeout(() => {
+            if (settled) return
+            settled = true
+            child.kill()
+            resolvePromise({ ok: false, output: "TypeScript snippet check timed out after 45000 ms" })
+        }, 45_000)
+        child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk))
+        child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk))
+        child.on("error", (error) => {
+            clearTimeout(timer)
+            if (!settled) {
+                settled = true
+                rejectPromise(error)
+            }
+        })
+        child.on("close", (code) => {
+            clearTimeout(timer)
+            if (!settled) {
+                settled = true
+                resolvePromise({ ok: code === 0, output: Buffer.concat(chunks).toString("utf8").trim() })
+            }
+        })
     })
-    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
-    return { ok: result.status === 0, output }
+}
+
+async function typecheckSnippets(
+    groups: readonly SnippetGroup[],
+    lanes = 2,
+): Promise<{ readonly ok: boolean; readonly output: string }> {
+    const workspace = mkdtempSync(join(tmpdir(), "fluxerly-agent-snippets-"))
+    try {
+        writeFileSync(join(workspace, "package.json"), JSON.stringify({ private: true, type: "module" }, null, 2))
+        linkDirectory(sdkRoot, join(workspace, "node_modules/@neontechspace/fluxerly"))
+        linkDirectory(dirname(require.resolve("effect/package.json")), join(workspace, "node_modules/effect"))
+        linkDirectory(dirname(require.resolve("neverthrow/package.json")), join(workspace, "node_modules/neverthrow"))
+        linkDirectory(dirname(require.resolve("@types/node/package.json")), join(workspace, "node_modules/@types/node"))
+
+        const files: string[] = []
+        for (const group of groups) {
+            const groupDir = join(workspace, group.name)
+            mkdirSync(groupDir, { recursive: true })
+            let wroteBotModule = false
+            for (const [index, block] of group.blocks.entries()) {
+                const isBotExport = !wroteBotModule && /\bexport\s+const\s+bot\s*=\s*defineBot\b/.test(block.code)
+                const fileName = isBotExport
+                    ? `bot.${block.lang}`
+                    : `snippet-${index + 1}-line-${block.line}.${block.lang}`
+                if (isBotExport) wroteBotModule = true
+                const filePath = join(groupDir, fileName)
+                writeFileSync(filePath, block.code, "utf8")
+                files.push(`${group.name}/${fileName}`)
+            }
+        }
+
+        const tsconfigPath = join(workspace, "tsconfig.json")
+        writeFileSync(
+            tsconfigPath,
+            JSON.stringify({ compilerOptions: sourceCompilerOptions(), files }, null, 2),
+            "utf8",
+        )
+        return await runTsc(workspace, tsconfigPath, compilerEnv(lanes))
+    } finally {
+        rmSync(workspace, { recursive: true, force: true })
+    }
 }
 
 test("skills/fluxerly/SKILL.md and website /SKILL.md derive from projects/sdk/agents/SKILL.md with zero drift", () => {
@@ -205,7 +236,7 @@ test("projects/sdk/agents/AGENTS.md keeps rule markers, task map coverage and va
     expect(guide.indexOf(rulesStart, guide.indexOf(rulesStart) + 1)).toBe(-1)
     expect(guide.indexOf(rulesEnd, guide.indexOf(rulesEnd) + 1)).toBe(-1)
 
-    // Preserve package-check.js invariant: one default ts example and one Effect ts example in AGENTS.md
+    // Preserve package-check.js invariant: One default ts example and one Effect ts example in AGENTS.md
     const guideTsBlocks = extractCodeBlocks(guide).filter((block) => block.lang === "ts")
     expect(guideTsBlocks.filter((block) => !block.code.includes('from "effect"'))).toHaveLength(1)
     expect(guideTsBlocks.filter((block) => block.code.includes('from "effect"'))).toHaveLength(1)
@@ -216,7 +247,6 @@ test("projects/sdk/agents/AGENTS.md keeps rule markers, task map coverage and va
     expect(guide).not.toContain("dist/api/effect/testing.d.ts")
     expect(skill).not.toContain("dist/api/effect/testing.d.ts")
 
-    const checkDistOnDisk = hasCompleteDistDeclarations()
     for (const [label, content] of [
         ["projects/sdk/agents/AGENTS.md", guide],
         ["projects/sdk/agents/SKILL.md", skill],
@@ -228,9 +258,6 @@ test("projects/sdk/agents/AGENTS.md keeps rule markers, task map coverage and va
             expect(existsSync(resolve(sdkRoot, sourcePath)), `${label} references missing source ${sourcePath}`).toBe(
                 true,
             )
-            if (checkDistOnDisk) {
-                expect(existsSync(resolve(sdkRoot, distPath)), `${label} references missing ${distPath}`).toBe(true)
-            }
         }
     }
 
@@ -247,7 +274,22 @@ test("projects/sdk/agents/AGENTS.md keeps rule markers, task map coverage and va
     expect(missingFromMap).toEqual([])
 })
 
-test("every ts and js code snippet in AGENTS.md, SKILL.md and rendered website /SKILL.md compiles cleanly", () => {
+test("snippet typechecker always targets source mode with bounded GOMAXPROCS", () => {
+    const options = sourceCompilerOptions()
+    expect(options.customConditions).toEqual(["fluxerly-source"])
+    expect(options.paths).toEqual({
+        "@neontechspace/fluxerly": ["./node_modules/@neontechspace/fluxerly/src/index.ts"],
+        "@neontechspace/fluxerly/effect": ["./node_modules/@neontechspace/fluxerly/src/effect.ts"],
+        "@neontechspace/fluxerly/testing": ["./node_modules/@neontechspace/fluxerly/src/testing.ts"],
+        "@neontechspace/fluxerly/effect/testing": ["./node_modules/@neontechspace/fluxerly/src/effect-testing.ts"],
+    })
+    const env = compilerEnv(2)
+    const maxProcs = Number.parseInt(env.GOMAXPROCS ?? "", 10)
+    expect(maxProcs).toBeGreaterThanOrEqual(1)
+    expect(maxProcs).toBeLessThanOrEqual(4)
+})
+
+test("every ts and js code snippet compiles cleanly and the checker rejects broken signatures", async () => {
     const guideBlocks = extractCodeBlocks(readFileSync(agentsGuidePath, "utf8"))
     const canonicalSkill = readCanonicalSkill()
     const canonicalBlocks = extractCodeBlocks(canonicalSkill)
@@ -266,68 +308,55 @@ test("every ts and js code snippet in AGENTS.md, SKILL.md and rendered website /
     expect(repoSkillBlocks).toEqual(canonicalBlocks)
     expect(webSkillBlocks.length).toBe(canonicalBlocks.length)
 
-    const mode = hasCompleteDistDeclarations() ? "dist" : "source"
-    const result = typecheckSnippets(
-        [
-            { name: "agents-guide", blocks: guideBlocks },
-            { name: "repo-skill", blocks: repoSkillBlocks },
-            { name: "web-skill", blocks: webSkillBlocks },
-        ],
-        mode,
-    )
-    expect(result.ok, `TypeScript (${mode}) snippet check failed:\n${result.output}`).toBe(true)
-})
+    const positiveGroups: readonly SnippetGroup[] = [
+        { name: "agents-guide", blocks: guideBlocks },
+        { name: "repo-skill", blocks: repoSkillBlocks },
+        { name: "web-skill", blocks: webSkillBlocks },
+    ]
+    const negativeGroups: readonly SnippetGroup[] = [
+        {
+            name: "broken-download",
+            blocks: [
+                {
+                    lang: "ts",
+                    line: 1,
+                    code: [
+                        'import type { Client } from "@neontechspace/fluxerly"',
+                        "export function bad(client: Client) {",
+                        "    return client.attachments.download({ maxBytes: 1_024 })",
+                        "}",
+                        "",
+                    ].join("\n"),
+                },
+            ],
+        },
+        {
+            name: "broken-raw",
+            blocks: [
+                {
+                    lang: "ts",
+                    line: 1,
+                    code: [
+                        'import type { Client } from "@neontechspace/fluxerly"',
+                        "export function bad(client: Client) {",
+                        '    return client.on("raw", ({ event }) => {',
+                        "        void event.documented",
+                        "    })",
+                        "}",
+                        "",
+                    ].join("\n"),
+                },
+            ],
+        },
+    ]
 
-test("snippet typechecker catches broken attachment download and raw dispatch handler signatures", () => {
-    const mode = hasCompleteDistDeclarations() ? "dist" : "source"
+    const [positive, negative] = await Promise.all([
+        typecheckSnippets(positiveGroups, 2),
+        typecheckSnippets(negativeGroups, 2),
+    ])
 
-    const brokenDownload = typecheckSnippets(
-        [
-            {
-                name: "broken-download",
-                blocks: [
-                    {
-                        lang: "ts",
-                        line: 1,
-                        code: [
-                            'import type { Client } from "@neontechspace/fluxerly"',
-                            "export function bad(client: Client) {",
-                            "    return client.attachments.download({ maxBytes: 1_024 })",
-                            "}",
-                            "",
-                        ].join("\n"),
-                    },
-                ],
-            },
-        ],
-        mode,
-    )
-    expect(brokenDownload.ok).toBe(false)
-    expect(brokenDownload.output).toMatch(/TS2554|Expected 2 arguments/)
-
-    const brokenRaw = typecheckSnippets(
-        [
-            {
-                name: "broken-raw",
-                blocks: [
-                    {
-                        lang: "ts",
-                        line: 1,
-                        code: [
-                            'import type { Client } from "@neontechspace/fluxerly"',
-                            "export function bad(client: Client) {",
-                            '    return client.on("raw", ({ event }) => {',
-                            "        void event.documented",
-                            "    })",
-                            "}",
-                            "",
-                        ].join("\n"),
-                    },
-                ],
-            },
-        ],
-        mode,
-    )
-    expect(brokenRaw.ok).toBe(false)
-    expect(brokenRaw.output).toMatch(/TS2339|Property 'event' does not exist/)
+    expect(positive.ok, `TypeScript (source) snippet check failed:\n${positive.output}`).toBe(true)
+    expect(negative.ok).toBe(false)
+    expect(negative.output).toMatch(/broken-download[/\\]snippet-1-line-1\.ts.*(?:TS2554|Expected 2 arguments)/)
+    expect(negative.output).toMatch(/broken-raw[/\\]snippet-1-line-1\.ts.*(?:TS2339|Property 'event' does not exist)/)
 })

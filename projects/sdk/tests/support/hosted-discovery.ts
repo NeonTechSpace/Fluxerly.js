@@ -1,4 +1,4 @@
-import { vi } from "vitest"
+import { onTestFinished, TestRunner, vi } from "vitest"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "../../src/internal/testing/discovery.js"
 
 /** The fixed hosted discovery document, shared with the public test transport, for tests that explicitly opt into it */
@@ -13,7 +13,7 @@ function url(input: RequestInfo | URL): string {
  *
  * Only the exact bootstrap well-known URL receives this public document. Every other URL is
  * delegated unchanged, so operation fixtures can count their own requests without silently
- * bypassing discovery behavior
+ * bypassing discovery behavior. Global stubs restore automatically when the current test finishes
  */
 export function stubFetchWithHostedDiscovery(
     handler: (url: string, init: RequestInit) => Response | Promise<Response>,
@@ -25,6 +25,11 @@ export function stubFetchWithHostedDiscovery(
             : handler(target, init ?? {})
     })
     vi.stubGlobal("fetch", fetch)
+    if (TestRunner.getCurrentTest() !== undefined) {
+        onTestFinished(() => {
+            vi.unstubAllGlobals()
+        })
+    }
     return fetch
 }
 

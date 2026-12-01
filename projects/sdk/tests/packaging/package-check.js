@@ -9,16 +9,18 @@ import {
     readFileSync,
     realpathSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stripVTControlCharacters } from "node:util"
 import { format } from "prettier"
-import { goMaxProcsFor, parallelLanes, parsePositiveInt } from "../../../scripts/concurrency.mjs"
-import { stageRelease } from "../../scripts/packages.js"
+import { goMaxProcsFor, parallelLanes, parsePositiveInt, runBounded } from "../../../scripts/concurrency.mjs"
+import { stageReleaseAsync } from "../../scripts/packages.js"
 import { authoredGuides } from "../../../web/scripts/docs/guide-files.mjs"
 import { javascriptTwin } from "../../../web/scripts/docs/remark-guides.mjs"
 import { guideImportSpecifiers } from "./guide-imports.js"
@@ -39,6 +41,7 @@ const exampleCompilerOptions = {
     allowJs: true,
     checkJs: true,
     allowImportingTsExtensions: true,
+    erasableSyntaxOnly: true,
     lib: ["ES2024"],
 }
 
@@ -64,20 +67,61 @@ export function packageTscEnv({ baseEnv = process.env, cpus, heavyLimit } = {}) 
     return goMaxProcs !== undefined ? { ...baseEnv, GOMAXPROCS: String(goMaxProcs) } : baseEnv
 }
 
+/** Plan separated compiler, install and lightweight concurrency budgets plus the TypeScript 7 compiler environment */
+export function planPackageConcurrency({ baseEnv = process.env, cpus } = {}) {
+    const cpuOptions = cpus === undefined ? {} : { cores: cpus }
+    // Dynamic lane budgets: 1 lane on 2 to 4 core local hosts, bounded parallel lanes on multi-core and CI.
+    // Keep tsc capped at 4 (unless explicitly forced) so TS7 keeps GOMAXPROCS >= 3 on high-core hosts, and cap
+    // installs at 3 so concurrent pnpm processes never contend on the store lock
+    const tscLimit = parallelLanes({
+        envVar: "FLUXERLY_PACKAGE_CONCURRENCY",
+        perLaneCores: 3,
+        max: 4,
+        env: baseEnv,
+        ...cpuOptions,
+    })
+    const lightLimit = parallelLanes({
+        envVar: "FLUXERLY_PACKAGE_CONCURRENCY",
+        perLaneCores: 2,
+        max: 6,
+        env: baseEnv,
+        ...cpuOptions,
+    })
+    const installLimit = lightLimit <= 1 ? 1 : Math.min(3, Math.max(2, lightLimit))
+    const tscEnv = packageTscEnv({ baseEnv, cpus, heavyLimit: tscLimit })
+    return { tscLimit, installLimit, lightLimit, tscEnv }
+}
+
+const offlineCacheMissPattern =
+    /\b(?:ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL|ERR_PNPM_FETCH_404)\b|\bERR_PNPM_TARBALL_SIBLING_FETCH_FAILED\b[\s\S]*\boffline mode\b|\b(?:not found in(?: the)? offline store|snapshot not present in local store)\b/i
+const nonOfflineInstallFailurePattern =
+    /\b(?:ERR_PNPM_PEER_DEP_ISSUES|ERR_PNPM_TARBALL_INTEGRITY|ERR_PNPM_NO_MATCHING_VERSION|ERESOLVE)\b/
+
+/** Return whether a failed --offline pnpm install failed only due to a local offline cache or metadata miss */
+export function shouldRetryPreferOffline(errorOutput) {
+    if (typeof errorOutput !== "string" || errorOutput.length === 0) return false
+    const text = stripVTControlCharacters(errorOutput)
+    if (nonOfflineInstallFailurePattern.test(text)) return false
+    return offlineCacheMissPattern.test(text)
+}
+
 /** Plan deduplicated example tsconfig definitions for one packed consumer */
 export function planExampleTsconfigs({
     consumer,
     guideTypescriptFiles = [],
     guideJavascriptFiles = [],
     repositoryExamples = {},
+    runBotFiles = [],
     additionalExamples = [],
     strictTypescriptFiles = [...guideTypescriptFiles, ...(repositoryExamples.typescript ?? [])],
     hasJavascriptTooling = false,
     starterOptions,
 } = {}) {
-    // Authored documentation snippets and the default checked-JS tooling fixture share identical strict options
+    // Authored documentation snippets, runnable bot examples and the default checked-JS tooling fixture share identical
+    // strict Node-only options including erasableSyntaxOnly
     const strictExampleFiles = [
         ...strictTypescriptFiles,
+        ...runBotFiles,
         ...additionalExamples,
         ...(hasJavascriptTooling ? ["javascript-tooling.js"] : []),
     ]
@@ -342,26 +386,47 @@ async function main() {
     assert.ok(pnpm, "Run the package check through pnpm run test:package")
     console.log(`Packed consumer check runtime: Node ${process.version}`)
 
-    // Dynamic lane budgets: 1 lane on 2 to 4 core local hosts, bounded parallel lanes on multi-core and CI
-    const heavyLimit = parallelLanes({ envVar: "FLUXERLY_PACKAGE_CONCURRENCY", perLaneCores: 3, max: 4 })
-    const lightLimit = parallelLanes({ envVar: "FLUXERLY_PACKAGE_CONCURRENCY", perLaneCores: 2, max: 6 })
-    const tscEnv = packageTscEnv({ baseEnv: process.env, heavyLimit })
+    const { tscLimit, installLimit, lightLimit, tscEnv } = planPackageConcurrency({ baseEnv: process.env })
 
-    const heavySlot = createSemaphore(heavyLimit)
+    const tscSlot = createSemaphore(tscLimit)
+    const installSlot = createSemaphore(installLimit)
     const lightSlot = createSemaphore(lightLimit)
 
     const runLight = (command, args, cwd, timeout = 120_000, env = process.env) =>
         lightSlot(() => runRaw(command, args, cwd, timeout, env))
-    const runHeavy = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
-        heavySlot(() => runRaw(command, args, cwd, timeout, env), priority)
+    const runTsc = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
+        tscSlot(() => runRaw(command, args, cwd, timeout, env), priority)
+    const runInstall = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
+        installSlot(() => runRaw(command, args, cwd, timeout, env), priority)
     const runCompiler = (args, cwd, timeout = 120_000, priority = 0) =>
-        runHeavy(process.execPath, [compiler, ...args], cwd, timeout, tscEnv, priority)
+        runTsc(process.execPath, [compiler, ...args], cwd, timeout, tscEnv, priority)
 
-    function packageManager(args, cwd, timeout = 120_000, { heavy = true, env = process.env, priority = 0 } = {}) {
-        const runner = heavy
-            ? (command, commandArgs) => runHeavy(command, commandArgs, cwd, timeout, env, priority)
-            : (command, commandArgs) => runLight(command, commandArgs, cwd, timeout, env)
+    function packageManager(args, cwd, timeout = 120_000, { lane = "tsc", env = process.env, priority = 0 } = {}) {
+        const runner =
+            lane === "install"
+                ? (command, commandArgs) => runInstall(command, commandArgs, cwd, timeout, env, priority)
+                : lane === "light"
+                  ? (command, commandArgs) => runLight(command, commandArgs, cwd, timeout, env)
+                  : (command, commandArgs) => runTsc(command, commandArgs, cwd, timeout, env, priority)
         return /\.[cm]?js$/.test(pnpm) ? runner(process.execPath, [pnpm, ...args]) : runner(pnpm, args)
+    }
+
+    const disableVersionManagement = "--config.manage-package-manager-versions=false"
+    async function installPackageManager(baseArgs, cwd, { priority = 0 } = {}) {
+        const withFlag = (args) =>
+            args.includes(disableVersionManagement) ? args : [...args, disableVersionManagement]
+        const preferOfflineArgs = withFlag(baseArgs)
+        if (process.env.FLUXERLY_PACKAGE_OFFLINE === "0") {
+            return packageManager(preferOfflineArgs, cwd, 120_000, { lane: "install", priority })
+        }
+        const offlineArgs = withFlag(baseArgs.map((arg) => (arg === "--prefer-offline" ? "--offline" : arg)))
+        try {
+            return await packageManager(offlineArgs, cwd, 120_000, { lane: "install", priority })
+        } catch (error) {
+            const output = `${error?.stdout ?? ""}\n${error?.stderr ?? ""}\n${error?.message ?? ""}`
+            if (!shouldRetryPreferOffline(output)) throw error
+            return packageManager(preferOfflineArgs, cwd, 120_000, { lane: "install", priority })
+        }
     }
 
     const checkedExampleSources = new Map()
@@ -391,16 +456,16 @@ async function main() {
         }
     }
 
-    const sourceFiles = readdirSync(join(sdk, "src"), { recursive: true })
+    const sourceFileExamples = readdirSync(join(sdk, "src"), { recursive: true })
         .map((file) => file.replaceAll("\\", "/"))
         .filter((file) => file.endsWith(".ts"))
         .toSorted()
+        .map((owner) => ({ owner, examples: examples(readFileSync(join(sdk, "src", owner), "utf8")) }))
 
     function writeAdditionalDocumentationExamples(consumer, kind) {
         const files = []
-        for (const owner of sourceFiles) {
-            const source = readFileSync(join(sdk, "src", owner), "utf8")
-            for (const [index, example] of examples(source).entries()) {
+        for (const { owner, examples: ownerExamples } of sourceFileExamples) {
+            for (const [index, example] of ownerExamples.entries()) {
                 // Compile each example as authored, against its actual public entry point, without rewriting its API usage
                 const native = /from\s+["'](?:effect|@neontechspace\/fluxerly\/effect)["']/.test(example)
                 if (native !== (kind === "effect")) continue
@@ -414,46 +479,128 @@ async function main() {
         return files
     }
 
-    const websiteGuides = await authoredGuides()
-    const authoredGuideExamples = await Promise.all(
-        guideCodeBlocks(websiteGuides).map(async (example) => {
-            const imports = await guideImportSpecifiers(example.source)
-            return { ...example, imports, kind: guideImportKind({ ...example, imports }) }
-        }),
-    )
-    const guideExampleCounts = Object.fromEntries(
-        ["default", "effect"].map((kind) => [
-            kind,
-            authoredGuideExamples.filter((example) => example.kind === kind).length,
-        ]),
-    )
-    console.log(
-        `Authored website guide coverage: ${authoredGuideExamples.length} fenced JavaScript or TypeScript examples across ${websiteGuides.length} inventoried guides (${guideExampleCounts.default} default, ${guideExampleCounts.effect} Effect). JavaScript uses checkJs false and TypeScript is strict`,
-    )
+    let websiteGuides = []
+    let authoredGuideExamples = []
+    let repositoryExamples = []
 
-    // A relative import names a file that an example of the same guide declares with its first line, such as // bot.ts
-    for (const example of authoredGuideExamples) {
-        assert.ok(
-            example.name === undefined ||
-                authoredGuideExamples.filter((other) => other.guide === example.guide && other.name === example.name)
-                    .length === 1,
-            `${example.guide} names more than one example ${example.name}`,
-        )
-        for (const specifier of example.imports) {
-            if (!specifier.startsWith(".")) continue
-            const named = authoredGuideExamples.find(
-                (candidate) => candidate.guide === example.guide && `./${candidate.name}` === specifier,
+    async function prepareDocumentation() {
+        const loadGuides = async () => {
+            const guides = await authoredGuides()
+            const parsed = await Promise.all(
+                guideCodeBlocks(guides).map(async (example) => {
+                    const imports = await guideImportSpecifiers(example.source)
+                    return { ...example, imports, kind: guideImportKind({ ...example, imports }) }
+                }),
+            )
+            // A relative import names a file that an example of the same guide declares with its first line, such as // bot.ts
+            for (const example of parsed) {
+                assert.ok(
+                    example.name === undefined ||
+                        parsed.filter((other) => other.guide === example.guide && other.name === example.name)
+                            .length === 1,
+                    `${example.guide} names more than one example ${example.name}`,
+                )
+                for (const specifier of example.imports) {
+                    if (!specifier.startsWith(".")) continue
+                    const named = parsed.find(
+                        (candidate) => candidate.guide === example.guide && `./${candidate.name}` === specifier,
+                    )
+                    assert.ok(
+                        named,
+                        `${example.guide}:${example.line} imports ${specifier}, which no example of that guide names`,
+                    )
+                    assert.equal(
+                        named.kind,
+                        example.kind,
+                        `${example.guide}:${example.line} imports an example of the other API`,
+                    )
+                }
+            }
+            return { guides, parsed }
+        }
+
+        const loadRepositoryExamples = async () => {
+            // Standalone example programs stay in the repository. The shipped starters are checked separately below
+            const exampleRoot = join(sdk, "examples")
+            const loaded = await Promise.all(
+                readdirSync(exampleRoot, { withFileTypes: true })
+                    .filter((entry) => entry.isDirectory() && entry.name !== "starter")
+                    .flatMap((entry) =>
+                        readdirSync(join(exampleRoot, entry.name))
+                            .filter((file) => /\.(?:js|ts)$/.test(file))
+                            .map((file) => ({ folder: entry.name, file })),
+                    )
+                    .toSorted((left, right) =>
+                        `${left.folder}/${left.file}`.localeCompare(`${right.folder}/${right.file}`),
+                    )
+                    .map(async ({ folder, file }) => {
+                        const source = readFileSync(join(exampleRoot, folder, file), "utf8")
+                        const imports = await guideImportSpecifiers(source)
+                        const location = `examples/${folder}/${file}`
+                        return {
+                            folder,
+                            file,
+                            source,
+                            language: file.slice(-2),
+                            kind: entryPointKind(imports, location),
+                            // A test such as bot.test.ts imports its bot by a relative path, and the bot's own test runs it
+                            test: /\.test\.(?:js|ts)$/.test(file),
+                        }
+                    }),
             )
             assert.ok(
-                named,
-                `${example.guide}:${example.line} imports ${specifier}, which no example of that guide names`,
+                loaded.some((example) => !example.test),
+                "Expected repository example programs outside examples/starter",
             )
-            assert.equal(
-                named.kind,
-                example.kind,
-                `${example.guide}:${example.line} imports an example of the other API`,
+
+            // Blank lines are layout only. The TypeScript to JavaScript conversion drops them, and bot.js may keep them for reading
+            const javascriptProgram = async (source) =>
+                (await normalizeJavaScriptExample(source)).replaceAll(/\n(?:[ \t]*\n)+/g, "\n")
+            // A relative import of a .ts file, such as a test's ./bot.ts, names the matching .js file in the JavaScript variant
+            const javascriptVariant = (source) =>
+                javascriptTwin(source).replace(/(["']\.\.?\/[^"']+)\.ts(["'])/g, "$1.js$2")
+            const pairedExamples = loaded.filter(
+                (example) =>
+                    example.language === "ts" &&
+                    loaded.some(
+                        (other) => other.folder === example.folder && other.file === `${example.file.slice(0, -3)}.js`,
+                    ),
             )
+            await Promise.all(
+                pairedExamples.map(async ({ folder, file, source }) => {
+                    const javascriptFile = `${file.slice(0, -3)}.js`
+                    const javascript = loaded.find(
+                        (example) => example.folder === folder && example.file === javascriptFile,
+                    )
+                    assert.equal(
+                        await javascriptProgram(javascript.source),
+                        await javascriptProgram(javascriptVariant(source)),
+                        `examples/${folder}/${javascriptFile} must be the JavaScript variant of ${file}`,
+                    )
+                }),
+            )
+            return { loaded, pairedExamples }
         }
+
+        const [{ guides, parsed }, { loaded, pairedExamples }] = await Promise.all([
+            loadGuides(),
+            loadRepositoryExamples(),
+        ])
+        const guideExampleCounts = Object.fromEntries(
+            ["default", "effect"].map((kind) => [kind, parsed.filter((example) => example.kind === kind).length]),
+        )
+        console.log(
+            `Authored website guide coverage: ${parsed.length} fenced JavaScript or TypeScript examples across ${guides.length} inventoried guides (${guideExampleCounts.default} default, ${guideExampleCounts.effect} Effect). JavaScript uses checkJs false and TypeScript is strict`,
+        )
+        const repositoryExampleCounts = Object.fromEntries(
+            ["default", "effect"].map((kind) => [kind, loaded.filter((example) => example.kind === kind).length]),
+        )
+        console.log(
+            `Repository example coverage: ${loaded.length} files in ${new Set(loaded.map((example) => example.folder)).size} folders (${repositoryExampleCounts.default} default, ${repositoryExampleCounts.effect} Effect, ${loaded.filter((example) => example.test).length} tests), ${pairedExamples.length} JavaScript files matching their TypeScript. TypeScript is strict, program JavaScript uses checkJs with strict settings except noImplicitAny and test JavaScript uses checkJs false`,
+        )
+        websiteGuides = guides
+        authoredGuideExamples = parsed
+        repositoryExamples = loaded
     }
 
     /** Write each guide's examples into a folder of their own, so named examples can be imported by their file names */
@@ -471,72 +618,6 @@ async function main() {
         }
         return { javascript, typescript }
     }
-
-    // Standalone example programs stay in the repository. The shipped starters are checked separately below
-    const exampleRoot = join(sdk, "examples")
-    const repositoryExamples = await Promise.all(
-        readdirSync(exampleRoot, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory() && entry.name !== "starter")
-            .flatMap((entry) =>
-                readdirSync(join(exampleRoot, entry.name))
-                    .filter((file) => /\.(?:js|ts)$/.test(file))
-                    .map((file) => ({ folder: entry.name, file })),
-            )
-            .toSorted((left, right) => `${left.folder}/${left.file}`.localeCompare(`${right.folder}/${right.file}`))
-            .map(async ({ folder, file }) => {
-                const source = readFileSync(join(exampleRoot, folder, file), "utf8")
-                const imports = await guideImportSpecifiers(source)
-                const location = `examples/${folder}/${file}`
-                return {
-                    folder,
-                    file,
-                    source,
-                    language: file.slice(-2),
-                    kind: entryPointKind(imports, location),
-                    // A test such as bot.test.ts imports its bot by a relative path, and the bot's own test runs it
-                    test: /\.test\.(?:js|ts)$/.test(file),
-                }
-            }),
-    )
-    assert.ok(
-        repositoryExamples.some((example) => !example.test),
-        "Expected repository example programs outside examples/starter",
-    )
-
-    // Blank lines are layout only. The TypeScript to JavaScript conversion drops them, and bot.js may keep them for reading
-    const javascriptProgram = async (source) =>
-        (await normalizeJavaScriptExample(source)).replaceAll(/\n(?:[ \t]*\n)+/g, "\n")
-    // A relative import of a .ts file, such as a test's ./bot.ts, names the matching .js file in the JavaScript variant
-    const javascriptVariant = (source) => javascriptTwin(source).replace(/(["']\.\.?\/[^"']+)\.ts(["'])/g, "$1.js$2")
-    const pairedExamples = repositoryExamples.filter(
-        (example) =>
-            example.language === "ts" &&
-            repositoryExamples.some(
-                (other) => other.folder === example.folder && other.file === `${example.file.slice(0, -3)}.js`,
-            ),
-    )
-    await Promise.all(
-        pairedExamples.map(async ({ folder, file, source }) => {
-            const javascriptFile = `${file.slice(0, -3)}.js`
-            const javascript = repositoryExamples.find(
-                (example) => example.folder === folder && example.file === javascriptFile,
-            )
-            assert.equal(
-                await javascriptProgram(javascript.source),
-                await javascriptProgram(javascriptVariant(source)),
-                `examples/${folder}/${javascriptFile} must be the JavaScript variant of ${file}`,
-            )
-        }),
-    )
-    const repositoryExampleCounts = Object.fromEntries(
-        ["default", "effect"].map((kind) => [
-            kind,
-            repositoryExamples.filter((example) => example.kind === kind).length,
-        ]),
-    )
-    console.log(
-        `Repository example coverage: ${repositoryExamples.length} files in ${new Set(repositoryExamples.map((example) => example.folder)).size} folders (${repositoryExampleCounts.default} default, ${repositoryExampleCounts.effect} Effect, ${repositoryExamples.filter((example) => example.test).length} tests), ${pairedExamples.length} JavaScript files matching their TypeScript. TypeScript is strict, program JavaScript uses checkJs with strict settings except noImplicitAny and test JavaScript uses checkJs false`,
-    )
 
     /** Write each example folder into a folder of its own, so a test imports its bot by the same relative path */
     function writeRepositoryExamples(consumer, kind) {
@@ -699,55 +780,76 @@ async function main() {
                 "A second fluxerly init refuses the existing files",
             )
             writeFileSync(join(starter, "pnpm-workspace.yaml"), "allowBuilds:\n  msgpackr-extract: false\n")
-            await packageManager(planInitInstallArgs(template, tarball), starter)
+            await installPackageManager(planInitInstallArgs(template, tarball), starter, {
+                priority: template === "js" ? 1 : 2,
+            })
             if (template !== "js") {
                 // The generated check script runs the compiler on the generated tsconfig.json and passes without
-                // changes. Prioritize it ahead of leaf consumer compiles because three sequential starter tests follow it
-                await packageManager(["run", "check"], starter, 120_000, { env: tscEnv, priority: 1 })
+                // changes. Prioritize it ahead of leaf consumer compiles because starter tests follow it
+                await packageManager(["run", "check"], starter, 120_000, { lane: "tsc", env: tscEnv, priority: 2 })
             }
             // node --test passes when it finds no test file, so the report must show the generated test passing
             assert.match(
-                stripVTControlCharacters(await packageManager(["test"], starter, 120_000, { heavy: false })),
+                stripVTControlCharacters(await packageManager(["test"], starter, 120_000, { lane: "light" })),
                 /^(?:#|ℹ) pass 1$/m,
             )
 
-            // A first test must explain a broken command and must end on a stuck one. Each case swaps the starter's
-            // command body, and the stuck case also shortens the generated timeout
-            const botFile = join(starter, template === "js" ? "bot.js" : "bot.ts")
-            const healthyBot = readFileSync(botFile, "utf8")
-            const withCommand = (body) => {
+            // A first test must explain a broken command and must end on a stuck one. Run both negative checks in
+            // parallel in isolated sibling directories sharing the installed node_modules via symlink
+            const generatedManifest = JSON.parse(readFileSync(join(starter, "package.json"), "utf8"))
+            assert.equal(
+                generatedManifest.scripts.test,
+                "node --test --test-timeout=30000 --test-force-exit",
+                "The generated test script must run node --test with a 30s timeout and forced exit",
+            )
+            const generatedTestArgs = generatedManifest.scripts.test.split(/\s+/).slice(1)
+            const shortenedTestArgs = generatedTestArgs.map((arg) =>
+                arg === "--test-timeout=30000" ? "--test-timeout=250" : arg,
+            )
+            assert.ok(shortenedTestArgs.includes("--test-timeout=250"), "The generated test script sets a timeout")
+
+            const botName = template === "js" ? "bot.js" : "bot.ts"
+            const testName = template === "js" ? "bot.test.js" : "bot.test.ts"
+            const healthyBot = readFileSync(join(starter, botName), "utf8")
+            const createMutatedStarter = (suffix, body) => {
                 const changed = healthyBot.replace('({ reply }) => reply("Pong!")', body)
                 assert.notEqual(changed, healthyBot, `The ${template} starter's command body moved`)
-                writeFileSync(botFile, changed)
+                const variant = join(temporary, `init-${template}-${suffix}`)
+                mkdirSync(variant)
+                copyFileSync(join(starter, "package.json"), join(variant, "package.json"))
+                copyFileSync(join(starter, testName), join(variant, testName))
+                symlinkSync(
+                    join(starter, "node_modules"),
+                    join(variant, "node_modules"),
+                    process.platform === "win32" ? "junction" : "dir",
+                )
+                writeFileSync(join(variant, botName), changed)
+                return variant
             }
             const thrownText = "starter-check-thrown-text"
-            withCommand(
+            const thrownDir = createMutatedStarter(
+                "thrown",
                 template === "effect"
                     ? `() => Effect.die(new Error("${thrownText}"))`
                     : `() => { throw new Error("${thrownText}") }`,
             )
-            await assert.rejects(
-                () => packageManager(["test"], starter, 120_000, { heavy: false }),
-                (error) => error.status === 1 && `${error.stdout}${error.stderr}`.includes(thrownText),
-                `The ${template} starter's test must fail with the text its command threw`,
+            const hangDir = createMutatedStarter(
+                "hang",
+                template === "effect" ? "() => Effect.never" : "() => new Promise(() => {})",
             )
-            const generatedManifest = JSON.parse(readFileSync(join(starter, "package.json"), "utf8"))
-            const shortened = generatedManifest.scripts.test.replace("--test-timeout=30000", "--test-timeout=1000")
-            assert.notEqual(shortened, generatedManifest.scripts.test, "The generated test script sets a timeout")
-            writeFileSync(
-                join(starter, "package.json"),
-                JSON.stringify({
-                    ...generatedManifest,
-                    scripts: { ...generatedManifest.scripts, test: shortened },
-                }),
-            )
-            withCommand(template === "effect" ? "() => Effect.never" : "() => new Promise(() => {})")
             // The hang guard is well past the shortened timeout, and a hang ends with no exit status
-            await assert.rejects(
-                () => packageManager(["test"], starter, 60_000, { heavy: false }),
-                (error) => error.status === 1,
-                `The ${template} starter's test script must end a test whose command never settles`,
-            )
+            await Promise.all([
+                assert.rejects(
+                    () => runLight(process.execPath, generatedTestArgs, thrownDir, 120_000),
+                    (error) => error.status === 1 && `${error.stdout}${error.stderr}`.includes(thrownText),
+                    `The ${template} starter's test must fail with the text its command threw`,
+                ),
+                assert.rejects(
+                    () => runLight(process.execPath, shortenedTestArgs, hangDir, 60_000),
+                    (error) => error.status === 1,
+                    `The ${template} starter's test script must end a test whose command never settles`,
+                ),
+            ])
             console.log(`fluxerly init ${template} starter project passed its generated test`)
         }
 
@@ -763,7 +865,7 @@ async function main() {
         ])
     }
 
-    async function checkConsumer(kind, staged, files, tarball) {
+    async function checkConsumer(kind, stagedBuffersPromise, files, tarball) {
         const consumer = join(temporary, kind)
         mkdirSync(consumer)
         const dependencies = { [manifest.name]: `file:${tarball.replaceAll("\\", "/")}` }
@@ -779,18 +881,18 @@ async function main() {
             }),
         )
         writeFileSync(join(consumer, "pnpm-workspace.yaml"), "allowBuilds:\n  msgpackr-extract: false\n")
-        await packageManager(
+        await installPackageManager(
             ["install", "--prefer-offline", "--ignore-scripts", "--strict-peer-dependencies"],
             consumer,
+            { priority: 3 },
         )
 
         const installed = join(consumer, "node_modules", manifest.name)
+        const stagedBuffers = await stagedBuffersPromise
         for (const path of files) {
-            assert.deepEqual(
-                readFileSync(join(installed, path)),
-                readFileSync(join(staged.npm.directory, path)),
-                `Packed bytes differ from staged ${path}`,
-            )
+            const expected = stagedBuffers.get(path)
+            assert.ok(expected !== undefined, `Missing cached staged bytes for ${path}`)
+            assert.deepEqual(readFileSync(join(installed, path)), expected, `Packed bytes differ from staged ${path}`)
         }
         for (const path of ["README.md", "agents/AGENTS.md", "agents/TRIAGE.md"]) {
             assert.equal(readFileSync(join(installed, path), "utf8"), readFileSync(join(sdk, path), "utf8"))
@@ -812,7 +914,7 @@ async function main() {
         if (kind === "default") {
             // The installed command writes the rules into the application's AGENTS.md, as the guides instruct
             tasks.push(
-                packageManager(["exec", "fluxerly", "agents"], consumer, 120_000, { heavy: false }).then(() => {
+                packageManager(["exec", "fluxerly", "agents"], consumer, 120_000, { lane: "light" }).then(() => {
                     const agents = readFileSync(join(consumer, "AGENTS.md"), "utf8")
                     assert.ok(
                         agents.includes(`@neontechspace/fluxerly ${manifest.version}`),
@@ -898,6 +1000,7 @@ async function main() {
 
         for (const file of ["loopback.js", "starter.js"])
             copyFileSync(join(fixtureDirectory, file), join(consumer, file))
+        const readmeExampleFiles = []
         if (kind === "default") {
             assert.equal(existsSync(join(consumer, "node_modules/effect")), false)
             const websiteGuide = websiteGuides.find((guide) => guide.slug === "quick-start").content
@@ -919,8 +1022,11 @@ async function main() {
                 ...readFileSync(join(installed, "README.md"), "utf8").matchAll(/```js\r?\n([\s\S]*?)```/g),
             ]
             assert.ok(readmeExamples.length > 0, "Expected a bot example in the packed README")
-            for (const [index, [, source]] of readmeExamples.entries())
-                writeFileSync(join(consumer, `readme-example-${index}.ts`), `${source}\nexport {}\n`)
+            for (const [index, [, source]] of readmeExamples.entries()) {
+                const filename = `readme-example-${index}.ts`
+                writeFileSync(join(consumer, filename), `${source}\nexport {}\n`)
+                readmeExampleFiles.push(filename)
+            }
             for (const filename of ["bot.js", "bot.ts"]) {
                 writeFileSync(join(consumer, filename), websiteExamples[0][1])
                 tasks.push(
@@ -1094,7 +1200,7 @@ async function main() {
                 ? "import { pingTest } from './out/testing-consumer.js'; const requests = await pingTest(); if (requests.length !== 1) throw Error('The respond handler did not run once')"
                 : "import { Effect } from 'effect'; import { pingTest } from './out/testing-consumer.js'; const requests = await Effect.runPromise(pingTest); if (requests.length !== 1) throw Error('The respond handler did not run once')"
         tasks.push(
-            runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 1).then(() =>
+            runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 0).then(() =>
                 Promise.all([
                     runLight(process.execPath, ["agent-guide.js"], consumer, 15_000).then((out) =>
                         process.stdout.write(withoutSdkOutput(out)),
@@ -1108,32 +1214,12 @@ async function main() {
             ),
         )
 
-        // The other consumer programs have the Node.js types and no DOM library, as a Node.js-only project does. Effect
-        // 4.1.0 failed that check, which is why the peer range starts at 4.1.2
-        writeFileSync(
-            join(consumer, "run-bot-tsconfig.json"),
-            JSON.stringify({
-                compilerOptions: {
-                    target: "ES2024",
-                    module: "NodeNext",
-                    types: ["node"],
-                    strict: true,
-                    exactOptionalPropertyTypes: true,
-                    noUncheckedIndexedAccess: true,
-                    noEmit: true,
-                    allowJs: true,
-                    checkJs: true,
-                    allowImportingTsExtensions: true,
-                    erasableSyntaxOnly: true,
-                    lib: ["ES2024"],
-                },
-                include:
-                    kind === "default"
-                        ? ["run-bot-example.ts", "logging-example.ts", "bot.ts", "readme-example-*.ts"]
-                        : ["run-bot-example.ts", "logging-example.ts", "bot-effect.ts"],
-            }),
-        )
-        tasks.push(runCompiler(["-p", "run-bot-tsconfig.json"], consumer))
+        // The other consumer programs have the Node.js types, erasableSyntaxOnly and no DOM library, as a Node.js-only
+        // project does. Effect 4.1.0 failed that check, which is why the peer range starts at 4.1.2
+        const runBotFiles =
+            kind === "default"
+                ? ["run-bot-example.ts", "logging-example.ts", "bot.ts", ...readmeExampleFiles]
+                : ["run-bot-example.ts", "logging-example.ts", "bot-effect.ts"]
 
         if (kind === "default") {
             copyFileSync(join(fixtureDirectory, "javascript-tooling.js"), join(consumer, "javascript-tooling.js"))
@@ -1145,12 +1231,14 @@ async function main() {
             guideTypescriptFiles: authoredGuideFixtures.typescript,
             guideJavascriptFiles: authoredGuideFixtures.javascript,
             repositoryExamples: repositoryExampleFixtures,
+            runBotFiles,
             additionalExamples,
             strictTypescriptFiles,
             hasJavascriptTooling: kind === "default",
         }).map(({ config, path, tsconfig }) => {
             writeFileSync(path, JSON.stringify(tsconfig))
-            return runCompiler(["-p", config], consumer)
+            const priority = config === "guide-and-example-typescript-tsconfig.json" ? 1 : 0
+            return runCompiler(["-p", config], consumer, 120_000, priority)
         })
         tasks.push(
             Promise.all(exampleCompileTasks).then(() => {
@@ -1185,7 +1273,7 @@ async function main() {
                 }).find(({ config }) => config === "starter-settings-tsconfig.json")
                 assert.ok(starterConfig, "Expected starter-settings-tsconfig.json plan for strict example TypeScript")
                 writeFileSync(starterConfig.path, JSON.stringify(starterConfig.tsconfig))
-                await runCompiler(["-p", starterConfig.config], consumer)
+                await runCompiler(["-p", starterConfig.config], consumer, 120_000, 1)
                 console.log(
                     `${kind} guide and example TypeScript passed with the starter project's settings: ${strictTypescriptFiles.length} files`,
                 )
@@ -1231,9 +1319,10 @@ async function main() {
         writeFileSync(join(incompatibleConsumer, "pnpm-workspace.yaml"), "allowBuilds:\n  msgpackr-extract: false\n")
         await assert.rejects(
             () =>
-                packageManager(
+                installPackageManager(
                     ["install", "--prefer-offline", "--ignore-scripts", "--strict-peer-dependencies"],
                     incompatibleConsumer,
+                    { priority: 0 },
                 ),
             (error) => /peer/i.test(String(error.stdout) + String(error.stderr)),
             "An Effect version outside the peer range must fail strict peer installation rather than silently use separate runtimes",
@@ -1241,8 +1330,11 @@ async function main() {
         console.log("Native Effect outside the peer range rejected by strict peer installation")
     }
 
+    let stagePromise
     try {
-        const staged = await stageRelease({ version: manifest.version, output: join(temporary, "artifacts") })
+        stagePromise = stageReleaseAsync({ version: manifest.version, output: join(temporary, "artifacts") })
+        stagePromise.catch(() => undefined)
+        const [staged] = await Promise.all([stagePromise, prepareDocumentation()])
         const tarball = staged.npm.tarball
         const stagedFiles = JSON.parse(readFileSync(staged.manifestPath, "utf8")).npm
         const files = stagedFiles.map((file) => file.path)
@@ -1291,15 +1383,24 @@ async function main() {
         // Consumer fixtures import ../hosted-discovery.mjs, which resolves only in this packed layout
         copyFileSync(join(sdk, "tests/support/hosted-discovery.mjs"), join(temporary, "hosted-discovery.mjs"))
 
+        // Read staged npm buffers once in memory while installs run instead of re-reading them twice from disk
+        const stagedBuffersPromise = runBounded(files, 64, async (path) => [
+            path,
+            await readFile(join(staged.npm.directory, path)),
+        ]).then((entries) => new Map(entries))
+        stagedBuffersPromise.catch(() => undefined)
+
         // Start checkInitSuite alongside both consumer installs using staged.npm.directory, whose files checkConsumer
         // verifies byte for byte against the installed package, so starterOptionsDeferred resolves before installs end
         await Promise.all([
-            checkConsumer("default", staged, files, tarball),
-            checkConsumer("effect", staged, files, tarball),
+            stagedBuffersPromise,
+            checkConsumer("default", stagedBuffersPromise, files, tarball),
+            checkConsumer("effect", stagedBuffersPromise, files, tarball),
             checkInitSuite(staged.npm.directory, tarball),
             checkIncompatibleEffect(tarball),
         ])
     } finally {
+        await stagePromise?.catch(() => undefined)
         const target = realpathSync(temporary)
         assert.equal(dirname(target), temporaryRoot)
         assert.ok(target.startsWith(`${temporaryRoot}${sep}`) && resolve(target) === resolve(temporary))

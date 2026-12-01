@@ -1,7 +1,7 @@
 import { setTimeout as realDelay, setImmediate as turn } from "node:timers/promises"
 import { Clock, Duration, Effect, Exit } from "effect"
 import type { ResultAsync } from "neverthrow"
-import { expect, vi } from "vitest"
+import { expect, onTestFinished, TestRunner, vi } from "vitest"
 import { typedFailure } from "./settle.js"
 
 /**
@@ -9,7 +9,8 @@ import { typedFailure } from "./settle.js"
  *
  * Spies on the default Effect Clock, so default clients and native clients created without their own Clock both
  * observe it. Monotonic and wall-clock time start at zero, each sleep waits until advance moves past its deadline, and
- * Math.random, which drives the default Random, returns 0.5. Call it before creating the client
+ * Math.random, which drives the default Random, returns 0.5. Call it before creating the client. Spies restore
+ * automatically when the current test finishes
  */
 export function sdkClock() {
     let now = 0
@@ -30,6 +31,11 @@ export function sdkClock() {
         }),
     )
     vi.spyOn(Math, "random").mockReturnValue(0.5)
+    if (TestRunner.getCurrentTest() !== undefined) {
+        onTestFinished(() => {
+            vi.restoreAllMocks()
+        })
+    }
     return {
         /** Current SDK time in milliseconds */
         now: () => now,
@@ -80,13 +86,20 @@ export async function driveSdkTime<T>(
 
 /**
  * Fake host timers, performance and Date, and make the default Effect Clock's monotonic time follow the faked
- * performance.now. Advance with vi.advanceTimersByTimeAsync. The caller's afterEach restores real timers and mocks
+ * performance.now. Advance with vi.advanceTimersByTimeAsync. Real timers and mocks restore automatically when the
+ * current test finishes
  */
 export function fakeHostTime() {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] })
     vi.spyOn(Effect.runSync(Clock.Clock), "monotonicTimeNanosUnsafe").mockImplementation(() =>
         BigInt(Math.round(performance.now() * 1_000_000)),
     )
+    if (TestRunner.getCurrentTest() !== undefined) {
+        onTestFinished(() => {
+            vi.useRealTimers()
+            vi.restoreAllMocks()
+        })
+    }
 }
 
 /**

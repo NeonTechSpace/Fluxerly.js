@@ -1,3 +1,5 @@
+import { basename } from "node:path"
+import { BaseSequencer, type TestSpecification } from "vitest/node"
 import { vitestWorkerCounts } from "../scripts/concurrency.mjs"
 
 // Local runs scale dynamically from availableParallelism() (gentle on 2 to 4 cores, capped near 65% CPU on multi-core)
@@ -140,14 +142,204 @@ const sharedTests = [
     "tests/unit/request-options.test.ts",
     "tests/unit/response-json.test.ts",
     "tests/unit/support-built-sdk.test.ts",
-    "tests/unit/support-rest-server.test.ts",
-    "tests/unit/vitest-isolation-policy.test.ts",
     "tests/unit/voice-waveform.test.ts",
 ]
+
+// Unit tests that only use resettable stubs, spies and fake timers with zero module mocks, server binds, process hooks
+// or direct global mutations. They share a worker thread under isolate: false and run tests/support/reset-globals.ts
+// after every test to fail closed on any leaked state. Guarded by tests/unit/vitest-isolation-policy.test.ts
+const sharedResetTests = [
+    "tests/client/command-invocation-observations.test.ts",
+    "tests/client/gateway-bot.test.ts",
+    "tests/client/gateway-pacer-property.test.ts",
+    "tests/client/global-rate-limits.test.ts",
+    "tests/client/rate-limit-buckets.test.ts",
+    "tests/client/rate-limit-holds.test.ts",
+    "tests/client/read-retries.test.ts",
+    "tests/client/rest-call.test.ts",
+    "tests/client/rest-classify-matrix.expect.test.ts",
+    "tests/client/rest-options.test.ts",
+    "tests/client/rest-rejection-guidance.test.ts",
+    "tests/client/rest-request.test.ts",
+    "tests/client/restored-session-fallback.test.ts",
+    "tests/client/scheduled-tasks.test.ts",
+    "tests/client/session-start-burst.test.ts",
+    "tests/client/shutdown-drain.test.ts",
+    "tests/client/stream-signal-cleanup.test.ts",
+    "tests/events/partition-ready.test.ts",
+    "tests/events/thread-events.test.ts",
+    "tests/logging/diagnostics.test.ts",
+    "tests/logging/logging-configure.test.ts",
+    "tests/logging/masking-surfaces.test.ts",
+    "tests/logging/observer.test.ts",
+    "tests/logging/other-failures.test.ts",
+    "tests/logging/rejection-identity.test.ts",
+    "tests/resources/application/applications.test.ts",
+    "tests/resources/assets/account-banner.test.ts",
+    "tests/resources/assets/assets.test.ts",
+    "tests/resources/attachments/attachment-delete.test.ts",
+    "tests/resources/attachments/attachment-refresh.test.ts",
+    "tests/resources/audit-logs/audit-logs.test.ts",
+    "tests/resources/audit-logs/audit-pagination.test.ts",
+    "tests/resources/cache/cache-lookups.test.ts",
+    "tests/resources/commands/command-arguments.test.ts",
+    "tests/resources/commands/command-registration-errors.test.ts",
+    "tests/resources/discovery/discovery.test.ts",
+    "tests/resources/empty-strings.test.ts",
+    "tests/resources/expressions/expressions.test.ts",
+    "tests/resources/guilds/guild-lifecycle.test.ts",
+    "tests/resources/guilds/guild-settings-cache.test.ts",
+    "tests/resources/guilds/guild-settings.test.ts",
+    "tests/resources/guilds/vanity-url.test.ts",
+    "tests/resources/input-single-read.test.ts",
+    "tests/resources/instance/instance.test.ts",
+    "tests/resources/instance/service-prefixes.test.ts",
+    "tests/resources/invites/invites.test.ts",
+    "tests/resources/members/member-nickname.test.ts",
+    "tests/resources/members/member-profile.test.ts",
+    "tests/resources/members/member-role-set.test.ts",
+    "tests/resources/members/member-search-pagination.test.ts",
+    "tests/resources/members/member-search.test.ts",
+    "tests/resources/members/voice.test.ts",
+    "tests/resources/messages/cleanup-progress-errors.test.ts",
+    "tests/resources/messages/delete-own-messages.test.ts",
+    "tests/resources/messages/message-batch-delete.test.ts",
+    "tests/resources/messages/message-cleanup.test.ts",
+    "tests/resources/messages/message-features.test.ts",
+    "tests/resources/messages/message-input-single-read.test.ts",
+    "tests/resources/messages/message-request-cancellation.test.ts",
+    "tests/resources/messages/message-search-pagination.test.ts",
+    "tests/resources/messages/message-search.test.ts",
+    "tests/resources/messages/message-shorthand.test.ts",
+    "tests/resources/messages/message-tts.test.ts",
+    "tests/resources/messages/reaction-confirm.test.ts",
+    "tests/resources/messages/reaction-pages.test.ts",
+    "tests/resources/messages/reply-validation.test.js",
+    "tests/resources/messages/send-transport-cause.test.ts",
+    "tests/resources/null-and-trimmed-text.test.ts",
+    "tests/resources/oauth/oauth-error-facts.test.ts",
+    "tests/resources/oauth/oauth-input-boundaries.test.ts",
+    "tests/resources/oauth/oauth-request.test.ts",
+    "tests/resources/padded-ids.test.ts",
+    "tests/resources/pagination/pagination.test.ts",
+    "tests/resources/permissions/permissions.test.ts",
+    "tests/resources/roles/role-hierarchy.test.ts",
+    "tests/resources/trimmed-fields.test.ts",
+    "tests/resources/unsupported-keys.test.ts",
+    "tests/resources/url-hosts.test.ts",
+    "tests/resources/users/user-profiles.test.ts",
+    "tests/resources/webhooks/webhook-forward-empty-body.test.ts",
+    "tests/resources/webhooks/webhook-threads.test.ts",
+    "tests/testing/effect-interruption.test.ts",
+    "tests/unit/api-errors.test.ts",
+    "tests/unit/builders.test.ts",
+    "tests/unit/helpers.test.ts",
+    "tests/unit/input-validation.test.ts",
+    "tests/unit/operation-signals.test.ts",
+    "tests/unit/request-body-limits.test.ts",
+    "tests/unit/text-validation.test.ts",
+    "tests/unit/transfer-source.test.ts",
+    "tests/unit/vitest-isolation-policy.test.ts",
+]
+
+// Known slow compiler, property, fuzz and heavy suite files run ahead of smaller files so cold runs avoid long tails
+const slowEntries = [
+    "masking-surfaces.test.ts",
+    "typecheck-complexity.test.ts",
+    "agent-docs-snippets.test.ts",
+    "guilds.test.ts",
+    "tests/resources/voice/voice.test.ts",
+    "gateway-receive.test.ts",
+    "attachments.test.ts",
+    "command-guards.test.ts",
+    "commands.test.ts",
+    "message-cache.test.ts",
+    "reactions.test.ts",
+    "expressions.test.ts",
+    "after-parse-guards.test.ts",
+    "request-body-limits.test.ts",
+    "effect-interruption.test.ts",
+    "gateway-docs.test.ts",
+    "conformance-fields-inventory.test.ts",
+    "wire-fuzz.test.ts",
+    "chaos-simulation.test.ts",
+    "rate-limits-model.test.ts",
+    "cache-linearizability.test.ts",
+    "event-source-property.test.ts",
+    "gateway-pacer-property.test.ts",
+    "oauth.test.ts",
+    "users.test.ts",
+]
+
+const slowBasenamePriority = new Map<string, number>()
+const slowSuffixPriority = new Map<string, number>()
+for (const [index, entry] of slowEntries.entries()) {
+    if (entry.includes("/")) slowSuffixPriority.set(entry, index)
+    else slowBasenamePriority.set(entry, index)
+}
+
+// Launch the heaviest isolated files alongside the start of sdk-shared-reset while keeping each non-isolated project
+// contiguous so Vitest reuses shared worker threads across every file in sdk-shared-reset and sdk
+const headStartIsolatedBasenames = new Set([
+    "typecheck-complexity.test.ts",
+    "agent-docs-snippets.test.ts",
+    "guilds.test.ts",
+    "gateway-receive.test.ts",
+    "attachments.test.ts",
+])
+const headStartIsolatedSuffixes = ["tests/resources/voice/voice.test.ts"]
+
+function normalizedModuleId(spec: TestSpecification): string {
+    return spec.moduleId.replaceAll("\\", "/")
+}
+
+function slowRank(spec: TestSpecification): number {
+    const normalized = normalizedModuleId(spec)
+    for (const [suffix, rank] of slowSuffixPriority) {
+        if (normalized.endsWith(`/${suffix}`) || normalized === suffix) return rank
+    }
+    return slowBasenamePriority.get(basename(normalized)) ?? Number.POSITIVE_INFINITY
+}
+
+function isHeadStartIsolated(spec: TestSpecification): boolean {
+    const normalized = normalizedModuleId(spec)
+    if (headStartIsolatedBasenames.has(basename(normalized))) return true
+    return headStartIsolatedSuffixes.some((suffix) => normalized.endsWith(`/${suffix}`) || normalized === suffix)
+}
+
+export class SlowestFirstSequencer extends BaseSequencer {
+    override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+        if (this.ctx.config.sequence.shuffle) return super.sort(files)
+        const ordered = await super.sort(files)
+        const baseIndex = new Map<TestSpecification, number>(ordered.map((spec, index) => [spec, index]))
+        const bucketOf = (spec: TestSpecification): number => {
+            if (spec.project.name === "sdk-isolated" && isHeadStartIsolated(spec)) return 0
+            if (spec.project.name === "sdk-shared-reset") return 1
+            if (spec.project.name === "sdk") return 2
+            if (spec.project.name === "sdk-isolated") return 3
+            return 4
+        }
+        return [...ordered].sort((a, b) => {
+            const groupDiff = a.project.config.sequence.groupOrder - b.project.config.sequence.groupOrder
+            if (groupDiff !== 0) return groupDiff
+            const bucketA = bucketOf(a)
+            const bucketB = bucketOf(b)
+            if (bucketA !== bucketB) return bucketA - bucketB
+            if (bucketA === 4 && a.project.name !== b.project.name) {
+                return a.project.name < b.project.name ? -1 : 1
+            }
+            const rankA = slowRank(a)
+            const rankB = slowRank(b)
+            if (rankA !== rankB) return rankA - rankB
+            return (baseIndex.get(a) ?? 0) - (baseIndex.get(b) ?? 0)
+        })
+    }
+}
 
 // A job summary holds one Vitest report per run, so each names the tests it ran. --project picks among the stages below
 const stages: Record<string, string> = {
     sdk: "unit tests",
+    "sdk-shared-reset": "unit tests",
     "sdk-isolated": "unit tests",
     processes: "process tests",
 }
@@ -159,6 +351,13 @@ const testSet =
     selected.length > 0
         ? [...new Set(selected.map((name) => stages[name] ?? name))].join(" and ")
         : "unit and process tests"
+const shuffleRequested = process.argv.some(
+    (argument) =>
+        argument === "--sequence.shuffle" ||
+        argument === "--sequence.shuffle=true" ||
+        argument === "--sequence.shuffle.files" ||
+        argument === "--sequence.shuffle.files=true",
+)
 
 export default {
     ssr: {
@@ -179,6 +378,8 @@ export default {
         testTimeout: 60_000,
         hookTimeout: 60_000,
         exclude: baseExclude,
+        // Leave sequencer unset when CLI shuffling is requested so Vitest activates RandomSequencer for file order
+        ...(shuffleRequested ? {} : { sequence: { sequencer: SlowestFirstSequencer } }),
         // SDK log output is captured per test and printed only when that test fails. A vi.waitFor poll without its own
         // timeout is bounded by the test timeout instead of Vitest's one-second default. No test may reach a Fluxer host
         setupFiles: [
@@ -192,7 +393,7 @@ export default {
                 test: {
                     name: "sdk",
                     // Pure unit, resource and live-helper tests share the Vite module graph per worker thread without
-                    // per-file re-imports. Running first lets long pure contract files overlap with sdk-isolated
+                    // per-file re-imports
                     pool: "threads",
                     isolate: false,
                     include: sharedTests,
@@ -201,11 +402,22 @@ export default {
             {
                 extends: true,
                 test: {
+                    name: "sdk-shared-reset",
+                    // Resettable stub, spy and fake-timer tests share worker threads and verify clean globals after each test
+                    pool: "threads",
+                    isolate: false,
+                    setupFiles: ["./tests/support/reset-globals.ts"],
+                    include: sharedResetTests,
+                },
+            },
+            {
+                extends: true,
+                test: {
                     name: "sdk-isolated",
-                    // Stateful unit tests stay strictly isolated in worker threads
+                    // Stateful unit tests and newly added test files stay strictly isolated in worker threads
                     pool: "threads",
                     isolate: true,
-                    exclude: [...baseExclude, ...processTests, ...sharedTests],
+                    exclude: [...baseExclude, ...processTests, ...sharedTests, ...sharedResetTests],
                 },
             },
             {
@@ -215,7 +427,7 @@ export default {
                     pool: "forks",
                     isolate: true,
                     include: processTests,
-                    exclude: [...baseExclude, ...sharedTests],
+                    exclude: [...baseExclude, ...sharedTests, ...sharedResetTests],
                     maxWorkers: processWorkers,
                     // Worker limits differ from the first stage, so Vitest requires a separate group
                     sequence: { groupOrder: 1 },

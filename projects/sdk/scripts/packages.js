@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseVersion } from "../../release/planning.js"
@@ -92,6 +93,95 @@ export function fileManifest(directory, files) {
     })
 }
 
+async function runBounded(items, concurrency, worker) {
+    if (items.length === 0) return []
+    const results = Array.from({ length: items.length })
+    let cursor = 0
+    let failed = false
+    const lane = async () => {
+        while (!failed) {
+            const index = cursor++
+            if (index >= items.length) return
+            try {
+                results[index] = await worker(items[index])
+            } catch (error) {
+                failed = true
+                throw error
+            }
+        }
+    }
+    const lanes = Math.max(1, Math.min(items.length, concurrency))
+    await Promise.all(Array.from({ length: lanes }, lane))
+    return results
+}
+
+function packTarballAsync({ packageManagerPath, args, cwd, timeout = 120_000 }) {
+    const [command, commandArgs] = /\.[cm]?js$/.test(packageManagerPath)
+        ? [process.execPath, [packageManagerPath, ...args]]
+        : [packageManagerPath, args]
+    return new Promise((done, fail) => {
+        const child = spawn(command, commandArgs, { cwd, windowsHide: true })
+        const stdoutChunks = []
+        const stderrChunks = []
+        let timedOut = false
+        let settled = false
+        const timer = setTimeout(() => {
+            timedOut = true
+            child.kill()
+        }, timeout)
+        child.stdout.on("data", (chunk) => stdoutChunks.push(chunk))
+        child.stderr.on("data", (chunk) => stderrChunks.push(chunk))
+        const finish = (error, status, signal) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+            const stderr = Buffer.concat(stderrChunks).toString("utf8")
+            const failure =
+                error ?? (timedOut ? Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) : undefined)
+            if (failure || status !== 0) {
+                const outcome = failure ? String(failure) : `exit ${status ?? signal}`
+                fail(
+                    Object.assign(
+                        new Error(
+                            `Command failed (${outcome}): ${[command, ...commandArgs].join(" ")}\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`,
+                            { cause: failure },
+                        ),
+                        { status, signal, stdout, stderr },
+                    ),
+                )
+                return
+            }
+            done(stdout)
+        }
+        child.on("error", (error) => finish(error, null, null))
+        child.on("close", (code, signal) => finish(undefined, code, signal))
+    })
+}
+
+async function prepareNpmPackageAsync(target, version) {
+    const manifest = packageManifest(version)
+    await mkdir(target)
+    const files = commonFiles()
+    const folders = [...new Set(files.map((path) => dirname(join(target, path))))]
+    await Promise.all(folders.map((folder) => mkdir(folder, { recursive: true })))
+    await runBounded(files, 64, (path) =>
+        copyFile(path === "LICENSE" ? join(sdk, "../../LICENSE") : join(sdk, path), join(target, path)),
+    )
+    // pnpm pack serializes the shipped manifest this way. Bind staging checksums to those exact archive bytes
+    await writeFile(join(target, "package.json"), JSON.stringify(manifest, null, 2))
+    // oxlint-disable-next-line typescript/require-array-sort-compare -- relative path strings use the default code-unit order
+    return [...files, "package.json"].toSorted()
+}
+
+async function fileManifestAsync(directory, files) {
+    const sorted = files.toSorted()
+    return runBounded(sorted, 64, async (path) => {
+        const bytes = await readFile(join(directory, path))
+        return { path, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }
+    })
+}
+
 export async function stageRelease({ version, output, packageManagerPath = process.env.npm_execpath }) {
     validateVersion(version)
     assert.ok(isAbsolute(output), "Output must be an absolute new directory")
@@ -114,6 +204,31 @@ export async function stageRelease({ version, output, packageManagerPath = proce
         npm: fileManifest(npmDirectory, npmFiles),
         tarball: fileManifest(output, ["sdk.tgz"])[0],
     })
+    return { npm: { directory: npmDirectory, tarball }, manifestPath }
+}
+
+/** Stage the npm package directory, tarball and checksum manifest asynchronously so callers can overlap work */
+export async function stageReleaseAsync({ version, output, packageManagerPath = process.env.npm_execpath }) {
+    validateVersion(version)
+    assert.ok(isAbsolute(output), "Output must be an absolute new directory")
+    assert.ok(packageManagerPath, "Run staging through pnpm")
+    await mkdir(output)
+    const npmDirectory = join(output, "npm")
+    const npmFiles = await prepareNpmPackageAsync(npmDirectory, version)
+    const tarball = join(output, "sdk.tgz")
+    const args = ["pack", "--out", tarball, "--json"]
+    const json = await packTarballAsync({ packageManagerPath, args, cwd: npmDirectory })
+    const packed = JSON.parse(json)
+    assert.deepEqual(packed.files.map((file) => file.path).toSorted(), npmFiles, "Unexpected npm pack inventory")
+    const manifestPath = join(output, "manifest.json")
+    const [npm, [tarballEntry]] = await Promise.all([
+        fileManifestAsync(npmDirectory, npmFiles),
+        fileManifestAsync(output, ["sdk.tgz"]),
+    ])
+    await writeFile(
+        manifestPath,
+        `${JSON.stringify({ name: packageManifest(version).name, version, npm, tarball: tarballEntry }, null, 4)}\n`,
+    )
     return { npm: { directory: npmDirectory, tarball }, manifestPath }
 }
 
