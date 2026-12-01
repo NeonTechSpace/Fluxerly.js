@@ -57,6 +57,8 @@ export interface Answer {
     // A correction search did not apply, because the word may be meant as typed, such as model for modal. The dialog
     // offers it
     suggestion?: string
+    // True when page counts, shared headings or the word list failed to load transiently, so callers skip caching this answer
+    readonly degraded?: boolean
 }
 
 // How Pagefind weighs its matches. The dialog and the search check open the index with these
@@ -251,10 +253,10 @@ function matchesBare(indexed: IndexedText, key: string): boolean {
     return key.length >= 4 && indexed.bare.includes(key)
 }
 
-function subWordsMatch(raw: string, plain: string, key: string, allowShortPrefix: boolean): boolean {
+function subWordsMatch(raw: string, plain: string, key: string): boolean {
     if (plain === key || stemsOf(plain).includes(key)) return true
     const parts = wordsOf(raw)
-    return parts.some((part) => part === key || (allowShortPrefix && part.startsWith(key)) || stemsOf(part).includes(key))
+    return parts.some((part) => part === key || stemsOf(part).includes(key))
 }
 
 // Pagefind matches word prefixes and stems, and with no real match it falls back to as little as one letter. A word
@@ -268,13 +270,13 @@ function holdsWord(raw: string, plain: string, key: string, keyStems: readonly s
         if (plainStems.includes(key)) return true
         for (const stem of keyStems) {
             if (plain === stem || plainStems.includes(stem)) return true
-            if (plain.includes(stem) && subWordsMatch(raw, plain, stem, false)) return true
+            if (plain.includes(stem) && subWordsMatch(raw, plain, stem)) return true
         }
         return false
     }
     if (!plain.includes(key)) return false
     if (allowShortPrefix) return true
-    return subWordsMatch(raw, plain, key, false)
+    return subWordsMatch(raw, plain, key)
 }
 
 function keyNamedBy(indexed: IndexedText, key: string, query: Query, words: readonly IndexedWord[]): boolean {
@@ -372,10 +374,43 @@ export function warmIndex(api: PagefindApi) {
     cachedNullHandles(api).catch(() => {})
 }
 
+// Deduplicates per-index metadata loads without caching transient failures, reporting whether a fetch failed
+function cachedByApi<T, F = undefined>(fallback: F, failureMessage: string) {
+    const values = new WeakMap<PagefindApi, T>()
+    const inflight = new WeakMap<PagefindApi, Promise<{ value: T | F; failed: boolean }>>()
+    return {
+        get: (api: PagefindApi) => values.get(api),
+        has: (api: PagefindApi) => values.has(api),
+        set(api: PagefindApi, value: T) {
+            values.set(api, value)
+        },
+        load(api: PagefindApi, fetch: () => Promise<T>): Promise<{ value: T | F; failed: boolean }> {
+            if (values.has(api)) return Promise.resolve({ value: values.get(api)!, failed: false })
+            const existing = inflight.get(api)
+            if (existing) return existing
+            const loading = fetch().then(
+                (value) => {
+                    values.set(api, value)
+                    if (inflight.get(api) === loading) inflight.delete(api)
+                    return { value, failed: false }
+                },
+                (error: unknown) => {
+                    console.error(failureMessage, error)
+                    if (inflight.get(api) === loading) inflight.delete(api)
+                    return { value: fallback, failed: true }
+                },
+            )
+            inflight.set(api, loading)
+            return loading
+        },
+    }
+}
+
 // How many pages hold each word, by index copy, preferring exact counts from words.json and falling back to Pagefind
 const pageCounts = new WeakMap<PagefindApi, Map<string, Promise<number>>>()
-const wordLists = new WeakMap<PagefindApi, SearchWords>()
-const wordListPromises = new WeakMap<PagefindApi, Promise<SearchWords | undefined>>()
+const pageTotals = cachedByApi<number, number>(0, "Search could not read how many pages it holds, so it weighs every word the same:")
+const headingTotals = cachedByApi<HeadingCounts>(undefined, "Search could not read how many pages share each heading, so every heading counts in full:")
+const wordLists = cachedByApi<SearchWords>(undefined, "Search could not load its word list, so it cannot correct typos:")
 
 function pagesHolding(api: PagefindApi, word: string): Promise<number> {
     const loaded = wordLists.get(api)
@@ -396,74 +431,6 @@ function pagesHolding(api: PagefindApi, word: string): Promise<number> {
         })
     }
     return counts.get(word)!
-}
-
-// How many pages the index holds, deduplicating in-flight requests per index copy without caching transient failures
-const pageTotals = new WeakMap<PagefindApi, number>()
-const pageTotalPromises = new WeakMap<PagefindApi, Promise<number>>()
-function ensurePageCount(api: PagefindApi, copies: SearchCopies): Promise<number> {
-    const known = pageTotals.get(api)
-    if (known !== undefined) return Promise.resolve(known)
-    const inflight = pageTotalPromises.get(api)
-    if (inflight) return inflight
-    const loading = copies.pageCount().then(
-        (count) => {
-            pageTotals.set(api, count)
-            if (pageTotalPromises.get(api) === loading) pageTotalPromises.delete(api)
-            return count
-        },
-        (error: unknown) => {
-            console.error("Search could not read how many pages it holds, so it weighs every word the same:", error)
-            if (pageTotalPromises.get(api) === loading) pageTotalPromises.delete(api)
-            return 0
-        },
-    )
-    pageTotalPromises.set(api, loading)
-    return loading
-}
-
-// How many pages share each heading, deduplicating in-flight requests per index copy without caching transient failures
-const headingTotals = new WeakMap<PagefindApi, HeadingCounts | undefined>()
-const headingPromises = new WeakMap<PagefindApi, Promise<HeadingCounts | undefined>>()
-function ensureHeadings(api: PagefindApi, copies: SearchCopies): Promise<HeadingCounts | undefined> {
-    if (headingTotals.has(api)) return Promise.resolve(headingTotals.get(api))
-    const inflight = headingPromises.get(api)
-    if (inflight) return inflight
-    const loading = copies.headings().then(
-        (counts) => {
-            headingTotals.set(api, counts)
-            if (headingPromises.get(api) === loading) headingPromises.delete(api)
-            return counts
-        },
-        (error: unknown) => {
-            console.error("Search could not read how many pages share each heading, so every heading counts in full:", error)
-            if (headingPromises.get(api) === loading) headingPromises.delete(api)
-            return undefined
-        },
-    )
-    headingPromises.set(api, loading)
-    return loading
-}
-
-function ensureWords(api: PagefindApi, copies: SearchCopies): Promise<SearchWords | undefined> {
-    const known = wordLists.get(api)
-    if (known) return Promise.resolve(known)
-    const inflight = wordListPromises.get(api)
-    if (inflight) return inflight
-    const loading = copies.words().then(
-        (list) => {
-            wordLists.set(api, list)
-            if (wordListPromises.get(api) === loading) wordListPromises.delete(api)
-            return list
-        },
-        (error: unknown) => {
-            console.error("Search could not load its word list, so it cannot correct typos:", error)
-            if (wordListPromises.get(api) === loading) wordListPromises.delete(api)
-            return undefined
-        },
-    )
-    wordListPromises.set(api, loading)
-    return loading
 }
 
 // Weighs a query of several key words by how rare each word is, using words.json counts when available and Pagefind otherwise
@@ -1092,7 +1059,7 @@ async function toHit(api: PagefindApi, result: PagefindResult, query: Query): Pr
         exactHeading,
         // The title and the heading shown with it name the query together, as Configure a Bot and Options at a Glance
         // name config options. A word only the heading names counts by the evidence the heading gives
-        covered: titleCovered + (section.anchor ? headingCoverageIndexed(section.anchor, untitledQuery) : 0),
+        covered: titleCovered + chosen.covered,
         whole: 1,
         score: result.score,
     }
@@ -1366,41 +1333,67 @@ export async function answer(typed: string, isStale: () => boolean, copies: Sear
     const api = await copies.searcher()
     const text = recordCode(typed) ?? withoutClient(typed)
     const initialQuery = parseQuery(text)
+    let degraded = false
+    const track = <T>(loading: Promise<{ value: T; failed: boolean }>) =>
+        loading.then((outcome) => {
+            if (outcome.failed) degraded = true
+            return outcome.value
+        })
+    const reply = (value: Answer): Answer => (degraded ? { ...value, degraded: true } : value)
+
     // Load page count, shared headings and (for multi-word queries needing IDF weights) word frequencies alongside the search
-    const counting = ensurePageCount(api, copies)
-    const sharing = ensureHeadings(api, copies)
-    let wordsLoading: Promise<SearchWords | undefined> | undefined = initialQuery.keys.length >= 2 || wordLists.has(api) ? ensureWords(api, copies) : undefined
-    const loadWordsOnce = () => (wordsLoading ??= ensureWords(api, copies))
+    const counting = track(pageTotals.load(api, () => copies.pageCount()))
+    const sharing = track(headingTotals.load(api, () => copies.headings()))
+    let wordsLoading: Promise<SearchWords | undefined> | undefined =
+        initialQuery.keys.length >= 2 || wordLists.has(api) ? track(wordLists.load(api, () => copies.words())) : undefined
+    const loadWordsOnce = () => (wordsLoading ??= track(wordLists.load(api, () => copies.words())))
+    let aliasesLoading: Promise<Record<string, number>> | undefined
+    const loadAliasesOnce = () => (aliasesLoading ??= cachedFilters(api).then((filters) => filters.alias ?? {}, () => ({})))
+
+    const checkOnPage = async <T>(
+        loadedWords: SearchWords | undefined,
+        run: (check: PagefindApi) => Promise<T>,
+    ): Promise<{ stale: true } | { stale: false; value: T }> => {
+        await copies.reachIndex()
+        if (isStale()) return { stale: true }
+        const check = await copies.checker()
+        await Promise.all([
+            track(pageTotals.load(check, () => copies.pageCount())),
+            track(headingTotals.load(check, () => copies.headings())),
+        ])
+        if (loadedWords && !wordLists.has(check)) wordLists.set(check, loadedWords)
+        const failed = copies.failedChunks()
+        const value = await run(check)
+        if (copies.failedChunks() > failed) {
+            // That copy keeps the failed chunk, so the next check opens a new one
+            copies.forgetChecker()
+            throw new Error("The search index could not be downloaded")
+        }
+        if (isStale()) return { stale: true }
+        return { stale: false, value }
+    }
 
     const search = await api.debouncedSearch(retrievalText(text), {}, 120)
     await Promise.all([counting, sharing, wordsLoading])
     if (!search || isStale()) return undefined
     const own = await ownEntries(api, text, search.results, isStale)
     if (isStale()) return undefined
-    if (namesQuery(own)) return { hits: finalize(own) }
+    if (namesQuery(own)) return reply({ hits: finalize(own) })
 
     if (!own.length) {
-        const [loadedWords, aliases] = await Promise.all([loadWordsOnce(), cachedFilters(api).then((f) => f.alias ?? {}, () => ({}))])
+        const [loadedWords, aliases] = await Promise.all([loadWordsOnce(), loadAliasesOnce()])
         if (isStale()) return undefined
         // Skip the main-thread checker only when the built word list confirms the query has an unknown word
         if (!loadedWords || !hasAbsentWord(text, loadedWords, aliases)) {
-            await copies.reachIndex()
-            if (isStale()) return undefined
-            const check = await copies.checker()
-            await Promise.all([ensurePageCount(check, copies), ensureHeadings(check, copies)])
-            if (loadedWords && !wordLists.has(check)) wordLists.set(check, loadedWords)
-            const failed = copies.failedChunks()
-            const results = await candidates(check, text, (await check.search(retrievalText(text))).results)
-            if (copies.failedChunks() > failed) {
-                // That copy keeps the failed chunk, so the next check opens a new one
-                copies.forgetChecker()
-                throw new Error("The search index could not be downloaded")
-            }
-            const checked = finalize(await ranked(check, results, parseQuery(text)))
+            const outcome = await checkOnPage(loadedWords, async (check) => {
+                const results = await candidates(check, text, (await check.search(retrievalText(text))).results)
+                return finalize(await ranked(check, results, parseQuery(text)))
+            })
+            if (outcome.stale) return undefined
             // The worker missed words the page found, so it lost a chunk earlier. The next search opens a new copy there
-            if (checked.length) {
+            if (outcome.value.length) {
                 copies.forgetSearcher()
-                return { hits: checked }
+                return reply({ hits: outcome.value })
             }
         }
     }
@@ -1413,7 +1406,22 @@ export async function answer(typed: string, isStale: () => boolean, copies: Sear
     if (read?.sure || confirmable) {
         const found = await correctedAnswer(api, read!.text, isStale)
         if (isStale()) return undefined
-        if (found.hits.length && (read!.sure || found.named)) return { hits: found.hits, readAs: asWritten(typed, text, read!.text) }
+        if (found.hits.length && (read!.sure || found.named)) return reply({ hits: found.hits, readAs: asWritten(typed, text, read!.text) })
+        if (!found.hits.length && loadedWords) {
+            const aliases = await loadAliasesOnce()
+            if (isStale()) return undefined
+            // A corrected word the index holds returning nothing may mean the worker lost its chunk
+            if (!hasAbsentWord(read!.text, loadedWords, aliases)) {
+                const outcome = await checkOnPage(loadedWords, (check) => correctedAnswer(check, read!.text, isStale))
+                if (outcome.stale) return undefined
+                if (outcome.value.hits.length) {
+                    copies.forgetSearcher()
+                    if (read!.sure || outcome.value.named) {
+                        return reply({ hits: outcome.value.hits, readAs: asWritten(typed, text, read!.text) })
+                    }
+                }
+            }
+        }
     }
     const suggestion = read && !read.sure ? asWritten(typed, text, read.text) : undefined
     // When no page holds every word, a long word's first letters, such as containe for containerize or permis for
@@ -1428,7 +1436,7 @@ export async function answer(typed: string, isStale: () => boolean, copies: Sear
     // Pages whose title or heading names all of the query but one word join its own, ranked by how much of it they name
     const most = await mostWords(api, text, isStale)
     if (isStale()) return undefined
-    return { hits: finalize([...held, ...joinMost(own, most)]), suggestion }
+    return reply({ hits: finalize([...held, ...joinMost(own, most)]), suggestion })
 }
 
 // A query read as corrected, as the reader wrote it, so client.mesages.send reads as client.messages.send rather than

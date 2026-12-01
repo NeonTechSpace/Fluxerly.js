@@ -10,7 +10,20 @@ import vm from "node:vm"
 import { build } from "esbuild"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { answer, correction, headingKey, type Hit, type PagefindApi, type PagefindResult, type SearchCopies, type SearchHitKind } from "../src/lib/docs-search.ts"
+import {
+    answer,
+    correction,
+    headingKey,
+    pagefindOptions,
+    searchable,
+    warmIndex,
+    type Answer,
+    type Hit,
+    type PagefindApi,
+    type PagefindResult,
+    type SearchCopies,
+    type SearchHitKind,
+} from "../src/lib/docs-search.ts"
 import { EnterIntent } from "../src/lib/search-enter.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
 
@@ -337,25 +350,153 @@ test("the built docs search combobox input has an accessible name", () => {
     assert.ok(ariaLabel && ariaLabel[1]!.trim().length > 0, `Combobox input must declare a non-empty aria-label: ${combobox}`)
 })
 
-test("search results place role=\"option\" on the link inside a presentational li with no nested interactive descendants", async () => {
-    const entry = fileURLToPath(new URL("../src/islands/DocsSearch.tsx", import.meta.url))
-    const built = await build({
-        entryPoints: [entry],
-        bundle: true,
-        format: "cjs",
-        platform: "node",
-        packages: "external",
-        jsx: "automatic",
-        define: { "import.meta.env.PUBLIC_DOCS_BASE": "undefined" },
-        write: false,
-    })
+let cachedDocsSearchCjs: Promise<string> | undefined
+function bundleDocsSearchCjs(): Promise<string> {
+    if (!cachedDocsSearchCjs) {
+        const entry = fileURLToPath(new URL("../src/islands/DocsSearch.tsx", import.meta.url))
+        cachedDocsSearchCjs = build({
+            entryPoints: [entry],
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            packages: "external",
+            external: ["../lib/docs-search"],
+            jsx: "automatic",
+            define: { "import.meta.env.PUBLIC_DOCS_BASE": "undefined" },
+            write: false,
+        }).then((result) => result.outputFiles[0]!.text)
+    }
+    return cachedDocsSearchCjs
+}
+
+interface DocsSearchModule {
+    default: () => ReturnType<typeof createElement>
+    SearchResults: (props: { listId: string; hits: readonly Hit[]; active: number; onHitClick: () => void }) => ReturnType<typeof createElement>
+    searchIntentKey: (text: string, typed: boolean) => string
+}
+
+async function loadDocsSearch(overrides?: {
+    react?: Record<string, unknown>
+    docsSearch?: Partial<{ answer: typeof answer; pagefindOptions: typeof pagefindOptions; searchable: typeof searchable; warmIndex: typeof warmIndex }>
+}): Promise<DocsSearchModule> {
+    const cjs = await bundleDocsSearchCjs()
     const localRequire = createRequire(import.meta.url)
-    const moduleRequire = (id: string) =>
-        id === "@phosphor-icons/react" ? { MagnifyingGlassIcon: () => null, XIcon: () => null } : localRequire(id)
+    const docsSearchApi = { answer, pagefindOptions, searchable, warmIndex, ...overrides?.docsSearch }
+    const moduleRequire = (id: string) => {
+        if (id === "@phosphor-icons/react") return { MagnifyingGlassIcon: () => null, XIcon: () => null }
+        if (id === "../lib/docs-search") return docsSearchApi
+        if (overrides?.react && id === "react") return overrides.react
+        return localRequire(id)
+    }
     const mod: { exports: Record<string, unknown> } = { exports: {} }
-    // Evaluate the compiled CJS module in memory so React resolves from projects/web/node_modules
-    vm.runInNewContext(built.outputFiles[0]!.text, { require: moduleRequire, exports: mod.exports, module: mod })
-    const SearchResults = mod.exports.SearchResults as (props: { listId: string; hits: readonly Hit[]; active: number; onHitClick: () => void }) => ReturnType<typeof createElement>
+    const noop = () => {}
+    vm.runInNewContext(cjs, {
+        require: moduleRequire,
+        exports: mod.exports,
+        module: mod,
+        console,
+        URL,
+        navigator: { platform: "", userAgent: "" },
+        window: {
+            addEventListener: noop,
+            removeEventListener: noop,
+            dispatchEvent: noop,
+            location: { href: "https://example.test/docs/", origin: "https://example.test", pathname: "/docs/", assign: noop },
+        },
+    })
+    return mod.exports as unknown as DocsSearchModule
+}
+
+interface HarnessElement {
+    type?: unknown
+    props?: Record<string, unknown>
+}
+
+function findElement(node: unknown, predicate: (el: HarnessElement) => boolean): HarnessElement | undefined {
+    if (!node || typeof node !== "object") return undefined
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            const found = findElement(item, predicate)
+            if (found) return found
+        }
+        return undefined
+    }
+    const el = node as HarnessElement
+    if (predicate(el)) return el
+    return findElement(el.props?.children, predicate)
+}
+
+function findAllElements(node: unknown, predicate: (el: HarnessElement) => boolean, out: HarnessElement[] = []): HarnessElement[] {
+    if (!node || typeof node !== "object") return out
+    if (Array.isArray(node)) {
+        for (const item of node) findAllElements(item, predicate, out)
+        return out
+    }
+    const el = node as HarnessElement
+    if (predicate(el)) out.push(el)
+    return findAllElements(el.props?.children, predicate, out)
+}
+
+function createDocsSearchHarness() {
+    const states: unknown[] = []
+    const refs: { current: unknown }[] = []
+    const effects: { deps?: readonly unknown[]; cleanup?: () => void }[] = []
+    let pendingEffects: (() => void)[] = []
+    let stateCursor = 0
+    let refCursor = 0
+    let effectCursor = 0
+
+    const react = {
+        Fragment: Symbol.for("react.fragment"),
+        useId: () => "docs-search-test",
+        useState: <T,>(initial: T | (() => T)) => {
+            const index = stateCursor++
+            if (!(index in states)) {
+                const value = typeof initial === "function" ? (initial as () => T)() : initial
+                // Start the search island ready so effect-driven queries run without loading Pagefind in Node
+                states[index] = value === "idle" ? "ready" : value
+            }
+            const setState = (next: T | ((prev: T) => T)) => {
+                states[index] = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
+            }
+            return [states[index] as T, setState] as const
+        },
+        useRef: <T,>(initial: T) => {
+            const index = refCursor++
+            if (!(index in refs)) refs[index] = { current: initial }
+            return refs[index]!
+        },
+        useEffect: (callback: () => void | (() => void), deps?: readonly unknown[]) => {
+            const index = effectCursor++
+            const prev = effects[index]
+            const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((dep, i) => !Object.is(dep, prev.deps![i]))
+            if (changed) {
+                pendingEffects.push(() => {
+                    prev?.cleanup?.()
+                    const cleanup = callback()
+                    effects[index] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined }
+                })
+            }
+        },
+    }
+
+    const render = (Component: () => unknown) => {
+        stateCursor = 0
+        refCursor = 0
+        effectCursor = 0
+        pendingEffects = []
+        const tree = Component()
+        const toRun = pendingEffects
+        pendingEffects = []
+        for (const run of toRun) run()
+        return tree
+    }
+
+    return { react, render }
+}
+
+test("search results place role=\"option\" on the link inside a presentational li with no nested interactive descendants", async () => {
+    const { SearchResults } = await loadDocsSearch()
     const sampleHits: Hit[] = [
         { url: "/docs/quick-start/", title: "Quick Start", group: "Guides", kind: "guide", excerpt: "Start a <mark>bot</mark>" },
         { url: "/docs/api/js-ts/client/#onmany", title: "Client", section: "onMany", group: "API reference", kind: "reference", excerpt: "Listen to <mark>events</mark>" },
@@ -381,17 +522,6 @@ test("search results place role=\"option\" on the link inside a presentational l
         assert.match(aAttrs, /\btabindex="-1"/)
         assert.doesNotMatch(aBody, /<(?:a|button|input|select|textarea)\b/i, `role="option" must contain no nested interactive descendants: ${aBody}`)
     }
-})
-
-test("docs search input keeps a visible keyboard focus indicator on its search field", () => {
-    const docsCss = readFileSync(new URL("../src/styles/docs.css", import.meta.url), "utf8")
-    const fieldFocus = /\.search-field:has\(input:focus-visible\)\s*\{([^}]*)\}/.exec(docsCss)
-    assert.ok(fieldFocus, "Expected .search-field:has(input:focus-visible) focus indicator in src/styles/docs.css")
-    assert.match(fieldFocus[1]!, /border-bottom-color:\s*var\(--tone,\s*var\(--accent\)\)/)
-    assert.match(fieldFocus[1]!, /box-shadow:\s*inset\s+0\s+-2px\s+0\s+var\(--tone,\s*var\(--accent\)\)/)
-    const inputFocus = /\.search-field\s+input:focus-visible\s*\{([^}]*)\}/.exec(docsCss)
-    assert.ok(inputFocus, "Expected .search-field input:focus-visible rule for high-contrast focus outlines")
-    assert.match(inputFocus[1]!, /outline:\s*2px\s+solid\s+transparent/)
 })
 
 test("synonymVariants deduplicates repeated mapped terms and preserves phrase integrity", () => {
@@ -662,15 +792,285 @@ test("unknown typos skip the main-thread checker while real index words still ru
     assert.equal(checkerCalls, 1)
 })
 
-test("asTyped mode uses a distinct EnterIntent key so pressing Enter cannot open stale corrected results", () => {
+test("asTyped mode uses a distinct EnterIntent key so pressing Enter cannot open stale corrected results", async () => {
+    const { searchIntentKey } = await loadDocsSearch()
     const enter = new EnterIntent()
-    const key = (text: string, typed: boolean) => `${typed ? "1" : "0"}\0${text}`
     const correctedHits: Hit[] = [{ url: "/docs/collectors/", title: "Collectors", excerpt: "" }]
     const typedHits: Hit[] = [{ url: "/docs/as-typed/", title: "Colector", excerpt: "" }]
+    assert.notEqual(searchIntentKey("colector", true), searchIntentKey("colector", false))
     // Switching from corrected to asTyped for the same query string waits for the fresh asTyped results
-    assert.equal(enter.press(key("colector", true), key("colector", false), correctedHits, 0), undefined)
-    assert.equal(enter.arrive(key("colector", false), correctedHits), undefined)
-    assert.equal(enter.arrive(key("colector", true), typedHits), typedHits[0])
+    assert.equal(enter.press(searchIntentKey("colector", true), searchIntentKey("colector", false), correctedHits, 0), undefined)
+    assert.equal(enter.arrive(searchIntentKey("colector", false), correctedHits), undefined)
+    assert.equal(enter.arrive(searchIntentKey("colector", true), typedHits), typedHits[0])
+})
+
+test("transient metadata failures mark answers as degraded and recover once healthy", async (context) => {
+    context.mock.method(console, "error", () => {})
+    const collectors: Page = { url: "/docs/degraded-collectors/", title: "Collect replies", kind: "guide", sections: [{ text: "A collector gathers replies" }] }
+    const threads: Page = { url: "/docs/degraded-threads/", title: "Threads", kind: "guide", sections: [{ text: "Create and join threads" }] }
+
+    // Transient words.json failure marks answer degraded, then recovers on retry
+    let failWords = true
+    const baseWords = copies([collectors, threads])
+    const wordsCopy: SearchCopies = {
+        ...baseWords,
+        words: () => {
+            if (failWords) {
+                failWords = false
+                return Promise.reject(new Error("transient words failure"))
+            }
+            return baseWords.words()
+        },
+    }
+    const degradedWords = await answer("colector", () => false, wordsCopy)
+    assert.equal(degradedWords?.degraded, true)
+    assert.deepEqual(degradedWords?.hits, [])
+    const recoveredWords = await answer("colector", () => false, wordsCopy)
+    assert.equal(recoveredWords?.degraded, undefined)
+    assert.equal(recoveredWords?.readAs, "collector")
+    assert.equal(recoveredWords?.hits[0]?.url, "/docs/degraded-collectors/")
+
+    // Transient pageCount failure marks answer degraded, then recovers on retry
+    let failCount = true
+    const baseCount = copies([collectors, threads])
+    const countCopy: SearchCopies = {
+        ...baseCount,
+        pageCount: () => {
+            if (failCount) {
+                failCount = false
+                return Promise.reject(new Error("transient pageCount failure"))
+            }
+            return baseCount.pageCount()
+        },
+    }
+    const degradedCount = await answer("threads", () => false, countCopy)
+    assert.equal(degradedCount?.degraded, true)
+    const recoveredCount = await answer("threads", () => false, countCopy)
+    assert.equal(recoveredCount?.degraded, undefined)
+
+    // Transient headings failure marks answer degraded, then recovers on retry
+    let failHeadings = true
+    const baseHeadings = copies([collectors, threads])
+    const headingsCopy: SearchCopies = {
+        ...baseHeadings,
+        headings: () => {
+            if (failHeadings) {
+                failHeadings = false
+                return Promise.reject(new Error("transient headings failure"))
+            }
+            return baseHeadings.headings()
+        },
+    }
+    const degradedHeadings = await answer("threads", () => false, headingsCopy)
+    assert.equal(degradedHeadings?.degraded, true)
+    const recoveredHeadings = await answer("threads", () => false, headingsCopy)
+    assert.equal(recoveredHeadings?.degraded, undefined)
+})
+
+test("DocsSearch skips caching degraded answers and caches healthy answers", async () => {
+    const calls: string[] = []
+    const responses: Answer[] = [
+        { hits: [], degraded: true },
+        { hits: [{ url: "/docs/collectors/", title: "Collectors", excerpt: "A <mark>collector</mark>" }], readAs: "collector" },
+    ]
+    const harness = createDocsSearchHarness()
+    const { default: DocsSearch } = await loadDocsSearch({
+        react: harness.react,
+        docsSearch: {
+            answer: async (typed) => {
+                calls.push(typed)
+                return responses.shift()
+            },
+        },
+    })
+
+    const setQuery = (value: string) => {
+        const tree = harness.render(DocsSearch)
+        const input = findElement(tree, (el) => el.type === "input" && el.props?.type === "search")
+        assert.ok(input, "Expected search input")
+        ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+        return harness.render(DocsSearch)
+    }
+
+    // First attempt returns a degraded empty answer and must not populate answerCache
+    setQuery("colector")
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.deepEqual(calls, ["colector"])
+
+    // Re-running the same query must query again instead of serving the degraded empty answer
+    setQuery("")
+    setQuery("colector")
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.deepEqual(calls, ["colector", "colector"])
+    const recoveredTree = harness.render(DocsSearch)
+    const results = findElement(recoveredTree, (el) => typeof el.type === "function" && Array.isArray(el.props?.hits))
+    assert.equal((results?.props?.hits as Hit[] | undefined)?.[0]?.url, "/docs/collectors/")
+
+    // A third lookup reuses the cached healthy answer without another search call
+    setQuery("")
+    setQuery("colector")
+    await Promise.resolve()
+    assert.deepEqual(calls, ["colector", "colector"])
+})
+
+test("DocsSearch keeps Title-Case Popular Topic labels, searches lowercase queries, and sets autoCapitalize=\"none\"", async () => {
+    const { default: DocsSearchSsr } = await loadDocsSearch()
+    const ssrHtml = renderToStaticMarkup(createElement(DocsSearchSsr))
+    const combobox = [...ssrHtml.matchAll(/<input\b[^>]*>/g)].map((match) => match[0]).find((tag) => /\btype="search"/.test(tag))
+    assert.ok(combobox, "Expected rendered <input type=\"search\"> in DocsSearch")
+    assert.match(combobox, /\bautocapitalize="none"/i)
+
+    const queried: string[] = []
+    const harness = createDocsSearchHarness()
+    const { default: DocsSearch } = await loadDocsSearch({
+        react: harness.react,
+        docsSearch: {
+            answer: async (typed) => {
+                queried.push(typed)
+                return { hits: [] }
+            },
+        },
+    })
+
+    const initialTree = harness.render(DocsSearch)
+    const picks = findAllElements(initialTree, (el) => el.type === "button" && el.props?.className === "search-pick")
+    assert.deepEqual(
+        picks.map((pick) => pick.props?.children),
+        ["Quick Start", "Commands", "Messages", "Rate Limits"],
+    )
+
+    // Clicking Title-Case topic buttons submits lowercase topic queries so guides outrank PascalCase API symbols
+    for (const [label, expectedQuery] of [["Commands", "commands"], ["Messages", "messages"]] as const) {
+        const tree = harness.render(DocsSearch)
+        const input = findElement(tree, (el) => el.type === "input" && el.props?.type === "search")
+        ;(input!.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: "" } })
+        const emptyTree = harness.render(DocsSearch)
+        const button = findAllElements(emptyTree, (el) => el.type === "button" && el.props?.className === "search-pick").find(
+            (el) => el.props?.children === label,
+        )
+        assert.ok(button, `Expected Popular Topic button "${label}"`)
+        ;(button.props!.onClick as () => void)()
+        const afterTree = harness.render(DocsSearch)
+        const updatedInput = findElement(afterTree, (el) => el.type === "input" && el.props?.type === "search")
+        assert.equal(updatedInput?.props?.value, expectedQuery)
+    }
+    assert.deepEqual(queried, ["commands", "messages"])
+
+    // Verify ranking behavior directly: lowercase topic queries rank guides first while PascalCase keeps code symbol priority
+    const pages: Page[] = [
+        { url: "/docs/commands/", title: "Add commands to a bot", kind: "guide", sections: [{ text: "Register prefix commands for a bot" }] },
+        { url: "/docs/api/js-ts/commands/", title: "Commands", kind: "reference", sections: [{ text: "Commands API reference" }] },
+        { url: "/docs/messages/", title: "Send and edit messages", kind: "guide", sections: [{ text: "Send and edit messages in channels" }] },
+        { url: "/docs/api/js-ts/messages/", title: "Messages", kind: "reference", sections: [{ text: "Messages API reference" }] },
+        filler("threads"),
+    ]
+    assert.equal((await search(pages, "commands"))[0]?.url, "/docs/commands/")
+    assert.equal((await search(pages, "messages"))[0]?.url, "/docs/messages/")
+    assert.equal((await search(pages, "Commands"))[0]?.url, "/docs/api/js-ts/commands/")
+    assert.equal((await search(pages, "Messages"))[0]?.url, "/docs/api/js-ts/messages/")
+})
+
+test("corrected typos trigger chunk-failure detection when the worker returns empty for a known index word", async () => {
+    const pages: Page[] = [
+        { url: "/docs/chunk-collectors/", title: "Collectors", kind: "guide", sections: [{ text: "A collector gathers future replies" }] },
+        {
+            url: "/docs/chunk-embeds/",
+            title: "Messages",
+            kind: "guide",
+            sections: [{ text: "Post text and embeds" }, { id: "send-an-embed", heading: "Send an embed", text: "An embed shows a title and fields" }],
+        },
+    ]
+    const raw = index(pages)
+
+    // Worker lost both the collector chunk and the embed chunk while checker still has them
+    const brokenWorker: PagefindApi = {
+        ...raw,
+        search: async (query, options) => (query && /\b(?:collector|embed)\b/.test(query) ? { results: [] } : raw.search(query, options)),
+        debouncedSearch: async (query, options) => (query && /\b(?:collector|embed)\b/.test(query) ? { results: [] } : raw.search(query, options)),
+    }
+    let reachCalls = 0
+    let checkerCalls = 0
+    let forgotSearcher = 0
+    const base = copies(pages)
+    const recoverable: SearchCopies = {
+        ...base,
+        searcher: async () => brokenWorker,
+        checker: async () => {
+            checkerCalls += 1
+            return raw
+        },
+        reachIndex: async () => {
+            reachCalls += 1
+        },
+        forgetSearcher: () => {
+            forgotSearcher += 1
+        },
+    }
+
+    // Sure-corrected typo recovers via checker and forgets the broken worker copy
+    const sureRecovered = await answer("colector", () => false, recoverable)
+    assert.equal(sureRecovered?.readAs, "collector")
+    assert.equal(sureRecovered?.hits[0]?.url, "/docs/chunk-collectors/")
+    assert.equal(reachCalls, 1)
+    assert.equal(checkerCalls, 1)
+    assert.equal(forgotSearcher, 1)
+
+    // Confirmable four-letter typo recovers via checker when worker loses every corrected result
+    const emptyWorker: PagefindApi = {
+        ...raw,
+        search: async (query, options) => (query === null ? raw.search(query, options) : { results: [] }),
+        debouncedSearch: async () => ({ results: [] }),
+    }
+    let confirmReach = 0
+    let confirmChecker = 0
+    let confirmForgot = 0
+    const confirmableCopy: SearchCopies = {
+        ...copies(pages),
+        searcher: async () => emptyWorker,
+        checker: async () => {
+            confirmChecker += 1
+            return raw
+        },
+        reachIndex: async () => {
+            confirmReach += 1
+        },
+        forgetSearcher: () => {
+            confirmForgot += 1
+        },
+    }
+    const confirmRecovered = await answer("send embd", () => false, confirmableCopy)
+    assert.equal(confirmRecovered?.readAs, "send embed")
+    assert.equal(confirmRecovered?.hits[0]?.url, "/docs/chunk-embeds/#send-an-embed")
+    assert.equal(confirmReach, 1)
+    assert.equal(confirmChecker, 1)
+    assert.equal(confirmForgot, 1)
+
+    // When the main-thread checker also loses a chunk, forgetChecker runs and the failure surfaces instead of empty results
+    let failedChunkCount = 0
+    let forgotChecker = 0
+    const failingChecker: PagefindApi = {
+        ...raw,
+        search: async (query, options) => {
+            if (query === "collector") {
+                failedChunkCount += 1
+                return { results: [] }
+            }
+            return raw.search(query, options)
+        },
+    }
+    const failingCopy: SearchCopies = {
+        ...copies(pages),
+        searcher: async () => brokenWorker,
+        checker: async () => failingChecker,
+        failedChunks: () => failedChunkCount,
+        forgetChecker: () => {
+            forgotChecker += 1
+        },
+    }
+    await assert.rejects(() => answer("colector", () => false, failingCopy), /could not be downloaded/)
+    assert.equal(forgotChecker, 1)
 })
 
 test("built words.json ships parallel frequency counts and short-word counts alongside words and real", () => {

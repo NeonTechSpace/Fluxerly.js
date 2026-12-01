@@ -623,13 +623,9 @@ test("coverage headline parts always sum to counts.routes, including owner-only 
     )
 })
 
-test("endpoints filter live region stays mounted without display: none when empty", () => {
+test("endpoints filter live region is mounted with status semantics in built output", () => {
     const builtPath = new URL("../dist/docs/api/endpoints/index.html", import.meta.url)
     assert.ok(existsSync(builtPath), "Build the site first: the check reads dist/docs/api/endpoints/index.html")
     const html = readFileSync(builtPath, "utf8")
     assert.match(html, /<p\b[^>]*\bclass="ep-status"[^>]*\brole="status"[^>]*\baria-live="polite"[^>]*\bdata-ep-status/)
-    const endpointsCss = readFileSync(new URL("../src/styles/endpoints.css", import.meta.url), "utf8")
-    const endpointsAstro = readFileSync(new URL("../src/pages/docs/api/endpoints.astro", import.meta.url), "utf8")
-    assert.doesNotMatch(endpointsCss, /\.ep-status:empty\s*\{[^}]*display\s*:\s*none/)
-    assert.doesNotMatch(endpointsAstro, /\.ep-status-row:has\(\.ep-status:empty\)[^{]*\{[^}]*display\s*:\s*none/)
 })

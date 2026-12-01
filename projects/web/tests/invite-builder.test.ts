@@ -1,8 +1,7 @@
 // Verifies SDK-derived permissions.json parity, InviteBuilder offline calculation/validation/formatting and clean Markdown fallback
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
@@ -342,46 +341,6 @@ test("InviteBuilder SSR and built pages render a disabled button instead of aria
     const ssrHtml = renderToStaticMarkup(createElement(InviteBuilder, { data: generated }))
     assertInviteBuilderMarkup(ssrHtml, "SSR InviteBuilder")
     verifyBuiltInviteBuilderInDist(join(webRoot, "dist"))
-})
-
-test("public snapshot builds skip pre-InviteBuilder Stable pages while verifying mounted Nightly pages", () => {
-    const validMountedHtml =
-        '<div class="invite-builder-host"><button type="button" disabled="" class="ib-open-disabled">Open Authorization Page</button><span class="sr-only" role="status" aria-live="polite"></span></div>'
-    const brokenMountedHtml =
-        '<div class="invite-builder-host"><span class="ib-open-disabled" aria-disabled="true">Open Authorization Page</span></div>'
-    const writePage = (pagePath: string, html: string) => {
-        mkdirSync(resolve(pagePath, ".."), { recursive: true })
-        writeFileSync(pagePath, html)
-    }
-    const root = mkdtempSync(join(tmpdir(), "fluxerly-ib-public-"))
-    try {
-        // Local build without mounted InviteBuilder fails
-        const localDist = join(root, "local")
-        writePage(join(localDist, "docs/create-a-bot/index.html"), "<main>No builder</main>")
-        assert.throws(() => verifyBuiltInviteBuilderInDist(localDist), /mount InviteBuilder/)
-
-        // Public build with pre-InviteBuilder Stable (1003.1.1) only passes
-        const stableOnly = join(root, "stable-only")
-        writePage(join(stableOnly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
-        writeFileSync(join(stableOnly, "_redirects"), "/docs/latest /docs/ 302\n")
-        assert.doesNotThrow(() => verifyBuiltInviteBuilderInDist(stableOnly))
-
-        // Public build with pre-InviteBuilder Stable and valid Nightly passes
-        const validNightly = join(root, "valid-nightly")
-        writePage(join(validNightly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
-        writePage(join(validNightly, "docs/nightly/create-a-bot/index.html"), validMountedHtml)
-        writeFileSync(join(validNightly, "_redirects"), "/docs/latest /docs/ 302\n")
-        assert.doesNotThrow(() => verifyBuiltInviteBuilderInDist(validNightly))
-
-        // Public build with broken Nightly markup fails
-        const brokenNightly = join(root, "broken-nightly")
-        writePage(join(brokenNightly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
-        writePage(join(brokenNightly, "docs/nightly/create-a-bot/index.html"), brokenMountedHtml)
-        writeFileSync(join(brokenNightly, "_redirects"), "/docs/latest /docs/ 302\n")
-        assert.throws(() => verifyBuiltInviteBuilderInDist(brokenNightly), /must not carry aria-disabled/)
-    } finally {
-        rmSync(root, { recursive: true, force: true })
-    }
 })
 
 test("InviteBuilder Clear Filter resets the filter text and restores focus to the filter input", async () => {

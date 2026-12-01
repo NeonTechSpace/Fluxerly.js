@@ -92,16 +92,46 @@ export async function checkDocsPinAndEndpoints(ctx, openPage, wide) {
         }
     }
 
-    // A request URL pasted into the endpoint map finds its route, with Fluxer's /api prefix or without it
+    // A request URL pasted into the endpoint map finds its route, with Fluxer's /api prefix or without it, and the
+    // filter status live region stays mounted without display: none both when idle and when filtered
     {
         const { context, page } = await openPage(wide)
         await page.goto(`${ctx.site.url}/docs/api/endpoints/`, { waitUntil: "load" })
+        await page.locator("[data-ep-tools]:not([hidden])").waitFor({ timeout: 15000 }).catch(() => {})
+        const liveRegionState = () =>
+            page.evaluate(() => {
+                const live = document.querySelector('[data-ep-status][role="status"][aria-live="polite"]')
+                if (!live) return { mounted: false, display: "", hiddenAncestor: "", text: "" }
+                const display = getComputedStyle(live).display
+                let hiddenAncestor = ""
+                for (let node = live.parentElement; node && node !== document.body; node = node.parentElement) {
+                    if (getComputedStyle(node).display === "none") {
+                        hiddenAncestor = node.className || node.tagName.toLowerCase()
+                        break
+                    }
+                }
+                return { mounted: true, display, hiddenAncestor, text: live.textContent?.trim() ?? "" }
+            })
+        const idleLive = await liveRegionState()
+        if (!idleLive.mounted || idleLive.display === "none" || idleLive.hiddenAncestor) {
+            report(
+                `endpoint filter live region is hidden when idle (display: ${idleLive.display || "missing"}${idleLive.hiddenAncestor ? `, hidden ancestor: ${idleLive.hiddenAncestor}` : ""})`,
+                "/docs/api/endpoints/",
+            )
+        }
         for (const pasted of ["https://fluxer.com/api/v1/channels/123/messages", "https://api.example.com/v1/channels/123/messages"]) {
             await page.fill("[data-ep-query]", pasted)
             const found = await page
                 .waitForFunction(() => [...document.querySelectorAll("[data-ep-row]:not([hidden])")].some((row) => row.dataset.epPath === "/channels/{channel_id}/messages"), undefined, { timeout: 15000 })
                 .then(() => true, () => false)
             if (!found) report(`a pasted request URL finds no route in the endpoint map: ${pasted}`, "/docs/api/endpoints/")
+        }
+        const filteredLive = await liveRegionState()
+        if (!filteredLive.mounted || filteredLive.display === "none" || filteredLive.hiddenAncestor || !filteredLive.text) {
+            report(
+                `endpoint filter live region is hidden or empty when filtered (display: ${filteredLive.display || "missing"}${filteredLive.hiddenAncestor ? `, hidden ancestor: ${filteredLive.hiddenAncestor}` : ""})`,
+                "/docs/api/endpoints/",
+            )
         }
         await context.close()
     }
@@ -395,6 +425,46 @@ export async function checkDocsSearch(ctx, openPage, openSearch, wide) {
         }))
         if (client.properties > 3 * 844) report(`the Client page's members start ${Math.round(client.properties)} px down`, "/docs/api/js-ts/client/")
         if (!client.folded) report("the Client page has no folded remarks", "/docs/api/js-ts/client/")
+        await context.close()
+    }
+
+    // Keyboard-focusing the search input shows a visible focus indicator on the search field and keeps a high-contrast outline
+    {
+        const { context, page } = await openPage(wide)
+        await openSearch(page)
+        await page.locator(".search-dialog input").waitFor({ timeout: 15000 })
+        const readFocusStyles = () =>
+            page.evaluate(() => {
+                const field = document.querySelector(".search-field")
+                const input = field?.querySelector("input")
+                if (!field || !input) return null
+                const fieldStyle = getComputedStyle(field)
+                const inputStyle = getComputedStyle(input)
+                return {
+                    focused: document.activeElement === input,
+                    focusVisible: input.matches(":focus-visible"),
+                    fieldBoxShadow: fieldStyle.boxShadow,
+                    fieldOutline: fieldStyle.outlineStyle,
+                    inputOutlineStyle: inputStyle.outlineStyle,
+                    inputOutlineWidth: inputStyle.outlineWidth,
+                }
+            })
+        // Move focus to the close button, then Shift+Tab back into the input so :focus-visible comes from keyboard focus
+        await page.locator(".search-close").focus()
+        const blurred = await readFocusStyles()
+        await page.keyboard.press("Shift+Tab")
+        const focused = await readFocusStyles()
+        if (!blurred || !focused || !focused.focused || !focused.focusVisible) {
+            report("keyboard-focusing the search input did not activate :focus-visible", "/docs/")
+        } else {
+            const fieldChanged =
+                (focused.fieldBoxShadow !== "none" && focused.fieldBoxShadow !== blurred.fieldBoxShadow) ||
+                (focused.fieldOutline !== "none" && focused.fieldOutline !== blurred.fieldOutline)
+            if (!fieldChanged) report("the search field shows no visible focus indicator when keyboard-focused", "/docs/")
+            if (focused.inputOutlineStyle === "none" || Number.parseFloat(focused.inputOutlineWidth) <= 0) {
+                report("the search input drops its focus-visible outline for high-contrast modes", "/docs/")
+            }
+        }
         await context.close()
     }
 

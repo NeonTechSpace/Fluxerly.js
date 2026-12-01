@@ -84,7 +84,7 @@ function indexCopy(onPage: boolean) {
 // Session cache of completed answers, keyed by mode and trimmed query, cleared whenever the search copy resets
 const answerCacheLimit = 64
 const answerCache = new Map<string, Answer>()
-const intentKey = (text: string, typed: boolean) => `${typed ? "1" : "0"}\0${text}`
+export const searchIntentKey = (text: string, typed: boolean) => `${typed ? "1" : "0"}\0${text}`
 function rememberAnswer(key: string, value: Answer) {
     answerCache.delete(key)
     answerCache.set(key, value)
@@ -107,45 +107,43 @@ const reopenPagefind = () => {
     return loadPagefind()
 }
 
-// The words the docs use and the real words close to them, for reading a mistyped word and weighing rare words.
-// Downloaded once per session and asked for again after a failure
-let words: Promise<SearchWords> | undefined
-function loadWords() {
-    const loading = (words ??= fetch(`${indexPath}words.json`).then((response) => {
-        if (!response.ok) throw new Error(`The search word list answered ${response.status}`)
-        return response.json() as Promise<SearchWords>
-    }))
-    loading.catch(() => {
-        if (words === loading) words = undefined
-    })
-    return loading
+// Downloads a metadata file once per session, deduplicating in-flight requests and retrying after transient failures
+function onceLoader<T>(load: () => Promise<T>): () => Promise<T> {
+    let inflight: Promise<T> | undefined
+    return () => {
+        if (inflight) return inflight
+        const loading = load()
+        inflight = loading
+        loading.catch(() => {
+            if (inflight === loading) inflight = undefined
+        })
+        return loading
+    }
 }
 
+// The words the docs use and the real words close to them, for reading a mistyped word and weighing rare words
+const loadWords = onceLoader(() =>
+    fetch(`${indexPath}words.json`).then((response) => {
+        if (!response.ok) throw new Error(`The search word list answered ${response.status}`)
+        return response.json() as Promise<SearchWords>
+    }),
+)
+
 // Page count and shared heading counts, deduplicated in flight and retried after transient errors
-let pageCountPromise: Promise<number> | undefined
-function loadPageCount() {
-    const loading = (pageCountPromise ??= fetch(`${indexPath}pagefind-entry.json`).then(async (entry) => {
+const loadPageCount = onceLoader(() =>
+    fetch(`${indexPath}pagefind-entry.json`).then(async (entry) => {
         if (!entry.ok) throw new Error(`The search index answered ${entry.status}`)
         const { languages } = (await entry.json()) as { languages: Record<string, { page_count: number }> }
         return Object.values(languages).reduce((total, language) => total + language.page_count, 0)
-    }))
-    loading.catch(() => {
-        if (pageCountPromise === loading) pageCountPromise = undefined
-    })
-    return loading
-}
+    }),
+)
 
-let headingsPromise: Promise<HeadingCounts> | undefined
-function loadHeadings() {
-    const loading = (headingsPromise ??= fetch(`${indexPath}headings.json`).then((response) => {
+const loadHeadings = onceLoader(() =>
+    fetch(`${indexPath}headings.json`).then((response) => {
         if (!response.ok) throw new Error(`The shared headings answered ${response.status}`)
         return response.json() as Promise<HeadingCounts>
-    }))
-    loading.catch(() => {
-        if (headingsPromise === loading) headingsPromise = undefined
-    })
-    return loading
-}
+    }),
+)
 
 const copies = {
     searcher: searcher.load,
@@ -182,7 +180,13 @@ function brief(text: string, typed = text) {
 // A note button's spoken name: Its visible label first, then the whole query when the label shows only part of it
 const spoken = (label: string, query: string) => (label.includes(query) ? undefined : `${label}, ${query}`)
 
-const quickPicks = ["Quick Start", "Commands", "Messages", "Rate Limits"] as const
+// Topic button labels stay in Title Case while topic queries stay lowercase so search ranks guides ahead of API symbols
+const quickPicks = [
+    { label: "Quick Start", query: "quick start" },
+    { label: "Commands", query: "commands" },
+    { label: "Messages", query: "messages" },
+    { label: "Rate Limits", query: "rate limits" },
+] as const
 
 interface SearchResultsProps {
     readonly listId: string
@@ -360,7 +364,7 @@ export default function DocsSearch() {
 
     const trimmed = query.trim()
     const wantTyped = trimmed !== "" && trimmed === asTyped
-    const currentKey = intentKey(trimmed, wantTyped)
+    const currentKey = searchIntentKey(trimmed, wantTyped)
     const upToDate = answered === trimmed && answeredTyped === wantTyped
 
     useEffect(() => {
@@ -376,31 +380,27 @@ export default function DocsSearch() {
             setAnsweredTyped(false)
             return
         }
-        const key = intentKey(trimmed, wantTyped)
-        const cached = answerCache.get(key)
-        if (cached) {
-            rememberAnswer(key, cached)
-            latestRef.current = { key, hits: cached.hits }
-            setHits(cached.hits)
-            setReading({ readAs: cached.readAs, suggestion: cached.suggestion })
+        const key = searchIntentKey(trimmed, wantTyped)
+        const applyAnswer = (next: Answer) => {
+            if (!next.degraded) rememberAnswer(key, next)
+            latestRef.current = { key, hits: next.hits }
+            setHits(next.hits)
+            setReading({ readAs: next.readAs, suggestion: next.suggestion })
             setAnswered(trimmed)
             setAnsweredTyped(wantTyped)
             setActive(0)
-            go(enter.arrive(key, cached.hits))
+            go(enter.arrive(key, next.hits))
+        }
+        const cached = answerCache.get(key)
+        if (cached) {
+            applyAnswer(cached)
             return
         }
         let stale = false
         answer(trimmed, () => stale, wantTyped).then(
             (next) => {
                 if (!next || stale) return
-                rememberAnswer(key, next)
-                latestRef.current = { key, hits: next.hits }
-                setHits(next.hits)
-                setReading({ readAs: next.readAs, suggestion: next.suggestion })
-                setAnswered(trimmed)
-                setAnsweredTyped(wantTyped)
-                setActive(0)
-                go(enter.arrive(key, next.hits))
+                applyAnswer(next)
             },
             (error) => {
                 if (stale) return
@@ -550,6 +550,7 @@ export default function DocsSearch() {
                         aria-activedescendant={hits.length ? `${listId}-${active}` : undefined}
                         aria-autocomplete="list"
                         autoComplete="off"
+                        autoCapitalize="none"
                         spellCheck={false}
                     />
                     {searching && <span className="search-spinner" aria-hidden="true" />}
@@ -571,8 +572,8 @@ export default function DocsSearch() {
                         <p className="search-empty-label">Popular Topics</p>
                         <div className="search-picks">
                             {quickPicks.map((topic) => (
-                                <button key={topic} type="button" className="search-pick" onClick={() => searchFor(topic, false)}>
-                                    {topic}
+                                <button key={topic.label} type="button" className="search-pick" onClick={() => searchFor(topic.query, false)}>
+                                    {topic.label}
                                 </button>
                             ))}
                         </div>
