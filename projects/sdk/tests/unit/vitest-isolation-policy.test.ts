@@ -263,29 +263,6 @@ function scanIsolationRequirements(source: string, fileRel: string): string[] {
     return [...reasons].sort()
 }
 
-function importsRequireBuiltSdk(source: string, fileRel: string): boolean {
-    const lang = fileRel.endsWith(".ts") || fileRel.endsWith(".mts") ? "ts" : "js"
-    const program = parseAst(source, { lang }) as unknown as AstNode
-    for (const statement of (program.body as AstNode[] | undefined) ?? []) {
-        if (statement.type !== "ImportDeclaration") continue
-        const specifier = staticString(statement.source)
-        if (specifier === undefined || normalizeHelperTarget(fileRel, specifier) !== "tests/support/built-sdk.ts") {
-            continue
-        }
-        for (const spec of (statement.specifiers as AstNode[] | undefined) ?? []) {
-            if (
-                spec.type === "ImportSpecifier" &&
-                isAstNode(spec.imported) &&
-                spec.imported.type === "Identifier" &&
-                spec.imported.name === "requireBuiltSdk"
-            ) {
-                return true
-            }
-        }
-    }
-    return false
-}
-
 interface ProjectConfig {
     readonly test: {
         readonly name: string
@@ -409,7 +386,13 @@ describe("Vitest project split and isolation policy", () => {
         for (const file of files) {
             if (!unitProjects.some((project) => matchesProject(file, project))) continue
             const source = readFileSync(resolve(sdkRoot, file), "utf8")
-            if (source.includes("requireBuiltSdk") && importsRequireBuiltSdk(source, file)) builtSdkInUnit.push(file)
+            if (
+                source.includes("built-sdk") &&
+                scanIsolationRequirements(source, file).some((reason) =>
+                    reason.startsWith("stateful helper tests/support/built-sdk.ts"),
+                )
+            )
+                builtSdkInUnit.push(file)
         }
         expect(builtSdkInUnit).toEqual([])
     })
@@ -459,7 +442,7 @@ describe("Vitest project split and isolation policy", () => {
         }
         for (const name of ["format", "format:check"] as const) {
             const script = manifest.scripts[name] ?? ""
-            expect(script, name).toContain("--cache")
+            expect(script, name).toMatch(/(?:^|\s)--cache(?:\s|$)/)
             expect(script, name).toMatch(/--cache-location\s+\S+/)
             expect(script, name).not.toContain(".prettier-cache")
         }

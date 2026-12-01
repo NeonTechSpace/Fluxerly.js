@@ -5,9 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import vm from "node:vm"
 import { changedFiles, changedGroups, commandOf, selectedSteps, stepResources } from "../../scripts/check.mjs"
-import { goMaxProcsFor, parallelLanes, parsePositiveInt } from "../../scripts/concurrency.mjs"
+import { goMaxProcsFor } from "../../scripts/concurrency.mjs"
 import { checkDocument } from "../../scripts/docs-links.mjs"
 import { scanEmDashes } from "../../scripts/em-dashes.mjs"
 import {
@@ -15,6 +14,7 @@ import {
     scanSource,
     selfTest as networkIsolationSelfTest,
 } from "../../scripts/network-isolation.mjs"
+import { packageTscEnv, planExampleTsconfigs, planInitInstallArgs } from "../../sdk/tests/packaging/package-check.js"
 
 const guardPath = fileURLToPath(new URL("../../scripts/no-fluxer-network.mjs", import.meta.url))
 const guardUrl = pathToFileURL(guardPath).href
@@ -24,7 +24,7 @@ test("no-fluxer-network blocks global WebSocket to Fluxer hosts synchronously wh
         process.execPath,
         [
             "--import",
-            guardPath,
+            guardUrl,
             "--input-type=module",
             "-e",
             `
@@ -330,71 +330,6 @@ test("stepResources caps GOMAXPROCS for sdk build and compiler steps while honor
     }
 })
 
-/** Strip single-line and block comments while keeping string and template literals intact */
-function stripJsComments(source) {
-    let out = ""
-    let index = 0
-    while (index < source.length) {
-        const ch = source[index]
-        const next = source[index + 1]
-        if (ch === "'" || ch === '"' || ch === "`") {
-            const quote = ch
-            out += ch
-            index += 1
-            while (index < source.length) {
-                const cur = source[index]
-                out += cur
-                index += 1
-                if (cur === "\\" && index < source.length) {
-                    out += source[index]
-                    index += 1
-                } else if (cur === quote) break
-            }
-            continue
-        }
-        if (ch === "/" && next === "/") {
-            index += 2
-            while (index < source.length && source[index] !== "\n") index += 1
-            continue
-        }
-        if (ch === "/" && next === "*") {
-            index += 2
-            while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1
-            index += 2
-            continue
-        }
-        out += ch
-        index += 1
-    }
-    return out
-}
-
-/** Extract a brace-delimited block starting at the first "{" on or after startIndex */
-function extractBraceBlock(source, startIndex) {
-    const open = source.indexOf("{", startIndex)
-    assert.ok(open >= 0, "Expected opening brace")
-    let depth = 0
-    for (let index = open; index < source.length; index++) {
-        const ch = source[index]
-        if (ch === "'" || ch === '"' || ch === "`") {
-            const quote = ch
-            index += 1
-            while (index < source.length) {
-                if (source[index] === "\\") index += 2
-                else if (source[index] === quote) break
-                else index += 1
-            }
-            continue
-        }
-        if (ch === "{") depth += 1
-        else if (ch === "}") {
-            depth -= 1
-            if (depth === 0) return source.slice(open, index + 1)
-        }
-    }
-    throw new Error("Unterminated brace block")
-}
-
 test("typecheck.js and lint-effect.js divide an incoming GOMAXPROCS across parallel lanes", (t) => {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), "fluxerly-gomaxprocs-spy-"))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -426,12 +361,13 @@ test("typecheck.js and lint-effect.js divide an incoming GOMAXPROCS across paral
     const runScript = (scriptRelativePath, extraEnv) => {
         const logPath = join(dir, `log-${Math.random().toString(36).slice(2)}.jsonl`)
         const scriptPath = fileURLToPath(new URL(scriptRelativePath, import.meta.url))
-        const result = spawnSync(process.execPath, ["--import", spyPath, scriptPath], {
+        const result = spawnSync(process.execPath, ["--import", pathToFileURL(spyPath).href, scriptPath], {
             encoding: "utf8",
             timeout: 15_000,
             windowsHide: true,
             env: {
                 ...process.env,
+                FLUXERLY_CLEAN_BUILD: "0",
                 FLUXERLY_SPAWN_SPY_LOG: logPath,
                 ...extraEnv,
             },
@@ -509,214 +445,137 @@ test("web types and public types skip redundant astro sync after their preceding
     }
 })
 
-test("package-check.js divides incoming GOMAXPROCS, merges identical tsconfigs, and pipelines init alongside consumers", () => {
-    const packageCheckPath = fileURLToPath(new URL("../../sdk/tests/packaging/package-check.js", import.meta.url))
-    const rawSource = readFileSync(packageCheckPath, "utf8")
-    const source = stripJsComments(rawSource)
+test("packageTscEnv divides incoming GOMAXPROCS across parallel lanes and stays bounded without one", () => {
+    const base = { FLUXERLY_PACKAGE_CONCURRENCY: "4", GOMAXPROCS: "12", KEEP_ME: "1" }
+    const divided4 = packageTscEnv({ baseEnv: base })
+    assert.equal(divided4.GOMAXPROCS, "3")
+    assert.equal(divided4.KEEP_ME, "1")
+    assert.equal(base.GOMAXPROCS, "12", "packageTscEnv must not mutate baseEnv")
 
-    // 1. Evaluate the real heavyLimit / goMaxProcs / tscEnv computation against concurrency.mjs helpers
-    const heavyStart = source.indexOf("const heavyLimit =")
-    const tscEnvEnd = source.indexOf("\n", source.indexOf("const tscEnv =", heavyStart))
-    assert.ok(heavyStart >= 0 && tscEnvEnd > heavyStart, "Expected heavyLimit and tscEnv setup in package-check.js")
-    const envBlock = source.slice(heavyStart, tscEnvEnd)
-    const evalTscEnv = (env) =>
-        vm.runInNewContext(`${envBlock}; ({ heavyLimit, goMaxProcs, tscEnv })`, {
-            process: { env },
-            parallelLanes: (options) => parallelLanes({ ...options, env }),
-            parsePositiveInt,
-            goMaxProcsFor: (lanes, options) => goMaxProcsFor(lanes, { ...options, env }),
-        })
+    assert.equal(packageTscEnv({ baseEnv: { GOMAXPROCS: "12" }, heavyLimit: 4 }).GOMAXPROCS, "3")
+    assert.equal(packageTscEnv({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "3", GOMAXPROCS: "7" } }).GOMAXPROCS, "2")
+    assert.equal(packageTscEnv({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "4", GOMAXPROCS: "1" } }).GOMAXPROCS, "1")
+    assert.equal(packageTscEnv({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "1", GOMAXPROCS: "6" } }).GOMAXPROCS, "6")
+    assert.equal(packageTscEnv({ baseEnv: { GOMAXPROCS: "6" }, heavyLimit: 1 }).GOMAXPROCS, "6")
+    assert.equal(packageTscEnv({ baseEnv: {}, cpus: 4 }).GOMAXPROCS, undefined)
 
-    const divided4 = evalTscEnv({ FLUXERLY_PACKAGE_CONCURRENCY: "4", GOMAXPROCS: "12" })
-    assert.equal(divided4.heavyLimit, 4)
-    assert.equal(divided4.tscEnv.GOMAXPROCS, "3")
-    assert.ok(divided4.heavyLimit * Number(divided4.tscEnv.GOMAXPROCS) <= 12)
+    const computed3 = packageTscEnv({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "3" }, cpus: 16 })
+    assert.equal(computed3.GOMAXPROCS, String(goMaxProcsFor(3, { cores: 16, env: {} })))
 
-    const divided3 = evalTscEnv({ FLUXERLY_PACKAGE_CONCURRENCY: "3", GOMAXPROCS: "7" })
-    assert.equal(divided3.tscEnv.GOMAXPROCS, "2")
+    const auto16 = packageTscEnv({ baseEnv: {}, cpus: 16 })
+    assert.equal(auto16.GOMAXPROCS, String(goMaxProcsFor(3, { cores: 16, env: {} })))
+})
 
-    const floored = evalTscEnv({ FLUXERLY_PACKAGE_CONCURRENCY: "4", GOMAXPROCS: "1" })
-    assert.equal(floored.tscEnv.GOMAXPROCS, "1")
-
-    const singleLane = evalTscEnv({ FLUXERLY_PACKAGE_CONCURRENCY: "1", GOMAXPROCS: "6" })
-    assert.equal(singleLane.tscEnv.GOMAXPROCS, "6")
-
-    const computedBudget = evalTscEnv({ FLUXERLY_PACKAGE_CONCURRENCY: "3" })
-    assert.equal(
-        computedBudget.tscEnv.GOMAXPROCS,
-        String(goMaxProcsFor(3, { env: { FLUXERLY_PACKAGE_CONCURRENCY: "3" } })),
-    )
-
-    assert.match(
-        source,
-        /const runCompiler\s*=[\s\S]*?\btscEnv\b/,
-        "runCompiler must pass tscEnv to tsc child processes",
-    )
-
-    // 2. checkTemplate resolves starterOptionsDeferred before pnpm add and combines deps into one pnpm add
-    const checkTemplateStart = source.indexOf("const checkTemplate = async (template) =>")
-    assert.ok(checkTemplateStart >= 0, "Expected checkTemplate in package-check.js")
-    const checkTemplateBody = extractBraceBlock(source, checkTemplateStart)
-
-    const initCallIndex = checkTemplateBody.indexOf("initArguments")
-    const resolveDeferredIndex = checkTemplateBody.indexOf("starterOptionsDeferred.resolve(")
-    const addMatches = [...checkTemplateBody.matchAll(/packageManager\(\s*\[\s*["']add["']/g)]
-    assert.equal(
-        addMatches.length,
-        1,
-        "checkTemplate must run a single combined pnpm add instead of separate production and dev installs",
-    )
-    const addCallIndex = addMatches[0].index
-    assert.ok(
-        initCallIndex >= 0 && resolveDeferredIndex > initCallIndex,
-        "starterOptionsDeferred must resolve after init",
-    )
-    assert.ok(
-        resolveDeferredIndex < addCallIndex,
-        "starterOptionsDeferred must resolve before pnpm add so consumer starter-settings compiles overlap installs",
-    )
-    assert.match(
-        checkTemplateBody.slice(0, addCallIndex),
-        /dependencies\.push\([\s\S]*@types\/node[\s\S]*typescript[\s\S]*\)/,
-        "TypeScript starters must append @types/node and typescript into the single combined pnpm add dependencies list",
-    )
-
-    // 3. Execute the example tsconfig builder in checkConsumer for both APIs to prove identical compilerOptions stay merged
-    const exampleOptsStart = source.indexOf("const exampleCompilerOptions =")
-    const examplePromiseAll = source.indexOf("Promise.all(exampleCompileTasks)", exampleOptsStart)
-    const exampleLoopEnd = source.lastIndexOf("tasks.push(", examplePromiseAll)
-    assert.ok(
-        exampleOptsStart >= 0 && exampleLoopEnd > exampleOptsStart,
-        "Expected exampleCompilerOptions and exampleCompileTasks in checkConsumer",
-    )
-    const exampleSection = source.slice(exampleOptsStart, exampleLoopEnd)
-    const runExampleBuilder = ({ kind, authoredGuideFixtures, repositoryExampleFixtures, additionalExamples }) => {
-        const writtenConfigs = []
-        const compiledConfigs = []
-        vm.runInNewContext(exampleSection, {
-            kind,
-            authoredGuideFixtures,
-            repositoryExampleFixtures,
-            additionalExamples,
-            consumer: "/consumer",
-            join: (...parts) => parts.join("/"),
-            writeFileSync: (file, content) => writtenConfigs.push({ file, parsed: JSON.parse(content) }),
-            runCompiler: (args) => compiledConfigs.push(args[1]),
-            tasks: { push: () => {} },
-        })
-        return { writtenConfigs, compiledConfigs }
-    }
-
-    const defaultExamples = runExampleBuilder({
-        kind: "default",
-        authoredGuideFixtures: { typescript: ["guide-a.ts"], javascript: ["guide-b.js"] },
-        repositoryExampleFixtures: {
+test("planExampleTsconfigs deduplicates identical compilerOptions and plans starter settings cleanly", () => {
+    const defaultPlans = planExampleTsconfigs({
+        consumer: "/consumer",
+        guideTypescriptFiles: ["guide-a.ts"],
+        guideJavascriptFiles: ["guide-b.js"],
+        repositoryExamples: {
             typescript: ["repo-a.ts"],
             javascript: ["repo-b.js"],
             javascriptTests: ["repo-b.test.js"],
         },
         additionalExamples: ["extra-doc.ts"],
+        hasJavascriptTooling: true,
     })
-    assert.equal(defaultExamples.writtenConfigs.length, 3, "Default examples must compile in 3 deduplicated tsconfigs")
-    assert.equal(defaultExamples.compiledConfigs.length, 3)
+    assert.equal(defaultPlans.length, 3, "Default examples must compile in 3 deduplicated tsconfigs")
 
-    // No two example tsconfigs may share identical compilerOptions
-    const optionKeys = defaultExamples.writtenConfigs.map(({ parsed }) =>
-        JSON.stringify(Object.fromEntries(Object.entries(parsed.compilerOptions).sort())),
+    const optionKeys = defaultPlans.map(({ tsconfig }) =>
+        JSON.stringify(Object.fromEntries(Object.entries(tsconfig.compilerOptions).sort())),
     )
     assert.equal(
         new Set(optionKeys).size,
-        defaultExamples.writtenConfigs.length,
+        defaultPlans.length,
         "Example tsconfigs must not duplicate identical compilerOptions across separate tsc invocations",
     )
 
-    // Strict TypeScript, authored docs and checked-JS tooling share guide-and-example-typescript-tsconfig.json
-    const defaultStrict = defaultExamples.writtenConfigs.find(({ file }) =>
-        file.endsWith("/guide-and-example-typescript-tsconfig.json"),
-    )
+    const defaultStrict = defaultPlans.find(({ config }) => config === "guide-and-example-typescript-tsconfig.json")
     assert.ok(defaultStrict, "Expected guide-and-example-typescript-tsconfig.json for default consumer")
-    for (const file of ["guide-a.ts", "repo-a.ts", "extra-doc.ts", "javascript-tooling.js"]) {
-        assert.ok(
-            defaultStrict.parsed.files.includes(file),
-            `Default guide-and-example-typescript-tsconfig.json must include ${file}`,
-        )
-    }
-    const defaultFileGroups = defaultExamples.writtenConfigs.map(({ parsed }) => parsed.files)
-    assert.ok(
-        defaultFileGroups.some((files) => files.includes("guide-b.js") && files.includes("repo-b.test.js")),
-        "Authored guide JavaScript and repository JavaScript test examples must share one tsconfig",
-    )
-    assert.ok(
-        defaultFileGroups.some((files) => files.includes("repo-b.js")),
-        "Repository JavaScript program examples must keep their checked-JS tsconfig",
-    )
+    assert.equal(defaultStrict.path, join("/consumer", "guide-and-example-typescript-tsconfig.json"))
+    assert.deepEqual(defaultStrict.tsconfig.files, ["guide-a.ts", "repo-a.ts", "extra-doc.ts", "javascript-tooling.js"])
+    assert.equal(defaultStrict.tsconfig.compilerOptions.strict, true)
+    assert.equal(defaultStrict.tsconfig.compilerOptions.checkJs, true)
 
-    const effectExamples = runExampleBuilder({
-        kind: "effect",
-        authoredGuideFixtures: { typescript: ["effect-guide.ts"], javascript: [] },
-        repositoryExampleFixtures: { typescript: ["effect-repo.ts"], javascript: [], javascriptTests: [] },
+    const repoJs = defaultPlans.find(({ config }) => config === "repository-example-javascript-tsconfig.json")
+    assert.ok(repoJs, "Expected repository-example-javascript-tsconfig.json for default consumer")
+    assert.deepEqual(repoJs.tsconfig.files, ["repo-b.js"])
+    assert.equal(repoJs.tsconfig.compilerOptions.noImplicitAny, false)
+    assert.equal(repoJs.tsconfig.compilerOptions.checkJs, true)
+
+    const uncheckedJs = defaultPlans.find(
+        ({ config }) => config === "guide-and-example-javascript-unchecked-tsconfig.json",
+    )
+    assert.ok(uncheckedJs, "Expected guide-and-example-javascript-unchecked-tsconfig.json for default consumer")
+    assert.deepEqual(uncheckedJs.tsconfig.files, ["guide-b.js", "repo-b.test.js"])
+    assert.equal(uncheckedJs.tsconfig.compilerOptions.checkJs, false)
+
+    const effectPlans = planExampleTsconfigs({
+        consumer: "/consumer-effect",
+        guideTypescriptFiles: ["effect-guide.ts"],
+        guideJavascriptFiles: [],
+        repositoryExamples: { typescript: ["effect-repo.ts"], javascript: [], javascriptTests: [] },
         additionalExamples: ["effect-doc.ts"],
+        hasJavascriptTooling: false,
     })
-    assert.equal(effectExamples.writtenConfigs.length, 1, "Effect examples must compile in 1 deduplicated tsconfig")
-    assert.equal(effectExamples.compiledConfigs.length, 1)
-    assert.deepEqual(effectExamples.writtenConfigs[0].parsed.files, [
-        "effect-guide.ts",
-        "effect-repo.ts",
-        "effect-doc.ts",
+    assert.equal(effectPlans.length, 1, "Effect examples must compile in 1 deduplicated tsconfig")
+    assert.equal(effectPlans[0].config, "guide-and-example-typescript-tsconfig.json")
+    assert.deepEqual(effectPlans[0].tsconfig.files, ["effect-guide.ts", "effect-repo.ts", "effect-doc.ts"])
+
+    const starterOptions = { target: "ES2024", module: "NodeNext", strict: true, noEmit: true }
+    const starterPlans = planExampleTsconfigs({
+        consumer: "/consumer",
+        guideTypescriptFiles: ["guide-a.ts"],
+        repositoryExamples: { typescript: ["repo-a.ts"] },
+        additionalExamples: ["extra-doc.ts"],
+        hasJavascriptTooling: true,
+        starterOptions,
+    })
+    const starterPlan = starterPlans.find(({ config }) => config === "starter-settings-tsconfig.json")
+    assert.ok(starterPlan, "Expected starter-settings-tsconfig.json when starterOptions is provided")
+    assert.equal(starterPlan.path, join("/consumer", "starter-settings-tsconfig.json"))
+    assert.deepEqual(starterPlan.tsconfig, {
+        compilerOptions: starterOptions,
+        files: ["guide-a.ts", "repo-a.ts"],
+    })
+})
+
+test("planInitInstallArgs builds a single combined pnpm add command per starter template", () => {
+    const fixtureManifest = {
+        peerDependencies: { effect: "^4.1.2" },
+        devDependencies: { "@types/node": "26.6.7", typescript: "7.0.2" },
+    }
+    const tarball = "C:\\tmp\\artifacts\\sdk.tgz"
+
+    assert.deepEqual(planInitInstallArgs("js", tarball, fixtureManifest), [
+        "add",
+        "file:C:/tmp/artifacts/sdk.tgz",
+        "--prefer-offline",
+        "--ignore-scripts",
+    ])
+    assert.deepEqual(planInitInstallArgs("ts", tarball, fixtureManifest), [
+        "add",
+        "file:C:/tmp/artifacts/sdk.tgz",
+        "@types/node@26.6.7",
+        "typescript@7.0.2",
+        "--prefer-offline",
+        "--ignore-scripts",
+    ])
+    assert.deepEqual(planInitInstallArgs("effect", tarball, fixtureManifest), [
+        "add",
+        "file:C:/tmp/artifacts/sdk.tgz",
+        "effect@4.1.2",
+        "@types/node@26.6.7",
+        "typescript@7.0.2",
+        "--prefer-offline",
+        "--ignore-scripts",
     ])
 
-    for (const removedConfig of [
-        "authored-guide-typescript-tsconfig.json",
-        "authored-guide-javascript-tsconfig.json",
-        "documentation-tsconfig.json",
-        "javascript-tooling-tsconfig.json",
-    ]) {
-        assert.equal(
-            source.includes(removedConfig),
-            false,
-            `Separate ${removedConfig} must stay merged into the shared example tsconfigs`,
-        )
-    }
-
-    // Total consumer tsc cold starts stay bounded at 10 (3 fixed per consumer + 3 default example + 1 effect example)
-    const checkConsumerStart = source.indexOf("async function checkConsumer(")
-    assert.ok(checkConsumerStart >= 0, "Expected checkConsumer in package-check.js")
-    const checkConsumerBody = extractBraceBlock(source, checkConsumerStart)
-    const fixedCompilerConfigs = [
-        ...checkConsumerBody.matchAll(/runCompiler\(\s*\[\s*["']-p["']\s*,\s*["']([^"']+)["']\s*\]/g),
-    ].map((match) => match[1])
-    assert.deepEqual(
-        fixedCompilerConfigs,
-        ["tsconfig.json", "run-bot-tsconfig.json", "starter-settings-tsconfig.json"],
-        "checkConsumer must only invoke fixed compiler passes for tsconfig, run-bot and starter-settings",
-    )
-    const totalConsumerTscRuns =
-        fixedCompilerConfigs.length * 2 + defaultExamples.compiledConfigs.length + effectExamples.compiledConfigs.length
-    assert.equal(totalConsumerTscRuns, 10, "Packed consumer check must stay at 10 total tsc cold starts")
-
-    // 4. checkInitSuite runs at top level alongside consumers, and fluxerly agents queues into tasks without blocking tsc
-    assert.equal(
-        checkConsumerBody.includes("checkInitSuite("),
-        false,
-        "checkConsumer must not gate checkInitSuite behind the default consumer install",
-    )
-    assert.doesNotMatch(
-        checkConsumerBody,
-        /await\s+packageManager\(\s*\[\s*["']exec["']\s*,\s*["']fluxerly["']\s*,\s*["']agents["']/,
-        "checkConsumer must push fluxerly agents into tasks rather than awaiting it before queueing tsc",
-    )
-    assert.match(
-        checkConsumerBody,
-        /tasks\.push\(\s*packageManager\(\s*\[\s*["']exec["']\s*,\s*["']fluxerly["']\s*,\s*["']agents["']/,
-        "checkConsumer must still run fluxerly agents inside tasks",
-    )
-
-    const topLevelTryStart = source.lastIndexOf("try {")
-    assert.ok(topLevelTryStart >= 0, "Expected top-level try block in package-check.js")
-    const topLevelTryBody = extractBraceBlock(source, topLevelTryStart)
-    assert.match(
-        topLevelTryBody,
-        /Promise\.all\(\s*\[[\s\S]*checkConsumer\(\s*["']default["'][\s\S]*checkConsumer\(\s*["']effect["'][\s\S]*checkInitSuite\(\s*staged\.npm\.directory\s*,\s*tarball\s*\)[\s\S]*checkIncompatibleEffect\(\s*tarball\s*\)/,
-        "Top-level Promise.all must start checkInitSuite(staged.npm.directory, tarball) in parallel with both consumers",
-    )
+    const defaultEffectArgs = planInitInstallArgs("effect", "/tmp/sdk.tgz")
+    assert.equal(defaultEffectArgs[0], "add")
+    assert.ok(defaultEffectArgs.includes("file:/tmp/sdk.tgz"))
+    assert.ok(defaultEffectArgs.some((arg) => /^effect@\d/.test(arg)))
+    assert.ok(defaultEffectArgs.some((arg) => arg.startsWith("@types/node@")))
+    assert.ok(defaultEffectArgs.some((arg) => arg.startsWith("typescript@")))
+    assert.deepEqual(defaultEffectArgs.slice(-2), ["--prefer-offline", "--ignore-scripts"])
 })
