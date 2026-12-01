@@ -2196,9 +2196,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
 .pg[data-still] *,
 .pg[data-still] *::before,
 .pg[data-still] *::after,
+.pg[data-still] .pg-channel-nightly-wrap .pg-channel-info,
 html[data-still] .pg *,
 html[data-still] .pg *::before,
-html[data-still] .pg *::after {
+html[data-still] .pg *::after,
+html[data-still] .pg .pg-channel-nightly-wrap .pg-channel-info {
     transition: none;
     animation: none;
 }
@@ -2479,7 +2481,6 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
 }
 
 @media (max-width: 420px) {
-    .pg-right-head,
     .pg-editor-head {
         padding: 6px 8px;
     }
@@ -2488,24 +2489,11 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
         box-sizing: border-box;
         padding: 2px;
         gap: 1px;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .pg-view-tabs::-webkit-scrollbar {
-        display: none;
     }
 
     .pg-vtab {
         flex: 1 1 auto;
         justify-content: center;
-        gap: 3px;
-        padding: 0 6px;
-    }
-
-    .pg-vtab-count {
-        min-width: 20px;
-        padding: 0 4px;
     }
 
     .pg-persona-select {

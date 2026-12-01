@@ -77,14 +77,9 @@ const emptyTelemetry: SandboxTelemetry = {
     requests: [],
     gateway: [],
     counters: {
-        restRetries: 0,
         rateLimitWaits: 0,
-        reconnects: 0,
         resumes: 0,
-        commandRejections: 0,
-        handlerFailures: 0,
     },
-    failures: 0,
 }
 
 const runtimeScriptPromises = new Map<string, Promise<string>>()
@@ -101,6 +96,11 @@ const personaLabels: Readonly<Record<SandboxPersona, string>> = {
 
 function toArmedFault(fault: SandboxFaultKind | null | undefined): ArmedFaultKind | null {
     return fault && fault !== "disconnect" ? fault : null
+}
+
+function reconcileMobilePane(current: MobilePane, tab: RightTab): MobilePane {
+    if (current === "code") return current
+    return tab === "channel" ? "channel" : "inspector"
 }
 
 function runtimeUrlForChannel(channel: TsChannel): string {
@@ -136,7 +136,7 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
         `var workerUrl=URL.createObjectURL(new Blob([runtimeCode],{type:"text/javascript"}));`,
         `var worker=null;`,
         `var activeRunId=0;`,
-        `var emptyTelemetry={logs:[],requests:[],gateway:[],counters:{restRetries:0,rateLimitWaits:0,reconnects:0,resumes:0,commandRejections:0,handlerFailures:0},failures:0};`,
+        `var emptyTelemetry={logs:[],requests:[],gateway:[],counters:{rateLimitWaits:0,resumes:0}};`,
         `function spawnWorker(){`,
         `if(worker){worker.terminate();worker=null;}`,
         `worker=new Worker(workerUrl);`,
@@ -361,7 +361,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     useEffect(() => {
         setMac(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent))
         const media = window.matchMedia("(max-width: 1080px)")
-        const syncViewport = () => setNarrowViewport(media.matches)
+        const syncViewport = () => {
+            setNarrowViewport(media.matches)
+            if (media.matches) {
+                setMobilePane((current) => reconcileMobilePane(current, rightTabRef.current))
+            }
+        }
         syncViewport()
         media.addEventListener("change", syncViewport)
         try {
@@ -509,10 +514,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click)
     useEffect(() => {
         let cancelled = false
+        activeFaultIdRef.current = 0
         setBootState("loading")
         setBootError(null)
         setInteractive(false)
         setRunning(false)
+        setArmedFault(null)
+        setFaultMenuOpen(false)
         loadRuntimeScript(sdkChannel)
             .then((script) => {
                 if (!cancelled) {
@@ -594,7 +602,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     }, [])
 
     const selectRightTab = useCallback((next: RightTab) => {
+        rightTabRef.current = next
         setRightTab(next)
+        setMobilePane((current) => reconcileMobilePane(current, next))
         if (next !== "channel") {
             lastInspectorTabRef.current = next
             setMobileUnread((current) => (current.inspector ? { ...current, inspector: false } : current))
@@ -853,8 +863,19 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
                 const newRequests = data.telemetry.requests.filter((req) => req.index > pending.beforeLastReqIndex)
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
+                const hasReactionMutation = newRequests.some(
+                    (req) => (req.method === "PUT" || req.method === "DELETE") && /\/reactions(?:\/|\?|$)/.test(req.path),
+                )
+                const hasReactions = Boolean(data.reactions && Object.keys(data.reactions).length > 0)
 
                 if (!data.ok && data.error) {
+                    if (hasReactions) {
+                        applyChatTurnUpdates([], undefined, undefined, data.reactions, {
+                            durationMs: data.durationMs,
+                            retried,
+                            requestId: latestRequestId,
+                        })
+                    }
                     appendChat([
                         {
                             id: chatSeqRef.current++,
@@ -863,21 +884,38 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             ...(latestRequestId !== undefined ? { requestId: latestRequestId } : {}),
                         },
                     ])
-                } else if (data.replies.length > 0 || (data.edits && data.edits.length > 0) || (data.deletedIds && data.deletedIds.length > 0)) {
+                } else if (
+                    data.replies.length > 0 ||
+                    (data.edits && data.edits.length > 0) ||
+                    (data.deletedIds && data.deletedIds.length > 0)
+                ) {
                     applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
                         durationMs: data.durationMs,
                         retried,
                         requestId: latestRequestId,
                     })
-                } else if ((pending.faultWas === "403" || pending.faultWas === "404") && nextArmedFault !== pending.faultWas) {
+                } else if (pending.faultWas === "403" && nextArmedFault !== "403") {
+                    if (hasReactions) {
+                        applyChatTurnUpdates([], undefined, undefined, data.reactions, {
+                            durationMs: data.durationMs,
+                            retried,
+                            requestId: latestRequestId,
+                        })
+                    }
                     appendChat([
                         {
                             id: chatSeqRef.current++,
                             kind: "error",
-                            text: `Delivery rejected with HTTP ${pending.faultWas}. Open Logs or REST to inspect details`,
+                            text: "Delivery rejected with HTTP 403. Open Logs or REST to inspect details",
                             ...(latestRequestId !== undefined ? { requestId: latestRequestId } : {}),
                         },
                     ])
+                } else if (hasReactionMutation) {
+                    applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
+                        durationMs: data.durationMs,
+                        retried,
+                        requestId: latestRequestId,
+                    })
                 } else {
                     appendChat([
                         {
@@ -902,13 +940,23 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 const newRequests = data.telemetry.requests.filter((req) => req.index > pendingReactRef.current.beforeLastReqIndex)
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 if (!data.ok && data.error) {
+                    if (Object.keys(data.reactions).length > 0) {
+                        applyChatTurnUpdates([], undefined, undefined, data.reactions, {
+                            durationMs: data.durationMs,
+                            requestId: latestRequestId,
+                        })
+                    }
                     appendChat([
                         {
                             id: chatSeqRef.current++,
                             kind: "error",
                             text: data.error.message,
+                            ...(latestRequestId !== undefined ? { requestId: latestRequestId } : {}),
                         },
                     ])
+                    if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                        setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
+                    }
                     return
                 }
                 applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
@@ -1361,7 +1409,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         className="pg-channel-switch"
                         role="group"
                         aria-label="SDK Release Channel"
-                        data-info-open={nightlyInfoOpen ? "true" : undefined}
                     >
                         <button
                             type="button"
@@ -1986,9 +2033,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 <span className="pg-armed-text">
                                     {armedFault === "429"
                                         ? "Armed HTTP 429: Next bot reply will pause and auto-retry"
-                                        : armedFault === "403"
-                                          ? "Armed HTTP 403: Next bot reply will reject with Missing Permissions"
-                                          : "Armed HTTP 404: Next bot reply will reject with Unknown Channel"}
+                                        : "Armed HTTP 403: Next bot reply will reject with Missing Permissions"}
                                 </span>
                                 <button type="button" className="pg-disarm-btn" onClick={disarmFault}>
                                     Disarm

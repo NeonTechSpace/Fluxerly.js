@@ -793,7 +793,9 @@
 .docs[data-still] .ib *,
 html[data-still] .ib *,
 .docs[data-still] .ib *::after,
-html[data-still] .ib *::after {
+html[data-still] .ib *::after,
+.docs[data-still] .docs-prose .ib a.ib-open,
+html[data-still] .docs-prose .ib a.ib-open {
     transition: none;
     animation: none;
 }

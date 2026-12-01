@@ -2,7 +2,7 @@
 
 export type SandboxMode = "default" | "effect"
 
-export type SandboxFaultKind = "429" | "403" | "404" | "disconnect"
+export type SandboxFaultKind = "429" | "403" | "disconnect"
 
 export type SandboxPersona = "owner" | "moderator" | "member" | "dm"
 
@@ -10,7 +10,6 @@ export interface SandboxConsoleEntry {
     readonly id: number
     readonly level: "log" | "info" | "warn" | "error"
     readonly text: string
-    readonly timeMs: number
     readonly at: number
 }
 
@@ -28,12 +27,8 @@ export interface SandboxLogEntry {
     readonly message: string
     readonly hint?: string
     readonly requestId?: number
-    readonly route?: string
     readonly status?: number
     readonly delayMs?: number
-    readonly durationMs?: number
-    readonly event?: string
-    readonly command?: string
     readonly errorName?: string
     readonly errorCode?: string
     readonly errorMessage?: string
@@ -54,8 +49,6 @@ export interface SandboxRestEntry {
     readonly bodyPreview?: string
     readonly body?: string
     readonly responseBody?: string
-    readonly content?: string
-    readonly hasEmbeds: boolean
 }
 
 export interface SandboxGatewayEntry {
@@ -109,12 +102,8 @@ export interface SandboxMessageEdit {
 }
 
 export interface SandboxCounters {
-    readonly restRetries: number
     readonly rateLimitWaits: number
-    readonly reconnects: number
     readonly resumes: number
-    readonly commandRejections: number
-    readonly handlerFailures: number
 }
 
 export interface SandboxTelemetry {
@@ -122,7 +111,6 @@ export interface SandboxTelemetry {
     readonly requests: readonly SandboxRestEntry[]
     readonly gateway: readonly SandboxGatewayEntry[]
     readonly counters: SandboxCounters
-    readonly failures: number
 }
 
 export interface SandboxErrorPayload {
@@ -130,7 +118,6 @@ export interface SandboxErrorPayload {
     readonly message: string
     readonly line?: number
     readonly column?: number
-    readonly stack?: string
 }
 
 export type ParentToSandboxMessage =

@@ -1,10 +1,16 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import vm from "node:vm"
+import { build } from "esbuild"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { toRunnableBot } from "../src/lib/playground-export.ts"
+
+const webRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
 // Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
 async function startSandboxVm() {
@@ -827,5 +833,539 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
     for (const logDiv of homeLogDivs) {
         assert.equal(attrValue(logDiv, "role"), "group")
         assert.ok((attrValue(logDiv, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .log group")
+    }
+})
+
+let cachedPlaygroundCjs: Promise<string> | undefined
+function bundlePlaygroundCjs(): Promise<string> {
+    if (!cachedPlaygroundCjs) {
+        cachedPlaygroundCjs = build({
+            entryPoints: [join(webRoot, "src/islands/Playground.tsx")],
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            packages: "external",
+            external: ["./CodeEditor", "./ts-client"],
+            jsx: "automatic",
+            define: { "import.meta.env": "{}" },
+            loader: { ".css": "empty" },
+            write: false,
+        }).then((result) => result.outputFiles[0]!.text)
+    }
+    return cachedPlaygroundCjs
+}
+
+interface TestElementNode {
+    type?: unknown
+    props?: Record<string, unknown>
+    ref?: { current: unknown } | ((node: unknown) => void)
+}
+
+function findElement(node: unknown, predicate: (el: TestElementNode) => boolean): TestElementNode | undefined {
+    if (!node || typeof node !== "object") return undefined
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            const found = findElement(item, predicate)
+            if (found) return found
+        }
+        return undefined
+    }
+    const el = node as TestElementNode
+    if (predicate(el)) return el
+    return findElement(el.props?.children, predicate)
+}
+
+function findElements(node: unknown, predicate: (el: TestElementNode) => boolean, out: TestElementNode[] = []): TestElementNode[] {
+    if (!node || typeof node !== "object") return out
+    if (Array.isArray(node)) {
+        for (const item of node) findElements(item, predicate, out)
+        return out
+    }
+    const el = node as TestElementNode
+    if (predicate(el)) out.push(el)
+    return findElements(el.props?.children, predicate, out)
+}
+
+function mountPlaygroundHarness(cjsSource: string, props: { stableVersion?: string; nightlyVersion?: string } = {}) {
+    const states: unknown[] = []
+    const refs: { current: unknown }[] = []
+    const memos: { value: unknown; deps?: readonly unknown[] }[] = []
+    const effects: { deps?: readonly unknown[]; cleanup?: () => void }[] = []
+    let pendingEffects: { index: number; fn: () => void | (() => void); deps?: readonly unknown[] }[] = []
+    let stateCursor = 0
+    let refCursor = 0
+    let memoCursor = 0
+    let effectCursor = 0
+    let dirty = false
+
+    const depsChanged = (prev?: readonly unknown[], next?: readonly unknown[]) =>
+        !prev || !next || prev.length !== next.length || next.some((item, idx) => !Object.is(item, prev[idx]))
+
+    const reactHarness = {
+        Fragment: Symbol.for("react.fragment"),
+        memo: <T,>(component: T) => component,
+        useId: () => "pg-test",
+        useState: <T,>(initial: T | (() => T)) => {
+            const index = stateCursor++
+            if (!(index in states)) states[index] = typeof initial === "function" ? (initial as () => T)() : initial
+            const setState = (next: T | ((prev: T) => T)) => {
+                const value = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
+                if (!Object.is(states[index], value)) {
+                    states[index] = value
+                    dirty = true
+                }
+            }
+            return [states[index] as T, setState] as const
+        },
+        useRef: <T,>(initial: T) => {
+            const index = refCursor++
+            if (!(index in refs)) refs[index] = { current: initial }
+            return refs[index]!
+        },
+        useMemo: <T,>(factory: () => T, deps?: readonly unknown[]) => {
+            const index = memoCursor++
+            const prev = memos[index]
+            if (!prev || depsChanged(prev.deps, deps)) {
+                memos[index] = { value: factory(), deps }
+            }
+            return memos[index]!.value as T
+        },
+        useCallback: <T,>(fn: T, deps?: readonly unknown[]) => {
+            const index = memoCursor++
+            const prev = memos[index]
+            if (!prev || depsChanged(prev.deps, deps)) {
+                memos[index] = { value: fn, deps }
+            }
+            return memos[index]!.value as T
+        },
+        useEffect: (fn: () => void | (() => void), deps?: readonly unknown[]) => {
+            const index = effectCursor++
+            const prev = effects[index]
+            if (!prev || depsChanged(prev.deps, deps)) {
+                pendingEffects.push({ index, fn, deps })
+            }
+        },
+    }
+
+    const narrowListeners = new Set<() => void>()
+    const narrowMedia = {
+        matches: true,
+        addEventListener: (event: string, listener: () => void) => {
+            if (event === "change") narrowListeners.add(listener)
+        },
+        removeEventListener: (event: string, listener: () => void) => {
+            if (event === "change") narrowListeners.delete(listener)
+        },
+    }
+    const windowListeners = new Map<string, Set<(event: unknown) => void>>()
+    const postedToSandbox: Record<string, unknown>[] = []
+    const sandboxWindow = {
+        postMessage(message: Record<string, unknown>) {
+            postedToSandbox.push(message)
+        },
+    }
+    let timerId = 1
+    const mockWindow = {
+        location: { hash: "", origin: "https://fluxerly.dev", pathname: "/playground" },
+        history: { replaceState() {} },
+        localStorage: { getItem: () => null, setItem() {} },
+        matchMedia: (query: string) =>
+            query === "(max-width: 1080px)"
+                ? narrowMedia
+                : { matches: false, addEventListener() {}, removeEventListener() {} },
+        addEventListener: (event: string, listener: (event: unknown) => void) => {
+            let set = windowListeners.get(event)
+            if (!set) {
+                set = new Set()
+                windowListeners.set(event, set)
+            }
+            set.add(listener)
+        },
+        removeEventListener: (event: string, listener: (event: unknown) => void) => {
+            windowListeners.get(event)?.delete(listener)
+        },
+        dispatchEvent() {
+            return true
+        },
+        setTimeout: () => timerId++,
+        clearTimeout() {},
+    }
+    const mockDocument = {
+        documentElement: {
+            dataset: {} as Record<string, string | undefined>,
+            hasAttribute: () => false,
+            toggleAttribute: () => false,
+        },
+        activeElement: null,
+        addEventListener() {},
+        removeEventListener() {},
+    }
+
+    const phosphorStub = new Proxy({}, { get: () => () => null })
+    const localRequire = createRequire(import.meta.url)
+    const moduleRequire = (id: string) => {
+        if (id === "react") return reactHarness
+        if (id === "@phosphor-icons/react") return phosphorStub
+        if (id === "./CodeEditor") return { default: () => null }
+        if (id === "./ts-client") {
+            return {
+                playgroundTsClient: {
+                    subscribeStatus: () => () => {},
+                    setChannel: () => Promise.resolve(),
+                },
+            }
+        }
+        return localRequire(id)
+    }
+
+    const mod: { exports: Record<string, unknown> } = { exports: {} }
+    vm.runInNewContext(cjsSource, {
+        require: moduleRequire,
+        exports: mod.exports,
+        module: mod,
+        window: mockWindow,
+        document: mockDocument,
+        navigator: { platform: "Linux", userAgent: "Node" },
+        CustomEvent,
+        URL,
+        URLSearchParams,
+        fetch: () => Promise.resolve({ ok: true, text: () => Promise.resolve("// mock runtime") }),
+    })
+
+    const Playground = mod.exports.default as (p: { stableVersion?: string; nightlyVersion?: string }) => unknown
+    let tree: unknown
+
+    const renderOnce = () => {
+        stateCursor = 0
+        refCursor = 0
+        memoCursor = 0
+        effectCursor = 0
+        pendingEffects = []
+        dirty = false
+        tree = Playground(props)
+        const iframe = findElement(tree, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+        const iframeRef = (iframe?.props?.ref ?? iframe?.ref) as { current: unknown } | undefined
+        if (iframeRef && typeof iframeRef === "object" && !iframeRef.current) {
+            iframeRef.current = { contentWindow: sandboxWindow }
+        }
+        const batch = pendingEffects
+        pendingEffects = []
+        for (const item of batch) {
+            effects[item.index]?.cleanup?.()
+            const cleanup = item.fn()
+            effects[item.index] = {
+                deps: item.deps,
+                cleanup: typeof cleanup === "function" ? cleanup : undefined,
+            }
+        }
+        return tree
+    }
+
+    const settle = async () => {
+        for (let pass = 0; pass < 12; pass += 1) {
+            renderOnce()
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            if (!dirty) break
+        }
+        return tree
+    }
+
+    const emitSandboxMessage = async (data: Record<string, unknown>) => {
+        for (const listener of Array.from(windowListeners.get("message") ?? [])) {
+            listener({ source: sandboxWindow, data })
+        }
+        return settle()
+    }
+
+    const setNarrow = async (matches: boolean) => {
+        narrowMedia.matches = matches
+        for (const listener of Array.from(narrowListeners)) listener()
+        return settle()
+    }
+
+    const unmount = () => {
+        for (const effect of effects) effect?.cleanup?.()
+    }
+
+    return { settle, emitSandboxMessage, setNarrow, postedToSandbox, getTree: () => tree, unmount }
+}
+
+test("Playground updates reactions on reaction-only, error and 403 turns, reconciles narrow tabs on resize, and clears armed fault on channel switch", async () => {
+    const harness = mountPlaygroundHarness(await bundlePlaygroundCjs(), {
+        stableVersion: "0.1.0",
+        nightlyVersion: "0.1.0-nightly.1",
+    })
+    try {
+        await harness.settle()
+
+        // Boot sandbox and complete initial run
+        await harness.emitSandboxMessage({ type: "booted", bootMs: 12, sdkVersion: "0.1.0" })
+        const initialRun = harness.postedToSandbox.find((msg) => msg.type === "run")
+        assert.ok(initialRun && typeof initialRun.runId === "number")
+        const emptyTel = { logs: [], requests: [], gateway: [], counters: { rateLimitWaits: 0, resumes: 0 } }
+        await harness.emitSandboxMessage({
+            type: "runResult",
+            runId: initialRun.runId,
+            ok: true,
+            compileMs: 1,
+            runMs: 2,
+            interactive: true,
+            botName: "fluxerly-bot",
+            telemetry: emptyTel,
+        })
+
+        const getChat = () => {
+            const chatList = findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))
+            assert.ok(chatList, "Expected PlaygroundChatList element with chat prop")
+            return {
+                chat: chatList.props!.chat as {
+                    kind: string
+                    messageId?: string
+                    text: string
+                    reactions?: { emoji: string; count: number; byBot: boolean; byUser: boolean; actors?: string[] }[]
+                }[],
+                onToggleReaction: chatList.props!.onToggleReaction as (item: unknown, reaction: unknown) => void,
+            }
+        }
+
+        const sendMessage = async (text: string) => {
+            const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")
+            assert.ok(input, "Expected .pg-input")
+            ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: text } })
+            await harness.settle()
+            const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")
+            assert.ok(form, "Expected .pg-composer form")
+            ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
+            await harness.settle()
+            const say = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "say")
+            assert.ok(say && typeof say.requestId === "number")
+            return say.requestId
+        }
+
+        // 1. Seed a bot message with a reaction, then clear it via a reaction-only say turn
+        const seedReqId = await sendMessage("!seed")
+        const seedRequests = [
+            { index: 1, method: "POST", path: "/channels/c1/messages", matched: true, faultInjected: false, status: 200, requestId: 10 },
+            { index: 2, method: "PUT", path: "/channels/c1/messages/m1/reactions/%F0%9F%91%8D/@me", matched: true, faultInjected: false, status: 204, requestId: 11 },
+        ]
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: seedReqId,
+            ok: true,
+            durationMs: 4,
+            replies: [
+                {
+                    id: "m1",
+                    channelId: "c1",
+                    author: "fluxerly-bot",
+                    content: "React here",
+                    embeds: [],
+                    reactions: [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }],
+                },
+            ],
+            edits: [],
+            deletedIds: [],
+            reactions: { m1: [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: seedRequests },
+        })
+        assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.length, 1)
+
+        const wipeReqId = await sendMessage("!wipe")
+        const wipeRequests = [
+            ...seedRequests,
+            { index: 3, method: "DELETE", path: "/channels/c1/messages/m1/reactions", matched: true, faultInjected: false, status: 204, requestId: 12 },
+        ]
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: wipeReqId,
+            ok: true,
+            durationMs: 3,
+            replies: [],
+            edits: [],
+            deletedIds: [],
+            reactions: { m1: [] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: wipeRequests },
+        })
+        assert.deepEqual(getChat().chat.find((item) => item.messageId === "m1")?.reactions, [])
+        assert.equal(
+            getChat().chat.some((item) => item.kind === "system" && item.text.startsWith("No reply sent")),
+            false,
+            "Reaction-only say turn must not append 'No reply sent'",
+        )
+
+        // Reaction-only addReaction turn updates existing message reactions without appending 'No reply sent'
+        const starReqId = await sendMessage("!star")
+        const starRequests = [
+            ...wipeRequests,
+            { index: 4, method: "PUT", path: "/channels/c1/messages/m1/reactions/%E2%AD%90/@me", matched: true, faultInjected: false, status: 204, requestId: 13 },
+        ]
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: starReqId,
+            ok: true,
+            durationMs: 3,
+            replies: [],
+            edits: [],
+            deletedIds: [],
+            reactions: { m1: [{ emoji: "⭐", count: 1, byBot: true, byUser: false, actors: [] }] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: starRequests },
+        })
+        assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.[0]?.emoji, "⭐")
+        assert.equal(
+            getChat().chat.some((item) => item.kind === "system" && item.text.startsWith("No reply sent")),
+            false,
+        )
+
+        // Armed 403 sayResult still applies reaction updates alongside the 403 error message
+        const fault403Btn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-fault-btn").find(
+            (btn) => btn.props?.children === "403",
+        )
+        assert.ok(fault403Btn, "Expected 403 fault button")
+        ;(fault403Btn.props!.onClick as () => void)()
+        await harness.settle()
+        const fault403Msg = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "fault")
+        assert.ok(fault403Msg && typeof fault403Msg.requestId === "number")
+        await harness.emitSandboxMessage({
+            type: "faultResult",
+            requestId: fault403Msg.requestId,
+            ok: true,
+            fault: "403",
+            note: "Armed HTTP 403",
+            telemetry: { ...emptyTel, requests: starRequests },
+        })
+        assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"))
+
+        const faultedSayId = await sendMessage("!reactAndFail")
+        const faultedRequests = [
+            ...starRequests,
+            { index: 5, method: "PUT", path: "/channels/c1/messages/m1/reactions/%F0%9F%94%A5/@me", matched: true, faultInjected: false, status: 204, requestId: 14 },
+            { index: 6, method: "POST", path: "/channels/c1/messages", matched: true, faultInjected: true, status: 403, requestId: 15 },
+        ]
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: faultedSayId,
+            ok: true,
+            durationMs: 5,
+            replies: [],
+            edits: [],
+            deletedIds: [],
+            reactions: { m1: [{ emoji: "🔥", count: 1, byBot: true, byUser: false, actors: [] }] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: faultedRequests },
+        })
+        assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.[0]?.emoji, "🔥")
+        assert.ok(getChat().chat.some((item) => item.kind === "error" && item.text.includes("HTTP 403")))
+
+        // Failed sayResult (!data.ok) and failed reactResult (!data.ok) both apply data.reactions
+        const errSayId = await sendMessage("!boom")
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: errSayId,
+            ok: false,
+            durationMs: 2,
+            replies: [],
+            reactions: { m1: [] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: faultedRequests },
+            error: { name: "Error", message: "Handler crashed" },
+        })
+        assert.deepEqual(getChat().chat.find((item) => item.messageId === "m1")?.reactions, [])
+        assert.ok(getChat().chat.some((item) => item.kind === "error" && item.text === "Handler crashed"))
+
+        const currentM1 = getChat().chat.find((item) => item.messageId === "m1")!
+        getChat().onToggleReaction(currentM1, { emoji: "🎉", count: 1, byBot: false, byUser: false, actors: [] })
+        await harness.settle()
+        const reactMsg = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "react")
+        assert.ok(reactMsg && typeof reactMsg.requestId === "number")
+        await harness.emitSandboxMessage({
+            type: "reactResult",
+            requestId: reactMsg.requestId,
+            ok: false,
+            durationMs: 2,
+            replies: [],
+            edits: [],
+            deletedIds: [],
+            reactions: { m1: [{ emoji: "🎉", count: 1, byBot: false, byUser: true, actors: ["owner"] }] },
+            armedFault: null,
+            telemetry: { ...emptyTel, requests: faultedRequests },
+            error: { name: "Error", message: "Reaction handler failed" },
+        })
+        assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.[0]?.emoji, "🎉")
+        assert.ok(getChat().chat.some((item) => item.kind === "error" && item.text === "Reaction handler failed"))
+
+        // 2. Resizing across 1080px reconciles mobilePane and rightTab so active tab stays visible and focusable
+        const getMobileButtons = () =>
+            findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-mobile-seg")
+        const getTab = (suffix: string) =>
+            findElement(harness.getTree(), (el) => el.type === "button" && el.props?.role === "tab" && el.props?.id === `pg-test-tab-${suffix}`)!
+        const getMobilePane = () =>
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-split")?.props?.["data-mobile-pane"]
+
+        // Narrow -> select Channel -> resize wide -> select Logs -> resize narrow: must reconcile to inspector
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getMobilePane(), "channel")
+        await harness.setNarrow(false)
+        ;(getTab("logs").props!.onClick as () => void)()
+        await harness.settle()
+        await harness.setNarrow(true)
+        assert.equal(getMobilePane(), "inspector")
+        assert.equal(getTab("logs").props?.["aria-selected"], true)
+        assert.equal(getTab("logs").props?.tabIndex, 0)
+
+        // Reverse: narrow Inspector -> resize wide -> select Channel -> resize narrow: must reconcile to channel
+        await harness.setNarrow(false)
+        ;(getTab("channel").props!.onClick as () => void)()
+        await harness.settle()
+        await harness.setNarrow(true)
+        assert.equal(getMobilePane(), "channel")
+        assert.equal(getTab("channel").props?.["aria-selected"], true)
+        assert.equal(getTab("channel").props?.tabIndex, 0)
+
+        // Code pane remains selected across resize even if desktop tab changes
+        ;(getMobileButtons()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getMobilePane(), "code")
+        await harness.setNarrow(false)
+        ;(getTab("rest").props!.onClick as () => void)()
+        await harness.settle()
+        await harness.setNarrow(true)
+        assert.equal(getMobilePane(), "code")
+
+        // 3. Switching SDK release channel clears any stale armedFault banner immediately
+        ;(getTab("channel").props!.onClick as () => void)()
+        await harness.settle()
+        const fault429Btn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-fault-btn").find(
+            (btn) => Array.isArray(btn.props?.children) && (btn.props!.children as unknown[]).includes("429"),
+        )
+        assert.ok(fault429Btn, "Expected 429 fault button")
+        ;(fault429Btn.props!.onClick as () => void)()
+        await harness.settle()
+        const fault429Msg = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "fault")
+        assert.ok(fault429Msg && typeof fault429Msg.requestId === "number")
+        await harness.emitSandboxMessage({
+            type: "faultResult",
+            requestId: fault429Msg.requestId,
+            ok: true,
+            fault: "429",
+            note: "Armed HTTP 429",
+            telemetry: { ...emptyTel, requests: faultedRequests },
+        })
+        assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"))
+
+        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        assert.ok(nightlyBtn, "Expected Nightly channel button")
+        ;(nightlyBtn.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"),
+            undefined,
+            "Switching SDK release channel must clear the armedFault banner",
+        )
+    } finally {
+        harness.unmount()
     }
 })

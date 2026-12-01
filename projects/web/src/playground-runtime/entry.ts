@@ -142,7 +142,6 @@ function currentArmedFault(): SandboxFaultKind | null {
 }
 let runConsoleCount = 0
 let consoleSeq = 1
-let runStartMs = performance.now()
 let rejectedSendIndexes = new Set<number>()
 
 const isWorkerScope = typeof (globalThis as { importScripts?: unknown }).importScripts === "function"
@@ -169,7 +168,6 @@ function emitConsole(level: SandboxConsoleEntry["level"], parts: readonly unknow
                 id: consoleSeq++,
                 level: "warn",
                 text: `Console output truncated after ${maxConsoleEntriesPerRun} lines`,
-                timeMs: Math.round((performance.now() - runStartMs) * 10) / 10,
                 at: now,
             },
         })
@@ -190,7 +188,6 @@ function emitConsole(level: SandboxConsoleEntry["level"], parts: readonly unknow
             id: consoleSeq++,
             level,
             text,
-            timeMs: Math.round((performance.now() - runStartMs) * 10) / 10,
             at: now,
         },
     })
@@ -208,14 +205,9 @@ function emptyTelemetry(): SandboxTelemetry {
         requests: [],
         gateway: [],
         counters: {
-            restRetries: 0,
             rateLimitWaits: 0,
-            reconnects: 0,
             resumes: 0,
-            commandRejections: 0,
-            handlerFailures: 0,
         },
-        failures: 0,
     }
 }
 
@@ -414,7 +406,6 @@ function collectTelemetry(
         requests(): readonly unknown[]
         commands(): readonly unknown[]
         counters(): Record<string, unknown>
-        failures(): readonly unknown[]
     },
     state?: SandboxBotState,
 ): SandboxTelemetry {
@@ -432,12 +423,8 @@ function collectTelemetry(
             message: typeof entry.message === "string" ? entry.message : "",
             ...(typeof entry.hint === "string" && entry.hint.length > 0 ? { hint: entry.hint } : {}),
             ...(typeof entry.requestId === "number" ? { requestId: entry.requestId } : {}),
-            ...(typeof entry.route === "string" ? { route: entry.route } : {}),
             ...(typeof entry.status === "number" ? { status: entry.status } : {}),
             ...(typeof entry.delayMs === "number" ? { delayMs: entry.delayMs } : {}),
-            ...(typeof entry.durationMs === "number" ? { durationMs: entry.durationMs } : {}),
-            ...(typeof entry.event === "string" ? { event: entry.event } : {}),
-            ...(typeof entry.command === "string" ? { command: entry.command } : {}),
             ...(typeof error?.name === "string" ? { errorName: error.name } : {}),
             ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
             ...(typeof error?.message === "string" ? { errorMessage: error.message } : {}),
@@ -486,7 +473,6 @@ function collectTelemetry(
         const method = typeof req.method === "string" ? req.method : "GET"
         const path = typeof req.path === "string" ? req.path : "/"
         const matched = req.matched === true
-        const bodyObj = typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : undefined
         const meta = state?.requestMeta.get(req)
         const logMatch = matchRestLog(method, path)
         const autoMessage = !matched && (isMessageSendPath(method, path) || isMessageEditPath(method, path))
@@ -508,8 +494,6 @@ function collectTelemetry(
             bodyPreview: safeJsonPreview(req.body),
             ...(body !== undefined ? { body } : {}),
             ...(responseBody !== undefined ? { responseBody } : {}),
-            ...(typeof bodyObj?.content === "string" ? { content: bodyObj.content } : {}),
-            hasEmbeds: Array.isArray(bodyObj?.embeds) && bodyObj.embeds.length > 0,
         }
     })
     const requests = mappedRequests.slice(-80)
@@ -538,14 +522,9 @@ function collectTelemetry(
         requests,
         gateway,
         counters: {
-            restRetries: num("restRetries"),
             rateLimitWaits: num("rateLimitWaits"),
-            reconnects: num("reconnects"),
             resumes: num("resumes"),
-            commandRejections: num("commandRejections"),
-            handlerFailures: num("handlerFailures"),
         },
-        failures: source.failures().length,
     }
 }
 
@@ -557,7 +536,6 @@ function serializeError(error: unknown): SandboxErrorPayload {
             message: error instanceof fluxerly.FluxerlyError ? fluxerly.describeError(error) : error.message,
             ...(typeof loc?.line === "number" ? { line: loc.line } : {}),
             ...(typeof loc?.column === "number" ? { column: loc.column } : {}),
-            ...(typeof error.stack === "string" ? { stack: error.stack.split("\n").slice(0, 6).join("\n") } : {}),
         }
     }
     return { name: "Error", message: String(error) }
@@ -1063,7 +1041,6 @@ function createBotHandle(adapter: {
                     requests: () => bot.requests(),
                     commands: () => bot.commands(),
                     counters: () => bot.counters() as unknown as Record<string, unknown>,
-                    failures: () => bot.failures(),
                 },
                 state,
             )
@@ -1182,7 +1159,6 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     await disposeActive()
     if (isStale()) return
     rejectedSendIndexes = new Set<number>()
-    runStartMs = performance.now()
     let compileMs = 0
 
     // Replace import.meta.main so starter snippets pasted from docs never try to open a real network socket
@@ -1423,6 +1399,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             ok: false,
             durationMs,
             replies: [],
+            reactions: snapshotAllReactions(handle.state),
             armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
             error: serializeError(error),
@@ -1535,18 +1512,10 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
                     body,
                 }
             }
-            if (fault === "403") {
-                const body = { code: "MISSING_PERMISSIONS", message: "Missing Permissions" }
-                handle.state.requestMeta.set(request, { status: 403, faultInjected: true, responseBody: safeJsonPretty(body) })
-                return {
-                    status: 403,
-                    body,
-                }
-            }
-            const body = { code: "UNKNOWN_CHANNEL", message: "Unknown Channel" }
-            handle.state.requestMeta.set(request, { status: 404, faultInjected: true, responseBody: safeJsonPretty(body) })
+            const body = { code: "MISSING_PERMISSIONS", message: "Missing Permissions" }
+            handle.state.requestMeta.set(request, { status: 403, faultInjected: true, responseBody: safeJsonPretty(body) })
             return {
-                status: 404,
+                status: 403,
                 body,
             }
         })
@@ -1555,9 +1524,7 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
         const note =
             fault === "429"
                 ? "Armed next reply with HTTP 429 (Retry-After: 0.35s). Send a command to watch automatic rate-limit recovery"
-                : fault === "403"
-                  ? "Armed next reply with HTTP 403 Missing Permissions. Send a command to inspect the typed Result error"
-                  : "Armed next reply with HTTP 404 Unknown Channel. Send a command to inspect the typed Result error"
+                : "Armed next reply with HTTP 403 Missing Permissions. Send a command to inspect the typed Result error"
 
         post({
             type: "faultResult",

@@ -587,7 +587,7 @@ test("routes without a dedicated method that appear in RestRoutes map to Typed C
     assert.equal(view.counts.rest, 0)
 })
 
-test("coverage headline parts always sum to counts.routes, including owner-only routes and built output", () => {
+test("coverage headline parts always sum to counts.routes and built output mounts status live region", () => {
     const cases = [
         { counts: { routes: 152, withMethod: 135, typedCall: 15, rest: 0, ownerOnly: 2, hidden: 73 }, hasRestCall: true, expected: [{ kind: "typedCall", count: 15 }, { kind: "ownerOnly", count: 2 }] },
         { counts: { routes: 152, withMethod: 135, typedCall: 15, rest: 0, ownerOnly: 2, hidden: 73 }, hasRestCall: false, expected: [{ kind: "rest", count: 15 }, { kind: "ownerOnly", count: 2 }] },
@@ -609,7 +609,7 @@ test("coverage headline parts always sum to counts.routes, including owner-only 
     const builtPath = new URL("../dist/docs/api/endpoints/index.html", import.meta.url)
     assert.ok(existsSync(builtPath), "Build the site first: the check reads the built endpoints page in dist")
     const html = readFileSync(builtPath, "utf8")
-    const coverage = /<p class="ep-coverage"[^>]*>([\s\S]*?)<\/p>/.exec(html)
+    const coverage = /<p\b[^>]*\bclass="[^"]*\bep-coverage\b[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)
     assert.ok(coverage, "Expected an ep-coverage headline paragraph in dist/docs/api/endpoints/index.html")
     const totalMatch = /of\s+(\d+)\s+routes\s+have a Fluxerly method/.exec(coverage[1]!)
     assert.ok(totalMatch, `Could not read total route count from headline: ${coverage[1]}`)
@@ -621,11 +621,11 @@ test("coverage headline parts always sum to counts.routes, including owner-only 
         headlineTotal,
         `Headline buckets [${buckets.join(" + ")}] must equal total ${headlineTotal}`,
     )
-})
 
-test("endpoints filter live region is mounted with status semantics in built output", () => {
-    const builtPath = new URL("../dist/docs/api/endpoints/index.html", import.meta.url)
-    assert.ok(existsSync(builtPath), "Build the site first: the check reads dist/docs/api/endpoints/index.html")
-    const html = readFileSync(builtPath, "utf8")
-    assert.match(html, /<p\b[^>]*\bclass="ep-status"[^>]*\brole="status"[^>]*\baria-live="polite"[^>]*\bdata-ep-status/)
+    const paragraphs = [...html.matchAll(/<p\b[^>]*>/g)].map((match) => match[0])
+    const statusTag = paragraphs.find((tag) => /\bclass="([^"]*)"/.exec(tag)?.[1]?.split(/\s+/).includes("ep-status"))
+    assert.ok(statusTag, "Expected .ep-status live region paragraph in dist/docs/api/endpoints/index.html")
+    assert.equal(/\brole="([^"]*)"/i.exec(statusTag)?.[1], "status")
+    assert.equal(/\baria-live="([^"]*)"/i.exec(statusTag)?.[1], "polite")
+    assert.match(statusTag, /\bdata-ep-status(?:="[^"]*")?(?=[\s/>])/i)
 })

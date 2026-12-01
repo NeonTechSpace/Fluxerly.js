@@ -274,10 +274,37 @@ test("create-a-bot.md expands {{invite-builder}} to clean Markdown without raw H
     assert.match(markdown, /links\.installation\("1234567890123456789", \{ permissions \}\)/)
 })
 
+function hasClass(tag: string, className: string): boolean {
+    const match = /\bclass="([^"]*)"/.exec(tag)
+    return match ? match[1]!.split(/\s+/).includes(className) : false
+}
+
+function attrValue(tag: string, name: string): string | undefined {
+    return new RegExp(`\\b${name}="([^"]*)"`, "i").exec(tag)?.[1]
+}
+
+function hasBoolAttr(tag: string, name: string): boolean {
+    return new RegExp(`\\b${name}(?:="[^"]*")?(?=[\\s/>])`, "i").test(tag)
+}
+
 function assertInviteBuilderMarkup(html: string, source: string) {
-    assert.doesNotMatch(html, /<span\b[^>]*\bib-open-disabled\b[^>]*\baria-disabled=/, `${source}: Generic <span> must not carry aria-disabled`)
-    assert.match(html, /<button\b[^>]*\btype="button"[^>]*\bdisabled(?:=""|(?=\s|>))[^>]*\bclass="ib-open-disabled"/, `${source}: Expected disabled button for Open Authorization Page`)
-    assert.match(html, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/, `${source}: Expected polite live status region`)
+    const spans = [...html.matchAll(/<span\b[^>]*>/g)].map((match) => match[0])
+    const buttons = [...html.matchAll(/<button\b[^>]*>/g)].map((match) => match[0])
+
+    assert.equal(
+        spans.some((tag) => hasClass(tag, "ib-open-disabled") && attrValue(tag, "aria-disabled") !== undefined),
+        false,
+        `${source}: Generic <span> must not carry aria-disabled`,
+    )
+    const openDisabledButton = buttons.find((tag) => hasClass(tag, "ib-open-disabled"))
+    assert.ok(openDisabledButton, `${source}: Expected disabled button for Open Authorization Page`)
+    assert.equal(attrValue(openDisabledButton, "type"), "button", `${source}: Expected type="button" on Open Authorization Page button`)
+    assert.equal(hasBoolAttr(openDisabledButton, "disabled"), true, `${source}: Expected disabled attribute on Open Authorization Page button`)
+
+    const liveStatus = spans.find(
+        (tag) => hasClass(tag, "sr-only") && attrValue(tag, "role") === "status" && attrValue(tag, "aria-live") === "polite",
+    )
+    assert.ok(liveStatus, `${source}: Expected polite live status region`)
 }
 
 function verifyBuiltInviteBuilderInDist(distDir: string) {
