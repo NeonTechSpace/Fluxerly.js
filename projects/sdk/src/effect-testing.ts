@@ -602,6 +602,25 @@ export function createTestBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows keys outside BotCommandsOptions on any member of an inline or union-typed commands object */
+                  readonly commands?: Record<
+                      unknown extends Callbacks
+                          ? never
+                          : Callbacks extends unknown
+                            ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
+                            : never,
+                      never
+                  >
               }),
 ): Effect.Effect<
     TestBot<SelectedMessage<F>>,

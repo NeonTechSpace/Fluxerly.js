@@ -8,7 +8,12 @@ import { causeReasons, defectReason, suspendInput } from "#sdk/internal/defects"
 import { shutdownDrainMs } from "#sdk/internal/client/drain"
 import { scheduleTiming } from "#sdk/internal/scheduled-tasks"
 import { promiseHook, sharedReportQueue, throwIfErr } from "#sdk/internal/failures"
-import { CallbackRun, fiberRejectionScope, inRejectionScope } from "#sdk/internal/rejection-scope"
+import {
+    CallbackRun,
+    fiberRejectionScope,
+    inRejectionScope,
+    withoutRejectionScope,
+} from "#sdk/internal/rejection-scope"
 import { registerClientOwner } from "#sdk/internal/client-registry"
 import type {
     ClientDiagnostics,
@@ -29,9 +34,9 @@ import {
 } from "#sdk/errors"
 import { makeClient } from "#sdk/internal/client"
 import { defaultMiddleware, defaultPartitionReady, type EventSource, waitForEvent } from "#sdk/internal/events"
-import { type EventWaitFailure } from "#sdk/message-errors"
+import { type EventReadError, type EventWaitFailure, type RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
-import type { EventBufferOptions, EventContext, EventEntry, EventInvocation, EventMap, EventName } from "#sdk/events"
+import type { EventBufferOptions, EventContext, EventEntry, EventMap, EventName } from "#sdk/events"
 import {
     type Subscription,
     type EventSubscription,
@@ -726,209 +731,199 @@ export function createClient<const F extends MessageFields | undefined = undefin
         const close = owner.tasks.start(run, timing, Effect.runSync(owner.logging.provide(Effect.context<never>())))
         return Object.freeze({ close, [Symbol.dispose]: close })
     }
-    const namespaces = bindDefault(context)
-    return registerClientOwner(
-        Object.freeze({
-            // Listing namespaces instead of spreading them keeps the accessors below in declaration order
-            instance: namespaces.instance,
-            presence: namespaces.presence,
-            cache: namespaces.cache,
-            application: namespaces.application,
-            users: namespaces.users,
-            directMessages: namespaces.directMessages,
-            webhooks: namespaces.webhooks,
-            emojis: namespaces.emojis,
-            stickers: namespaces.stickers,
-            auditLogs: namespaces.auditLogs,
-            invites: namespaces.invites,
-            discovery: namespaces.discovery,
-            guilds: namespaces.guilds,
-            channels: namespaces.channels,
-            threads: namespaces.threads,
-            members: namespaces.members,
-            permissions: namespaces.permissions,
-            roles: namespaces.roles,
-            attachments: namespaces.attachments,
-            messages: namespaces.messages,
-            rest: namespaces.rest,
-            gateway: namespaces.gateway,
-            voice: namespaces.voice,
-            logging: namespaces.logging,
-            on: <K extends EventName>(
-                event: K,
-                handler: (event: EventMap<M>[K], signal: AbortSignal, context: EventContext<K, M>) => unknown,
-                options?: EventHandlerOptions<EventMap<M>[K]>,
-            ) => {
-                return register(
-                    suspendInput(() => {
-                        if (typeof handler !== "function")
-                            return Effect.fail(
-                                new ConfigurationError("handler", "The event handler must be a function"),
-                            )
-                        const reporter = options?.onError
-                        if (reporter !== undefined && typeof reporter !== "function")
-                            return Effect.fail(
-                                new ConfigurationError("onError", 'The option "onError" must be a function'),
-                            )
-                        const partitionReady = options?.partitionReady
-                        if (partitionReady !== undefined && typeof partitionReady !== "function")
-                            return Effect.fail(
-                                new ConfigurationError(
-                                    "partitionReady",
-                                    'The option "partitionReady" must be a function',
-                                ),
-                            )
-                        return owner.events
-                            .on(event, {
-                                handler: (message, context) =>
-                                    Effect.withFiber((fiber) => {
-                                        // Operations the handler starts hold their rejection records for its outcome
-                                        const rejections = fiberRejectionScope(fiber.context)
-                                        // @effect-diagnostics-next-line unknownInEffectCatch:off
-                                        return Effect.tryPromise({
-                                            try: (signal) =>
-                                                Promise.resolve(
-                                                    inRejectionScope(rejections, () =>
-                                                        handler(message, signal, context),
-                                                    ),
-                                                ).then(throwIfErr),
-                                            // Keep the thrown or rejected value itself for the failure report
-                                            catch: (error) => error,
-                                        })
-                                    }),
-                                options,
-                                onError: reporter ? promiseHook(reporter) : undefined,
-                                scope,
-                                partitionReady: partitionReady ? defaultPartitionReady(partitionReady) : undefined,
-                                reports: sharedReportQueue(options),
-                            })
-                            .pipe(Effect.map(subscription))
-                    }),
-                    "on",
-                )
-            },
-            onMany: <const K extends EventName>(
-                events: readonly [K, ...K[]],
-                handler: (entry: EventEntry<K, M>, signal: AbortSignal, context: EventContext<K, M>) => unknown,
-                options?: EventHandlerOptions<EventEntry<K, M>>,
-            ) => {
-                return register(
-                    suspendInput(() => {
-                        if (typeof handler !== "function")
-                            return Effect.fail(
-                                new ConfigurationError("handler", "The event handler must be a function"),
-                            )
-                        const reporter = options?.onError
-                        if (reporter !== undefined && typeof reporter !== "function")
-                            return Effect.fail(
-                                new ConfigurationError("onError", 'The option "onError" must be a function'),
-                            )
-                        const partitionReady = options?.partitionReady
-                        if (partitionReady !== undefined && typeof partitionReady !== "function")
-                            return Effect.fail(
-                                new ConfigurationError(
-                                    "partitionReady",
-                                    'The option "partitionReady" must be a function',
-                                ),
-                            )
-                        return owner.events
-                            .onMany(events, {
-                                handler: (entry, context) =>
-                                    Effect.withFiber((fiber) => {
-                                        const rejections = fiberRejectionScope(fiber.context)
-                                        // @effect-diagnostics-next-line unknownInEffectCatch:off
-                                        return Effect.tryPromise({
-                                            try: (signal) =>
-                                                Promise.resolve(
-                                                    inRejectionScope(rejections, () => handler(entry, signal, context)),
-                                                ).then(throwIfErr),
-                                            catch: (error) => error,
-                                        })
-                                    }),
-                                options,
-                                onError: reporter ? promiseHook(reporter) : undefined,
-                                scope,
-                                partitionReady: partitionReady ? defaultPartitionReady(partitionReady) : undefined,
-                                reports: sharedReportQueue(options),
-                            })
-                            .pipe(Effect.map(subscription))
-                    }),
-                    "onMany",
-                )
-            },
-            use: (middleware: EventMiddleware<M>): MiddlewareRegistration => {
-                if (typeof middleware !== "function")
-                    throw new ConfigurationError("middleware", "Event middleware must be a function")
-                if (owner.events.closed) throw new ClientClosedError()
-                const remove = owner.events.addMiddleware(
-                    defaultMiddleware(
-                        middleware as (
-                            invocation: EventInvocation<MessageCore>,
-                            next: () => Promise<void>,
-                            signal: AbortSignal,
-                        ) => unknown,
-                    ),
-                )
-                return Object.freeze({ close: remove, [Symbol.dispose]: remove })
-            },
-            schedule,
-            subscribe: <K extends EventName>(event: K, options?: EventBufferOptions) =>
-                register(
-                    owner.events.open(event, options).pipe(
-                        Effect.map((source): EventSubscription<K, M> =>
-                            Object.freeze({
-                                ...subscription(source),
-                                next: (options?: OperationOptions) => execute(source.next(), "next", options),
+    const onMany = <const K extends EventName>(
+        events: readonly [K, ...K[]],
+        handler: (entry: EventEntry<K, M>, signal: AbortSignal, context: EventContext<K, M>) => unknown,
+        options?: EventHandlerOptions<EventEntry<K, M>>,
+    ): Subscription => {
+        return register(
+            suspendInput(() => {
+                if (typeof handler !== "function")
+                    return Effect.fail(new ConfigurationError("handler", "The event handler must be a function"))
+                const reporter = options?.onError
+                if (reporter !== undefined && typeof reporter !== "function")
+                    return Effect.fail(new ConfigurationError("onError", 'The option "onError" must be a function'))
+                const partitionReady = options?.partitionReady
+                if (partitionReady !== undefined && typeof partitionReady !== "function")
+                    return Effect.fail(
+                        new ConfigurationError("partitionReady", 'The option "partitionReady" must be a function'),
+                    )
+                return owner.events
+                    .onMany<K, unknown, never, unknown, never, unknown, never>(events, {
+                        handler: (entry, context) =>
+                            Effect.withFiber((fiber) => {
+                                const rejections = fiberRejectionScope(fiber.context)
+                                // @effect-diagnostics-next-line unknownInEffectCatch:off
+                                return Effect.tryPromise({
+                                    try: (signal) =>
+                                        Promise.resolve(
+                                            inRejectionScope(rejections, () => handler(entry, signal, context)),
+                                        ).then(throwIfErr),
+                                    catch: (error) => error,
+                                })
                             }),
-                        ),
-                    ),
-                    "subscribe",
+                        options,
+                        onError: reporter ? promiseHook(reporter) : undefined,
+                        scope,
+                        partitionReady: partitionReady ? defaultPartitionReady(partitionReady) : undefined,
+                        reports: sharedReportQueue(options),
+                    })
+                    .pipe(Effect.map(subscription))
+            }),
+            "onMany",
+        )
+    }
+    const openEventSubscription = <T>(
+        open: Effect.Effect<EventSource<T>, RegistrationError>,
+    ): Subscription & {
+        next(options?: OperationOptions): ResultAsync<T | null, EventReadError | CancelledError | ConfigurationError>
+    } =>
+        register(
+            open.pipe(
+                Effect.map((source) =>
+                    Object.freeze({
+                        ...subscription(source),
+                        next: (options?: OperationOptions) => execute(source.next(), "next", options),
+                    }),
                 ),
-            waitFor: <K extends EventName>(event: K, options?: EventWaitOptions<K, M>) =>
-                execute(waitForEvent(owner.events, event, options, true), "waitFor", options),
-            diagnostics: () => owner.diagnostics(),
-            get state() {
-                return owner.state
-            },
-            get lastReceipt() {
-                return owner.events.lastReceipt
-            },
-            get gatewayLatencyMs() {
-                return owner.gatewayLatencyMs
-            },
-            get shards() {
-                return owner.shards
-            },
-            shardIdForGuild: (guildId: string) => owner.ownedShardForGuild(guildId),
-            connect: (options?: OperationOptions) => execute(owner.connect(), "connect", options),
-            run: (options?: OperationOptions) => execute(owner.run(), "run", options),
-            waitForClose: (options?: OperationOptions) => execute(owner.waitForClose(), "waitForClose", options),
-            shutdown,
-            [Symbol.asyncDispose]: async () => {
-                await shutdown()
-            },
-            observeState: (listener: (state: ConnectionState) => unknown) => {
-                if (typeof listener !== "function")
-                    throw new ConfigurationError("listener", "The state listener must be a function")
-                let active = true
-                let busy = false
-                let pending: ConnectionState | undefined
-                const deliver = (state: ConnectionState) => {
-                    if (!active) return
-                    if (busy) {
-                        if (pending !== undefined)
-                            owner.logging.log({
-                                level: "debug",
-                                category: "lifecycle",
-                                code: "lifecycle.observerCoalesced",
-                                message: `A state observer was still running, so it skips the ${pending} state and receives ${state} next`,
-                                fields: { skipped: pending, next: state },
-                            })
-                        pending = state
-                        return
-                    }
-                    busy = true
-                    Promise.resolve()
+            ),
+            "subscribe",
+        )
+    const subscribe = <K extends EventName>(event: K, options?: EventBufferOptions): EventSubscription<K, M> =>
+        openEventSubscription<EventMap<M>[K]>(owner.events.open<K>(event, options))
+    const waitFor = <K extends EventName>(
+        event: K,
+        options?: EventWaitOptions<K, M>,
+    ): ResultAsync<EventMap<M>[K], EventWaitFailure | CancelledError | ConfigurationError> =>
+        execute(waitForEvent<K, M>(owner.events, event, options, true), "waitFor", options)
+    const namespaces = bindDefault(context)
+    const client: Client<M> = {
+        // Listing namespaces instead of spreading them keeps the accessors below in declaration order
+        instance: namespaces.instance,
+        presence: namespaces.presence,
+        cache: namespaces.cache,
+        application: namespaces.application,
+        users: namespaces.users,
+        directMessages: namespaces.directMessages,
+        webhooks: namespaces.webhooks,
+        emojis: namespaces.emojis,
+        stickers: namespaces.stickers,
+        auditLogs: namespaces.auditLogs,
+        invites: namespaces.invites,
+        discovery: namespaces.discovery,
+        guilds: namespaces.guilds,
+        channels: namespaces.channels,
+        threads: namespaces.threads,
+        members: namespaces.members,
+        permissions: namespaces.permissions,
+        roles: namespaces.roles,
+        attachments: namespaces.attachments,
+        messages: namespaces.messages,
+        rest: namespaces.rest,
+        gateway: namespaces.gateway,
+        voice: namespaces.voice,
+        logging: namespaces.logging,
+        on: <K extends EventName>(
+            event: K,
+            handler: (event: EventMap<M>[K], signal: AbortSignal, context: EventContext<K, M>) => unknown,
+            options?: EventHandlerOptions<EventMap<M>[K]>,
+        ): Subscription => {
+            return register(
+                suspendInput(() => {
+                    if (typeof handler !== "function")
+                        return Effect.fail(new ConfigurationError("handler", "The event handler must be a function"))
+                    const reporter = options?.onError
+                    if (reporter !== undefined && typeof reporter !== "function")
+                        return Effect.fail(new ConfigurationError("onError", 'The option "onError" must be a function'))
+                    const partitionReady = options?.partitionReady
+                    if (partitionReady !== undefined && typeof partitionReady !== "function")
+                        return Effect.fail(
+                            new ConfigurationError("partitionReady", 'The option "partitionReady" must be a function'),
+                        )
+                    return owner.events
+                        .on<K, unknown, never, unknown, never, unknown, never>(event, {
+                            handler: (message, context) =>
+                                Effect.withFiber((fiber) => {
+                                    // Operations the handler starts hold their rejection records for its outcome
+                                    const rejections = fiberRejectionScope(fiber.context)
+                                    // @effect-diagnostics-next-line unknownInEffectCatch:off
+                                    return Effect.tryPromise({
+                                        try: (signal) =>
+                                            Promise.resolve(
+                                                inRejectionScope(rejections, () => handler(message, signal, context)),
+                                            ).then(throwIfErr),
+                                        // Keep the thrown or rejected value itself for the failure report
+                                        catch: (error) => error,
+                                    })
+                                }),
+                            options,
+                            onError: reporter ? promiseHook(reporter) : undefined,
+                            scope,
+                            partitionReady: partitionReady ? defaultPartitionReady(partitionReady) : undefined,
+                            reports: sharedReportQueue(options),
+                        })
+                        .pipe(Effect.map(subscription))
+                }),
+                "on",
+            )
+        },
+        // Avoid structural variance probing of EventEntryOf when checking the generic method signature against Client
+        onMany: onMany as unknown as Client<M>["onMany"],
+        use: (middleware: EventMiddleware<M>): MiddlewareRegistration => {
+            if (typeof middleware !== "function")
+                throw new ConfigurationError("middleware", "Event middleware must be a function")
+            if (owner.events.closed) throw new ClientClosedError()
+            const remove = owner.events.addMiddleware(defaultMiddleware(middleware as never))
+            return Object.freeze({ close: remove, [Symbol.dispose]: remove })
+        },
+        schedule,
+        // Avoid structural variance probing of EventSubscription and EventWaitOptions across EventMap[K]
+        subscribe: subscribe as unknown as Client<M>["subscribe"],
+        waitFor: waitFor as unknown as Client<M>["waitFor"],
+        diagnostics: () => owner.diagnostics(),
+        get state() {
+            return owner.state
+        },
+        get lastReceipt() {
+            return owner.events.lastReceipt
+        },
+        get gatewayLatencyMs() {
+            return owner.gatewayLatencyMs
+        },
+        get shards() {
+            return owner.shards
+        },
+        shardIdForGuild: (guildId: string) => owner.ownedShardForGuild(guildId),
+        connect: (options?: OperationOptions) => execute(owner.connect(), "connect", options),
+        run: (options?: OperationOptions) => execute(owner.run(), "run", options),
+        waitForClose: (options?: OperationOptions) => execute(owner.waitForClose(), "waitForClose", options),
+        shutdown,
+        [Symbol.asyncDispose]: async () => {
+            await shutdown()
+        },
+        observeState: (listener: (state: ConnectionState) => unknown) => {
+            if (typeof listener !== "function")
+                throw new ConfigurationError("listener", "The state listener must be a function")
+            let active = true
+            let busy = false
+            let pending: ConnectionState | undefined
+            const deliver = (state: ConnectionState) => {
+                if (!active) return
+                if (busy) {
+                    if (pending !== undefined)
+                        owner.logging.log({
+                            level: "debug",
+                            category: "lifecycle",
+                            code: "lifecycle.observerCoalesced",
+                            message: `A state observer was still running, so it skips the ${pending} state and receives ${state} next`,
+                            fields: { skipped: pending, next: state },
+                        })
+                    pending = state
+                    return
+                }
+                busy = true
+                withoutRejectionScope(() => {
+                    void Promise.resolve()
                         .then(() => (active ? listener(state) : undefined))
                         .then(throwIfErr)
                         .catch((error: unknown) => {
@@ -943,16 +938,17 @@ export function createClient<const F extends MessageFields | undefined = undefin
                                 deliver(next)
                             }
                         })
-                }
-                const unsubscribe = owner.subscribe(deliver)
-                const close = () => {
-                    active = false
-                    pending = undefined
-                    unsubscribe()
-                }
-                return Object.freeze({ close, [Symbol.dispose]: close })
-            },
-        }),
-        owner,
-    )
+                })
+            }
+            const unsubscribe = owner.subscribe(deliver)
+            const close = () => {
+                active = false
+                pending = undefined
+                unsubscribe()
+            }
+            return Object.freeze({ close, [Symbol.dispose]: close })
+        },
+    }
+    Object.freeze(client)
+    return registerClientOwner(client, owner)
 }

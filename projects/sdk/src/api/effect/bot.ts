@@ -23,6 +23,7 @@ import type { CommandArgumentSchema } from "#sdk/command-arguments"
 import {
     nativeBotRouter,
     type BatchRequirements,
+    type PrefixCommand,
     type PrefixCommandBatch,
     type PrefixCommandRouter,
     type PrefixCommandsOptions,
@@ -146,7 +147,7 @@ export type BotCommandCallbackServices<O> =
                 : never)
           | (O[keyof O & "commands"] extends infer Commands
                 ? Commands extends (...args: never[]) => infer Returned
-                    ? Returned extends PrefixCommandRouter<infer R, MessageCore>
+                    ? Returned extends PrefixCommandRouter<infer R, never>
                         ? unknown extends R
                             ? never
                             : R
@@ -193,7 +194,26 @@ export interface BotCommandsOptions<
               PrefixCommandBatch<M, S, G> & {
                   /** Rejects function values on the batch branch so a malformed router callback fails typechecking */
                   readonly [Symbol.hasInstance]?: never
-              })
+              } & (NoInfer<C> extends infer Batch
+                  ? Batch extends unknown
+                      ? {
+                            readonly [K in keyof Batch]: Record<
+                                Batch[K] extends infer Entry
+                                    ? Entry extends unknown
+                                        ? Exclude<
+                                              keyof Entry,
+                                              keyof Omit<
+                                                  PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                                  "name"
+                                              >
+                                          >
+                                        : never
+                                    : never,
+                                never
+                            >
+                        }
+                      : never
+                  : never))
         | ((router: PrefixCommandRouter<never, M>) => PrefixCommandRouter<RouterServices, M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
@@ -566,6 +586,25 @@ export function defineBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows keys outside BotCommandsOptions on any member of an inline or union-typed commands object */
+                  readonly commands?: Record<
+                      unknown extends Callbacks
+                          ? never
+                          : Callbacks extends unknown
+                            ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
+                            : never,
+                      never
+                  >
               }),
     // Events and commands keep their own inferred types rather than intersections, so runBot and createTestBot infer
     // the same event handlers, commands and callback services from defined options as from inline ones
@@ -697,6 +736,25 @@ export function runBot<
                           ? never
                           : Events extends unknown
                             ? Exclude<keyof Events, EventName>
+                            : never,
+                      never
+                  >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows keys outside BotCommandsOptions on any member of an inline or union-typed commands object */
+                  readonly commands?: Record<
+                      unknown extends Callbacks
+                          ? never
+                          : Callbacks extends unknown
+                            ? Exclude<keyof Callbacks, keyof BotCommandsOptions>
                             : never,
                       never
                   >

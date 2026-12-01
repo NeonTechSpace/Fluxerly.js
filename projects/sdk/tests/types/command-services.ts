@@ -4,6 +4,10 @@
 // again without exactOptionalPropertyTypes, as projects created by the starter do
 import { Context, Data, Effect, type Scope } from "effect"
 import {
+    defineBot as defaultDefineBot,
+    type PrefixCommandRouter as DefaultPrefixCommandRouter,
+} from "../../src/index.js"
+import {
     commands,
     defineBot,
     guards,
@@ -26,7 +30,7 @@ import { createTestBot } from "../../src/effect-testing.js"
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type Assert<T extends true> = T
 type Requirements<T> = T extends Effect.Effect<unknown, unknown, infer R> ? Exclude<R, Scope.Scope> : never
-type RouterServices<T> = T extends PrefixCommandRouter<infer R, MessageCore> ? R : never
+type RouterServices<T> = T extends PrefixCommandRouter<infer R, never> ? R : never
 
 class Database extends Context.Service<Database, { readonly prefix: Effect.Effect<string> }>()("Database") {}
 class Metrics extends Context.Service<Metrics, { readonly count: Effect.Effect<void> }>()("Metrics") {}
@@ -798,4 +802,277 @@ commands.create({ prefix: "!" }).register({
     // @ts-expect-error "target" converts to string, not MemberReference
     afterParse: [guards.canManage("target"), () => Effect.succeed(true as const)],
     execute: () => Effect.void,
+})
+
+// Single afterParse callback still narrows message and values and propagates services
+export const singleAfterParseCommand = commands.create({ prefix: "!" }).register({
+    name: "singleAfterParse",
+    guard: guards.guildOnly(),
+    arguments: { target: { type: "member" } },
+    afterParse: ({ message, values }) => {
+        const guildId: Assert<Equal<typeof message.guildId, string>> = true
+        const target: Assert<Equal<typeof values.target, MemberReference>> = true
+        void [guildId, target]
+        return Auth.use((auth) => auth.allowed)
+    },
+    execute: () => Database.use((database) => database.prefix),
+})
+export const singleAfterParseRequires: Assert<Equal<RouterServices<typeof singleAfterParseCommand>, Auth | Database>> =
+    true
+
+// Heterogeneous afterParse with non-context-sensitive callbacks also infers cleanly
+export const heterogeneousAfterParseNoParams = commands.create({ prefix: "!" }).register({
+    name: "kickNoParams",
+    guard: guards.guildOnly(),
+    arguments: { target: { type: "member" } },
+    afterParse: [guards.canManage("target"), () => Auth.use((auth) => auth.allowed)],
+    execute: () => Effect.void,
+})
+export const heterogeneousAfterParseNoParamsRequires: Assert<
+    Equal<RouterServices<typeof heterogeneousAfterParseNoParams>, Auth>
+> = true
+
+// register rejects misspelled excess properties (TS2353) with or without afterParse and with explicit bounds
+export const registerMisspelledKey = commands.create({ prefix: "!" }).register({
+    name: "ping",
+    // @ts-expect-error misspelledKey is not a valid PrefixCommand option
+    misspelledKey: 123,
+    execute: () => Effect.void,
+})
+export const registerMisspelledKeyWithAfterParse = commands.create({ prefix: "!" }).register({
+    name: "kick",
+    guard: guards.guildOnly(),
+    arguments: { target: { type: "member" } },
+    afterParse: [
+        guards.canManage("target"),
+        ({ message, values }) => {
+            void [message.guildId, values.target]
+            return Auth.use((auth) => auth.allowed)
+        },
+    ],
+    // @ts-expect-error misspelledKey is rejected even when afterParse is inferred
+    misspelledKey: 123,
+    execute: () => Effect.void,
+})
+export const registerMisspelledKeyWithSingleAfterParse = commands.create({ prefix: "!" }).register({
+    name: "kickSingle",
+    afterParse: () => Auth.use((auth) => auth.allowed),
+    // @ts-expect-error misspelledKey is rejected with single afterParse
+    misspelledKey: 123,
+    execute: () => Effect.void,
+})
+export const registerMisspelledKeyExplicit = commands.create({ prefix: "!" }).register<DbError, Database>({
+    name: "bounded",
+    // @ts-expect-error misspelledKey is rejected with explicit <E, R2> bounds
+    misspelledKey: 123,
+    execute: () => Database.use((database) => database.prefix),
+})
+
+// PrefixCommandRouter is contravariant in M in both Effect and default entry points
+declare const fullNativeRouter: PrefixCommandRouter<never, Message>
+declare const embedsNativeRouter: PrefixCommandRouter<never, EmbedsOnly>
+declare const coreNativeRouter: PrefixCommandRouter<never, MessageCore>
+export const nativeCoreToFull: PrefixCommandRouter<never, Message> = coreNativeRouter
+export const nativeCoreToEmbeds: PrefixCommandRouter<never, EmbedsOnly> = coreNativeRouter
+export const nativeEmbedsToFull: PrefixCommandRouter<never, Message> = embedsNativeRouter
+// @ts-expect-error Full-Message router cannot be assigned to a selected-message router
+export const nativeFullToEmbeds: PrefixCommandRouter<never, EmbedsOnly> = fullNativeRouter
+// @ts-expect-error Full-Message router cannot be assigned to a MessageCore router
+export const nativeFullToCore: PrefixCommandRouter<never, MessageCore> = fullNativeRouter
+// @ts-expect-error Selected-message router cannot be assigned to a MessageCore router
+export const nativeEmbedsToCore: PrefixCommandRouter<never, MessageCore> = embedsNativeRouter
+
+declare const fullDefaultRouter: DefaultPrefixCommandRouter<Message>
+declare const embedsDefaultRouter: DefaultPrefixCommandRouter<EmbedsOnly>
+declare const coreDefaultRouter: DefaultPrefixCommandRouter<MessageCore>
+export const defaultCoreToFull: DefaultPrefixCommandRouter<Message> = coreDefaultRouter
+export const defaultCoreToEmbeds: DefaultPrefixCommandRouter<EmbedsOnly> = coreDefaultRouter
+export const defaultEmbedsToFull: DefaultPrefixCommandRouter<Message> = embedsDefaultRouter
+// @ts-expect-error Default full-Message router cannot be assigned to a selected-message router
+export const defaultFullToEmbeds: DefaultPrefixCommandRouter<EmbedsOnly> = fullDefaultRouter
+// @ts-expect-error Default full-Message router cannot be assigned to a MessageCore router
+export const defaultFullToCore: DefaultPrefixCommandRouter<MessageCore> = fullDefaultRouter
+// @ts-expect-error Default selected-message router cannot be assigned to a MessageCore router
+export const defaultEmbedsToCore: DefaultPrefixCommandRouter<MessageCore> = embedsDefaultRouter
+
+// Excess keys on the commands option object are rejected across Effect defineBot, runBot, createTestBot and default defineBot
+export const misspelledCommandOptDefine = defineBot({
+    // @ts-expect-error misspelledOpt is not a BotCommandsOptions key
+    commands: { prefix: "!", misspelledOpt: 123, commands: {} },
+})
+export const misspelledCommandOptRun = runBot({
+    token: undefined,
+    // @ts-expect-error misspelledOpt is not a BotCommandsOptions key
+    commands: { prefix: "!", misspelledOpt: 123, commands: {} },
+})
+export const misspelledCommandOptTest = createTestBot({
+    // @ts-expect-error misspelledOpt is not a BotCommandsOptions key
+    commands: { prefix: "!", misspelledOpt: 123, commands: {} },
+})
+export const misspelledCommandOptDefaultDefine = defaultDefineBot({
+    // @ts-expect-error misspelledOpt is not a BotCommandsOptions key
+    commands: { prefix: "!", misspelledOpt: 123, commands: {} },
+})
+export const misspelledCommandOptUndefinedRun = runBot({
+    token: undefined,
+    // @ts-expect-error Explicit undefined on an unknown commands option key is also rejected under starter settings
+    commands: { prefix: "!", misspelledOpt: undefined, commands: {} },
+})
+export const misspelledCommandOptUndefinedDefaultDefine = defaultDefineBot({
+    // @ts-expect-error Explicit undefined on an unknown commands option key is also rejected under starter settings
+    commands: { prefix: "!", misspelledOpt: undefined, commands: {} },
+})
+
+// Union-typed commands options with an unknown key on one member are rejected, while valid spread/union options compile
+type UnionWithUnknownCommandOpt =
+    | { readonly prefix: string; readonly commands: typeof definitions }
+    | { readonly prefix: string; readonly commands: typeof definitions; readonly misspelledOpt: number }
+declare const unionWithUnknownCommandOpt: UnionWithUnknownCommandOpt
+export const unionUnknownCommandOptDefine = defineBot({
+    // @ts-expect-error misspelledOpt on a union member is not a BotCommandsOptions key
+    commands: unionWithUnknownCommandOpt,
+})
+export const unionUnknownCommandOptRun = runBot({
+    token: undefined,
+    // @ts-expect-error misspelledOpt on a union member is not a BotCommandsOptions key
+    commands: unionWithUnknownCommandOpt,
+})
+export const unionUnknownCommandOptTest = createTestBot({
+    // @ts-expect-error misspelledOpt on a union member is not a BotCommandsOptions key
+    commands: unionWithUnknownCommandOpt,
+})
+type DefaultUnionWithUnknownCommandOpt =
+    | { readonly prefix: string; readonly commands: { readonly ping: { readonly execute: () => void } } }
+    | {
+          readonly prefix: string
+          readonly commands: { readonly ping: { readonly execute: () => void } }
+          readonly misspelledOpt: number
+      }
+declare const defaultUnionWithUnknownCommandOpt: DefaultUnionWithUnknownCommandOpt
+export const unionUnknownCommandOptDefaultDefine = defaultDefineBot({
+    // @ts-expect-error misspelledOpt on a union member is not a BotCommandsOptions key
+    commands: defaultUnionWithUnknownCommandOpt,
+})
+
+declare const maybeIgnoreBots: boolean | undefined
+const spreadRouterSettings = maybeIgnoreBots === undefined ? {} : { ignoreBots: maybeIgnoreBots }
+export const validSpreadCommandOptDefine = defineBot({
+    commands: { prefix: "!", ...spreadRouterSettings, commands: { ping: { execute: () => Effect.void } } },
+})
+export const validSpreadCommandOptRun = runBot({
+    token: undefined,
+    commands: { prefix: "!", ...spreadRouterSettings, commands: { ping: { execute: () => Effect.void } } },
+})
+export const validSpreadCommandOptTest = createTestBot({
+    commands: { prefix: "!", ...spreadRouterSettings, commands: { ping: { execute: () => Effect.void } } },
+})
+export const validSpreadCommandOptDefaultDefine = defaultDefineBot({
+    commands: { prefix: "!", ...spreadRouterSettings, commands: { ping: { execute: () => undefined } } },
+})
+
+// Effect registerMany and BotCommandsOptions.commands reject forbidden "name" and excess keys (including explicit undefined)
+export const registerManyForbiddenName = commands.create({ prefix: "!" }).registerMany({
+    // @ts-expect-error Batch entries forbid the "name" key
+    ping: { name: "ping", execute: () => Effect.void },
+})
+export const registerManyForbiddenUndefinedName = commands.create({ prefix: "!" }).registerMany({
+    // @ts-expect-error Batch entries forbid explicit undefined for "name" under starter settings too
+    ping: { name: undefined, execute: () => Effect.void },
+})
+export const registerManyMisspelledKey = commands.create({ prefix: "!" }).registerMany({
+    // @ts-expect-error Batch entries reject unknown command keys
+    ping: { misspelled: 123, execute: () => Effect.void },
+})
+export const registerManyMisspelledUndefinedKey = commands.create({ prefix: "!" }).registerMany({
+    // @ts-expect-error Batch entries reject explicit undefined on unknown command keys
+    ping: { misspelled: undefined, execute: () => Effect.void },
+})
+export const registerManySpreadGuard = commands.create({ prefix: "!" }).registerMany({ ban: spreadGuard })
+export const registerManySpreadGuardRequires: Assert<Equal<RouterServices<typeof registerManySpreadGuard>, Auth>> = true
+
+export const botBatchForbiddenNameRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error runBot batch entries forbid the "name" key
+        commands: {
+            ping: { name: "ping", execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchForbiddenUndefinedNameRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error runBot batch entries forbid explicit undefined for "name" under starter settings too
+        commands: {
+            ping: { name: undefined, execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchMisspelledRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error runBot batch entries reject unknown command keys
+        commands: {
+            ping: { misspelled: 123, execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchForbiddenNameDefine = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error defineBot batch entries forbid the "name" key
+        commands: {
+            ping: { name: "ping", execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchMisspelledDefine = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error defineBot batch entries reject unknown command keys
+        commands: {
+            ping: { misspelled: 123, execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchForbiddenNameTest = createTestBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error createTestBot batch entries forbid the "name" key
+        commands: {
+            ping: { name: "ping", execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchMisspelledTest = createTestBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error createTestBot batch entries reject unknown command keys
+        commands: {
+            ping: { misspelled: 123, execute: () => Effect.void },
+        },
+    },
+})
+
+// Union-typed batch entries with an excess key on one branch are rejected
+type UnionBadBatchEntry =
+    | { readonly execute: () => Effect.Effect<void> }
+    | { readonly misspelled: number; readonly execute: () => Effect.Effect<void> }
+declare const unionBadBatchEntry: UnionBadBatchEntry
+export const registerManyUnionBadEntry = commands.create({ prefix: "!" }).registerMany({
+    // @ts-expect-error An excess key on any union branch of a batch entry is rejected
+    ping: unionBadBatchEntry,
+})
+export const botUnionBadEntry = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error An excess key on any union branch of a runBot batch entry is rejected
+        commands: {
+            ping: unionBadBatchEntry,
+        },
+    },
 })

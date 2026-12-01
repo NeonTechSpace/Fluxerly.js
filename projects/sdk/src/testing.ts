@@ -300,19 +300,22 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
 export function createTestClient<const F extends MessageFields | undefined = undefined>(
     options: TestClientOptions<F> = {} as TestClientOptions<F>,
 ): TestClient<SelectedMessage<F>> {
-    return openTestClient(options).test
+    return openTestClient(options as TestClientOptions<MessageFields | undefined>).test as unknown as TestClient<
+        SelectedMessage<F>
+    >
 }
 
 /** Create a test client together with the harness that createTestBot also drives */
-function openTestClient<F extends MessageFields | undefined>(
-    options: TestClientOptions<F>,
-): { readonly test: TestClient<SelectedMessage<F>>; readonly harness: TestHarness } {
+function openTestClient(options: TestClientOptions<MessageFields | undefined>): {
+    readonly test: TestClient<Message>
+    readonly harness: TestHarness
+} {
     let manual: ManualClock | undefined
     const harness = new TestHarness(options, () => (manual = new ManualClock()))
     const clientOptions = harness.clientOptions(options)
     // Every SDK timer of the client, and the default-API work it runs, then follows the manual clock
     if (manual !== undefined) attachCreationClock(clientOptions, manual.clock)
-    const client = createClient<F>(clientOptions as ClientOptions<F>)
+    const client = createClient(clientOptions as ClientOptions)
     harness.attachLogger(clientServices(client)!.logging)
     let closing: Promise<void> | undefined
     const shutdown = async () => {
@@ -468,13 +471,13 @@ export function createTestBot<
         drainMs: _drainMs,
         ...clientOptions
     } = options
-    const { test, harness } = openTestClient<F>({
+    const { test, harness } = openTestClient({
         ...clientOptions,
         ...(token === undefined ? {} : { token }),
-    } as TestClientOptions<F>)
+    } as TestClientOptions<MessageFields | undefined>)
     let runSetup: (signal: AbortSignal) => Promise<void>
     try {
-        runSetup = installTestBot(test.client, { events, ignoreBots, commands, setup } as never)
+        runSetup = installTestBot<Message>(test.client, { events, ignoreBots, commands, setup } as never)
     } catch (error) {
         // The client owns no socket yet, and its cleanup failure is logged by the client, as runBot does
         void test
@@ -496,5 +499,7 @@ export function createTestBot<
     }
     const say = (content: string, sayOptions?: TestSayOptions) =>
         harness.say(clientWork(test.client), content, sayOptions)
-    return Object.freeze({ ...test, ready, say, shutdown, [Symbol.asyncDispose]: shutdown })
+    return Object.freeze({ ...test, ready, say, shutdown, [Symbol.asyncDispose]: shutdown }) as unknown as TestBot<
+        SelectedMessage<F>
+    >
 }

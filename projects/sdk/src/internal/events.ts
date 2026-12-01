@@ -26,7 +26,7 @@ import type {
     HandlerOptions,
     PreviousSnapshot,
 } from "#sdk/events"
-import type { RegistrationError } from "#sdk/message-errors"
+import type { EventOverflowError, RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageReference } from "#sdk/messages"
 import type { MessageReaction, MessageReactionBatch } from "#sdk/reactions"
 import { inputDefect } from "./defects.js"
@@ -58,6 +58,21 @@ export {
 export { defaultPartitionReady, isMessageEvent, type PartitionReady } from "./events/options.js"
 export { EventSource } from "./events/source.js"
 export { waitForEvent } from "./events/waiter.js"
+
+function streamFromSource<T>(source: EventSource<T>): Stream.Stream<T, EventOverflowError> {
+    return Stream.fromEffectRepeat(source.take()).pipe(Stream.takeWhile((message): message is T => message !== null))
+}
+
+function streamFromOpen<T>(
+    open: Effect.Effect<EventSource<T>, RegistrationError>,
+): Stream.Stream<T, RegistrationError | EventOverflowError> {
+    return Stream.unwrap(
+        Effect.gen(function* () {
+            const source = yield* Effect.acquireRelease(open, (source) => Effect.sync(() => source.stop()))
+            return streamFromSource(source)
+        }),
+    )
+}
 
 export class EventBus<M extends MessageCore = Message> {
     constructor(
@@ -337,9 +352,8 @@ export class EventBus<M extends MessageCore = Message> {
             const source = new EventSource<EventMap<M>[K]>(
                 settings,
                 () => {
-                    for (const name of frozenEvents)
-                        (this.#sources[name] as Set<EventSource<EventMap<M>[K]>>).delete(source)
-                    this.#activeSources.delete(source as EventSource<unknown>)
+                    for (const name of frozenEvents) this.#bucket(name).delete(untypedSource)
+                    this.#activeSources.delete(untypedSource)
                     this.#signalProgress()
                 },
                 {
@@ -350,13 +364,22 @@ export class EventBus<M extends MessageCore = Message> {
                     managed,
                 },
             )
-            for (const name of frozenEvents) (this.#sources[name] as Set<EventSource<EventMap<M>[K]>>).add(source)
-            this.#activeSources.add(source as EventSource<unknown>)
+            const untypedSource = source as unknown as EventSource<unknown>
+            for (const name of frozenEvents) this.#bucket(name).add(untypedSource)
+            this.#activeSources.add(untypedSource)
             return Effect.succeed(source)
         })
     }
+    #bucket(event: EventName): Set<EventSource<unknown>> {
+        return (this.#sources as unknown as Record<EventName, Set<EventSource<unknown>>>)[event]
+    }
     /** A source registered after shutdown began: Stopped at once, never added to the bus and recorded as a warning */
-    #closedSource<K extends EventName>(event: K, settings: Limits, managed: boolean, events?: readonly EventName[]) {
+    #closedSource<K extends EventName>(
+        event: K,
+        settings: Limits,
+        managed: boolean,
+        events?: readonly EventName[],
+    ): EventSource<EventMap<M>[K]> {
         const id = `${events ? "onMany" : event}#${++this.#nextId}`
         const source = new EventSource<EventMap<M>[K]>(settings, () => undefined, {
             event,
@@ -396,10 +419,8 @@ export class EventBus<M extends MessageCore = Message> {
                 ? (message as MessageReaction | MessageReactionBatch)
                 : undefined
         const reactionCollectors = reaction && this.#reactionCollectors.get(`${reaction.channelId}:${reaction.id}`)
-        const messageCollectors =
-            event === "messageCreate" && isMessageEvent<K, M>(event, message)
-                ? this.#collectors.get(message.channelId)
-                : undefined
+        const createdMessage = event === "messageCreate" && isMessageEvent<K, M>(event, message) ? message : undefined
+        const messageCollectors = createdMessage ? this.#collectors.get(createdMessage.channelId) : undefined
         if (this.#sealed) {
             // Collectors count too, so an event only a collector would have received is still recorded
             if (this.#sources[event].size || reactionCollectors || messageCollectors)
@@ -411,7 +432,7 @@ export class EventBus<M extends MessageCore = Message> {
         const receipt = ++this.#receipts
         for (const offer of reactionCollectors ?? [])
             offer(reaction!, bytes, shardId, event === "messageReactionRemove")
-        for (const offer of messageCollectors ?? []) offer(message as M, bytes, shardId)
+        if (createdMessage) for (const offer of messageCollectors ?? []) offer(createdMessage, bytes, shardId)
         const origin: Origin =
             previous === undefined ? { shardId, sessionEpoch, receipt } : { shardId, sessionEpoch, receipt, previous }
         for (const source of this.#sources[event]) source.offer(message, bytes, origin, event)
@@ -459,19 +480,11 @@ export class EventBus<M extends MessageCore = Message> {
             )
         })
     }
-    stream<K extends EventName>(event: K, options?: EventBufferOptions) {
-        const bus = this
-        return Stream.unwrap(
-            Effect.gen(function* () {
-                const source = yield* Effect.acquireRelease(bus.open(event, options), (source) =>
-                    Effect.sync(() => source.stop()),
-                )
-                return Stream.fromEffectRepeat(source.take()).pipe(
-                    Stream.takeWhile((message) => message !== null),
-                    Stream.map((message) => message!),
-                )
-            }),
-        )
+    stream<K extends EventName>(
+        event: K,
+        options?: EventBufferOptions,
+    ): Stream.Stream<EventMap<M>[K], RegistrationError | EventOverflowError> {
+        return streamFromOpen<EventMap<M>[K]>(this.open(event, options))
     }
 
     /**
@@ -502,7 +515,7 @@ export class EventBus<M extends MessageCore = Message> {
                         new ConfigurationError("onError", 'The option "onError" must be a function'),
                     )
                 // Handlers drop the oldest waiting event by default, so one burst never ends a long-lived handler
-                const source = yield* bus.open(event, options, {
+                const source = yield* bus.open<K>(event, options, {
                     managed: true,
                     defaultOverflow: "dropOldest",
                     partitionReady,
@@ -544,7 +557,7 @@ export class EventBus<M extends MessageCore = Message> {
                     return yield* Effect.fail(
                         new ConfigurationError("onError", 'The option "onError" must be a function'),
                     )
-                const source = yield* bus.openMany(events, options, {
+                const source = yield* bus.openMany<K>(events, options, {
                     managed: true,
                     defaultOverflow: "dropOldest",
                     partitionReady,

@@ -7,7 +7,7 @@
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
-import type { EventMap, EventName, EventWaitOptions } from "#sdk/events"
+import type { EventBufferOptions, EventMap, EventName, EventWaitOptions } from "#sdk/events"
 import { EventWaitError, type EventOverflowError, type RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore } from "#sdk/messages"
 import { nowMs } from "../clock.js"
@@ -19,18 +19,24 @@ import { eventWaitSettings } from "./options.js"
 import type { EventSource } from "./source.js"
 
 /** One internal single-consumption event wait */
-interface EventWaitSource<K extends EventName, M extends MessageCore = Message> {
+interface EventWaitSource<T> {
     stop(): void
-    wait(): Effect.Effect<EventMap<M>[K], EventWaitError | EventOverflowError | ClientClosedError>
+    wait(): Effect.Effect<T, EventWaitError | EventOverflowError | ClientClosedError>
 }
 
-class EventWait<K extends EventName, M extends MessageCore = Message> implements EventWaitSource<K, M> {
+interface WaitSettings<T> {
+    readonly buffer: EventBufferOptions
+    readonly filter: ((event: T) => boolean) | undefined
+    readonly timeoutMs: number
+}
+
+class EventWait<T> implements EventWaitSource<T> {
     #stopped = false
-    #filter: ((event: EventMap<M>[K]) => boolean) | undefined
+    #filter: ((event: T) => boolean) | undefined
 
     constructor(
-        private readonly source: EventSource<EventMap<M>[K]>,
-        filter: ((event: EventMap<M>[K]) => boolean) | undefined,
+        private readonly source: EventSource<T>,
+        filter: ((event: T) => boolean) | undefined,
         private readonly deadline: number,
         private readonly clock: Clock.Clock,
     ) {
@@ -52,7 +58,7 @@ class EventWait<K extends EventName, M extends MessageCore = Message> implements
         return this.#now() >= this.deadline
     }
 
-    #accept(event: EventMap<M>[K]): boolean | EventWaitError {
+    #accept(event: T): boolean | EventWaitError {
         if (!this.#filter) return true
         let accepted: unknown
         try {
@@ -64,7 +70,7 @@ class EventWait<K extends EventName, M extends MessageCore = Message> implements
         return typeof accepted === "boolean" ? accepted : new EventWaitError("filter")
     }
 
-    wait(): Effect.Effect<EventMap<M>[K], EventWaitError | EventOverflowError | ClientClosedError> {
+    wait(): Effect.Effect<T, EventWaitError | EventOverflowError | ClientClosedError> {
         return Effect.suspend(() => {
             const remaining = this.deadline - this.#now()
             if (remaining <= 0) {
@@ -91,21 +97,28 @@ class EventWait<K extends EventName, M extends MessageCore = Message> implements
     }
 }
 
-function openEventWait<K extends EventName, M extends MessageCore = Message>(
-    bus: EventBus<M>,
-    event: K,
-    options?: EventWaitOptions<K, M>,
-    allowSignal = false,
-): Effect.Effect<EventWaitSource<K, M>, RegistrationError> {
+function openEventWait<T>(
+    openSource: (buffer: EventBufferOptions) => Effect.Effect<EventSource<T>, RegistrationError>,
+    readSettings: () => WaitSettings<T> | ConfigurationError,
+): Effect.Effect<EventWaitSource<T>, RegistrationError> {
     return Clock.clockWith((clock) =>
         Effect.gen(function* () {
-            const settings = yield* readInput(() => eventWaitSettings(options, allowSignal))
+            const settings = yield* readInput(readSettings)
             if (settings instanceof ConfigurationError) return yield* Effect.fail(settings)
-            // A one-shot wait on a closing client keeps its distinct ClientClosedError failure
-            const source = yield* bus.open(event, settings.buffer, { whenClosed: "fail" })
+            const source = yield* openSource(settings.buffer)
             const now = nowMs(clock)
             return new EventWait(source, settings.filter, now + settings.timeoutMs, clock)
         }),
+    )
+}
+
+function runEventWait<T>(
+    open: Effect.Effect<EventWaitSource<T>, RegistrationError>,
+): Effect.Effect<T, RegistrationError | EventWaitError | EventOverflowError> {
+    return Effect.scoped(
+        Effect.acquireRelease(open, (source) => Effect.sync(() => source.stop())).pipe(
+            Effect.flatMap((source) => source.wait()),
+        ),
     )
 }
 
@@ -116,9 +129,11 @@ export function waitForEvent<K extends EventName, M extends MessageCore = Messag
     options?: EventWaitOptions<K, M>,
     allowSignal = false,
 ): Effect.Effect<EventMap<M>[K], RegistrationError | EventWaitError | EventOverflowError> {
-    return Effect.scoped(
-        Effect.acquireRelease(openEventWait(bus, event, options, allowSignal), (source) =>
-            Effect.sync(() => source.stop()),
-        ).pipe(Effect.flatMap((source) => source.wait())),
+    // A one-shot wait on a closing client keeps its distinct ClientClosedError failure
+    return runEventWait<EventMap<M>[K]>(
+        openEventWait<EventMap<M>[K]>(
+            (buffer) => bus.open<K>(event, buffer, { whenClosed: "fail" }),
+            () => eventWaitSettings<K, M>(options, allowSignal),
+        ),
     )
 }

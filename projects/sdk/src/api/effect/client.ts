@@ -25,7 +25,7 @@ import { scheduleTiming } from "#sdk/internal/scheduled-tasks"
 import { suspendInput } from "#sdk/internal/defects"
 import { nativeMiddleware, waitForEvent } from "#sdk/internal/events"
 import { sharedReportQueue } from "#sdk/internal/failures"
-import { EventOverflowError, type EventWaitFailure } from "#sdk/message-errors"
+import { EventOverflowError, type EventWaitFailure, type RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
 import type { EventBufferOptions, EventContext, EventEntry, EventWaitOptions, EventMap, EventName } from "#sdk/events"
 import { type Instance } from "./instance.js"
@@ -765,6 +765,18 @@ export function createClient<E = never, R = never, const F extends MessageFields
     return openClient<E, R, F>(options).pipe(Effect.orDie)
 }
 
+function dieUnlessOverflow<A>(
+    stream: Stream.Stream<A, RegistrationError | EventOverflowError>,
+): Stream.Stream<A, EventOverflowError> {
+    // Registration misuse is a defect, while overflow stays the Stream's typed failure
+    return stream.pipe(
+        Stream.catchIf(
+            (error): error is Exclude<typeof error, EventOverflowError> => !(error instanceof EventOverflowError),
+            (error) => Stream.die(error),
+        ),
+    )
+}
+
 /**
  * Create a scoped native client, keeping invalid configuration as a typed failure for runners that report it as their
  * own outcome, such as the supervisor child
@@ -812,7 +824,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                     event: K,
                     handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
                     options?: EventHandlerOptions<E2, R2, EventMap<M>[K], E3, R3>,
-                ) =>
+                ): Effect.Effect<Subscription, never, R | R2 | R3 | Scope.Scope> =>
                     Effect.gen(function* () {
                         const callerScope = yield* Effect.scope
                         const source = yield* owner.events
@@ -831,7 +843,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                     events: readonly [K, ...K[]],
                     handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
                     options?: EventHandlerOptions<E2, R2, EventEntry<K, M>, E3, R3>,
-                ) =>
+                ): Effect.Effect<Subscription, never, R | R2 | R3 | Scope.Scope> =>
                     Effect.gen(function* () {
                         const callerScope = yield* Effect.scope
                         const source = yield* owner.events
@@ -846,7 +858,9 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                             .pipe(Effect.orDie)
                         return nativeSubscription(source)
                     }),
-                use: <E = never, R = never>(middleware: EventMiddleware<M, E, R>) =>
+                use: <E = never, R = never>(
+                    middleware: EventMiddleware<M, E, R>,
+                ): Effect.Effect<MiddlewareRegistration, never, R | Scope.Scope> =>
                     Effect.gen(function* () {
                         if (typeof middleware !== "function")
                             return yield* Effect.die(
@@ -865,7 +879,10 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                         )
                         return Object.freeze({ close: () => Effect.sync(remove) }) satisfies MiddlewareRegistration
                     }),
-                schedule: <E = never, R = never>(task: Effect.Effect<unknown, E, R>, options?: ScheduleOptions) =>
+                schedule: <E = never, R = never>(
+                    task: Effect.Effect<unknown, E, R>,
+                    options?: ScheduleOptions,
+                ): Effect.Effect<ScheduledTask, never, Exclude<R, Scope.Scope>> =>
                     Effect.gen(function* () {
                         if (!Effect.isEffect(task))
                             return yield* Effect.die(
@@ -887,17 +904,15 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                         )
                         return Object.freeze({ close: () => Effect.sync(close) }) satisfies ScheduledTask
                     }) as Effect.Effect<ScheduledTask, never, Exclude<R, Scope.Scope>>,
-                subscribe: <K extends EventName>(event: K, options?: EventBufferOptions) =>
-                    // Registration misuse is a defect, while overflow stays the Stream's typed failure
-                    owner.events.stream(event, options).pipe(
-                        Stream.catchIf(
-                            (error): error is Exclude<typeof error, EventOverflowError> =>
-                                !(error instanceof EventOverflowError),
-                            (error) => Stream.die(error),
-                        ),
-                    ),
-                waitFor: <K extends EventName>(event: K, options?: EventWaitOptions<K, M>) =>
-                    waitForEvent(owner.events, event, options),
+                subscribe: <K extends EventName>(
+                    event: K,
+                    options?: EventBufferOptions,
+                ): Stream.Stream<EventMap<M>[K], EventOverflowError> =>
+                    dieUnlessOverflow<EventMap<M>[K]>(owner.events.stream(event, options)),
+                waitFor: <K extends EventName>(
+                    event: K,
+                    options?: EventWaitOptions<K, M>,
+                ): Effect.Effect<EventMap<M>[K], EventWaitFailure> => waitForEvent(owner.events, event, options),
                 diagnostics: () => owner.diagnostics(),
                 get state() {
                     return owner.state

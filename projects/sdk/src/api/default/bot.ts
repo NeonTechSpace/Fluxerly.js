@@ -320,7 +320,25 @@ export function defineBot<
     options: Omit<BotOptions<F, S, G>, "token"> & {
         /** Prefix commands captured with their literal shape so guard narrowing and arguments survive spreading into runBot and createTestBot */
         readonly commands?: DefinedCommands
-    },
+    } & ([
+            unknown extends DefinedCommands
+                ? never
+                : DefinedCommands extends unknown
+                  ? Exclude<keyof DefinedCommands, keyof BotCommandsOptions>
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows keys outside BotCommandsOptions on any member of an inline or union-typed commands object */
+                  readonly commands?: Record<
+                      unknown extends DefinedCommands
+                          ? never
+                          : DefinedCommands extends unknown
+                            ? Exclude<keyof DefinedCommands, keyof BotCommandsOptions>
+                            : never,
+                      never
+                  >
+              }),
 ): unknown extends DefinedCommands
     ? Omit<BotOptions<F, S, G>, "token">
     : Omit<BotOptions<F, S, G>, "token" | "commands"> & {
@@ -413,7 +431,6 @@ function startBot<
     const S extends Readonly<Record<string, unknown>>,
     const G extends Readonly<Record<string, unknown>>,
 >(options: BotOptions<F, S, G>): ResultAsync<void, BotFailure> {
-    type M = SelectedMessage<F>
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "The runBot options must be an object")
     const { events, ignoreBots, commands, setup, signal, processSignals, reportFailure, drainMs, clientOptions } =
@@ -451,10 +468,10 @@ function startBot<
     }
     // All configuration is checked before any client, listener or request exists, so misuse has no side effects.
     // An already aborted signal still reports misuse rather than hiding it
-    const { entries, skipBots, router, commandHook, commandDelivery, commandsFailure } = prepareBot<M>(
+    const { entries, skipBots, router, commandHook, commandDelivery, commandsFailure } = prepareBot<Message>(
         events,
         ignoreBots,
-        commands as BotCommandsOptions<M, never> | undefined,
+        commands,
         setup,
     )
     // A missing token and the callback's failure are returned even when the signal is already aborted
@@ -464,10 +481,10 @@ function startBot<
         return errAsync<void, BotFailure>(failure)
     }
     if (readBotOptions(() => signal?.aborted)) return okAsync<void, BotFailure>(undefined)
-    const client = createClient<F>(clientOptions as ClientOptions<F>)
+    const client = createClient(clientOptions as ClientOptions)
     let subscriptions: readonly Subscription[]
     try {
-        subscriptions = registerBot(client, { entries, skipBots, router, commandHook, commandDelivery })
+        subscriptions = registerBot<Message>(client, { entries, skipBots, router, commandHook, commandDelivery })
     } catch (error) {
         // Validated registration cannot be misuse here, so this is a defect. The unused client owns no socket yet,
         // and its cleanup failure is logged by the client
@@ -501,7 +518,15 @@ function startBot<
                 ? Effect.void
                 : // @effect-diagnostics-next-line unknownInEffectCatch:off
                   Effect.tryPromise({
-                      try: () => runBotSetup(setup, client, stopping.signal),
+                      try: () =>
+                          runBotSetup<Message>(
+                              setup as unknown as (
+                                  client: Client<Message>,
+                                  context: { readonly signal: AbortSignal },
+                              ) => unknown,
+                              client,
+                              stopping.signal,
+                          ),
                       catch: (error) => error,
                   }).pipe(
                       // Setup failures, such as a failed read, are application outcomes. An SDK defect stays a defect
@@ -545,12 +570,7 @@ function startBot<
  * ConfigurationError. A commands register callback's own failure is returned as commandsFailure, so the caller can
  * finish checking the other options first
  */
-function prepareBot<M extends MessageCore>(
-    events: unknown,
-    ignoreBots: unknown,
-    commands: BotCommandsOptions<M> | undefined,
-    setup: unknown,
-) {
+function prepareBot<M extends MessageCore>(events: unknown, ignoreBots: unknown, commands: unknown, setup: unknown) {
     if (setup !== undefined && typeof setup !== "function")
         throw new ConfigurationError("configuration", 'The option "setup" must be a function')
     const entries = readBotOptions(() => snapshotBotEvents(events))
@@ -558,17 +578,19 @@ function prepareBot<M extends MessageCore>(
     let router: PrefixCommandRouter<M> | undefined
     let commandsFailure: ApplicationError | undefined
     try {
-        router = commands === undefined ? undefined : readBotOptions(() => botRouter<M>(commands, skipBots))
+        router = commands === undefined ? undefined : readBotOptions(() => botRouter<M>(commands as never, skipBots))
     } catch (error) {
         // A register callback's own failure is an application outcome, returned once the other options are checked
         if (!(error instanceof ApplicationError)) throw error
         commandsFailure = error
     }
-    const commandHook = readBotOptions(() => commands?.onError)
+    const commandHook = readBotOptions(
+        () => (commands as { readonly onError?: (report: FailureReport) => unknown } | undefined)?.onError,
+    )
     if (commandHook !== undefined && typeof commandHook !== "function")
         throw new ConfigurationError("onError", 'The option "commands.onError" must be a function')
     const commandDelivery =
-        commands === undefined ? undefined : readBotOptions(() => snapshotBotCommandDelivery(commands))
+        commands === undefined ? undefined : readBotOptions(() => snapshotBotCommandDelivery(commands as object))
     return { entries, skipBots, router, commandHook, commandDelivery, commandsFailure }
 }
 
@@ -605,13 +627,13 @@ export function installTestBot<M extends MessageCore>(
         commands: options.commands,
         setup: options.setup,
     }))
-    const prepared = prepareBot<M>(events, ignoreBots, commands as BotCommandsOptions<M, never> | undefined, setup)
+    const prepared = prepareBot<M>(events, ignoreBots, commands, setup)
     if (prepared.commandsFailure !== undefined) throw prepared.commandsFailure
-    registerBot(client, prepared)
+    registerBot<M>(client, prepared)
     return setup === undefined
         ? async () => undefined
         : (signal) =>
-              runBotSetup(
+              runBotSetup<M>(
                   setup as unknown as (client: Client<M>, context: { readonly signal: AbortSignal }) => unknown,
                   client,
                   signal,
@@ -649,7 +671,7 @@ function registerBot<M extends MessageCore>(
                                       ...(event === "messageCreate"
                                           ? {
                                                 message: payload as M,
-                                                reply: boundDefaultReply(client, payload as M, signal),
+                                                reply: boundDefaultReply<M>(client, payload as M, signal),
                                             }
                                           : {}),
                                   }) as BotEventContext<EventName, M>,

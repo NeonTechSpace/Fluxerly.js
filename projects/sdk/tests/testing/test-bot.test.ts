@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Scope } from "effect"
 import { err } from "neverthrow"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
-import { ApplicationError, ClientClosedError } from "../../src/index.js"
+import { ApplicationError, ClientClosedError, type BotCommandsOptions } from "../../src/index.js"
 import {
     createTestBot as createDefaultTestBot,
     createTestClient as createDefaultTestClient,
@@ -181,7 +181,7 @@ test.each(modes)("%s say rejects misuse and use before ready", async (mode) => {
 
 describe("a rejected reply", () => {
     const rejected = { status: 403, body: { code: "MISSING_PERMISSIONS", message: "fixture" } }
-    const commands: NonNullable<Parameters<typeof createDefaultTestBot>[0]>["commands"] = {
+    const commands: BotCommandsOptions = {
         prefix: "!",
         commands: { ping: { execute: ({ reply }) => reply("Pong!") } },
     }

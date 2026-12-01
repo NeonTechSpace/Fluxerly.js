@@ -50,4 +50,7 @@ import { createClient } from "./client.js"
  *
  * @category Sharding and supervision
  */
-export const supervisor: import("#sdk/default-supervisor").SupervisorTools = makeDefaultSupervisor(createClient)
+export const supervisor: import("#sdk/default-supervisor").SupervisorTools = makeDefaultSupervisor(
+    // Avoid structural variance probing across Client -> EventEntryOf when checking createClient against the generic factory parameter
+    createClient as unknown as Parameters<typeof makeDefaultSupervisor>[0],
+)

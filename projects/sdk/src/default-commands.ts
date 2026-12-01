@@ -440,7 +440,9 @@ export interface MemoryCooldownStore {
  *
  * @category Commands
  */
-export interface PrefixCommandRouter<M extends MessageCore = Message> {
+export interface PrefixCommandRouter<in M extends MessageCore = Message> {
+    /** Type-only variance marker requiring a compatible message shape when this router is assigned or attached */
+    readonly __message?: (message: M) => void
     /** Frozen command descriptions in registration order across groups, without callbacks or resource candidates. Grouped entries include paths of registered names */
     readonly commands: readonly PrefixCommandMetadata[]
     /** Frozen groups in registration order, including empty groups. These names organize lookup and help, not permission checks */
@@ -610,18 +612,24 @@ export interface Commands {
     memoryCooldowns(options?: MemoryCooldownOptions): MemoryCooldownStore
 }
 
+function createDefaultRouter<M extends MessageCore = Message>(
+    options: PrefixCommandsOptions<M>,
+): PrefixCommandRouter<M> {
+    return localSetup(() => {
+        const registry = new PrefixCommandRegistry<StoredDefaultCommand<M>, M>(options, routerAdapterKeys)
+        return freezeRouter<M>(
+            new DefaultPrefixCommandRouterOwner<M>(
+                registry,
+                readCaller(() => snapshotRouterSettings<M>(options)),
+            ),
+        )
+    })
+}
+
 /** Default-API command tools exposed through the public `commands` namespace, with immediate creation and registration */
 export const defaultCommands: Commands = Object.freeze({
-    create: <M extends MessageCore = Message>(options: PrefixCommandsOptions<M>) =>
-        localSetup(() => {
-            const registry = new PrefixCommandRegistry<StoredDefaultCommand<M>, M>(options, routerAdapterKeys)
-            return freezeRouter(
-                new DefaultPrefixCommandRouterOwner(
-                    registry,
-                    readCaller(() => snapshotRouterSettings(options)),
-                ),
-            )
-        }),
+    // Avoid structural variance probing across PrefixCommandsOptions -> Client -> EventEntryOf on the frozen wrapper
+    create: createDefaultRouter as unknown as Commands["create"],
     parseQuoted: parseQuotedPrefixCommand,
     suggest: (name: string, candidates: Iterable<string>) => localSetup(() => suggestName(name, candidates)),
     parseArgument: <const D extends Exclude<CommandArgumentDescriptor, CommandArgumentCustom>>(
@@ -633,7 +641,7 @@ export const defaultCommands: Commands = Object.freeze({
         localSetup(() => defaultMemoryCooldownStore(createMemoryCooldownStore(options))),
 })
 
-interface StoredDefaultCommand<M extends MessageCore> extends PrefixCommandDefinition {
+interface StoredDefaultCommand<in out M extends MessageCore> extends PrefixCommandDefinition {
     readonly guards: readonly PrefixCommandGuard<M>[]
     readonly afterParse: readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[]
     readonly onReject?: PrefixCommandRejectionFeedback<M>
@@ -646,13 +654,13 @@ interface StoredDefaultCommand<M extends MessageCore> extends PrefixCommandDefin
     readonly execute: (context: PrefixCommandExecutionContext<CommandArgumentSchema, M>) => unknown
 }
 
-interface RouterSettings<M extends MessageCore> {
+interface RouterSettings<in out M extends MessageCore> {
     readonly onUnmatched?: PrefixCommandsOptions<M>["onUnmatched"]
     readonly onReject?: PrefixCommandRejectionFeedback<M>
     readonly use: readonly PrefixCommandMiddleware<M>[]
 }
 
-class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCommandRouter<M> {
+class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
     readonly #registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M>
     readonly #settings: RouterSettings<M>
 
@@ -688,10 +696,10 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M> {
         return localSetup(() =>
-            freezeRouter(
-                new DefaultPrefixCommandRouterOwner(
+            freezeRouter<M>(
+                new DefaultPrefixCommandRouterOwner<M>(
                     this.#registry.register(
-                        readCaller(() => snapshotDefaultCommand(command)),
+                        readCaller(() => snapshotDefaultCommand<M>(command)),
                         options,
                     ),
                     this.#settings,
@@ -706,8 +714,8 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
     >(commands: PrefixCommandBatch<M, S, G>, options?: PrefixCommandRegistrationOptions): PrefixCommandRouter<M> {
         return localSetup(() => {
             const stored = readCaller(() => snapshotDefaultCommandBatch<M>(commands))
-            return freezeRouter(
-                new DefaultPrefixCommandRouterOwner(this.#registry.registerMany(stored, options), this.#settings),
+            return freezeRouter<M>(
+                new DefaultPrefixCommandRouterOwner<M>(this.#registry.registerMany(stored, options), this.#settings),
             )
         })
     }
@@ -717,8 +725,8 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M> {
         return localSetup(() =>
-            freezeRouter(
-                new DefaultPrefixCommandRouterOwner(this.#registry.registerGroup(group, options), this.#settings),
+            freezeRouter<M>(
+                new DefaultPrefixCommandRouterOwner<M>(this.#registry.registerGroup(group, options), this.#settings),
             ),
         )
     }
@@ -810,10 +818,10 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                     args: Object.freeze([...match.parse.args]),
                     rawArgs: match.parse.rawArgs,
                     signal,
-                    reply: boundDefaultReply(client, message, signal),
+                    reply: boundDefaultReply<M>(client, message, signal),
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
-                    paginate: boundDefaultPaginate(client, message, signal),
-                    confirm: boundDefaultConfirm(client, message, signal),
+                    paginate: boundDefaultPaginate<M>(client, message, signal),
+                    confirm: boundDefaultConfirm<M>(client, message, signal),
                     sendHelp: (options?: CommandContextHelpOptions) => {
                         let pages: readonly string[]
                         try {
@@ -822,14 +830,14 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                             if (error instanceof ConfigurationError) return errAsync(error)
                             throw error
                         }
-                        return boundDefaultPaginate(client, message, signal)(pages)
+                        return boundDefaultPaginate<M>(client, message, signal)(pages)
                     },
                 }) as PrefixCommandContext<M>,
             ...(settings.use.length === 0
                 ? {}
                 : {
                       around: (context: PrefixCommandContext<M>, rest: Effect.Effect<void, ConfigurationError>) =>
-                          aroundCommand(
+                          aroundCommand<M, ConfigurationError>(
                               settings.use,
                               context,
                               rest,
@@ -876,7 +884,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                                       message,
                                       prefix: match.prefix,
                                       signal,
-                                      reply: boundDefaultReply(client, message, signal),
+                                      reply: boundDefaultReply<M>(client, message, signal),
                                   }),
                                   match.unmatched,
                               ),
@@ -902,7 +910,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
                 }
                 return defaultCallback(() => feedback(context, rejection))
             },
-            cooldown: (definition, context, routerStore) => defaultCooldown(definition, context, routerStore),
+            cooldown: (definition, context, routerStore) => defaultCooldown<M>(definition, context, routerStore),
             execute: (definition, context) => defaultCallback(() => definition.execute(context)),
             active: () => !signal.aborted,
         })
@@ -1049,10 +1057,7 @@ function snapshotRouterSettings<M extends MessageCore>(options: PrefixCommandsOp
     })
 }
 
-function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends MessageCore, G>(
-    command: PrefixCommand<S, M, G>,
-    keyedName?: string,
-): StoredDefaultCommand<M> {
+function snapshotDefaultCommand<M extends MessageCore>(command: unknown, keyedName?: string): StoredDefaultCommand<M> {
     validateCommandShape(command, [
         "name",
         "aliases",
@@ -1066,23 +1071,23 @@ function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends Messa
         "cooldown",
         "execute",
     ])
-    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command
+    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command as Record<string, unknown>
     if (typeof execute !== "function")
         throw new ConfigurationError("command", 'The command option "execute" must be a function')
-    const guards =
+    const guards: readonly PrefixCommandGuard<M>[] =
         guard === undefined
             ? Object.freeze([])
             : typeof guard === "function"
-              ? Object.freeze([guard])
+              ? Object.freeze([guard as PrefixCommandGuard<M>])
               : snapshotFunctions<PrefixCommandGuard<M>>(
                     guard,
                     'The option "guard" must be a function or an array of functions',
                 )
-    const afterParseGuards =
+    const afterParseGuards: readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[] =
         afterParse === undefined
             ? Object.freeze([])
             : typeof afterParse === "function"
-              ? Object.freeze([afterParse])
+              ? Object.freeze([afterParse as PrefixCommandAfterParseGuard<CommandArgumentSchema, M>])
               : snapshotFunctions<PrefixCommandAfterParseGuard<CommandArgumentSchema, M>>(
                     afterParse,
                     'The option "afterParse" must be a function or an array of functions',
@@ -1090,15 +1095,15 @@ function snapshotDefaultCommand<S extends CommandArgumentSchema, M extends Messa
     if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
         throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
     const cooldown = snapshotCommandCooldown(sourceCooldown)
-    const definition = snapshotCommandDefinition(command, keyedName)
+    const definition = snapshotCommandDefinition(command as PrefixCommandDefinition, keyedName)
     return Object.freeze({
         ...definition,
         execute: execute as StoredDefaultCommand<M>["execute"],
-        guards: guards as readonly PrefixCommandGuard<M>[],
-        afterParse: afterParseGuards as readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[],
-        ...(onReject === undefined ? {} : { onReject }),
+        guards,
+        afterParse: afterParseGuards,
+        ...(onReject === undefined ? {} : { onReject: onReject as PrefixCommandRejectionFeedback<M> }),
         ...(cooldown === undefined ? {} : { cooldown: cooldown as NonNullable<StoredDefaultCommand<M>["cooldown"]> }),
-    }) as StoredDefaultCommand<M>
+    })
 }
 
 function snapshotDefaultCommandBatch<M extends MessageCore>(commands: unknown): readonly StoredDefaultCommand<M>[] {
@@ -1122,7 +1127,7 @@ function snapshotDefaultCommandBatch<M extends MessageCore>(commands: unknown): 
                     hint: "Remove the name property from the command object, or register it with router.register instead",
                 },
             )
-        stored.push(snapshotDefaultCommand(value as PrefixCommand<CommandArgumentSchema, M>, name))
+        stored.push(snapshotDefaultCommand<M>(value, name))
     }
     return Object.freeze(stored)
 }
@@ -1171,7 +1176,9 @@ export function botRouter<M extends MessageCore>(
             })
         return registered as PrefixCommandRouter<M>
     }
-    return router.registerMany(definitions as PrefixCommandBatch<M, Readonly<Record<string, undefined>>>)
+    return router.registerMany<Readonly<Record<string, undefined>>, {}>(
+        definitions as PrefixCommandBatch<M, Readonly<Record<string, undefined>>, {}>,
+    )
 }
 
 /** Reply to one message with a string or message input, applying the handler's cancellation signal */
@@ -1265,7 +1272,8 @@ function defaultMemoryCooldownStore(owner: LocalMemoryCooldownStore): MemoryCool
 }
 
 function freezeRouter<M extends MessageCore>(router: DefaultPrefixCommandRouterOwner<M>): PrefixCommandRouter<M> {
-    return Object.freeze(router)
+    // Avoid structural variance probing across PrefixCommandAfterParseGuard -> Client -> EventEntryOf
+    return Object.freeze(router) as unknown as PrefixCommandRouter<M>
 }
 
 /** Run an application callback, treating a returned or resolved Err result like a throw of its error */
