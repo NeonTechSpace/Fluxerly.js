@@ -57,14 +57,21 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
         const api = pagefind.createInstance({ ...options, baseUrl: "/" })
         await api.init()
         // The dialog's debounce only skips queries a newer one replaced. Each query here runs alone
-        return { ...api, search: api.search.bind(api), debouncedSearch: (text, searchOptions) => api.search(text, searchOptions) }
+        return {
+            ...api,
+            search: api.search.bind(api),
+            debouncedSearch: (text, searchOptions) => api.search(text, searchOptions),
+        }
     }
     const searcher = await open()
     let checker
     let checks = 0
     const wordsData = JSON.parse(await readFile(join(index, "words.json"), "utf8"))
     const entryData = JSON.parse(await readFile(join(index, "pagefind-entry.json"), "utf8"))
-    const pageCountValue = Object.values(entryData.languages).reduce((total, language) => total + language.page_count, 0)
+    const pageCountValue = Object.values(entryData.languages).reduce(
+        (total, language) => total + language.page_count,
+        0,
+    )
     const headingsData = JSON.parse(await readFile(join(index, "headings.json"), "utf8"))
     const copies = {
         searcher: async () => searcher,
@@ -93,14 +100,20 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
         const rank = hits.findIndex((hit) => query.expect.some((expected) => matches(hit.url, expected))) + 1
         // Whether one of the pages the query must show is among its results, whichever page comes first
         const shown = !query.shows || hits.some((hit) => query.shows.some((expected) => matches(hit.url, expected)))
-        results.push({ orderIndex, result: { ...query, rank, shown, got: hits.slice(0, 3).map((hit) => hit.url), ms }, ms })
+        results.push({
+            orderIndex,
+            result: { ...query, rank, shown, got: hits.slice(0, 3).map((hit) => hit.url), ms },
+            ms,
+        })
     }
 
     const queryChecks = checks
     // Cutoff-margin diagnostic: Measures how close each api-name and essential query's earliest expected page sits to
     // ranking's candidate limit, running after answer() timings so latency numbers stay unaffected
     const nullResults = (await searcher.search(null)).results
-    const urlById = new Map(await Promise.all(nullResults.map(async (item) => [item.id, place((await item.data()).url)])))
+    const urlById = new Map(
+        await Promise.all(nullResults.map(async (item) => [item.id, place((await item.data()).url)])),
+    )
     const cutoffMargins = []
     for (const { query } of queryEntries) {
         if (query.kind !== "api-name" && !query.essential) continue
@@ -115,7 +128,14 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
             const at = raw.findIndex((item) => expectedPages.has(urlById.get(item.id)?.split("#")[0]))
             if (at >= 0 && at + 1 < bestPos) bestPos = at + 1
         }
-        if (Number.isFinite(bestPos)) cutoffMargins.push({ q: query.q, kind: query.kind, essential: Boolean(query.essential), pos: bestPos, limit })
+        if (Number.isFinite(bestPos))
+            cutoffMargins.push({
+                q: query.q,
+                kind: query.kind,
+                essential: Boolean(query.essential),
+                pos: bestPos,
+                limit,
+            })
     }
 
     const behaviorErrors = []
@@ -125,14 +145,20 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
         const said = (field) => (result?.[field] === undefined ? null : result[field])
         for (const field of ["readAs", "suggestion"]) {
             if (field in check && said(field) !== check[field]) {
-                behaviorErrors.push(`${JSON.stringify(check.q)} has ${field} ${JSON.stringify(said(field))}, not ${JSON.stringify(check[field])}: ${check.why}`)
+                behaviorErrors.push(
+                    `${JSON.stringify(check.q)} has ${field} ${JSON.stringify(said(field))}, not ${JSON.stringify(check[field])}: ${check.why}`,
+                )
             }
         }
         if (check.first && !(urls[0] && matches(urls[0], check.first))) {
-            behaviorErrors.push(`${JSON.stringify(check.q)} opens ${urls[0] ?? "nothing"} first, not ${check.first}: ${check.why}`)
+            behaviorErrors.push(
+                `${JSON.stringify(check.q)} opens ${urls[0] ?? "nothing"} first, not ${check.first}: ${check.why}`,
+            )
         }
         if (check.top3 && !urls.slice(0, 3).some((url) => check.top3.some((expected) => matches(url, expected)))) {
-            behaviorErrors.push(`${JSON.stringify(check.q)} shows ${urls.slice(0, 3).join(", ") || "nothing"} first, none of ${check.top3.join(", ")}: ${check.why}`)
+            behaviorErrors.push(
+                `${JSON.stringify(check.q)} shows ${urls.slice(0, 3).join(", ") || "nothing"} first, none of ${check.top3.join(", ")}: ${check.why}`,
+            )
         }
     }
 
@@ -160,7 +186,15 @@ if (!isMainThread) {
     // Ranking weights to try instead of the dialog's, such as termSimilarity=2,pageLength=0.5
     const ranking = option("--ranking")
     const options = ranking
-        ? { ...pagefindOptions, ranking: { ...pagefindOptions.ranking, ...Object.fromEntries(ranking.split(",").map((pair) => [pair.split("=")[0], Number(pair.split("=")[1])])) } }
+        ? {
+              ...pagefindOptions,
+              ranking: {
+                  ...pagefindOptions.ranking,
+                  ...Object.fromEntries(
+                      ranking.split(",").map((pair) => [pair.split("=")[0], Number(pair.split("=")[1])]),
+                  ),
+              },
+          }
         : pagefindOptions
 
     const entry = join(index, "pagefind.js")
@@ -177,9 +211,17 @@ if (!isMainThread) {
     // The public word list holds no profanity
     const { shippable } = await import(pathToFileURL(resolve(web, "scripts/docs/search-words.mjs")).href)
     const profane = wordList.real.filter((word) => !shippable([word]).length)
-    if (profane.length) throw new Error(`The word list in ${join(index, "words.json")} holds words its profanity blocklist leaves out, ${profane.length} in all`)
-    const unknownSynonyms = [...new Set(Object.values(synonyms).flat())].flatMap((phrase) => phrase.split(" ")).filter((word) => !docsWords.has(word))
-    if (unknownSynonyms.length) throw new Error(`The synonym map in src/lib/search-synonyms.ts swaps in words the docs never use: ${unknownSynonyms.join(", ")}`)
+    if (profane.length)
+        throw new Error(
+            `The word list in ${join(index, "words.json")} holds words its profanity blocklist leaves out, ${profane.length} in all`,
+        )
+    const unknownSynonyms = [...new Set(Object.values(synonyms).flat())]
+        .flatMap((phrase) => phrase.split(" "))
+        .filter((word) => !docsWords.has(word))
+    if (unknownSynonyms.length)
+        throw new Error(
+            `The synonym map in src/lib/search-synonyms.ts swaps in words the docs never use: ${unknownSynonyms.join(", ")}`,
+        )
 
     // Behavior search must keep on the built index, from tests/search-behavior.json: Checked only with the default query sets
     const behaviorCases =
@@ -188,7 +230,10 @@ if (!isMainThread) {
             : []
 
     // Dynamic worker count: 1 on 2 to 4 core local hosts (runs directly on main thread), bounded parallel on multi-core and CI
-    const workers = Math.min(queries.length || 1, parallelLanes({ envVar: "FLUXERLY_SEARCH_WORKERS", perLaneCores: 2, max: 8 }))
+    const workers = Math.min(
+        queries.length || 1,
+        parallelLanes({ envVar: "FLUXERLY_SEARCH_WORKERS", perLaneCores: 2, max: 8 }),
+    )
     let outcomes
     if (workers <= 1) {
         outcomes = [
@@ -202,7 +247,8 @@ if (!isMainThread) {
         ]
     } else {
         const queryShards = Array.from({ length: workers }, () => [])
-        for (const [orderIndex, query] of queries.entries()) queryShards[orderIndex % workers].push({ index: orderIndex, query })
+        for (const [orderIndex, query] of queries.entries())
+            queryShards[orderIndex % workers].push({ index: orderIndex, query })
         const behaviorShards = Array.from({ length: workers }, () => [])
         for (const [orderIndex, item] of behaviorCases.entries()) behaviorShards[orderIndex % workers].push(item)
         const scriptUrl = new URL(import.meta.url)
@@ -210,6 +256,13 @@ if (!isMainThread) {
             queryShards.map(
                 (queryEntries, shardIndex) =>
                     new Promise((done, fail) => {
+                        let settled = false
+                        const finish = (fn, value) => {
+                            if (settled) return
+                            settled = true
+                            void worker.terminate()
+                            fn(value)
+                        }
                         const worker = new Worker(scriptUrl, {
                             workerData: {
                                 index,
@@ -219,10 +272,12 @@ if (!isMainThread) {
                                 behaviorCases: behaviorShards[shardIndex],
                             },
                         })
-                        worker.once("message", (message) => done(message))
-                        worker.once("error", fail)
+                        worker.once("message", (message) => finish(done, message))
+                        worker.once("error", (error) => finish(fail, error))
                         worker.once("exit", (code) => {
-                            if (code !== 0) fail(new Error(`Search check worker exited with code ${code}`))
+                            if (!settled) {
+                                finish(fail, new Error(`Search check worker exited with code ${code}`))
+                            }
                         })
                     }),
             ),
@@ -295,14 +350,18 @@ if (!isMainThread) {
                     tight.map((entry) => `${JSON.stringify(entry.q)} at #${entry.pos}`).join(", "),
             )
         } else {
-            console.log(`Cutoff margin: Worst api-name or essential candidate sat at #${worst.pos} of ${limit} (${JSON.stringify(worst.q)})`)
+            console.log(
+                `Cutoff margin: Worst api-name or essential candidate sat at #${worst.pos} of ${limit} (${JSON.stringify(worst.q)})`,
+            )
         }
     }
 
     if (args.includes("--failures")) {
         console.log("")
         for (const result of results.filter((entry) => entry.rank !== 1)) {
-            console.log(`${result.set.padEnd(7)} ${result.kind.padEnd(12)} rank ${result.rank || "-"}  ${JSON.stringify(result.q)}  want ${result.expect[0]}  got ${result.got.join("  ") || "nothing"}`)
+            console.log(
+                `${result.set.padEnd(7)} ${result.kind.padEnd(12)} rank ${result.rank || "-"}  ${JSON.stringify(result.q)}  want ${result.expect[0]}  got ${result.got.join("  ") || "nothing"}`,
+            )
         }
     }
     const json = option("--json")
@@ -313,18 +372,22 @@ if (!isMainThread) {
     for (const set of sets) {
         for (const metric of ["hit1", "hit3", "mrr"]) {
             const floor = floors?.[set]?.[metric]
-            if (floor !== undefined && summary.sets[set][metric] < floor - 1e-9) below.push(`${set} ${metric} is ${summary.sets[set][metric].toFixed(3)}, below its floor of ${floor}`)
+            if (floor !== undefined && summary.sets[set][metric] < floor - 1e-9)
+                below.push(`${set} ${metric} is ${summary.sets[set][metric].toFixed(3)}, below its floor of ${floor}`)
         }
     }
     // Ceilings hold the measured number of queries that find nothing expected, so one more such query fails however well the
     // others do
     for (const set of sets) {
         const ceiling = ceilings?.[set]?.missed
-        if (ceiling !== undefined && summary.sets[set].missed > ceiling) below.push(`${set} missed ${summary.sets[set].missed} queries, above its ceiling of ${ceiling}`)
+        if (ceiling !== undefined && summary.sets[set].missed > ceiling)
+            below.push(`${set} missed ${summary.sets[set].missed} queries, above its ceiling of ${ceiling}`)
     }
     // An essential query names a task every reader needs, such as a first bot or a pasted error code, and must find its page first
     for (const result of results.filter((entry) => entry.essential && entry.rank !== 1)) {
-        below.push(`Essential query ${JSON.stringify(result.q)} found ${result.rank ? `its page at place ${result.rank}` : "no expected page"}, not first`)
+        below.push(
+            `Essential query ${JSON.stringify(result.q)} found ${result.rank ? `its page at place ${result.rank}` : "no expected page"}, not first`,
+        )
     }
     // A query with more than one meaning, such as mute a member for a voice mute or a timeout, lists in shows a page that must be
     // among its results, so finding one meaning first cannot hide that the other is missing
@@ -333,7 +396,9 @@ if (!isMainThread) {
     }
     below.push(...behaviorErrors)
     if (below.length) {
-        console.error(`\nSearch got worse:\n${below.join("\n")}\nRun with --failures to see which queries no longer find their page first`)
+        console.error(
+            `\nSearch got worse:\n${below.join("\n")}\nRun with --failures to see which queries no longer find their page first`,
+        )
         process.exitCode = 1
     }
 }

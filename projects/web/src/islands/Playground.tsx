@@ -161,7 +161,7 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
     return [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\' blob:; worker-src blob:; connect-src \'none\'; img-src \'none\'; style-src \'none\'; form-action \'none\';">',
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; form-action 'none';\">",
         "</head><body>",
         `<script>${bootstrap}</script>`,
         "</body></html>",
@@ -210,7 +210,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [splitPct, setSplitPct] = useState(defaultSplitPct)
     const [resizingSplit, setResizingSplit] = useState(false)
     const [mobilePane, setMobilePane] = useState<MobilePane>("code")
-    const [mobileUnread, setMobileUnread] = useState<{ channel: boolean; inspector: boolean }>({ channel: false, inspector: false })
+    const [mobileUnread, setMobileUnread] = useState<{ channel: boolean; inspector: boolean }>({
+        channel: false,
+        inspector: false,
+    })
     const splitRef = useRef<HTMLDivElement>(null)
 
     const [iframeSrcDoc, setIframeSrcDoc] = useState<string | null>(null)
@@ -243,7 +246,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [rightTab, setRightTab] = useState<RightTab>("channel")
     const [consoleEntries, setConsoleEntries] = useState<SandboxConsoleEntry[]>([])
     const [telemetry, setTelemetry] = useState<SandboxTelemetry>(emptyTelemetry)
-    const [tabPulse, setTabPulse] = useState<{ logs: number; rest: number; gateway: number }>({ logs: 0, rest: 0, gateway: 0 })
+    const [tabPulse, setTabPulse] = useState<{ logs: number; rest: number; gateway: number }>({
+        logs: 0,
+        rest: 0,
+        gateway: 0,
+    })
     const [unseenLogErrors, setUnseenLogErrors] = useState(0)
     const [runResetSeq, setRunResetSeq] = useState(0)
     const [focusRequest, setFocusRequest] = useState<InspectorFocusRequest | null>(null)
@@ -303,7 +310,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const mobilePaneRef = useRef(mobilePane)
     const narrowViewportRef = useRef(narrowViewport)
     const lastReqIndexRef = useRef(0)
-    const pendingSayRef = useRef<{ readonly beforeWaits: number; readonly beforeLastReqIndex: number; readonly faultWas: ArmedFaultKind | null }>({
+    const pendingSayRef = useRef<{
+        readonly beforeWaits: number
+        readonly beforeLastReqIndex: number
+        readonly faultWas: ArmedFaultKind | null
+    }>({
         beforeWaits: 0,
         beforeLastReqIndex: 0,
         faultWas: null,
@@ -447,10 +458,26 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         if (!isLogsVisible && next.logErrors > prev.logErrors) {
             setUnseenLogErrors((count) => count + (next.logErrors - prev.logErrors))
         }
-        if (narrowViewport && mobilePane !== "inspector" && (next.logs > prev.logs || next.rest > prev.rest || next.gateway > prev.gateway)) {
+        if (
+            narrowViewport &&
+            mobilePane !== "inspector" &&
+            (next.logs > prev.logs || next.rest > prev.rest || next.gateway > prev.gateway)
+        ) {
             setMobileUnread((current) => (current.inspector ? current : { ...current, inspector: true }))
         }
-    }, [logsCount, restCount, gatewayCount, totalLogErrors, rightTab, mobilePane, narrowViewport, bootState, running, hashSettled, sharedPendingRun])
+    }, [
+        logsCount,
+        restCount,
+        gatewayCount,
+        totalLogErrors,
+        rightTab,
+        mobilePane,
+        narrowViewport,
+        bootState,
+        running,
+        hashSettled,
+        sharedPendingRun,
+    ])
 
     // Restore shared code from URL hash (#s=...) or preset hash (#results, #effect, etc.) on mount.
     // Shared snippets (#s=...) never execute automatically on arrival; the visitor reviews and clicks Run explicitly
@@ -469,10 +496,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         setMode(decoded.mode)
                         latestModeRef.current = decoded.mode
                     }
-                    const targetChannel: TsChannel = decoded.sdkChannel === "nightly" && nightlyVersion ? "nightly" : "stable"
+                    const targetChannel: TsChannel =
+                        decoded.sdkChannel === "nightly" && nightlyVersion ? "nightly" : "stable"
                     if (targetChannel !== "stable") {
                         setSdkChannel(targetChannel)
-                        void playgroundTsClient.setChannel(targetChannel, (matchedPreset ?? playgroundPresets[0]!).filename, decoded.code)
+                        void playgroundTsClient.setChannel(
+                            targetChannel,
+                            (matchedPreset ?? playgroundPresets[0]!).filename,
+                            decoded.code,
+                        )
                     }
                     setCode(decoded.code)
                     latestCodeRef.current = decoded.code
@@ -520,6 +552,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setIframeSrcDoc(null)
         setBootState("loading")
         setBootError(null)
+        setSdkVersion("")
         setSandboxTimedOut(false)
         setRunError(null)
         setInteractive(false)
@@ -682,7 +715,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 const additions: ChatItem[] = replies.map((reply) => {
                     const edit = editMap.get(reply.id)
                     const isDeleted = deletedSet.has(reply.id)
-                    const currentReactions = reactions && Object.hasOwn(reactions, reply.id) ? reactions[reply.id] : reply.reactions
+                    const currentReactions =
+                        reactions && Object.hasOwn(reactions, reply.id) ? reactions[reply.id] : reply.reactions
+                    const replyRequestId = reply.requestId ?? meta.requestId
                     return {
                         id: chatSeqRef.current++,
                         messageId: reply.id,
@@ -692,10 +727,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         text: isDeleted ? "Message deleted" : (edit?.content ?? reply.content),
                         embeds: isDeleted ? [] : (edit?.embeds ?? reply.embeds),
                         badge: meta.retried ? `Retried after 429 (${meta.durationMs} ms)` : `${meta.durationMs} ms`,
-                        ...(meta.requestId !== undefined ? { requestId: meta.requestId } : {}),
+                        ...(replyRequestId !== undefined ? { requestId: replyRequestId } : {}),
                         ...(edit ? { edited: true } : {}),
                         ...(isDeleted ? { deleted: true } : {}),
-                        ...(currentReactions && currentReactions.length > 0 && !isDeleted ? { reactions: currentReactions } : {}),
+                        ...(currentReactions && currentReactions.length > 0 && !isDeleted
+                            ? { reactions: currentReactions }
+                            : {}),
                     }
                 })
 
@@ -870,7 +907,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 const newRequests = data.telemetry.requests.filter((req) => req.index > pending.beforeLastReqIndex)
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 const hasReactionMutation = newRequests.some(
-                    (req) => (req.method === "PUT" || req.method === "DELETE") && /\/reactions(?:\/|\?|$)/.test(req.path),
+                    (req) =>
+                        (req.method === "PUT" || req.method === "DELETE") && /\/reactions(?:\/|\?|$)/.test(req.path),
                 )
                 const hasReactions = Boolean(data.reactions && Object.keys(data.reactions).length > 0)
 
@@ -943,7 +981,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 setSending(false)
                 setTelemetry(data.telemetry)
                 setArmedFault(toArmedFault(data.armedFault))
-                const newRequests = data.telemetry.requests.filter((req) => req.index > pendingReactRef.current.beforeLastReqIndex)
+                const newRequests = data.telemetry.requests.filter(
+                    (req) => req.index > pendingReactRef.current.beforeLastReqIndex,
+                )
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 if (!data.ok && data.error) {
                     if (Object.keys(data.reactions).length > 0) {
@@ -1339,7 +1379,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         })
     }, [code, tsDiagnostics])
 
-    const showDirtyStatus = !autoRun && isDirty && !running && !runError && !bootError && bootState === "ready" && !sharedPendingRun
+    const showDirtyStatus =
+        !autoRun && isDirty && !running && !runError && !bootError && bootState === "ready" && !sharedPendingRun
 
     const statusTone =
         bootState === "error" || runError
@@ -1430,11 +1471,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             className="pg-channel-nightly-wrap"
                             data-dismissed={nightlyInfoDismissed ? "true" : undefined}
                             onPointerLeave={(event) => {
-                                if (!event.currentTarget.contains(document.activeElement)) setNightlyInfoDismissed(false)
+                                if (!event.currentTarget.contains(document.activeElement))
+                                    setNightlyInfoDismissed(false)
                             }}
                             onFocus={() => setNightlyInfoDismissed(false)}
                             onBlur={(event) => {
-                                if (!event.currentTarget.contains(event.relatedTarget as Node | null) && !event.currentTarget.matches(":hover")) {
+                                if (
+                                    !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+                                    !event.currentTarget.matches(":hover")
+                                ) {
                                     setNightlyInfoDismissed(false)
                                 }
                             }}
@@ -1465,7 +1510,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 >
                                     <strong className="pg-channel-info-title">Nightly matches Stable</strong>
                                     <p className="pg-channel-info-body">
-                                        Stable {sdkVersion || stableVersion ? `v${sdkVersion || stableVersion}` : "release"} already includes the latest changes. Nightly unlocks when a newer prerelease ships
+                                        Stable{" "}
+                                        {sdkVersion || stableVersion ? `v${sdkVersion || stableVersion}` : "release"}{" "}
+                                        already includes the latest changes. Nightly unlocks when a newer prerelease
+                                        ships
                                     </p>
                                 </div>
                             )}
@@ -1521,7 +1569,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         {confirmReset ? "Confirm Reset" : "Reset"}
                     </button>
 
-                    <button type="button" className="pg-btn pg-btn-subtle pg-btn-share" onClick={() => void shareLink()} aria-label={shareButtonAriaLabel}>
+                    <button
+                        type="button"
+                        className="pg-btn pg-btn-subtle pg-btn-share"
+                        onClick={() => void shareLink()}
+                        aria-label={shareButtonAriaLabel}
+                    >
                         {shareStatus === "copied" || shareStatus === "ready" ? (
                             <CheckIcon size={16} weight="bold" aria-hidden="true" />
                         ) : shareStatus === "too-large" ? (
@@ -1545,7 +1598,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     onClick={() => selectMobilePane("code")}
                 >
                     <span>Code</span>
-                    {(runError || tsDiagnostics.length > 0) && mobilePane !== "code" && <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />}
+                    {(runError || tsDiagnostics.length > 0) && mobilePane !== "code" && (
+                        <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
+                    )}
                 </button>
                 <button
                     type="button"
@@ -1554,7 +1609,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     onClick={() => selectMobilePane("channel")}
                 >
                     <span>Channel</span>
-                    {mobileUnread.channel && mobilePane !== "channel" && <span className="pg-seg-dot" aria-hidden="true" />}
+                    {mobileUnread.channel && mobilePane !== "channel" && (
+                        <span className="pg-seg-dot" aria-hidden="true" />
+                    )}
                 </button>
                 <button
                     type="button"
@@ -1581,7 +1638,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 <section className="pg-pane pg-editor-pane glass" aria-label="SDK Code Editor">
                     <header className="pg-pane-head pg-editor-head">
                         <div className="pg-file-meta">
-                            <TerminalWindowIcon size={18} weight="duotone" className="pg-file-icon" aria-hidden="true" />
+                            <TerminalWindowIcon
+                                size={18}
+                                weight="duotone"
+                                className="pg-file-icon"
+                                aria-hidden="true"
+                            />
                             <span className="pg-file-name">{activePreset.filename}</span>
                             {tsDiagnostics.length > 0 && (
                                 <button
@@ -1605,7 +1667,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 className="pg-head-btn"
                                 data-error={copyStatus === "failed" ? "true" : undefined}
                                 onClick={() => void copyCurrentCode()}
-                                aria-label={copyStatus === "copied" ? "Copied Code" : copyStatus === "failed" ? "Copy Failed" : "Copy Code"}
+                                aria-label={
+                                    copyStatus === "copied"
+                                        ? "Copied Code"
+                                        : copyStatus === "failed"
+                                          ? "Copy Failed"
+                                          : "Copy Code"
+                                }
                             >
                                 {copyStatus === "copied" ? (
                                     <CheckIcon size={15} weight="bold" aria-hidden="true" />
@@ -1615,7 +1683,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                     <CopyIcon size={15} weight="bold" aria-hidden="true" />
                                 )}
                                 <span className="pg-head-btn-label">
-                                    {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy Failed" : "Copy"}
+                                    {copyStatus === "copied"
+                                        ? "Copied"
+                                        : copyStatus === "failed"
+                                          ? "Copy Failed"
+                                          : "Copy"}
                                 </span>
                             </button>
                             <button
@@ -1639,7 +1711,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                     <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
                                 )}
                                 <span className="pg-head-btn-label">
-                                    {downloadStatus === "downloaded" ? "Saved" : downloadStatus === "failed" ? "Download Failed" : "Download"}
+                                    {downloadStatus === "downloaded"
+                                        ? "Saved"
+                                        : downloadStatus === "failed"
+                                          ? "Download Failed"
+                                          : "Download"}
                                 </span>
                             </button>
                             <button
@@ -1654,7 +1730,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 <span className="pg-head-btn-label">Wrap</span>
                             </button>
                             <label className="pg-autorun">
-                                <input type="checkbox" checked={autoRun} onChange={(event) => setAutoRun(event.target.checked)} />
+                                <input
+                                    type="checkbox"
+                                    checked={autoRun}
+                                    onChange={(event) => setAutoRun(event.target.checked)}
+                                />
                                 <span>Auto-Run</span>
                             </label>
                             <span className="pg-shortcut" aria-hidden="true">
@@ -1677,14 +1757,21 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     </div>
 
                     {problemsOpen && diagnosticRows.length > 0 && (
-                        <div id={`${baseId}-problems`} className="pg-problems-drawer" role="region" aria-label="TypeScript Problems">
+                        <div
+                            id={`${baseId}-problems`}
+                            className="pg-problems-drawer"
+                            role="region"
+                            aria-label="TypeScript Problems"
+                        >
                             {diagnosticRows.map(({ diag, index, line, column }) => (
                                 <button
                                     key={`${diag.code}-${diag.from}-${index}`}
                                     type="button"
                                     className="pg-problem-row"
                                     data-severity={diag.severity}
-                                    onClick={() => setJumpTarget({ offset: diag.from, to: diag.to, seq: jumpSeqRef.current++ })}
+                                    onClick={() =>
+                                        setJumpTarget({ offset: diag.from, to: diag.to, seq: jumpSeqRef.current++ })
+                                    }
                                 >
                                     <span className="pg-problem-loc">
                                         L{line}:{column}
@@ -1720,7 +1807,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                     <button
                                         type="button"
                                         className="pg-error-line-btn"
-                                        onClick={() => setJumpTarget({ line: runError.line, column: runError.column, seq: jumpSeqRef.current++ })}
+                                        onClick={() =>
+                                            setJumpTarget({
+                                                line: runError.line,
+                                                column: runError.column,
+                                                seq: jumpSeqRef.current++,
+                                            })
+                                        }
                                         aria-label={`Jump to line ${runError.line} in editor`}
                                     >
                                         Line {runError.line}
@@ -1746,7 +1839,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     onKeyDown={onSplitKeyDown}
                 />
 
-                <section className="pg-pane pg-right-pane glass" aria-label="Live Simulated Fluxer Channel and Runtime Inspector">
+                <section
+                    className="pg-pane pg-right-pane glass"
+                    aria-label="Live Simulated Fluxer Channel and Runtime Inspector"
+                >
                     <header className="pg-pane-head pg-right-head">
                         <div className="pg-view-tabs" role="tablist" aria-label="Playground Output Views">
                             <button
@@ -1763,7 +1859,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 onClick={() => selectRightTab("channel")}
                                 onKeyDown={(event) => onTabKeyDown(event, "channel")}
                             >
-                                <span className="pg-hash" aria-hidden="true">#</span>
+                                <span className="pg-hash" aria-hidden="true">
+                                    #
+                                </span>
                                 Channel
                             </button>
                             <button
@@ -1781,7 +1879,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 onKeyDown={(event) => onTabKeyDown(event, "logs")}
                             >
                                 Logs
-                                <span key={`logs-${tabPulse.logs}`} className="pg-vtab-count" data-pulse={tabPulse.logs > 0 || undefined}>
+                                <span
+                                    key={`logs-${tabPulse.logs}`}
+                                    className="pg-vtab-count"
+                                    data-pulse={tabPulse.logs > 0 || undefined}
+                                >
                                     {logsCount}
                                 </span>
                                 {unseenLogErrors > 0 && !logsVisible && (
@@ -1808,7 +1910,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 onKeyDown={(event) => onTabKeyDown(event, "rest")}
                             >
                                 REST
-                                <span key={`rest-${tabPulse.rest}`} className="pg-vtab-count" data-pulse={tabPulse.rest > 0 || undefined}>
+                                <span
+                                    key={`rest-${tabPulse.rest}`}
+                                    className="pg-vtab-count"
+                                    data-pulse={tabPulse.rest > 0 || undefined}
+                                >
                                     {restCount}
                                 </span>
                             </button>
@@ -1827,7 +1933,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 onKeyDown={(event) => onTabKeyDown(event, "gateway")}
                             >
                                 WS
-                                <span key={`ws-${tabPulse.gateway}`} className="pg-vtab-count" data-pulse={tabPulse.gateway > 0 || undefined}>
+                                <span
+                                    key={`ws-${tabPulse.gateway}`}
+                                    className="pg-vtab-count"
+                                    data-pulse={tabPulse.gateway > 0 || undefined}
+                                >
                                     {gatewayCount}
                                 </span>
                             </button>
@@ -1836,7 +1946,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         {rightTab === "channel" ? (
                             <div className="pg-right-actions">
                                 {chat.length > 0 && (
-                                    <button type="button" className="pg-head-btn" onClick={clearChat} aria-label="Clear Chat">
+                                    <button
+                                        type="button"
+                                        className="pg-head-btn"
+                                        onClick={clearChat}
+                                        aria-label="Clear Chat"
+                                    >
                                         <EraserIcon size={15} weight="bold" aria-hidden="true" />
                                         <span className="pg-head-btn-label">Clear Chat</span>
                                     </button>
@@ -2076,7 +2191,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 onKeyDown={onComposerKeyDown}
                                 autoComplete="off"
                             />
-                            <button type="submit" className="pg-btn pg-btn-subtle" disabled={!interactive || sending || running || !draft.trim()}>
+                            <button
+                                type="submit"
+                                className="pg-btn pg-btn-subtle"
+                                disabled={!interactive || sending || running || !draft.trim()}
+                            >
                                 <PaperPlaneTiltIcon size={16} weight="fill" aria-hidden="true" />
                                 Send
                             </button>

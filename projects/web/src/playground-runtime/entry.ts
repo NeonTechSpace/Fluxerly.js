@@ -1,7 +1,7 @@
 // Isolated iframe runtime for the Fluxerly.js browser SDK sandbox.
 // Runs the real @neontechspace/fluxerly SDK and createTestBot in memory with zero network access
 import "./shims/install-globals"
-import { sdkMeta, setProcessOutputListener } from "./shims/install-globals"
+import { processStartMs, sdkMeta, setProcessOutputListener } from "./shims/install-globals"
 import { createNodeTestRunner, nodeAssertStrictModule } from "./shims/node-test-assert"
 import * as nodeTimersPromises from "./shims/node-timers-promises"
 import { inspect } from "./shims/node-util"
@@ -36,8 +36,6 @@ import type {
     SandboxToParentMessage,
     SandboxValidationError,
 } from "./protocol"
-
-const bootStart = performance.now()
 
 const effectNamespace = Object.freeze({
     Cause,
@@ -127,7 +125,13 @@ interface ActiveBotHandle {
     readonly state: SandboxBotState
     totalSendCount(): number
     say(content: string, persona: SandboxPersona): Promise<BotTurnDelta>
-    react(messageId: string, channelId: string | undefined, emoji: string, action: "add" | "remove", persona: SandboxPersona): Promise<BotTurnDelta>
+    react(
+        messageId: string,
+        channelId: string | undefined,
+        emoji: string,
+        action: "add" | "remove",
+        persona: SandboxPersona,
+    ): Promise<BotTurnDelta>
     disconnect(): Promise<void>
     telemetry(): SandboxTelemetry
     dispose(): Promise<void>
@@ -262,8 +266,10 @@ function echoedEmbed(embed: unknown): unknown {
 function serializeEmbed(raw: unknown): SandboxEmbed | undefined {
     if (typeof raw !== "object" || raw === null) return undefined
     const item = raw as Record<string, unknown>
-    const author = typeof item.author === "object" && item.author !== null ? (item.author as Record<string, unknown>) : undefined
-    const footer = typeof item.footer === "object" && item.footer !== null ? (item.footer as Record<string, unknown>) : undefined
+    const author =
+        typeof item.author === "object" && item.author !== null ? (item.author as Record<string, unknown>) : undefined
+    const footer =
+        typeof item.footer === "object" && item.footer !== null ? (item.footer as Record<string, unknown>) : undefined
     const fields = Array.isArray(item.fields)
         ? item.fields
               .filter((field): field is Record<string, unknown> => typeof field === "object" && field !== null)
@@ -345,9 +351,15 @@ function mutateReaction(
     }
 }
 
-function serializeReply(message: unknown, fallbackAuthor: string, state?: SandboxBotState): SandboxBotReply {
+function serializeReply(
+    message: unknown,
+    fallbackAuthor: string,
+    state?: SandboxBotState,
+    requestId?: number,
+): SandboxBotReply {
     const raw = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>
-    const author = typeof raw.author === "object" && raw.author !== null ? (raw.author as Record<string, unknown>) : undefined
+    const author =
+        typeof raw.author === "object" && raw.author !== null ? (raw.author as Record<string, unknown>) : undefined
     const embeds = Array.isArray(raw.embeds)
         ? raw.embeds.map(serializeEmbed).filter((embed): embed is SandboxEmbed => embed !== undefined)
         : []
@@ -357,6 +369,7 @@ function serializeReply(message: unknown, fallbackAuthor: string, state?: Sandbo
     return {
         id,
         ...(channelId ? { channelId } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
         author: typeof author?.username === "string" ? author.username : fallbackAuthor,
         content: typeof raw.content === "string" ? raw.content : "",
         embeds,
@@ -373,7 +386,9 @@ function serializeValidationErrors(raw: unknown): readonly SandboxValidationErro
         if (typeof entry.explanation !== "string") continue
         items.push({
             ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
-            ...(typeof entry.providerCode === "string" && entry.providerCode.length > 0 ? { providerCode: entry.providerCode } : {}),
+            ...(typeof entry.providerCode === "string" && entry.providerCode.length > 0
+                ? { providerCode: entry.providerCode }
+                : {}),
             explanation: entry.explanation,
         })
     }
@@ -400,47 +415,30 @@ function isMessageEditPath(method: string, path: string): boolean {
     return method === "PATCH" && /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path)
 }
 
-function collectTelemetry(
-    source: {
-        logs(): readonly unknown[]
-        requests(): readonly unknown[]
-        commands(): readonly unknown[]
-        counters(): Record<string, unknown>
-    },
-    state?: SandboxBotState,
-): SandboxTelemetry {
-    const rawLogs = source.logs()
-    const logs: SandboxLogEntry[] = rawLogs.slice(-80).map((item) => {
-        const entry = item as Record<string, unknown>
-        const error = typeof entry.error === "object" && entry.error !== null ? (entry.error as Record<string, unknown>) : undefined
-        const parsedTime = typeof entry.time === "number" ? entry.time : typeof entry.time === "string" ? Date.parse(entry.time) : Number.NaN
-        const validationErrors = serializeValidationErrors(error?.validationErrors)
-        return {
-            time: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
-            level: typeof entry.level === "string" ? entry.level : "info",
-            category: typeof entry.category === "string" ? entry.category : "sdk",
-            code: typeof entry.code === "string" ? entry.code : "",
-            message: typeof entry.message === "string" ? entry.message : "",
-            ...(typeof entry.hint === "string" && entry.hint.length > 0 ? { hint: entry.hint } : {}),
-            ...(typeof entry.requestId === "number" ? { requestId: entry.requestId } : {}),
-            ...(typeof entry.status === "number" ? { status: entry.status } : {}),
-            ...(typeof entry.delayMs === "number" ? { delayMs: entry.delayMs } : {}),
-            ...(typeof error?.name === "string" ? { errorName: error.name } : {}),
-            ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
-            ...(typeof error?.message === "string" ? { errorMessage: error.message } : {}),
-            ...(typeof error?.hint === "string" ? { errorHint: error.hint } : {}),
-            ...(typeof error?.retryable === "boolean" ? { errorRetryable: error.retryable } : {}),
-            ...(typeof error?.retryAfterMs === "number" ? { errorRetryAfterMs: error.retryAfterMs } : {}),
-            ...(validationErrors ? { errorValidationErrors: validationErrors } : {}),
-        }
-    })
+interface MatchedRestLog {
+    readonly status?: number
+    readonly requestId?: number
+}
 
-    // Pair SDK rest.request debug logs with recorded TestRequest entries for accurate status and #requestId
-    const restRequestLogs: { readonly method?: string; readonly route?: string; readonly status?: number; readonly requestId?: number; used: boolean }[] = []
+/** Pair SDK rest.request debug logs with recorded TestRequest entries for accurate status and #requestId */
+function matchRestRequestLogs(
+    rawLogs: readonly unknown[],
+    allRequests: readonly unknown[],
+): WeakMap<object, MatchedRestLog> {
+    const restRequestLogs: {
+        readonly method?: string
+        readonly route?: string
+        readonly status?: number
+        readonly requestId?: number
+        used: boolean
+    }[] = []
     for (const item of rawLogs) {
         const entry = item as Record<string, unknown>
         if (entry.code !== "rest.request") continue
-        const fields = typeof entry.fields === "object" && entry.fields !== null ? (entry.fields as Record<string, unknown>) : undefined
+        const fields =
+            typeof entry.fields === "object" && entry.fields !== null
+                ? (entry.fields as Record<string, unknown>)
+                : undefined
         restRequestLogs.push({
             ...(typeof fields?.method === "string" ? { method: fields.method.toUpperCase() } : {}),
             ...(typeof entry.route === "string" ? { route: entry.route } : {}),
@@ -467,14 +465,70 @@ function collectTelemetry(
         return undefined
     }
 
+    const matches = new WeakMap<object, MatchedRestLog>()
+    for (const item of allRequests) {
+        if (typeof item !== "object" || item === null) continue
+        const req = item as Record<string, unknown>
+        const method = typeof req.method === "string" ? req.method : "GET"
+        const path = typeof req.path === "string" ? req.path : "/"
+        const matched = matchRestLog(method, path)
+        if (matched) matches.set(req, matched)
+    }
+    return matches
+}
+
+function collectTelemetry(
+    source: {
+        logs(): readonly unknown[]
+        requests(): readonly unknown[]
+        commands(): readonly unknown[]
+        counters(): Record<string, unknown>
+    },
+    state?: SandboxBotState,
+): SandboxTelemetry {
+    const rawLogs = source.logs()
+    const logs: SandboxLogEntry[] = rawLogs.slice(-80).map((item) => {
+        const entry = item as Record<string, unknown>
+        const error =
+            typeof entry.error === "object" && entry.error !== null
+                ? (entry.error as Record<string, unknown>)
+                : undefined
+        const parsedTime =
+            typeof entry.time === "number"
+                ? entry.time
+                : typeof entry.time === "string"
+                  ? Date.parse(entry.time)
+                  : Number.NaN
+        const validationErrors = serializeValidationErrors(error?.validationErrors)
+        return {
+            time: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
+            level: typeof entry.level === "string" ? entry.level : "info",
+            category: typeof entry.category === "string" ? entry.category : "sdk",
+            code: typeof entry.code === "string" ? entry.code : "",
+            message: typeof entry.message === "string" ? entry.message : "",
+            ...(typeof entry.hint === "string" && entry.hint.length > 0 ? { hint: entry.hint } : {}),
+            ...(typeof entry.requestId === "number" ? { requestId: entry.requestId } : {}),
+            ...(typeof entry.status === "number" ? { status: entry.status } : {}),
+            ...(typeof entry.delayMs === "number" ? { delayMs: entry.delayMs } : {}),
+            ...(typeof error?.name === "string" ? { errorName: error.name } : {}),
+            ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
+            ...(typeof error?.message === "string" ? { errorMessage: error.message } : {}),
+            ...(typeof error?.hint === "string" ? { errorHint: error.hint } : {}),
+            ...(typeof error?.retryable === "boolean" ? { errorRetryable: error.retryable } : {}),
+            ...(typeof error?.retryAfterMs === "number" ? { errorRetryAfterMs: error.retryAfterMs } : {}),
+            ...(validationErrors ? { errorValidationErrors: validationErrors } : {}),
+        }
+    })
+
     const allRequests = source.requests()
+    const logMatches = matchRestRequestLogs(rawLogs, allRequests)
     const mappedRequests: SandboxRestEntry[] = allRequests.map((item, idx) => {
         const req = item as Record<string, unknown>
         const method = typeof req.method === "string" ? req.method : "GET"
         const path = typeof req.path === "string" ? req.path : "/"
         const matched = req.matched === true
         const meta = state?.requestMeta.get(req)
-        const logMatch = matchRestLog(method, path)
+        const logMatch = logMatches.get(req)
         const autoMessage = !matched && (isMessageSendPath(method, path) || isMessageEditPath(method, path))
         const status = meta?.status ?? logMatch?.status ?? (autoMessage ? 200 : !matched ? 404 : undefined)
         const responseBody =
@@ -724,7 +778,11 @@ function installDefaultSandboxFixtures(
     const respondFixture = (matcher: string, body: unknown, status = 200) => {
         const pretty = body === undefined ? undefined : safeJsonPretty(body)
         target.rest.respond(matcher, (request) => {
-            requestMeta.set(request, { status, faultInjected: false, ...(pretty !== undefined ? { responseBody: pretty } : {}) })
+            requestMeta.set(request, {
+                status,
+                faultInjected: false,
+                ...(pretty !== undefined ? { responseBody: pretty } : {}),
+            })
             return body === undefined ? { status } : { status, body }
         })
     }
@@ -746,20 +804,28 @@ function installDefaultSandboxFixtures(
     // Default 204 reaction and message-delete responders installed before user/fault routes so overrides still win
     target.rest.respond("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
-        if (messageId && rawEmoji) mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "add")
+        if (messageId && rawEmoji)
+            mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "add")
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
     target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
-        if (messageId && rawEmoji) mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "remove")
+        if (messageId && rawEmoji)
+            mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "remove")
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
     target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request) => {
         const [, , , , messageId, , rawEmoji, userId] = request.path.split("/")
         if (messageId && rawEmoji && userId) {
-            mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), userId === "@me" || userId === bot ? botReactionActor : userId, "remove")
+            mutateReaction(
+                state,
+                messageId,
+                decodeEmojiSegment(rawEmoji),
+                userId === "@me" || userId === bot ? botReactionActor : userId,
+                "remove",
+            )
         }
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
@@ -790,7 +856,10 @@ function installDefaultSandboxFixtures(
         const botAuthor = target.fixtures.botUser()
         target.rest.respond("POST /channels/:channelId/messages", (request) => {
             const [, , channelId] = request.path.split("/")
-            const body = typeof request.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
+            const body =
+                typeof request.body === "object" && request.body !== null
+                    ? (request.body as Record<string, unknown>)
+                    : {}
             const { guild_id: _, ...message } = target.fixtures.message({
                 id: target.fixtures.nextId(),
                 channel_id: channelId!,
@@ -810,7 +879,10 @@ function installDefaultSandboxFixtures(
 
         target.rest.respond("PATCH /channels/:channelId/messages/:messageId", (request) => {
             const [, , channelId, , messageId] = request.path.split("/")
-            const body = typeof request.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
+            const body =
+                typeof request.body === "object" && request.body !== null
+                    ? (request.body as Record<string, unknown>)
+                    : {}
             const previous = messageId ? sentMessagesById.get(messageId) : undefined
             const nextContent =
                 typeof body.content === "string"
@@ -847,6 +919,7 @@ function collectTurnDelta(
     slice: readonly unknown[],
     botName: string,
     state: SandboxBotState,
+    requestLogs?: WeakMap<object, MatchedRestLog>,
     fallbackReplies?: readonly SandboxBotReply[],
 ): BotTurnDelta {
     const replies: SandboxBotReply[] = []
@@ -857,7 +930,7 @@ function collectTurnDelta(
         const req = item as Record<string, unknown>
         const meta = state.requestMeta.get(req)
         if (meta?.sentMessage) {
-            replies.push(serializeReply(meta.sentMessage, botName, state))
+            replies.push(serializeReply(meta.sentMessage, botName, state, requestLogs?.get(req)?.requestId))
         }
         if (meta?.editedMessage) {
             const edited = meta.editedMessage
@@ -870,7 +943,12 @@ function collectTurnDelta(
                 content: typeof edited.content === "string" ? edited.content : "",
                 embeds,
             })
-        } else if (!state.usesEchoResponders && typeof req.method === "string" && typeof req.path === "string" && isMessageEditPath(req.method, req.path)) {
+        } else if (
+            !state.usesEchoResponders &&
+            typeof req.method === "string" &&
+            typeof req.path === "string" &&
+            isMessageEditPath(req.method, req.path)
+        ) {
             const [, , channelId, , messageId] = req.path.split("/")
             const body = typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
             if (messageId) {
@@ -917,7 +995,11 @@ function buildReactionEmojiWire(emoji: string): { readonly name: string; readonl
 function snapshotBotDiagnostics(bot: {
     readonly client: {
         diagnostics(): {
-            readonly rest: { readonly activeRequests: number; readonly queuedRequests: number; readonly rateLimitHold: unknown }
+            readonly rest: {
+                readonly activeRequests: number
+                readonly queuedRequests: number
+                readonly rateLimitHold: unknown
+            }
             readonly gatewayRequests: { readonly activeRequests: number }
             readonly events: { readonly reactionCollectors: number; readonly messageCollectors: number }
         }
@@ -942,7 +1024,11 @@ function snapshotBotDiagnostics(bot: {
 interface SandboxTestBotLike {
     readonly client: {
         diagnostics(): {
-            readonly rest: { readonly activeRequests: number; readonly queuedRequests: number; readonly rateLimitHold: unknown }
+            readonly rest: {
+                readonly activeRequests: number
+                readonly queuedRequests: number
+                readonly rateLimitHold: unknown
+            }
             readonly gatewayRequests: { readonly activeRequests: number }
             readonly events: { readonly reactionCollectors: number; readonly messageCollectors: number }
         }
@@ -999,16 +1085,31 @@ function createBotHandle(adapter: {
                     () => adapter.idle(8_000),
                     () => snapshotBotDiagnostics(bot),
                 )
-                return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
+                const allReqs = bot.requests()
+                const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+                return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
             }
             const beforeSendCount = countSends()
             const rawReplies = await adapter.sayFallback(content, overrides)
+            const allReqs = bot.requests()
+            const slice = allReqs.slice(beforeReqs)
+            const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+            const acceptedSendRequestIds = slice
+                .filter((req) => isMessageSendPath(req.method, req.path))
+                .filter((_req, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
+                .map((req) => logMatches.get(req)?.requestId)
             const fallbackReplies = rawReplies
                 .filter((_message, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
-                .map((message) => serializeReply(message, botName, state))
-            return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state, fallbackReplies)
+                .map((message, idx) => serializeReply(message, botName, state, acceptedSendRequestIds[idx]))
+            return collectTurnDelta(slice, botName, state, logMatches, fallbackReplies)
         },
-        async react(messageId: string, channelId: string | undefined, emoji: string, action: "add" | "remove", persona: SandboxPersona) {
+        async react(
+            messageId: string,
+            channelId: string | undefined,
+            emoji: string,
+            action: "add" | "remove",
+            persona: SandboxPersona,
+        ) {
             const beforeReqs = bot.requests().length
             const target = state.personas[persona] ?? state.personas.owner
             const resolvedChannelId = channelId ?? target.channelId
@@ -1020,13 +1121,17 @@ function createBotHandle(adapter: {
                 channel_id: resolvedChannelId,
                 message_id: messageId,
                 emoji: buildReactionEmojiWire(emoji),
-                ...(!inDm && target.guildId ? { guild_id: target.guildId, ...(target.member ? { member: target.member } : {}) } : {}),
+                ...(!inDm && target.guildId
+                    ? { guild_id: target.guildId, ...(target.member ? { member: target.member } : {}) }
+                    : {}),
             })
             await waitForBotSettle(
                 () => adapter.idle(8_000),
                 () => snapshotBotDiagnostics(bot),
             )
-            return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
+            const allReqs = bot.requests()
+            const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+            return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
         },
         async disconnect() {
             const before = bot.counters()
@@ -1072,7 +1177,10 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
     })
 }
 
-async function bootDefaultBot(options: Record<string, unknown>, trackedBots: DefaultTestBot[]): Promise<ActiveBotHandle> {
+async function bootDefaultBot(
+    options: Record<string, unknown>,
+    trackedBots: DefaultTestBot[],
+): Promise<ActiveBotHandle> {
     const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options) as never)
     const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
     trackedBots.push(bot)
@@ -1144,7 +1252,14 @@ function sanitizeRunBotOptions(options: unknown): Record<string, unknown> {
     if (typeof options !== "object" || options === null || Array.isArray(options)) return {}
     const cleaned: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(options as Record<string, unknown>)) {
-        if (key === "token" || key === "signal" || key === "processSignals" || key === "reportFailure" || key === "drainMs") continue
+        if (
+            key === "token" ||
+            key === "signal" ||
+            key === "processSignals" ||
+            key === "reportFailure" ||
+            key === "drainMs"
+        )
+            continue
         cleaned[key] = value
     }
     return cleaned
@@ -1247,7 +1362,12 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     ])
 
     const sandboxRequire = (specifier: string): unknown => {
-        if (specifier === "@neontechspace/fluxerly/effect" || specifier === "@neontechspace/fluxerly/effect/testing" || specifier === "effect" || specifier.startsWith("effect/")) {
+        if (
+            specifier === "@neontechspace/fluxerly/effect" ||
+            specifier === "@neontechspace/fluxerly/effect/testing" ||
+            specifier === "effect" ||
+            specifier.startsWith("effect/")
+        ) {
             usedEffectImport = true
         } else if (specifier === "@neontechspace/fluxerly" || specifier === "@neontechspace/fluxerly/testing") {
             usedDefaultImport = true
@@ -1291,9 +1411,16 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
             await candidate.ready()
             nextHandle = wrapDefaultTestBot(candidate as DefaultTestBot, trackedStates.get(candidate))
         } else if (isBotConfigLike(candidate)) {
-            const hasEffectSourceImport = /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/.test(prepared)
-            const hasDefaultSourceImport = /\b(?:from\s*|import\s*\()["']@neontechspace\/fluxerly(?:\/testing)?["']/.test(prepared)
-            const shouldBootEffect = usedEffectImport || (!usedDefaultImport && (hasEffectSourceImport ? true : hasDefaultSourceImport ? false : mode === "effect"))
+            const hasEffectSourceImport =
+                /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/.test(
+                    prepared,
+                )
+            const hasDefaultSourceImport =
+                /\b(?:from\s*|import\s*\()["']@neontechspace\/fluxerly(?:\/testing)?["']/.test(prepared)
+            const shouldBootEffect =
+                usedEffectImport ||
+                (!usedDefaultImport &&
+                    (hasEffectSourceImport ? true : hasDefaultSourceImport ? false : mode === "effect"))
             if (shouldBootEffect) {
                 nextHandle = await bootEffectBot(candidate)
             } else {
@@ -1365,7 +1492,10 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             replies: [],
             armedFault: null,
             telemetry: emptyTelemetry(),
-            error: { name: "SandboxError", message: "No active bot is running. Export a defineBot config or click Run first" },
+            error: {
+                name: "SandboxError",
+                message: "No active bot is running. Export a defineBot config or click Run first",
+            },
         })
         return
     }
@@ -1501,7 +1631,11 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
             if (sendCount > 0) rejectedSendIndexes.add(sendCount - 1)
             if (fault === "429") {
                 const body = { code: "RATE_LIMITED", message: "You are being rate limited", retry_after: 0.35 }
-                handle.state.requestMeta.set(request, { status: 429, faultInjected: true, responseBody: safeJsonPretty(body) })
+                handle.state.requestMeta.set(request, {
+                    status: 429,
+                    faultInjected: true,
+                    responseBody: safeJsonPretty(body),
+                })
                 return {
                     status: 429,
                     headers: { "retry-after": "0.35" },
@@ -1509,7 +1643,11 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
                 }
             }
             const body = { code: "MISSING_PERMISSIONS", message: "Missing Permissions" }
-            handle.state.requestMeta.set(request, { status: 403, faultInjected: true, responseBody: safeJsonPretty(body) })
+            handle.state.requestMeta.set(request, {
+                status: 403,
+                faultInjected: true,
+                responseBody: safeJsonPretty(body),
+            })
             return {
                 status: 403,
                 body,
@@ -1564,7 +1702,14 @@ globalThis.addEventListener("message", (event: MessageEvent<ParentToSandboxMessa
     } else if (data.type === "say") {
         void handleSay(data.requestId, data.content, data.persona ?? "owner")
     } else if (data.type === "react") {
-        void handleReact(data.requestId, data.messageId, data.channelId, data.emoji, data.action, data.persona ?? "owner")
+        void handleReact(
+            data.requestId,
+            data.messageId,
+            data.channelId,
+            data.emoji,
+            data.action,
+            data.persona ?? "owner",
+        )
     } else if (data.type === "fault") {
         void handleFault(data.requestId, data.fault)
     } else if (data.type === "clearFault") {
@@ -1577,6 +1722,6 @@ globalThis.addEventListener("message", (event: MessageEvent<ParentToSandboxMessa
 
 post({
     type: "booted",
-    bootMs: Math.round((performance.now() - bootStart) * 10) / 10,
+    bootMs: Math.round((isWorkerScope ? performance.now() : performance.now() - processStartMs) * 10) / 10,
     sdkVersion: sdkMeta.version,
 })

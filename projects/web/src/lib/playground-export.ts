@@ -2,7 +2,8 @@
 import type { SandboxMode } from "../playground-runtime/protocol"
 
 const standalonePattern = /\b(?:runBot|createTestBot|createTestClient)\s*\(|from\s+["']node:test["']/
-const effectImportPattern = /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/
+const effectImportPattern =
+    /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/
 const defaultImportPattern = /\b(?:from\s*|import\s*\()["']@neontechspace\/fluxerly(?:\/testing)?["']/
 
 function escapeRegExp(value: string): string {
@@ -39,17 +40,28 @@ function ensureNamedImport(source: string, specifier: string, symbol: string): s
     return `import { ${symbol} } from "${specifier}"\n${source}`
 }
 
+function pickBotBinding(source: string): string {
+    if (!/\bbot\b/.test(source)) return "bot"
+    let index = 1
+    while (true) {
+        const candidate = index === 1 ? "fluxerlyBot" : `fluxerlyBot${index}`
+        if (!new RegExp(`\\b${candidate}\\b`).test(source)) return candidate
+        index += 1
+    }
+}
+
 export function toRunnableBot(code: string, mode: SandboxMode): string {
     if (standalonePattern.test(code)) return code
 
     const exportDefineBot = /^([ \t]*)export\s+default\s+defineBot\s*\(/m
     const exportPlainObject = /^([ \t]*)export\s+default\s+(?=\{)/m
+    const binding = pickBotBinding(code)
 
     let transformed: string
     if (exportDefineBot.test(code)) {
-        transformed = code.replace(exportDefineBot, "$1const bot = defineBot(")
+        transformed = code.replace(exportDefineBot, `$1const ${binding} = defineBot(`)
     } else if (exportPlainObject.test(code)) {
-        transformed = code.replace(exportPlainObject, "$1const bot = ")
+        transformed = code.replace(exportPlainObject, `$1const ${binding} = `)
     } else {
         return code
     }
@@ -72,8 +84,8 @@ export function toRunnableBot(code: string, mode: SandboxMode): string {
 
     const trimmed = transformed.trimEnd()
     const runner = useEffect
-        ? `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait Effect.runPromiseExit(\n    runBot({\n        ...bot,\n        token: process.env.FLUXER_BOT_TOKEN,\n        processSignals: true,\n    }),\n)\n`
-        : `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait runBot({\n    ...bot,\n    token: process.env.FLUXER_BOT_TOKEN,\n})\n`
+        ? `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait Effect.runPromiseExit(\n    runBot({\n        ...${binding},\n        token: process.env.FLUXER_BOT_TOKEN,\n        processSignals: true,\n    }),\n)\n`
+        : `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait runBot({\n    ...${binding},\n    token: process.env.FLUXER_BOT_TOKEN,\n})\n`
 
     return `${trimmed}\n\n${runner}`
 }

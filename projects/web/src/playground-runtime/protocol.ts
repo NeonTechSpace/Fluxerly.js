@@ -88,6 +88,7 @@ export interface SandboxReaction {
 export interface SandboxBotReply {
     readonly id: string
     readonly channelId?: string
+    readonly requestId?: number
     readonly author: string
     readonly content: string
     readonly embeds: readonly SandboxEmbed[]

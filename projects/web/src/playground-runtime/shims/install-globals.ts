@@ -6,7 +6,10 @@ declare const __FLUXERLY_SDK_HOMEPAGE__: string
 
 export const sdkMeta = {
     version: typeof __FLUXERLY_SDK_VERSION__ === "string" ? __FLUXERLY_SDK_VERSION__ : "0.0.0",
-    homepage: typeof __FLUXERLY_SDK_HOMEPAGE__ === "string" ? __FLUXERLY_SDK_HOMEPAGE__ : "https://fluxerly.neontechspace.com/",
+    homepage:
+        typeof __FLUXERLY_SDK_HOMEPAGE__ === "string"
+            ? __FLUXERLY_SDK_HOMEPAGE__
+            : "https://fluxerly.neontechspace.com/",
 }
 
 type OutputListener = (stream: "stdout" | "stderr", chunk: string) => void
@@ -43,7 +46,8 @@ function fromBase64(value: string): Uint8Array {
 function fromHex(value: string): Uint8Array {
     const clean = value.length % 2 === 0 ? value : value.slice(0, -1)
     const bytes = new Uint8Array(clean.length / 2)
-    for (let index = 0; index < bytes.length; index++) bytes[index] = Number.parseInt(clean.slice(index * 2, index * 2 + 2), 16)
+    for (let index = 0; index < bytes.length; index++)
+        bytes[index] = Number.parseInt(clean.slice(index * 2, index * 2 + 2), 16)
     return bytes
 }
 
@@ -79,11 +83,17 @@ export class BrowserBuffer extends Uint8Base {
     static from(input: string | ArrayBufferView | ArrayBuffer | readonly number[], encoding?: string): BrowserBuffer {
         if (typeof input === "string") {
             const enc = (encoding ?? "utf8").toLowerCase()
-            const bytes = enc === "hex" ? fromHex(input) : enc === "base64" || enc === "base64url" ? fromBase64(input) : textEncoder.encode(input)
+            const bytes =
+                enc === "hex"
+                    ? fromHex(input)
+                    : enc === "base64" || enc === "base64url"
+                      ? fromBase64(input)
+                      : textEncoder.encode(input)
             return new BrowserBuffer(bytes)
         }
         if (input instanceof ArrayBuffer) return new BrowserBuffer(new Uint8Array(input))
-        if (ArrayBuffer.isView(input)) return new BrowserBuffer(new Uint8Array(input.buffer, input.byteOffset, input.byteLength))
+        if (ArrayBuffer.isView(input))
+            return new BrowserBuffer(new Uint8Array(input.buffer, input.byteOffset, input.byteLength))
         return new BrowserBuffer(input)
     }
 
@@ -150,7 +160,7 @@ if (typeof g.Buffer === "undefined") g.Buffer = BrowserBuffer
 if (typeof g.setImmediate === "undefined") g.setImmediate = scheduleImmediate
 if (typeof g.clearImmediate === "undefined") g.clearImmediate = cancelImmediate
 
-const processStartMs = performance.now()
+export const processStartMs = performance.now()
 
 if (typeof g.process === "undefined") {
     const noop = () => g.process

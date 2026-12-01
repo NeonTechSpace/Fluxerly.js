@@ -8,7 +8,13 @@ import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { toRunnableBot } from "../src/lib/playground-export.ts"
 import { attrValue, hasClass } from "./support/html-markup.ts"
-import { bundleIslandCjs, createReactHooksHarness, findElement, findElements, loadIslandModule } from "./support/island-harness.ts"
+import {
+    bundleIslandCjs,
+    createReactHooksHarness,
+    findElement,
+    findElements,
+    loadIslandModule,
+} from "./support/island-harness.ts"
 
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -23,7 +29,11 @@ async function startSandboxVm() {
         new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 wake = undefined
-                reject(new Error(`Timed out waiting for "${type}" (seen: ${messages.map((m) => String(m.type)).join(", ")})`))
+                reject(
+                    new Error(
+                        `Timed out waiting for "${type}" (seen: ${messages.map((m) => String(m.type)).join(", ")})`,
+                    ),
+                )
             }, timeoutMs)
             const poll = () => {
                 const index = messages.findIndex((item) => item.type === type)
@@ -123,7 +133,10 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
             assert.ok(replies.length >= 1, `Preset "${preset.id}" should reply to "${firstMessage}"`)
             if (preset.id === "embeds") {
                 const published = replies[0]?.embeds?.[0]?.fields?.find((field) => field.value.includes("<t:"))
-                assert.ok(published && published.value.endsWith(":R>"), `Expected relative timestamp tag, got: ${JSON.stringify(replies[0])}`)
+                assert.ok(
+                    published && published.value.endsWith(":R>"),
+                    `Expected relative timestamp tag, got: ${JSON.stringify(replies[0])}`,
+                )
             }
             if (preset.id === "results") {
                 sandbox.send({ type: "say", requestId: reqSeq++, content: "!check" })
@@ -151,7 +164,10 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
         }
         assert.equal(after429Telemetry.counters.rateLimitWaits, 1)
         const rateLimitLog = after429Telemetry.logs.find((entry) => entry.code === "ratelimit.wait")
-        assert.ok(rateLimitLog && typeof rateLimitLog.requestId === "number", `Expected ratelimit.wait with requestId: ${JSON.stringify(after429Telemetry.logs)}`)
+        assert.ok(
+            rateLimitLog && typeof rateLimitLog.requestId === "number",
+            `Expected ratelimit.wait with requestId: ${JSON.stringify(after429Telemetry.logs)}`,
+        )
 
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "403" })
         assert.equal((await sandbox.nextMessage("faultResult")).ok, true)
@@ -173,7 +189,7 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "disconnect" })
         const afterDisconnect = await sandbox.nextMessage("faultResult")
         assert.equal(afterDisconnect.ok, true)
-        assert.equal(((afterDisconnect.telemetry as { counters: { resumes: number } }).counters).resumes, 1)
+        assert.equal((afterDisconnect.telemetry as { counters: { resumes: number } }).counters.resumes, 1)
 
         // Fault arming replaces any earlier armed fault instead of stacking
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "429" })
@@ -185,11 +201,15 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
         assert.equal(replacedFault.ok, true)
         assert.equal((replacedFault.replies as unknown[]).length, 0)
         // Next message succeeds cleanly without hitting the earlier 429 responder
-        const waitsBefore = ((replacedFault.telemetry as { counters: { rateLimitWaits: number } }).counters).rateLimitWaits
+        const waitsBefore = (replacedFault.telemetry as { counters: { rateLimitWaits: number } }).counters
+            .rateLimitWaits
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
         const afterClean = await sandbox.nextMessage("sayResult")
         assert.equal((afterClean.replies as unknown[]).length, 1)
-        assert.equal(((afterClean.telemetry as { counters: { rateLimitWaits: number } }).counters).rateLimitWaits, waitsBefore)
+        assert.equal(
+            (afterClean.telemetry as { counters: { rateLimitWaits: number } }).counters.rateLimitWaits,
+            waitsBefore,
+        )
 
         // Clearing an armed fault removes the responder so the next message succeeds normally
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "403" })
@@ -356,7 +376,11 @@ export default bot`,
         })
         const structuredResult = await sandbox.nextMessage("runResult")
         assert.equal(structuredResult.runId, structuredLogRunId)
-        assert.equal(structuredResult.ok, true, `Structured telemetry run failed: ${JSON.stringify(structuredResult.error)}`)
+        assert.equal(
+            structuredResult.ok,
+            true,
+            `Structured telemetry run failed: ${JSON.stringify(structuredResult.error)}`,
+        )
         const structuredLogs = (
             structuredResult.telemetry as {
                 logs: {
@@ -370,16 +394,32 @@ export default bot`,
                 }[]
             }
         ).logs
-        const validationLog = structuredLogs.find((entry) => entry.code === "commands.failed" && (entry.errorValidationErrors?.length ?? 0) > 0)
-        assert.ok(validationLog, `Expected commands.failed with errorValidationErrors: ${JSON.stringify(structuredLogs)}`)
+        const validationLog = structuredLogs.find(
+            (entry) => entry.code === "commands.failed" && (entry.errorValidationErrors?.length ?? 0) > 0,
+        )
+        assert.ok(
+            validationLog,
+            `Expected commands.failed with errorValidationErrors: ${JSON.stringify(structuredLogs)}`,
+        )
         assert.equal(validationLog.errorRetryable, false)
         assert.equal(validationLog.errorValidationErrors?.[0]?.path, "embeds.0.title")
         assert.equal(validationLog.errorValidationErrors?.[0]?.providerCode, "CONTENT_EXCEEDS_MAX_LENGTH")
         const rejectedLog = structuredLogs.find((entry) => entry.code === "rest.rejected")
-        assert.ok(rejectedLog && typeof rejectedLog.requestId === "number", `Expected rest.rejected with requestId: ${JSON.stringify(structuredLogs)}`)
-        assert.ok(typeof rejectedLog.hint === "string" && rejectedLog.hint.length > 0, `Expected rest.rejected top-level hint: ${JSON.stringify(rejectedLog)}`)
-        const deadlineLog = structuredLogs.find((entry) => entry.code === "commands.failed" && entry.errorRetryable === true)
-        assert.ok(deadlineLog, `Expected retryable commands.failed on rate-limit deadline: ${JSON.stringify(structuredLogs)}`)
+        assert.ok(
+            rejectedLog && typeof rejectedLog.requestId === "number",
+            `Expected rest.rejected with requestId: ${JSON.stringify(structuredLogs)}`,
+        )
+        assert.ok(
+            typeof rejectedLog.hint === "string" && rejectedLog.hint.length > 0,
+            `Expected rest.rejected top-level hint: ${JSON.stringify(rejectedLog)}`,
+        )
+        const deadlineLog = structuredLogs.find(
+            (entry) => entry.code === "commands.failed" && entry.errorRetryable === true,
+        )
+        assert.ok(
+            deadlineLog,
+            `Expected retryable commands.failed on rate-limit deadline: ${JSON.stringify(structuredLogs)}`,
+        )
         assert.ok(typeof deadlineLog.errorRetryAfterMs === "number" && deadlineLog.errorRetryAfterMs > 0)
 
         // Verify REST telemetry accuracy: faultInjected is strictly true for armed faults, false for fixture GETs,
@@ -476,7 +516,7 @@ export default defineBot({
             sandbox.send({ type: "say", requestId: reqSeq++, content, persona })
             const res = await sandbox.nextMessage("sayResult")
             assert.equal(res.ok, true, `say(${content}, ${persona}) failed: ${JSON.stringify(res.error)}`)
-            return ((res.replies as { content: string }[])[0]?.content ?? "")
+            return (res.replies as { content: string }[])[0]?.content ?? ""
         }
 
         assert.equal(await sayAs("!owner", "owner"), "Owner allowed")
@@ -515,21 +555,56 @@ export default defineBot({
                     if (sent.isOk()) await client.messages.delete(sent.value)
                 },
             },
+            double: {
+                execute: async ({ reply }) => {
+                    await reply("First reply")
+                    await reply("Second reply")
+                },
+            },
         },
     },
 })`,
         })
         assert.equal((await sandbox.nextMessage("runResult")).ok, true)
 
+        // Multi-reply command tags each reply with its own originating REST requestId
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!double" })
+        const doubleSay = await sandbox.nextMessage("sayResult")
+        assert.equal(doubleSay.ok, true, `double say failed: ${JSON.stringify(doubleSay.error)}`)
+        const doubleReplies = doubleSay.replies as { content: string; requestId?: number }[]
+        assert.equal(doubleReplies.length, 2)
+        assert.equal(doubleReplies[0]?.content, "First reply")
+        assert.equal(doubleReplies[1]?.content, "Second reply")
+        assert.equal(typeof doubleReplies[0]?.requestId, "number")
+        assert.equal(typeof doubleReplies[1]?.requestId, "number")
+        assert.notEqual(
+            doubleReplies[0]?.requestId,
+            doubleReplies[1]?.requestId,
+            "Each reply must link to its own REST send request",
+        )
+
         // confirm(): say settles promptly with prompt message and ✅/❌ bot reactions
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!deploy" })
         const deploySay = await sandbox.nextMessage("sayResult")
         assert.equal(deploySay.ok, true, `confirm say failed: ${JSON.stringify(deploySay.error)}`)
-        const deployPrompt = (deploySay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string; byBot: boolean }[] }[])[0]
+        const deployPrompt = (
+            deploySay.replies as {
+                id: string
+                channelId?: string
+                content: string
+                reactions?: { emoji: string; byBot: boolean }[]
+            }[]
+        )[0]
         assert.ok(deployPrompt && deployPrompt.content === "Deploy build?")
         const promptReactions = deployPrompt.reactions ?? []
-        assert.ok(promptReactions.some((item) => item.emoji === "✅" && item.byBot), `Expected ✅ bot reaction: ${JSON.stringify(promptReactions)}`)
-        assert.ok(promptReactions.some((item) => item.emoji === "❌" && item.byBot), `Expected ❌ bot reaction: ${JSON.stringify(promptReactions)}`)
+        assert.ok(
+            promptReactions.some((item) => item.emoji === "✅" && item.byBot),
+            `Expected ✅ bot reaction: ${JSON.stringify(promptReactions)}`,
+        )
+        assert.ok(
+            promptReactions.some((item) => item.emoji === "❌" && item.byBot),
+            `Expected ❌ bot reaction: ${JSON.stringify(promptReactions)}`,
+        )
 
         // Reacting with ✅ completes confirm(), cleans up bot reactions and returns the in-place edit
         sandbox.send({
@@ -544,13 +619,18 @@ export default defineBot({
         const deployReact = await sandbox.nextMessage("reactResult")
         assert.equal(deployReact.ok, true, `confirm react failed: ${JSON.stringify(deployReact.error)}`)
         const deployEdits = deployReact.edits as { id: string; content?: string }[]
-        assert.ok(deployEdits.some((edit) => edit.id === deployPrompt.id && edit.content === "Deployed cleanly"), `Expected in-place edit: ${JSON.stringify(deployEdits)}`)
+        assert.ok(
+            deployEdits.some((edit) => edit.id === deployPrompt.id && edit.content === "Deployed cleanly"),
+            `Expected in-place edit: ${JSON.stringify(deployEdits)}`,
+        )
 
         // paginate(): say settles with Page 1 and ◀️/▶️ reactions, clicking ▶️ edits message to Page 2
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!pages" })
         const pageSay = await sandbox.nextMessage("sayResult")
         assert.equal(pageSay.ok, true)
-        const pageMsg = (pageSay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string }[] }[])[0]
+        const pageMsg = (
+            pageSay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string }[] }[]
+        )[0]
         assert.ok(pageMsg && pageMsg.content === "Page 1")
         assert.ok((pageMsg.reactions ?? []).some((item) => item.emoji === "▶️"))
 
@@ -566,7 +646,10 @@ export default defineBot({
         const pageReact = await sandbox.nextMessage("reactResult")
         assert.equal(pageReact.ok, true)
         const pageEdits = pageReact.edits as { id: string; content?: string }[]
-        assert.ok(pageEdits.some((edit) => edit.id === pageMsg.id && edit.content === "Page 2"), `Expected Page 2 edit: ${JSON.stringify(pageEdits)}`)
+        assert.ok(
+            pageEdits.some((edit) => edit.id === pageMsg.id && edit.content === "Page 2"),
+            `Expected Page 2 edit: ${JSON.stringify(pageEdits)}`,
+        )
 
         // Message delete populates deletedIds and clears tracked reactions, clearReactions emits an empty list,
         // multi-persona reactions track actors per persona, armed faults survive non-command turns, and #requestId works past 80 requests
@@ -632,30 +715,66 @@ export default defineBot({
         assert.equal(seedSay.ok, true)
         const seedMsg = (seedSay.replies as { id: string; channelId?: string }[])[0]!
         assert.ok(seedMsg)
-        const seedReactions = (seedSay.reactions as Record<string, { emoji: string; count: number; byBot: boolean; actors?: string[] }[]>)[seedMsg.id] ?? []
+        const seedReactions =
+            (
+                seedSay.reactions as Record<
+                    string,
+                    { emoji: string; count: number; byBot: boolean; actors?: string[] }[]
+                >
+            )[seedMsg.id] ?? []
         assert.equal(seedReactions[0]?.actors?.length, 0)
         assert.equal(seedReactions[0]?.count, 1)
 
-        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "add", persona: "owner" })
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: seedMsg.id,
+            channelId: seedMsg.channelId,
+            emoji: "👍",
+            action: "add",
+            persona: "owner",
+        })
         const ownerReact = await sandbox.nextMessage("reactResult")
         assert.equal(ownerReact.ok, true)
-        const afterOwner = (ownerReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        const afterOwner = (
+            ownerReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>
+        )[seedMsg.id]![0]!
         assert.equal(afterOwner.count, 2)
         assert.ok(afterOwner.actors?.includes("owner"))
         assert.ok(!afterOwner.actors?.includes("moderator"))
 
-        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "add", persona: "moderator" })
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: seedMsg.id,
+            channelId: seedMsg.channelId,
+            emoji: "👍",
+            action: "add",
+            persona: "moderator",
+        })
         const modReact = await sandbox.nextMessage("reactResult")
         assert.equal(modReact.ok, true)
-        const afterMod = (modReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        const afterMod = (modReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[
+            seedMsg.id
+        ]![0]!
         assert.equal(afterMod.count, 3)
         assert.ok(afterMod.actors?.includes("owner"))
         assert.ok(afterMod.actors?.includes("moderator"))
 
-        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "remove", persona: "moderator" })
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: seedMsg.id,
+            channelId: seedMsg.channelId,
+            emoji: "👍",
+            action: "remove",
+            persona: "moderator",
+        })
         const modUnreact = await sandbox.nextMessage("reactResult")
         assert.equal(modUnreact.ok, true)
-        const afterModRemove = (modUnreact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        const afterModRemove = (
+            modUnreact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>
+        )[seedMsg.id]![0]!
         assert.equal(afterModRemove.count, 2)
         assert.ok(afterModRemove.actors?.includes("owner"))
         assert.ok(!afterModRemove.actors?.includes("moderator"))
@@ -683,7 +802,15 @@ export default defineBot({
         const nonCommandSay = await sandbox.nextMessage("sayResult")
         assert.equal(nonCommandSay.ok, true)
         assert.equal(nonCommandSay.armedFault, "403")
-        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "✨", action: "add", persona: "member" })
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: seedMsg.id,
+            channelId: seedMsg.channelId,
+            emoji: "✨",
+            action: "add",
+            persona: "member",
+        })
         const nonTriggerReact = await sandbox.nextMessage("reactResult")
         assert.equal(nonTriggerReact.ok, true)
         assert.equal(nonTriggerReact.armedFault, "403")
@@ -697,7 +824,8 @@ export default defineBot({
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!burst" })
         const burstSay = await sandbox.nextMessage("sayResult")
         assert.equal(burstSay.ok, true)
-        const burstReqs = (burstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] }).requests
+        const burstReqs = (burstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] })
+            .requests
         assert.equal(burstReqs.length, 80)
         const beforeLastReqIndex = burstReqs.at(-1)!.index
         assert.ok(beforeLastReqIndex >= 82, `Expected monotonic request index >= 82, got ${beforeLastReqIndex}`)
@@ -705,7 +833,9 @@ export default defineBot({
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
         const postBurstSay = await sandbox.nextMessage("sayResult")
         assert.equal(postBurstSay.ok, true)
-        const postBurstReqs = (postBurstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] }).requests
+        const postBurstReqs = (
+            postBurstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] }
+        ).requests
         assert.equal(postBurstReqs.length, 80)
         const newAfterBurst = postBurstReqs.filter((req) => req.index > beforeLastReqIndex)
         assert.ok(newAfterBurst.length >= 1, "Expected new requests after 80-request cap using req.index")
@@ -767,6 +897,21 @@ test("toRunnableBot converts Default and Effect defineBot configs and leaves sta
 
     const testScript = `import { createTestBot } from "@neontechspace/fluxerly/testing"\nconst bot = createTestBot({})\n`
     assert.equal(toRunnableBot(testScript, "default"), testScript)
+
+    // User code that already declares `bot` (or `fluxerlyBot`) receives a fresh unused binding instead of duplicate const
+    const existingBot = `import { defineBot } from "@neontechspace/fluxerly"\nconst bot = { name: "helper" }\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply(bot.name) } } } })\n`
+    const runnableExistingBot = toRunnableBot(existingBot, "default")
+    assert.match(runnableExistingBot, /const bot = \{ name: "helper" \}/)
+    assert.match(runnableExistingBot, /const fluxerlyBot = defineBot\(/)
+    assert.match(
+        runnableExistingBot,
+        /await runBot\(\{\s*\.\.\.fluxerlyBot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)/,
+    )
+
+    const existingBoth = `import { defineBot } from "@neontechspace/fluxerly"\nconst bot = 1\nconst fluxerlyBot = 2\nexport default defineBot({ commands: { prefix: "!", commands: {} } })\n`
+    const runnableExistingBoth = toRunnableBot(existingBoth, "default")
+    assert.match(runnableExistingBoth, /const fluxerlyBot2 = defineBot\(/)
+    assert.match(runnableExistingBoth, /\.\.\.fluxerlyBot2,/)
 })
 
 test("built playground and homepage markup keep valid ARIA roles, labels and focusable regions", () => {
@@ -790,21 +935,33 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
     const shareAria = attrValue(shareMatch[0], "aria-label")
     const shareVisible = shareMatch[1]!.replace(/<[^>]+>/g, "").trim()
     assert.ok(shareVisible.length > 0, "Expected non-empty visible label on Share button")
-    assert.ok(!shareAria || shareAria.toLowerCase().includes(shareVisible.toLowerCase()), `Share aria-label must include "${shareVisible}": ${shareMatch[0]}`)
-    const statusRegion = pgSpans.find((tag) => hasClass(tag, "sr-only") && attrValue(tag, "role") === "status" && attrValue(tag, "aria-live") === "polite")
+    assert.ok(
+        !shareAria || shareAria.toLowerCase().includes(shareVisible.toLowerCase()),
+        `Share aria-label must include "${shareVisible}": ${shareMatch[0]}`,
+    )
+    const statusRegion = pgSpans.find(
+        (tag) =>
+            hasClass(tag, "sr-only") && attrValue(tag, "role") === "status" && attrValue(tag, "aria-live") === "polite",
+    )
     assert.ok(statusRegion, "Expected polite sr-only status region in dist/playground/index.html")
 
     // Quick messages row carries a named group role
     const quickRow = pgDivs.find((tag) => hasClass(tag, "pg-quick-row"))
     assert.ok(quickRow, "Expected .pg-quick-row in dist/playground/index.html")
     assert.equal(attrValue(quickRow, "role"), "group")
-    assert.ok((attrValue(quickRow, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .pg-quick-row")
+    assert.ok(
+        (attrValue(quickRow, "aria-label") ?? "").trim().length > 0,
+        "Expected non-empty aria-label on .pg-quick-row",
+    )
 
     // Scrollable chat log and inspector tabpanels are keyboard-focusable with accessible names
     const chatLog = pgDivs.find((tag) => hasClass(tag, "pg-chat-log"))
     assert.ok(chatLog, "Expected .pg-chat-log in dist/playground/index.html")
     assert.equal(attrValue(chatLog, "role"), "region")
-    assert.ok((attrValue(chatLog, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .pg-chat-log")
+    assert.ok(
+        (attrValue(chatLog, "aria-label") ?? "").trim().length > 0,
+        "Expected non-empty aria-label on .pg-chat-log",
+    )
     assert.equal(attrValue(chatLog, "tabindex"), "0")
 
     const inspectorPanels = pgDivs.filter((tag) => hasClass(tag, "pg-inspector-body"))
@@ -820,15 +977,26 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
     const homePath = new URL("../dist/index.html", import.meta.url)
     assert.ok(existsSync(homePath), "Build the site first: the check reads dist/index.html")
     const homeHtml = readFileSync(homePath, "utf8")
-    const homeLogParagraphs = [...homeHtml.matchAll(/<p\b[^>]*>/g)].map((match) => match[0]).filter((tag) => hasClass(tag, "log"))
+    const homeLogParagraphs = [...homeHtml.matchAll(/<p\b[^>]*>/g)]
+        .map((match) => match[0])
+        .filter((tag) => hasClass(tag, "log"))
     for (const paragraph of homeLogParagraphs) {
-        assert.equal(attrValue(paragraph, "aria-label"), undefined, "AlreadyThere log element must not put aria-label on <p>")
+        assert.equal(
+            attrValue(paragraph, "aria-label"),
+            undefined,
+            "AlreadyThere log element must not put aria-label on <p>",
+        )
     }
-    const homeLogDivs = [...homeHtml.matchAll(/<div\b[^>]*>/g)].map((match) => match[0]).filter((tag) => hasClass(tag, "log"))
+    const homeLogDivs = [...homeHtml.matchAll(/<div\b[^>]*>/g)]
+        .map((match) => match[0])
+        .filter((tag) => hasClass(tag, "log"))
     assert.ok(homeLogDivs.length > 0, "Expected .log container elements in dist/index.html")
     for (const logDiv of homeLogDivs) {
         assert.equal(attrValue(logDiv, "role"), "group")
-        assert.ok((attrValue(logDiv, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .log group")
+        assert.ok(
+            (attrValue(logDiv, "aria-label") ?? "").trim().length > 0,
+            "Expected non-empty aria-label on .log group",
+        )
     }
 })
 
@@ -839,7 +1007,10 @@ function bundlePlaygroundCjs(): Promise<string> {
 }
 
 interface PlaygroundHarnessOptions {
-    readonly fetch?: (url: string, init?: unknown) => Promise<{ ok: boolean; status?: number; text: () => Promise<string> }>
+    readonly fetch?: (
+        url: string,
+        init?: unknown,
+    ) => Promise<{ ok: boolean; status?: number; text: () => Promise<string> }>
 }
 
 function mountPlaygroundHarness(
@@ -916,26 +1087,29 @@ function mountPlaygroundHarness(
         return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(`// mock runtime ${url}`) })
     }
 
-    const mod = loadIslandModule<{ default: (p: { stableVersion?: string; nightlyVersion?: string }) => unknown }>(cjsSource, {
-        resolveFrom: import.meta.url,
-        mocks: {
-            react: hooks.react,
-            "./CodeEditor": { default: () => null },
-            "./ts-client": {
-                playgroundTsClient: {
-                    subscribeStatus: () => () => {},
-                    setChannel: () => Promise.resolve(),
+    const mod = loadIslandModule<{ default: (p: { stableVersion?: string; nightlyVersion?: string }) => unknown }>(
+        cjsSource,
+        {
+            resolveFrom: import.meta.url,
+            mocks: {
+                react: hooks.react,
+                "./CodeEditor": { default: () => null },
+                "./ts-client": {
+                    playgroundTsClient: {
+                        subscribeStatus: () => () => {},
+                        setChannel: () => Promise.resolve(),
+                    },
                 },
             },
+            globals: {
+                window: mockWindow,
+                document: mockDocument,
+                navigator: { platform: "Linux", userAgent: "Node" },
+                CustomEvent,
+                fetch: mockFetch,
+            },
         },
-        globals: {
-            window: mockWindow,
-            document: mockDocument,
-            navigator: { platform: "Linux", userAgent: "Node" },
-            CustomEvent,
-            fetch: mockFetch,
-        },
-    })
+    )
 
     const Playground = mod.default
     let tree: unknown
@@ -1012,7 +1186,10 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         })
 
         const getChat = () => {
-            const chatList = findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))
+            const chatList = findElement(
+                harness.getTree(),
+                (el) => typeof el.type === "function" && Array.isArray(el.props?.chat),
+            )
             assert.ok(chatList, "Expected PlaygroundChatList element with chat prop")
             return {
                 chat: chatList.props!.chat as {
@@ -1026,11 +1203,17 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         }
 
         const sendMessage = async (text: string) => {
-            const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")
+            const input = findElement(
+                harness.getTree(),
+                (el) => el.type === "input" && el.props?.className === "pg-input",
+            )
             assert.ok(input, "Expected .pg-input")
             ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: text } })
             await harness.settle()
-            const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")
+            const form = findElement(
+                harness.getTree(),
+                (el) => el.type === "form" && el.props?.className === "pg-composer",
+            )
             assert.ok(form, "Expected .pg-composer form")
             ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
             await harness.settle()
@@ -1042,8 +1225,24 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         // 1. Seed a bot message with a reaction, then clear it via a reaction-only say turn
         const seedReqId = await sendMessage("!seed")
         const seedRequests = [
-            { index: 1, method: "POST", path: "/channels/c1/messages", matched: true, faultInjected: false, status: 200, requestId: 10 },
-            { index: 2, method: "PUT", path: "/channels/c1/messages/m1/reactions/%F0%9F%91%8D/@me", matched: true, faultInjected: false, status: 204, requestId: 11 },
+            {
+                index: 1,
+                method: "POST",
+                path: "/channels/c1/messages",
+                matched: true,
+                faultInjected: false,
+                status: 200,
+                requestId: 10,
+            },
+            {
+                index: 2,
+                method: "PUT",
+                path: "/channels/c1/messages/m1/reactions/%F0%9F%91%8D/@me",
+                matched: true,
+                faultInjected: false,
+                status: 204,
+                requestId: 11,
+            },
         ]
         await harness.emitSandboxMessage({
             type: "sayResult",
@@ -1072,7 +1271,15 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         const wipeReqId = await sendMessage("!wipe")
         const wipeRequests = [
             ...seedRequests,
-            { index: 3, method: "DELETE", path: "/channels/c1/messages/m1/reactions", matched: true, faultInjected: false, status: 204, requestId: 12 },
+            {
+                index: 3,
+                method: "DELETE",
+                path: "/channels/c1/messages/m1/reactions",
+                matched: true,
+                faultInjected: false,
+                status: 204,
+                requestId: 12,
+            },
         ]
         await harness.emitSandboxMessage({
             type: "sayResult",
@@ -1097,7 +1304,15 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         const starReqId = await sendMessage("!star")
         const starRequests = [
             ...wipeRequests,
-            { index: 4, method: "PUT", path: "/channels/c1/messages/m1/reactions/%E2%AD%90/@me", matched: true, faultInjected: false, status: 204, requestId: 13 },
+            {
+                index: 4,
+                method: "PUT",
+                path: "/channels/c1/messages/m1/reactions/%E2%AD%90/@me",
+                matched: true,
+                faultInjected: false,
+                status: 204,
+                requestId: 13,
+            },
         ]
         await harness.emitSandboxMessage({
             type: "sayResult",
@@ -1119,9 +1334,10 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         )
 
         // Armed 403 sayResult still applies reaction updates alongside the 403 error message
-        const fault403Btn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-fault-btn").find(
-            (btn) => btn.props?.children === "403",
-        )
+        const fault403Btn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-fault-btn",
+        ).find((btn) => btn.props?.children === "403")
         assert.ok(fault403Btn, "Expected 403 fault button")
         ;(fault403Btn.props!.onClick as () => void)()
         await harness.settle()
@@ -1140,8 +1356,24 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         const faultedSayId = await sendMessage("!reactAndFail")
         const faultedRequests = [
             ...starRequests,
-            { index: 5, method: "PUT", path: "/channels/c1/messages/m1/reactions/%F0%9F%94%A5/@me", matched: true, faultInjected: false, status: 204, requestId: 14 },
-            { index: 6, method: "POST", path: "/channels/c1/messages", matched: true, faultInjected: true, status: 403, requestId: 15 },
+            {
+                index: 5,
+                method: "PUT",
+                path: "/channels/c1/messages/m1/reactions/%F0%9F%94%A5/@me",
+                matched: true,
+                faultInjected: false,
+                status: 204,
+                requestId: 14,
+            },
+            {
+                index: 6,
+                method: "POST",
+                path: "/channels/c1/messages",
+                matched: true,
+                faultInjected: true,
+                status: 403,
+                requestId: 15,
+            },
         ]
         await harness.emitSandboxMessage({
             type: "sayResult",
@@ -1199,7 +1431,10 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         const getMobileButtons = () =>
             findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-mobile-seg")
         const getTab = (suffix: string) =>
-            findElement(harness.getTree(), (el) => el.type === "button" && el.props?.role === "tab" && el.props?.id === `pg-test-tab-${suffix}`)!
+            findElement(
+                harness.getTree(),
+                (el) => el.type === "button" && el.props?.role === "tab" && el.props?.id === `pg-test-tab-${suffix}`,
+            )!
         const getMobilePane = () =>
             findElement(harness.getTree(), (el) => el.props?.className === "pg-split")?.props?.["data-mobile-pane"]
 
@@ -1237,9 +1472,10 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         // 3. Switching SDK release channel clears any stale armedFault banner immediately
         ;(getTab("channel").props!.onClick as () => void)()
         await harness.settle()
-        const fault429Btn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-fault-btn").find(
-            (btn) => Array.isArray(btn.props?.children) && (btn.props!.children as unknown[]).includes("429"),
-        )
+        const fault429Btn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-fault-btn",
+        ).find((btn) => Array.isArray(btn.props?.children) && (btn.props!.children as unknown[]).includes("429"))
         assert.ok(fault429Btn, "Expected 429 fault button")
         ;(fault429Btn.props!.onClick as () => void)()
         await harness.settle()
@@ -1255,7 +1491,10 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         })
         assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"))
 
-        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        const nightlyBtn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-channel-btn",
+        )[1]
         assert.ok(nightlyBtn, "Expected Nightly channel button")
         ;(nightlyBtn.props!.onClick as () => void)()
         await harness.settle()
@@ -1277,14 +1516,22 @@ test("Playground Reset after a failed Nightly runtime load retries Nightly inste
         {
             fetch: (url) => {
                 if (url === "/playground/runtime.js") {
-                    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("// stable-runtime-marker") })
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        text: () => Promise.resolve("// stable-runtime-marker"),
+                    })
                 }
                 if (url === "/playground/runtime-nightly.js") {
                     nightlyAttempts += 1
                     if (nightlyAttempts === 1) {
                         return Promise.resolve({ ok: false, status: 503, text: () => Promise.resolve("") })
                     }
-                    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("// nightly-runtime-marker") })
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        text: () => Promise.resolve("// nightly-runtime-marker"),
+                    })
                 }
                 return Promise.resolve({ ok: false, status: 404, text: () => Promise.resolve("") })
             },
@@ -1292,13 +1539,19 @@ test("Playground Reset after a failed Nightly runtime load retries Nightly inste
     )
     try {
         await harness.settle()
-        const stableFrame = findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+        const stableFrame = findElement(
+            harness.getTree(),
+            (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame",
+        )
         assert.ok(stableFrame, "Expected initial Stable sandbox iframe")
         assert.ok(String(stableFrame.props?.srcDoc).includes("// stable-runtime-marker"))
         assert.deepEqual(harness.fetchedUrls, ["/playground/runtime.js"])
 
         // Switch to Nightly while its first runtime fetch fails: previous Stable iframe must unmount
-        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        const nightlyBtn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-channel-btn",
+        )[1]
         assert.ok(nightlyBtn, "Expected Nightly channel button")
         ;(nightlyBtn.props!.onClick as () => void)()
         await harness.settle()
@@ -1315,7 +1568,10 @@ test("Playground Reset after a failed Nightly runtime load retries Nightly inste
         // Clicking Reset must retry fetching Nightly rather than remounting Stable
         const resetBtn = findElement(
             harness.getTree(),
-            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-reset"),
+            (el) =>
+                el.type === "button" &&
+                typeof el.props?.className === "string" &&
+                el.props.className.includes("pg-btn-reset"),
         )
         assert.ok(resetBtn, "Expected Reset button")
         ;(resetBtn.props!.onClick as () => void)()
@@ -1326,7 +1582,10 @@ test("Playground Reset after a failed Nightly runtime load retries Nightly inste
             "/playground/runtime-nightly.js",
             "/playground/runtime-nightly.js",
         ])
-        const nightlyFrame = findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+        const nightlyFrame = findElement(
+            harness.getTree(),
+            (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame",
+        )
         assert.ok(nightlyFrame, "Expected Nightly sandbox iframe after Reset retry succeeds")
         assert.ok(
             String(nightlyFrame.props?.srcDoc).includes("// nightly-runtime-marker"),
@@ -1368,7 +1627,10 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
         }
 
         const getChatState = () => {
-            const chatList = findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))
+            const chatList = findElement(
+                harness.getTree(),
+                (el) => typeof el.type === "function" && Array.isArray(el.props?.chat),
+            )
             assert.ok(chatList, "Expected PlaygroundChatList element")
             return {
                 chat: chatList.props!.chat as {
@@ -1383,11 +1645,17 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
         }
 
         const sendMessage = async (text: string) => {
-            const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")
+            const input = findElement(
+                harness.getTree(),
+                (el) => el.type === "input" && el.props?.className === "pg-input",
+            )
             assert.ok(input, "Expected .pg-input")
             ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: text } })
             await harness.settle()
-            const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")
+            const form = findElement(
+                harness.getTree(),
+                (el) => el.type === "form" && el.props?.className === "pg-composer",
+            )
             assert.ok(form, "Expected .pg-composer form")
             ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
             await harness.settle()
@@ -1397,7 +1665,10 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
         }
 
         const clickChannel = async (index: 0 | 1) => {
-            const button = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[index]
+            const button = findElements(
+                harness.getTree(),
+                (el) => el.type === "button" && el.props?.className === "pg-channel-btn",
+            )[index]
             assert.ok(button, `Expected channel button ${index}`)
             ;(button.props!.onClick as () => void)()
             await harness.settle()
@@ -1443,7 +1714,7 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
             "Stale sayResult from prior channel must not re-arm armedFault",
         )
 
-        // 2. Boot Nightly, seed a bot message, start an in-flight react, switch back to Stable, then emit the stale reactResult
+        // 2. Boot Nightly, verify multi-reply turns keep each reply's own REST requestId, then test stale reactResult
         await bootAndConnect("0.1.0-nightly.1")
         const seedId = await sendMessage("!seed")
         await harness.emitSandboxMessage({
@@ -1455,20 +1726,58 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
                 {
                     id: "m-nightly",
                     channelId: "c1",
+                    requestId: 11,
                     author: "fluxerly-bot",
                     content: "Nightly message",
                     embeds: [],
                     reactions: [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }],
+                },
+                {
+                    id: "m-nightly-2",
+                    channelId: "c1",
+                    requestId: 12,
+                    author: "fluxerly-bot",
+                    content: "Second Nightly message",
+                    embeds: [],
                 },
             ],
             edits: [],
             deletedIds: [],
             reactions: { "m-nightly": [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }] },
             armedFault: null,
-            telemetry: emptyTel,
+            telemetry: {
+                ...emptyTel,
+                requests: [
+                    {
+                        index: 1,
+                        method: "POST",
+                        path: "/channels/c1/messages",
+                        matched: true,
+                        faultInjected: false,
+                        status: 200,
+                        requestId: 11,
+                    },
+                    {
+                        index: 2,
+                        method: "POST",
+                        path: "/channels/c1/messages",
+                        matched: true,
+                        faultInjected: false,
+                        status: 200,
+                        requestId: 12,
+                    },
+                ],
+            },
         })
         const seededMsg = getChatState().chat.find((item) => item.messageId === "m-nightly")
+        const secondSeededMsg = getChatState().chat.find((item) => item.messageId === "m-nightly-2")
         assert.ok(seededMsg, "Expected seeded Nightly bot message")
+        assert.equal((seededMsg as { requestId?: number }).requestId, 11, "First reply must link to REST request #11")
+        assert.equal(
+            (secondSeededMsg as { requestId?: number } | undefined)?.requestId,
+            12,
+            "Second reply must link to REST request #12",
+        )
 
         getChatState().onToggleReaction(seededMsg, { emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] })
         await harness.settle()
@@ -1477,7 +1786,11 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
         assert.equal(getChatState().sending, true)
 
         await clickChannel(0)
-        assert.equal(getChatState().sending, false, "Channel switch must reset sending state after an in-flight reaction")
+        assert.equal(
+            getChatState().sending,
+            false,
+            "Channel switch must reset sending state after an in-flight reaction",
+        )
         const chatAfterReactSwitch = structuredClone(getChatState().chat)
 
         await harness.emitSandboxMessage({
@@ -1543,17 +1856,27 @@ test("Playground clears sandboxTimedOut and runError on channel switch so Run st
 
         const runBtnAfterTimeout = findElement(
             harness.getTree(),
-            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+            (el) =>
+                el.type === "button" &&
+                typeof el.props?.className === "string" &&
+                el.props.className.includes("pg-btn-primary"),
         )
         assert.ok(runBtnAfterTimeout, "Expected Run button")
-        assert.equal(runBtnAfterTimeout.props?.disabled, false, "Run button should allow restarting a timed-out sandbox")
+        assert.equal(
+            runBtnAfterTimeout.props?.disabled,
+            false,
+            "Run button should allow restarting a timed-out sandbox",
+        )
         assert.ok(
             findElement(harness.getTree(), (el) => el.props?.className === "pg-error-drawer"),
             "Expected TimeoutError drawer after run timeout",
         )
 
         // Switch to Nightly while its runtime fetch is still pending (iframeSrcDoc === null)
-        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        const nightlyBtn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-channel-btn",
+        )[1]
         assert.ok(nightlyBtn, "Expected Nightly channel button")
         ;(nightlyBtn.props!.onClick as () => void)()
         await harness.settle()
@@ -1565,7 +1888,10 @@ test("Playground clears sandboxTimedOut and runError on channel switch so Run st
         )
         const runBtnWhileLoading = findElement(
             harness.getTree(),
-            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+            (el) =>
+                el.type === "button" &&
+                typeof el.props?.className === "string" &&
+                el.props.className.includes("pg-btn-primary"),
         )
         assert.equal(
             runBtnWhileLoading?.props?.disabled,
@@ -1579,6 +1905,12 @@ test("Playground clears sandboxTimedOut and runError on channel switch so Run st
         )
         const loadingPill = findElement(harness.getTree(), (el) => el.props?.className === "pg-status-pill")
         assert.equal(loadingPill?.props?.["data-tone"], "busy")
+        const versionBadgeWhileLoading = findElement(harness.getTree(), (el) => el.props?.className === "pg-sdk-tag")
+        assert.equal(
+            [versionBadgeWhileLoading?.props?.children].flat().join(""),
+            "v0.1.0-nightly.1",
+            "Version badge must reflect the target Nightly channel immediately while loading",
+        )
 
         // Even if Nightly runtime load fails, Run must remain disabled while iframeSrcDoc is null
         assert.ok(resolveNightly, "Expected pending Nightly runtime fetch")
@@ -1587,7 +1919,10 @@ test("Playground clears sandboxTimedOut and runError on channel switch so Run st
 
         const runBtnOnBootError = findElement(
             harness.getTree(),
-            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+            (el) =>
+                el.type === "button" &&
+                typeof el.props?.className === "string" &&
+                el.props.className.includes("pg-btn-primary"),
         )
         assert.equal(
             runBtnOnBootError?.props?.disabled,
