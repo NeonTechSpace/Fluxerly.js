@@ -809,9 +809,11 @@ function maskedCopy(
 ): unknown {
     const inviteBody = options.inviteBody ?? false
     const initialContext = options.context ?? (inviteBody ? "invite" : undefined)
-    // A payload is a tree, so a repeat is a cycle. Inspection tracks only the current path, so an object shown twice,
-    // such as the same details under request and response, is shown both times
+    // Track only the active traversal path so shared non-circular objects serialize cleanly while real cycles stop.
+    // Cap total JSON object visits so an exponential shared DAG stays linear in time and memory
     const seen = new WeakSet<object>()
+    let jsonObjects = 0
+    const maxJsonObjects = 10_000
     type Context = CopyContext
 
     /** Copy own enumerable string keys with the key policy */
@@ -947,6 +949,17 @@ function maskedCopy(
     const copyObject = (item: object, depth: number, context: Context, custom: boolean): unknown => {
         if (Array.isArray(item)) return copyArray(item, depth, context)
         if (json) {
+            if (types.isDate(item)) {
+                const time = Date.prototype.getTime.call(item)
+                return Number.isFinite(time) ? Date.prototype.toISOString.call(item) : null
+            }
+            if (item instanceof URL) {
+                try {
+                    return maskText(URL.prototype.toString.call(item), secrets)
+                } catch {
+                    // allow-silent: A fake URL subclass without an internal slot falls back to copying own properties
+                }
+            }
             const copy: Record<string, unknown> = {}
             copyKeys(item, copy, depth, context)
             return copy
@@ -1014,8 +1027,13 @@ function maskedCopy(
             return visit(item, depth, context)
         if (json) {
             if (seen.has(item) || depth > 32) return "[circular]"
+            if (++jsonObjects > maxJsonObjects) return "[truncated]"
             seen.add(item)
-            return copyObject(item, depth, context, custom)
+            try {
+                return copyObject(item, depth, context, custom)
+            } finally {
+                seen.delete(item)
+            }
         }
         try {
             // Inspection shows deeper objects only by their class name

@@ -1621,6 +1621,50 @@ test("maskDetails preserves sibling context and companion redaction across throw
     expect(customInspectCalls).toBe(0)
 })
 
+test("maskDetails and maskPayload preserve shared objects, ISO dates and masked URLs while bounding real cycles and diamond DAGs", () => {
+    const shared = { channelId: "42", token: "shared-secret-canary" }
+    const createdAt = new Date("2026-12-01T12:34:56.789Z")
+    const invalidDate = new Date(Number.NaN)
+    const callbackUrl = new URL("https://example.test/callback?code=oauth-secret-canary&state=public")
+    const details = masking.maskDetails({
+        first: shared,
+        second: shared,
+        createdAt,
+        invalidDate,
+        callbackUrl,
+    })
+    expect(details).toEqual({
+        first: { channelId: "42", token: "[redacted]" },
+        second: { channelId: "42", token: "[redacted]" },
+        createdAt: "2026-12-01T12:34:56.789Z",
+        invalidDate: null,
+        callbackUrl: "https://example.test/callback?code=[redacted]&state=public",
+    })
+
+    const payload = JSON.parse(masking.maskPayload({ a: shared, b: shared, createdAt, invalidDate })) as Record<
+        string,
+        unknown
+    >
+    expect(payload).toEqual({
+        a: { channelId: "42", token: "[redacted]" },
+        b: { channelId: "42", token: "[redacted]" },
+        createdAt: "2026-12-01T12:34:56.789Z",
+        invalidDate: null,
+    })
+
+    const cycle: Record<string, unknown> = { note: "loop" }
+    cycle.self = cycle
+    expect(masking.maskDetails(cycle)).toEqual({ note: "loop", self: "[circular]" })
+
+    // A hostile 30-level binary diamond DAG stays bounded instead of visiting 2^30 nodes
+    let dag: Record<string, unknown> = { leaf: "ok" }
+    for (let level = 0; level < 30; level++) dag = { left: dag, right: dag }
+    const start = performance.now()
+    const bounded = masking.maskDetails({ dag })
+    expect(performance.now() - start).toBeLessThan(1000)
+    expect(JSON.stringify(bounded)).toContain("[truncated]")
+})
+
 /** Whether a found conversion, file:line kind expression, is the allowed file, kind and expression start */
 function matches(found: string, entry: string): boolean {
     const [file, kind, ...expression] = entry.split(" ")
