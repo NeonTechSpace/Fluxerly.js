@@ -10,6 +10,7 @@
         "guard-narrowing.ts",
         "on-many.ts",
         "supervisor-child.ts",
-        "exclusive-unions.ts"
+        "exclusive-unions.ts",
+        "event-handler-options.ts"
     ]
 }

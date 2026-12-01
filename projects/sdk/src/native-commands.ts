@@ -697,7 +697,7 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
     ): PrefixCommandRouter<R, M>
     /**
      * Return an Effect that registers this router as one bounded `messageCreate` subscription in the caller's scope.
-     * Provide registered callback services `R` and any error-callback or `partitionReady` services `R2` when running this Effect
+     * Provide registered callback services `R`, any error-callback services `R2` and any `partitionReady` services `R3` when running this Effect
      *
      * Produces a Subscription after registration, not after connecting the client or completing future command work.
      * Callback failures and defects use subscription `onError` reporting with the command name and full Cause, rather than failing an already completed attachment Effect.
@@ -725,10 +725,10 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
      * On a closing or closed client, attach succeeds with an already-closed
      * Subscription whose waitForClose succeeds, and writes a Warn log record with code events.registeredAfterShutdown
      */
-    attach<E = never, R2 = never>(
+    attach<E = never, R2 = never, E2 = E, R3 = R2>(
         client: Client<M>,
-        options?: EventHandlerOptions<E, R2>,
-    ): Effect.Effect<Subscription, never, Scope.Scope | R | R2>
+        options?: EventHandlerOptions<E, R2, M, E2, R3>,
+    ): Effect.Effect<Subscription, never, Scope.Scope | R | R2 | R3>
 }
 
 /**
@@ -1001,10 +1001,10 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
         )
     }
 
-    attach<E = never, R2 = never>(
+    attach<E = never, R2 = never, E2 = E, R3 = R2>(
         client: Client<M>,
-        options?: EventHandlerOptions<E, R2>,
-    ): Effect.Effect<Subscription, never, Scope.Scope | R | R2> {
+        options?: EventHandlerOptions<E, R2, M, E2, R3>,
+    ): Effect.Effect<Subscription, never, Scope.Scope | R | R2 | R3> {
         const services = clientServices(client)
         const router = this
         return Effect.gen(function* () {
@@ -1054,7 +1054,7 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                 "messageCreate",
                 (message) => router.dispatch(client, message, services?.logging, report) as Effect.Effect<void, E, R>,
                 // Reports of the subscription itself, such as a failing partitionReady hook, join the router's queue
-                routerSubscriptionOptions(options, hooks) as EventHandlerOptions<never, never>,
+                routerSubscriptionOptions(options, hooks) as EventHandlerOptions<never, never, M, E2, R3>,
             )
             subscriptionId = subscription.id
             return subscription

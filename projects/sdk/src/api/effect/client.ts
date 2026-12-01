@@ -344,11 +344,11 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * }
      * ```
      */
-    on<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+    on<const K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
         event: K,
         handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
-        options?: EventHandlerOptions<E2, R2, EventMap<M>[K]>,
-    ): Effect.Effect<Subscription, never, R | R2 | Scope.Scope>
+        options?: EventHandlerOptions<E2, R2, EventMap<M>[K], E3, R3>,
+    ): Effect.Effect<Subscription, never, R | R2 | R3 | Scope.Scope>
     /**
      * Register one handler for future events of several types on a single shared queue and ordering boundary, before or after connecting the client.
      * Use the returned Subscription to close all listed event listeners atomically and observe waitForClose.
@@ -397,11 +397,11 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * }
      * ```
      */
-    onMany<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+    onMany<const K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
         events: readonly [K, ...K[]],
         handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
-        options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,
-    ): Effect.Effect<Subscription, never, R | R2 | Scope.Scope>
+        options?: EventHandlerOptions<E2, R2, EventEntry<K, M>, E3, R3>,
+    ): Effect.Effect<Subscription, never, R | R2 | R3 | Scope.Scope>
     /**
      * Add event middleware that runs around every later on handler invocation, for every event and subscription, including
      * subscriptions registered before it, command routers and runBot handlers.
@@ -806,10 +806,10 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                 gateway: namespaces.gateway,
                 voice: namespaces.voice,
                 logging: namespaces.logging,
-                on: <const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+                on: <const K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
                     event: K,
                     handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
-                    options?: EventHandlerOptions<E2, R2, EventMap<M>[K]>,
+                    options?: EventHandlerOptions<E2, R2, EventMap<M>[K], E3, R3>,
                 ) =>
                     Effect.gen(function* () {
                         const callerScope = yield* Effect.scope
@@ -825,10 +825,10 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                             .pipe(Effect.orDie)
                         return nativeSubscription(source)
                     }),
-                onMany: <const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+                onMany: <const K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
                     events: readonly [K, ...K[]],
                     handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
-                    options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,
+                    options?: EventHandlerOptions<E2, R2, EventEntry<K, M>, E3, R3>,
                 ) =>
                     Effect.gen(function* () {
                         const callerScope = yield* Effect.scope

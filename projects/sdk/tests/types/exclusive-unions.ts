@@ -1,6 +1,7 @@
 // Compile-only check, run by the test typecheck (under both strict exactOptionalPropertyTypes and starter settings):
 // AttachmentReference forbids upload-only fields (explicitMedia, duration, waveform), CustomStatusEmoji forbids
-// combining id and name or passing a received GuildEmoji, and InstanceBadgeQuery forbids combining ids with after/limit
+// combining id and name or passing a received GuildEmoji, InstanceBadgeQuery forbids combining ids with after/limit,
+// and WebhookMessageInput forwards forbid forum-post fields (threadName, appliedTagIds)
 import type {
     Attachment,
     AttachmentReference,
@@ -10,8 +11,11 @@ import type {
     GuildEmoji,
     InstanceBadgeQuery,
     PresenceInput,
+    WebhookClient,
+    WebhookForwardReference,
+    WebhookMessageInput,
 } from "../../src/index.js"
-import type { Client as NativeClient } from "../../src/effect.js"
+import type { Client as NativeClient, WebhookClient as NativeWebhookClient } from "../../src/effect.js"
 
 export function attachmentReferenceMutualExclusion(
     client: Client,
@@ -138,5 +142,51 @@ export function instanceBadgeQueryMutualExclusion(client: Client, nativeClient: 
         badAllThree,
         badCallIdsLimit,
         badCallIdsAfter,
+    }
+}
+
+export function webhookMessageForwardMutualExclusion(webhook: WebhookClient, nativeWebhook: NativeWebhookClient) {
+    const forward: WebhookForwardReference = {
+        type: "forward",
+        source: { source: { id: "1", channelId: "2" } },
+    }
+    const validForumPost: WebhookMessageInput = {
+        content: "Release notes",
+        threadName: "Release 1.2",
+        appliedTagIds: ["70"],
+    }
+    const validForward: WebhookMessageInput = {
+        messageReference: forward,
+        threadId: "500",
+    }
+    const defaultSend = webhook.send(validForward)
+    const nativeSend = nativeWebhook.send(validForumPost)
+
+    // @ts-expect-error WebhookMessageInput forward variant forbids threadName
+    const badForwardThreadName: WebhookMessageInput = { messageReference: forward, threadName: "Post" }
+    // @ts-expect-error WebhookMessageInput forward variant forbids appliedTagIds
+    const badForwardAppliedTags: WebhookMessageInput = { messageReference: forward, appliedTagIds: ["70"] }
+    // @ts-expect-error WebhookMessageInput forward variant forbids threadName and appliedTagIds together
+    const badForwardBoth: WebhookMessageInput = {
+        messageReference: forward,
+        threadName: "Post",
+        appliedTagIds: ["70"],
+    }
+
+    // @ts-expect-error webhook.send rejects threadName on a forward
+    const badDefaultCall = webhook.send({ messageReference: forward, threadName: "Post" })
+    // @ts-expect-error native webhook.send rejects appliedTagIds on a forward
+    const badNativeCall = nativeWebhook.send({ messageReference: forward, appliedTagIds: ["70"] })
+
+    return {
+        validForumPost,
+        validForward,
+        defaultSend,
+        nativeSend,
+        badForwardThreadName,
+        badForwardAppliedTags,
+        badForwardBoth,
+        badDefaultCall,
+        badNativeCall,
     }
 }

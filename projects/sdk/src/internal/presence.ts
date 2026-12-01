@@ -191,14 +191,17 @@ function customStatus(value: unknown): FrozenCustomStatus | InputValidationFailu
 function customStatusEmoji(value: unknown): Readonly<CustomStatusEmoji> | InputValidationFailure {
     if (!record(value))
         return inputValidationFailure("customStatus.emoji", "type", "Custom status emoji must be an object")
-    if (Object.keys(value).length !== 1)
+    const unsupported = unsupportedKeyFailure(value, ["id", "name"], "customStatus.emoji", "the custom status emoji")
+    if (unsupported) return unsupported
+    const id = value.id
+    const name = value.name
+    if ((id === undefined) === (name === undefined))
         return inputValidationFailure(
             "customStatus.emoji",
             "allowedFields",
             "Custom status emoji must contain exactly one of id or name",
         )
-    if (Object.hasOwn(value, "id")) {
-        const id = value.id
+    if (id !== undefined) {
         if (typeof id !== "string")
             return inputValidationFailure(
                 "customStatus.emoji.id",
@@ -214,33 +217,25 @@ function customStatusEmoji(value: unknown): Readonly<CustomStatusEmoji> | InputV
                   "Custom status emoji IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
               )
     }
-    if (Object.hasOwn(value, "name")) {
-        const name = value.name
-        if (typeof name !== "string")
-            return inputValidationFailure(
-                "customStatus.emoji.name",
-                "type",
-                "Custom status emoji name must be a Unicode emoji string",
-            )
-        if (name.length < 1 || name.length > 32)
-            return inputValidationFailure(
-                "customStatus.emoji.name",
-                "length",
-                "Custom status emoji name must contain 1 through 32 UTF-16 code units",
-            )
-        return name.isWellFormed()
-            ? Object.freeze({ name })
-            : inputValidationFailure(
-                  "customStatus.emoji.name",
-                  "format",
-                  "Custom status emoji name must be well-formed Unicode without unpaired surrogates",
-              )
-    }
-    return inputValidationFailure(
-        "customStatus.emoji",
-        "allowedFields",
-        "Custom status emoji must contain exactly one of id or name",
-    )
+    if (typeof name !== "string")
+        return inputValidationFailure(
+            "customStatus.emoji.name",
+            "type",
+            "Custom status emoji name must be a Unicode emoji string",
+        )
+    if (name.length < 1 || name.length > 32)
+        return inputValidationFailure(
+            "customStatus.emoji.name",
+            "length",
+            "Custom status emoji name must contain 1 through 32 UTF-16 code units",
+        )
+    return name.isWellFormed()
+        ? Object.freeze({ name })
+        : inputValidationFailure(
+              "customStatus.emoji.name",
+              "format",
+              "Custom status emoji name must be well-formed Unicode without unpaired surrogates",
+          )
 }
 
 function iso8601(value: string) {
@@ -265,8 +260,8 @@ export function presenceInput(value: unknown): FrozenPresence | InputValidationF
             "Presence status must be online, idle, dnd, or invisible",
         )
     const status = statusInput as PresenceStatus
-    if (!Object.hasOwn(value, "customStatus")) return Object.freeze({ status })
     const custom = value.customStatus
+    if (custom === undefined) return Object.freeze({ status })
     if (custom === null) return Object.freeze({ status, customStatus: null })
     const frozenCustomStatus = customStatus(custom)
     return frozenCustomStatus instanceof InputValidationFailure

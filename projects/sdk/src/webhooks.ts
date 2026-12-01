@@ -332,6 +332,10 @@ export type WebhookMessageInput =
           readonly attachments?: readonly []
           /** No stickers: Omit the list, leave it empty or use null, which the SDK sends as given */
           readonly stickerIds?: readonly [] | null
+          /** Not accepted on a forward: A forward cannot start a new forum or media post */
+          readonly threadName?: never
+          /** Not accepted on a forward: Forum tags apply only when starting a new post with threadName */
+          readonly appliedTagIds?: never
       })
 
 /**

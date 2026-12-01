@@ -86,10 +86,9 @@ describe("default API partitionReady for commands", () => {
             .create({ prefix: "!" })
             .register({ name: "go", execute: ({ message }) => void ran.push(message.id) })
             .attach(test.client, {
-                // The attach options type the payload as unknown
                 partition: (message) => {
                     received++
-                    return (message as { readonly channelId: string }).channelId
+                    return message.channelId
                 },
                 partitionReady: () => attempt.promise,
                 onError: (report) => void reports.push(report),
@@ -121,7 +120,7 @@ describe("default API partitionReady for commands", () => {
             .register({ name: "go", execute: () => undefined })
             .attach(test.client, {
                 partition: (message) => {
-                    if ((message as { readonly channelId: string }).channelId === channels.b) throw partitionFailure
+                    if (message.channelId === channels.b) throw partitionFailure
                     return channels.a
                 },
                 partitionReady: () => err(rejected),

@@ -261,6 +261,60 @@ test("presence input is validated, copied and encoded without caller-owned field
     )
 })
 
+test("presence input treats explicit undefined optional fields as omitted and enforces one emoji field", () => {
+    const omittedCustomStatus = presenceInput({ status: "online", customStatus: undefined })
+    if (omittedCustomStatus instanceof InputValidationFailure) throw omittedCustomStatus
+    expect(omittedCustomStatus).toEqual({ status: "online" })
+    expect(Object.hasOwn(omittedCustomStatus, "customStatus")).toBe(false)
+
+    // Explicit customStatus: undefined retains an existing custom status in PresenceOwner just like omission
+    const clock = timers()
+    const sent: unknown[] = []
+    const owner = new PresenceOwner(clock.timer)
+    expect(owner.set({ status: "online", customStatus: { text: "retained" } })).toBeUndefined()
+    expect(owner.set({ status: "idle", customStatus: undefined })).toBeUndefined()
+    owner.attach((update) => void sent.push(update))
+    clock.advance(0)
+    expect(sent).toEqual([{ status: "idle", afk: false, mobile: false, custom_status: { text: "retained" } }])
+
+    const idWithUndefinedName = presenceInput({
+        status: "online",
+        customStatus: { emoji: { id: "42", name: undefined } },
+    })
+    if (idWithUndefinedName instanceof InputValidationFailure) throw idWithUndefinedName
+    expect(idWithUndefinedName).toEqual({ status: "online", customStatus: { emoji: { id: "42" } } })
+    expect(presenceUpdate(idWithUndefinedName)).toEqual({
+        status: "online",
+        afk: false,
+        mobile: false,
+        custom_status: { emoji_id: "42" },
+    })
+
+    const nameWithUndefinedId = presenceInput({
+        status: "online",
+        customStatus: { emoji: { id: undefined, name: "✨" } },
+    })
+    if (nameWithUndefinedId instanceof InputValidationFailure) throw nameWithUndefinedId
+    expect(nameWithUndefinedId).toEqual({ status: "online", customStatus: { emoji: { name: "✨" } } })
+    expect(presenceUpdate(nameWithUndefinedId)).toEqual({
+        status: "online",
+        afk: false,
+        mobile: false,
+        custom_status: { emoji_name: "✨" },
+    })
+
+    for (const emoji of [{}, { id: undefined }, { name: undefined }, { id: undefined, name: undefined }])
+        expect(presenceInput({ status: "online", customStatus: { emoji } })).toMatchObject({
+            detail: { path: "customStatus.emoji", constraint: "allowedFields" },
+        })
+    const unknownField = presenceInput({ status: "online", customStatus: { emoji: { id: "42", extra: true } } })
+    expect(unknownField).toBeInstanceOf(InputValidationFailure)
+    expect(unknownField).toMatchObject({
+        detail: { path: "customStatus.emoji", constraint: "allowedFields" },
+    })
+    expect((unknownField as InputValidationFailure).detail.explanation).toContain('"extra"')
+})
+
 test("presence owner coalesces one latest intent, spaces writes and cancels detached work", () => {
     const clock = timers()
     const sent: unknown[] = []

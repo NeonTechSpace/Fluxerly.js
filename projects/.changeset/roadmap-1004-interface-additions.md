@@ -4,7 +4,7 @@
 
 Public interface additions and type refinements for callers implementing or faking SDK interfaces, each with the code it affects and how to migrate:
 
-- `Client` (both default and Effect APIs) adds required `voice: Voice` and `onMany(events, handler, options?)`, and aligns Effect `client.on` with Effect `client.onMany` and default `client.on` by placing `const K extends EventName` as the first type parameter (`on<const K extends EventName, E = never, R = never, E2 = never, R2 = never>`)
+- `Client` (both default and Effect APIs) adds required `voice: Voice` and `onMany(events, handler, options?)`, aligns Effect `client.on` with Effect `client.onMany` and default `client.on` by placing `const K extends EventName` as the first type parameter, and adds independent `partitionReady` type parameters (`E3 = E2, R3 = R2`) alongside Effect `EventHandlerOptions<E = never, R = never, T = unknown, ReadyError = E, ReadyServices = R>`
   Affected: Code that implements or fakes the `Client` interface, or passes explicit type arguments to Effect `client.on` or `client.onMany` (such as `client.on<E, R>(...)`)
   Migration: Implement `voice` and `onMany` on custom `Client` fakes (or use `createTestClient` from `@neontechspace/fluxerly/testing` or `@neontechspace/fluxerly/effect/testing`), and pass the event name or event name union first when supplying explicit type arguments to Effect `client.on` or `client.onMany` (or omit explicit type arguments to rely on inference)
 - `CurrentBotApplication` adds required `fetchPublic(applicationId, options?)`, and `BotApplicationOperation` adds `"application.fetchPublic"`
@@ -43,6 +43,12 @@ Public interface additions and type refinements for callers implementing or faki
 - `InstanceBadgeQuery` enforces mutual exclusion between `InstanceBadgeLookup` (`after?: never`, `limit?: never`) and `InstanceBadgePageQuery` (`ids?: never`)
   Affected: Code that combined `ids` with `after` or `limit` in `client.instance.fetchBadges(query)`
   Migration: Pass either `{ ids }` to look up specific badges or `{ after?, limit? }` to page through all instance badges
+- `WebhookMessageInput` forbids `threadName` and `appliedTagIds` (`?: never`) on its forward variant, matching runtime webhook validation
+  Affected: Code that passed `threadName` or `appliedTagIds` alongside a `WebhookForwardReference`
+  Migration: Omit `threadName` and `appliedTagIds` when forwarding a message through a webhook, or send a new forum post without `messageReference`
+- `PrefixCommandRouter.attach` passes the router's message type `M` to `EventHandlerOptions` in both entry points (`EventHandlerOptions<M>` in default and `EventHandlerOptions<E, R2, M, E2, R3>` in Effect) so `options.partition` receives typed messages and Effect `attach` supports distinct `onError` and `partitionReady` error and service types
+  Affected: Code that implements or fakes `PrefixCommandRouter` with an untyped `EventHandlerOptions` signature on `attach`
+  Migration: Type `attach`'s `options` parameter with `EventHandlerOptions<M>` (default) or `EventHandlerOptions<E, R2, M, E2, R3>` (Effect) on custom `PrefixCommandRouter` fakes
 - `SupervisorChildContext<M>` and `SupervisorChildOptions` parameterize `supervisor.child.run` over `clientOptions.messageFields` in both entry points, while the Effect entry point separates `clientOptions.onError` failures (`OptionsError`) and services (`OptionsServices`) from `configure` failures (`E`) and services (`R`) and widens `configure` to `Effect.Effect<unknown, E, R | Scope.Scope>`
   Affected: Code that implements or fakes `SupervisorTools`, relies on Effect `clientOptions.onError` failures appearing in `supervisor.child.run`'s error channel, or passes a custom `SupervisorChildOptions` type signature with incompatible generic parameters
   Migration: Update custom `SupervisorTools` fakes to match the generic `child.run` signature, pass `clientOptions.messageFields` directly without casting, handle `onError` failures inside the hook rather than expecting them from `child.run`, and return subscription Effects such as `client.on(...)` directly from Effect `configure`

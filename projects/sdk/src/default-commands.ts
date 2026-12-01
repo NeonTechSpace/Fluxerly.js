@@ -542,7 +542,7 @@ export interface PrefixCommandRouter<M extends MessageCore = Message> {
      * Cancellation prevents later dispatch stages but cannot forcibly stop application promises already running.
      * The client must have this router's message type `M`. A full-message router cannot attach to a client with omitted fields
      */
-    attach(client: Client<M>, options?: EventHandlerOptions): Subscription
+    attach(client: Client<M>, options?: EventHandlerOptions<M>): Subscription
 }
 
 /**
@@ -723,7 +723,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
         )
     }
 
-    attach(client: Client<M>, options?: EventHandlerOptions): Subscription {
+    attach(client: Client<M>, options?: EventHandlerOptions<M>): Subscription {
         const services = clientServices(client)
         const onError: unknown = localSetup(() => readCaller(() => options?.onError))
         if (onError !== undefined && typeof onError !== "function")
@@ -769,7 +769,7 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
             "messageCreate",
             (message, signal) => this.dispatch(client, message, signal, services, services && report(services)),
             // Reports of the subscription itself, such as a failing partitionReady hook, join the router's queue
-            routerSubscriptionOptions(options, hooks) as EventHandlerOptions,
+            routerSubscriptionOptions(options, hooks) as EventHandlerOptions<M>,
         )
         subscriptionId = registered.id
         return registered

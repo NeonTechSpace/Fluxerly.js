@@ -478,7 +478,7 @@ export class EventBus<M extends MessageCore = Message> {
      * Register a handler for one event in the given scope, with its delivery options, an optional failure hook, an
      * optional command name for reports and observations, and an optional partitionReady hook
      */
-    on<K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+    on<K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
         event: K,
         subscription: {
             readonly handler: (message: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>
@@ -486,11 +486,11 @@ export class EventBus<M extends MessageCore = Message> {
             readonly onError?: ((report: InternalReport) => Effect.Effect<unknown, E2, R2>) | undefined
             readonly scope: Scope.Scope
             readonly command?: string | undefined
-            readonly partitionReady?: PartitionReady<E2, R2> | undefined
+            readonly partitionReady?: PartitionReady<E3, R3> | undefined
             /** An existing queue that delivers this subscription's reports instead of one built from onError */
             readonly reports?: HookQueue | undefined
         },
-    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError, R | R2> {
+    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError, R | R2 | R3> {
         const { handler, options, onError, scope, command, partitionReady, reports } = subscription
         const bus = this
         return Effect.uninterruptible(
@@ -508,7 +508,7 @@ export class EventBus<M extends MessageCore = Message> {
                     partitionReady,
                     handler: true,
                 })
-                return yield* runManagedSubscription(bus.#managedHost(), source, {
+                return yield* runManagedSubscription<K, M, E, R, E2 | E3, R2 | R3>(bus.#managedHost(), source, {
                     deliver: (_event, message, context) => handler(message, context),
                     onError,
                     scope,
@@ -523,17 +523,17 @@ export class EventBus<M extends MessageCore = Message> {
     /**
      * Register one handler for several distinct events sharing a single bounded queue and partition order
      */
-    onMany<K extends EventName, E = never, R = never, E2 = never, R2 = never>(
+    onMany<K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
         events: readonly K[],
         subscription: {
             readonly handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>
             readonly options?: HandlerOptions<EventEntry<K, M>> | undefined
             readonly onError?: ((report: InternalReport) => Effect.Effect<unknown, E2, R2>) | undefined
             readonly scope: Scope.Scope
-            readonly partitionReady?: PartitionReady<E2, R2> | undefined
+            readonly partitionReady?: PartitionReady<E3, R3> | undefined
             readonly reports?: HookQueue | undefined
         },
-    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError, R | R2> {
+    ): Effect.Effect<EventSource<EventMap<M>[K]>, RegistrationError, R | R2 | R3> {
         const { handler, options, onError, scope, partitionReady, reports } = subscription
         const bus = this
         return Effect.uninterruptible(
@@ -549,7 +549,7 @@ export class EventBus<M extends MessageCore = Message> {
                     defaultOverflow: "dropOldest",
                     partitionReady,
                 })
-                return yield* runManagedSubscription(bus.#managedHost(), source, {
+                return yield* runManagedSubscription<K, M, E, R, E2 | E3, R2 | R3>(bus.#managedHost(), source, {
                     deliver: (deliveryEvent, message, context) =>
                         handler(Object.freeze({ event: deliveryEvent, payload: message }) as EventEntry<K, M>, context),
                     onError,

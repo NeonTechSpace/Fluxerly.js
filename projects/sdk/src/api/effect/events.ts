@@ -40,11 +40,17 @@ export interface Subscription {
 
 /** Set event-handler queue limits, concurrency, ordering, overflow policy, an optional failure hook and an optional partition readiness hook.
  * Reporting and the readiness hook use the services available when the handler is registered.
- * The type parameter T is the event payload that a partition function receives
+ * The type parameter T is the event payload that a partition function receives, E and R describe the failure hook, and ReadyError and ReadyServices describe the partition readiness hook
  *
  * @category Events and collectors
  */
-export interface EventHandlerOptions<E = never, R = never, T = unknown> extends HandlerOptions<T> {
+export interface EventHandlerOptions<
+    E = never,
+    R = never,
+    T = unknown,
+    ReadyError = E,
+    ReadyServices = R,
+> extends HandlerOptions<T> {
     /** Receive this subscription's failures instead of the client-level onError, with the original error and its full Cause
      *
      * A failure only queues its report, so the hook never holds a handler slot. One worker with the services available at
@@ -95,7 +101,7 @@ export interface EventHandlerOptions<E = never, R = never, T = unknown> extends 
      * }
      * ```
      */
-    readonly partitionReady?: (key: string) => Effect.Effect<unknown, E, R>
+    readonly partitionReady?: (key: string) => Effect.Effect<unknown, ReadyError, ReadyServices>
 }
 
 /**
