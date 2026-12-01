@@ -354,3 +354,49 @@ test.each(modes)("%s search and traversal preserve structural filters at consump
         { ...sent[2], content: "later", exact_phrases: ["later"] },
     ])
 })
+
+test.each(modes)(
+    "%s search traversal accepts explicit limit: undefined and page: undefined, reads each once, and rejects defined values",
+    async (mode) => {
+        const api = await setup(mode)
+        const sent: Record<string, unknown>[] = []
+        stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+            const body = JSON.parse(String(init.body))
+            sent.push(body)
+            return page(["10"], { page: body.page, total: 1, hitsPerPage: body.hits_per_page })
+        })
+        let limitReads = 0
+        let pageReads = 0
+        const filters = { content: "todo" }
+        Object.defineProperties(filters, {
+            limit: {
+                enumerable: true,
+                get() {
+                    limitReads += 1
+                    return limitReads === 1 ? undefined : 5
+                },
+            },
+            page: {
+                enumerable: true,
+                get() {
+                    pageReads += 1
+                    return pageReads === 1 ? undefined : 2
+                },
+            },
+        })
+        const messages = await collect(api.iterate(filters as never, { maxItems: 2, pageSize: 2 }))
+        expect(messages.map((message) => message.id)).toEqual(["10"])
+        expect(limitReads).toBe(1)
+        expect(pageReads).toBe(1)
+        expect(sent).toEqual([
+            { scope: "current", context_channel_id: "20", hits_per_page: 2, page: 1, content: "todo" },
+        ])
+
+        for (const badFilters of [{ content: "todo", limit: 5 }, { content: "todo", page: 1 }, { limit: null }])
+            await expect(collect(api.iterate(badFilters as never, { maxItems: 2 }))).rejects.toMatchObject({
+                reason: "input",
+                inputValidation: { path: "filters", constraint: "allowedFields" },
+            })
+        expect(sent).toHaveLength(1)
+    },
+)

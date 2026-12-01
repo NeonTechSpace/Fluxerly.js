@@ -25,6 +25,7 @@ import {
     type LogRecord,
     type MessageInput,
     MessageFlags,
+    type ReplyInput,
     SdkDefect,
 } from "../../../src/index.js"
 import { maximumTimerMs } from "../../../src/internal/clock.js"
@@ -100,7 +101,7 @@ async function driver(
             defaultApi
                 ? settle(defaultApi.messages.send("20", input, { timeoutMs, ...(signal ? { signal } : {}) }))
                 : run(native!.messages.send("20", input, { timeoutMs }), signal),
-        reply: async (input: MessageInput) =>
+        reply: async (input: ReplyInput) =>
             defaultApi ? settle(defaultApi.messages.reply(target, input)) : run(native!.messages.reply(target, input)),
         edit: async (input: EditMessageInput) =>
             defaultApi ? settle(defaultApi.messages.edit(target, input)) : run(native!.messages.edit(target, input)),
@@ -2227,7 +2228,7 @@ test.each(modes.flatMap((mode) => [true, false].map((presigned) => ({ mode, pres
             message: async () => Response.json({ retry_after: 60, global: false }, { status: 429 }),
         })
         // A fresh client for each call, so a learned rate limit does not stop the next call before it reads its input
-        const call = async (kind: "send" | "reply", input: MessageInput) => (await driver(mode))[kind](input)
+        const call = async (kind: "send" | "reply", input: ReplyInput) => (await driver(mode))[kind](input)
         for (const kind of ["send", "reply"] as const) {
             const stream = chunks([new Uint8Array([1, 2, 3])])
             const streamed: FluxerlyError = await call(kind, {

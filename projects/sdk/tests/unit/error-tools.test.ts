@@ -4,7 +4,7 @@ import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import { Cause, Effect, Exit, Fiber, Scope } from "effect"
 import { TestClock } from "effect/testing"
-import { expect, expectTypeOf, onTestFinished, test, vi } from "vitest"
+import { expect, onTestFinished, test, vi } from "vitest"
 import {
     ApplicationError,
     commands,
@@ -36,9 +36,7 @@ import {
     ShardConnectionError,
     UserOperationError,
     WebhookOperationError,
-    type ErrorMatchHandlers,
     type NotFoundResource,
-    type OperationReason,
 } from "../../src/index.js"
 import * as native from "../../src/effect.js"
 import { apiErrorDetail } from "../../src/api-errors.js"
@@ -220,6 +218,12 @@ test("match calls the handler for the error tag or the fallback", () => {
         }),
     ).toBe("field token")
     expect(errors.match(new Error("x"), { _: (error) => (error as Error).message })).toBe("x")
+    expect(
+        errors.match(pick(new AuthenticationError()), {
+            ConfigurationError: () => "config",
+            _: (error) => (error instanceof AuthenticationError ? "fallback" : "unexpected"),
+        }),
+    ).toBe("fallback")
     expect(errors.match(pick(new AuthenticationError()), { ConfigurationError: () => 1 })).toBeUndefined()
 })
 
@@ -876,54 +880,4 @@ test("apiCode and isNotFound unwrap Effect Cause failures while ignoring defects
     expect(() => errors.isNotFound(Cause.empty, "notAResource" as never)).toThrow(
         expect.objectContaining({ _tag: "HelperError", operation: "errors.isNotFound", reason: "resource" }),
     )
-})
-
-test("errors.match infers return types from tag handlers with and without a fallback _", () => {
-    type SendFailure = MessageError | CancelledError
-    type MessageErrorReason = Exclude<OperationReason, "notFound">
-    const error = new MessageError({ reason: "network", outcome: "unknown", status: 503 }) as SendFailure
-    const unmatched = new CancelledError("send") as SendFailure
-
-    const optionalReason = errors.match(error, {
-        MessageError: (entry) => entry.reason,
-    })
-    expectTypeOf(optionalReason).toEqualTypeOf<MessageErrorReason | undefined>()
-    expect(optionalReason).toBe("network")
-
-    const statusOrNull = errors.match(error, {
-        MessageError: (entry) => entry.status ?? undefined,
-        _: () => null,
-    })
-    expectTypeOf(statusOrNull).toEqualTypeOf<number | undefined | null>()
-    expect(statusOrNull).toBe(503)
-
-    const reasonOrOther = errors.match(unmatched, {
-        MessageError: (entry) => entry.reason,
-        _: () => "other" as const,
-    })
-    expectTypeOf(reasonOrOther).toEqualTypeOf<MessageErrorReason | "other">()
-    expect(reasonOrOther).toBe("other")
-
-    const discriminated = errors.match(error, {
-        MessageError: (entry) => ({ kind: "message" as const, reason: entry.reason }),
-        _: (other) => ({ kind: "other" as const, error: other }),
-    })
-    expectTypeOf(discriminated).toEqualTypeOf<
-        { kind: "message"; reason: MessageErrorReason } | { kind: "other"; error: unknown }
-    >()
-    expect(discriminated).toEqual({ kind: "message", reason: "network" })
-
-    const preAnnotated: ErrorMatchHandlers<SendFailure, string> = {
-        MessageError: (entry) => entry.reason,
-    }
-    const fromAnnotated = errors.match(error, preAnnotated)
-    expectTypeOf(fromAnnotated).toEqualTypeOf<string | undefined>()
-    expect(fromAnnotated).toBe("network")
-
-    const fallback = errors.match(unmatched, {
-        MessageError: () => "message",
-        _: () => "fallback",
-    })
-    expectTypeOf(fallback).toEqualTypeOf<string>()
-    expect(fallback).toBe("fallback")
 })

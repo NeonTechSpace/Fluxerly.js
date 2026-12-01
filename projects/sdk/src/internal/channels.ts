@@ -379,15 +379,25 @@ function encodeForumTag(
     const container = listed ? "availableTags[]" : "input"
     const field = (name: string) => (listed ? `availableTags[].${name}` : name)
     if (!record(value)) return inputValidationFailure(container, "type", "A forum tag must be an object")
+    const subject = listed ? "a forum tag list entry" : "the forum tag input"
     const unsupported = unsupportedKeyFailure(
         value,
-        allowId ? ["id", "name", "moderated", "emojiId", "emojiName"] : ["name", "moderated", "emojiId", "emojiName"],
+        ["id", "name", "moderated", "emojiId", "emojiName"],
         container,
-        listed ? "a forum tag list entry" : "the forum tag input",
+        subject,
     )
     if (unsupported) return unsupported
     const read = fieldsOnce(value)
     const rawId = read("id")
+    if (!allowId && rawId !== undefined)
+        return (
+            unsupportedKeyFailure(
+                { id: undefined },
+                ["name", "moderated", "emojiId", "emojiName"],
+                container,
+                subject,
+            ) ?? inputValidationFailure(container, "allowedFields", `Unsupported field "id" in ${subject}`)
+        )
     const name = read("name")
     const moderated = read("moderated")
     const emojiId = read("emojiId")

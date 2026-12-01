@@ -39,7 +39,8 @@ export function searchMessagePagination<M extends MessageCore = Message>(
             )
         if (!record(filters))
             return invalid(inputValidationFailure("filters", "type", "Message search filters must be an object"))
-        if ("limit" in filters || "page" in filters)
+        const rawFilters = filters as Record<string, unknown>
+        if (rawFilters.limit !== undefined || rawFilters.page !== undefined)
             return invalid(
                 inputValidationFailure(
                     "filters",
@@ -93,7 +94,13 @@ export function searchMessagePagination<M extends MessageCore = Message>(
                     "The limit maxPages must be a positive safe integer",
                 ),
             )
-        const validated = encodeMessageSearch(context, filters)
+        const safeFilters = new Proxy(filters, {
+            get(target, key) {
+                if (key === "limit" || key === "page") return undefined
+                return Reflect.get(target, key, target)
+            },
+        })
+        const validated = encodeMessageSearch(context, safeFilters)
         if (validated instanceof InputValidationFailure) return invalid(validated)
         const copiedContext = validated.context
         const copiedFilters = validated.query

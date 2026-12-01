@@ -111,3 +111,38 @@ test.each(modes)("%s preserves reply guards and uses send body-error precedence 
     })
     expect(fetch).not.toHaveBeenCalled()
 })
+
+test.each(modes)("%s accepts explicit messageReference: undefined on reply and reads it once", async (mode) => {
+    const bodies = []
+    stubFetchWithHostedDiscovery(async (_url, init) => {
+        const body = JSON.parse(init.body)
+        bodies.push(body)
+        return Response.json({
+            id: "11",
+            channel_id: "20",
+            content: body.content,
+            author: { id: "30", username: "fixture" },
+            message_reference: body.message_reference,
+        })
+    })
+    const client = await driver(mode)
+    let referenceReads = 0
+    const input = { content: "fixture" }
+    Object.defineProperty(input, "messageReference", {
+        enumerable: true,
+        get() {
+            referenceReads += 1
+            return referenceReads === 1 ? undefined : target
+        },
+    })
+    expect(await client.reply(target, input)).toMatchObject({ content: "fixture" })
+    expect(referenceReads).toBe(1)
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].message_reference).toEqual({ message_id: "10", channel_id: "20", type: 0 })
+
+    await expect(client.reply(target, { content: "fixture", messageReference: null })).rejects.toMatchObject({
+        _tag: "MessageError",
+        inputValidation: { path: "messageReference", constraint: "relationship" },
+    })
+    expect(bodies).toHaveLength(1)
+})

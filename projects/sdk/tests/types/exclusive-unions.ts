@@ -1,21 +1,33 @@
 // Compile-only check, run by the test typecheck (under both strict exactOptionalPropertyTypes and starter settings):
 // AttachmentReference forbids upload-only fields (explicitMedia, duration, waveform), CustomStatusEmoji forbids
 // combining id and name or passing a received GuildEmoji, InstanceBadgeQuery forbids combining ids with after/limit,
-// and WebhookMessageInput forwards forbid forum-post fields (threadName, appliedTagIds)
-import type {
-    Attachment,
-    AttachmentReference,
-    Client,
-    CustomStatusEmoji,
-    EditMessageInput,
-    GuildEmoji,
-    InstanceBadgeQuery,
-    PresenceInput,
-    WebhookClient,
-    WebhookForwardReference,
-    WebhookMessageInput,
+// WebhookMessageInput forwards forbid forum-post fields (threadName, appliedTagIds), WebhookClientOptions forbids
+// combining token and revealToken, ReplyInput forbids messageReference, and iterateSearch filters forbid paging fields
+import {
+    createWebhookClient,
+    type Attachment,
+    type AttachmentReference,
+    type Client,
+    type CustomStatusEmoji,
+    type EditMessageInput,
+    type GuildEmoji,
+    type InstanceBadgeQuery,
+    type MemberSearchQuery,
+    type MessageInput,
+    type MessageSearchQuery,
+    type PresenceInput,
+    type ReplyInput,
+    type WebhookClient,
+    type WebhookClientOptions,
+    type WebhookCredentials,
+    type WebhookForwardReference,
+    type WebhookMessageInput,
 } from "../../src/index.js"
-import type { Client as NativeClient, WebhookClient as NativeWebhookClient } from "../../src/effect.js"
+import {
+    createWebhookClient as createNativeWebhookClient,
+    type Client as NativeClient,
+    type WebhookClient as NativeWebhookClient,
+} from "../../src/effect.js"
 
 export function attachmentReferenceMutualExclusion(
     client: Client,
@@ -188,5 +200,117 @@ export function webhookMessageForwardMutualExclusion(webhook: WebhookClient, nat
         badForwardBoth,
         badDefaultCall,
         badNativeCall,
+    }
+}
+
+export function webhookClientOptionsMutualExclusion(credentials: WebhookCredentials) {
+    const validPair: WebhookClientOptions = { id: "100", token: "secret" }
+    const validCredentials: WebhookClientOptions = credentials
+    const validCredentialsWithOptions: WebhookClientOptions = { ...credentials, uploadMaxBytes: 1_024 }
+    const defaultFromPair = createWebhookClient(validPair)
+    const defaultFromCredentials = createWebhookClient(validCredentials)
+    const nativeFromCredentials = createNativeWebhookClient(validCredentialsWithOptions)
+
+    // @ts-expect-error WebhookClientOptions forbids combining token and revealToken
+    const badBoth: WebhookClientOptions = { id: "100", token: "secret", revealToken: () => "secret" }
+    // @ts-expect-error WebhookClientOptions forbids spreading WebhookCredentials alongside token
+    const badSpread: WebhookClientOptions = { ...credentials, token: "secret" }
+    // @ts-expect-error createWebhookClient rejects combined token and revealToken
+    const badDefaultCall = createWebhookClient({ id: "100", token: "secret", revealToken: () => "secret" })
+    // @ts-expect-error Native createWebhookClient rejects WebhookCredentials combined with token
+    const badNativeCall = createNativeWebhookClient({ ...credentials, token: "secret" })
+
+    return {
+        validPair,
+        validCredentials,
+        validCredentialsWithOptions,
+        defaultFromPair,
+        defaultFromCredentials,
+        nativeFromCredentials,
+        badBoth,
+        badSpread,
+        badDefaultCall,
+        badNativeCall,
+    }
+}
+
+export function replyAndIterateSearchExclusions(
+    client: Client,
+    nativeClient: NativeClient,
+    messageInput: MessageInput,
+    messageSearchQuery: MessageSearchQuery,
+    memberSearchQuery: MemberSearchQuery,
+) {
+    const target = { id: "10", channelId: "20" } as const
+    const validReply: ReplyInput = { content: "Reply" }
+    const defaultReply = client.messages.reply(target, validReply)
+    const nativeReply = nativeClient.messages.reply(target, validReply)
+
+    // @ts-expect-error ReplyInput forbids messageReference
+    const badReply: ReplyInput = { content: "Reply", messageReference: target }
+    // @ts-expect-error ReplyInput rejects MessageInput which may carry messageReference
+    const badReplyFromMessageInput: ReplyInput = messageInput
+    // @ts-expect-error messages.reply rejects messageReference inline
+    const badDefaultReply = client.messages.reply(target, { content: "Reply", messageReference: target })
+    // @ts-expect-error Native messages.reply rejects MessageInput
+    const badNativeReply = nativeClient.messages.reply(target, messageInput)
+
+    const validMessageIter = client.messages.iterateSearch({ channelId: "20" }, { content: "todo" }, { maxItems: 10 })
+    const validNativeMessageIter = nativeClient.messages.iterateSearch(
+        { channelId: "20" },
+        { content: "todo" },
+        { maxItems: 10 },
+    )
+    const badMessageLimit = client.messages.iterateSearch(
+        { channelId: "20" },
+        // @ts-expect-error messages.iterateSearch forbids filters.limit
+        { content: "todo", limit: 10 },
+        { maxItems: 10 },
+    )
+    const badMessagePage = nativeClient.messages.iterateSearch(
+        { channelId: "20" },
+        // @ts-expect-error messages.iterateSearch forbids filters.page
+        { content: "todo", page: 2 },
+        { maxItems: 10 },
+    )
+    const badMessageQueryVar = client.messages.iterateSearch(
+        { channelId: "20" },
+        // @ts-expect-error messages.iterateSearch rejects MessageSearchQuery which may carry limit or page
+        messageSearchQuery,
+        { maxItems: 10 },
+    )
+
+    const validMemberIter = client.members.iterateSearch("200", { isBot: false }, { maxItems: 10 })
+    const validNativeMemberIter = nativeClient.members.iterateSearch("200", { isBot: false }, { maxItems: 10 })
+    const badMemberLimit = client.members.iterateSearch(
+        "200",
+        // @ts-expect-error members.iterateSearch forbids filters.limit
+        { isBot: false, limit: 10 },
+        { maxItems: 10 },
+    )
+    const badNativeMemberQueryVar = nativeClient.members.iterateSearch(
+        "200",
+        // @ts-expect-error members.iterateSearch rejects MemberSearchQuery which may carry limit
+        memberSearchQuery,
+        { maxItems: 10 },
+    )
+
+    return {
+        validReply,
+        defaultReply,
+        nativeReply,
+        badReply,
+        badReplyFromMessageInput,
+        badDefaultReply,
+        badNativeReply,
+        validMessageIter,
+        validNativeMessageIter,
+        badMessageLimit,
+        badMessagePage,
+        badMessageQueryVar,
+        validMemberIter,
+        validNativeMemberIter,
+        badMemberLimit,
+        badNativeMemberQueryVar,
     }
 }

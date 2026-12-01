@@ -209,7 +209,12 @@ export interface Messages<M extends MessageCore = Message> {
      */
     iterateSearch(
         context: MessageSearchContext,
-        filters: Omit<MessageSearchQuery, "limit" | "page">,
+        filters: Omit<MessageSearchQuery, "limit" | "page"> & {
+            /** Use limits.pageSize instead of filters.limit when iterating search results */
+            readonly limit?: never
+            /** Traversal manages page numbers automatically, so do not set filters.page */
+            readonly page?: never
+        },
         limits: MessageSearchIterationLimits,
         options?: RequestOptions,
     ): AsyncIterable<Result<M, MessageOperationFailure | PaginationError | CancelledError | ConfigurationError>>

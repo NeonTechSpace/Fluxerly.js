@@ -113,6 +113,42 @@ test.each(modes)("%s creates a media channel that can hide download options and 
 })
 
 test.each(modes)(
+    "%s creates a forum channel when availableTags entries include explicit id: undefined while rejecting defined id or unknown keys",
+    async (mode) => {
+        const api = await open(mode)
+        const forum = api.fixtures.forumChannel({ name: "help", available_tags: [bug] })
+        const route = api.rest.respond("POST /guilds/:id/channels", { body: forum })
+
+        await api.create(api.fixtures.ids.guild, {
+            type: ChannelType.Forum,
+            name: "help",
+            availableTags: [{ id: undefined, name: "bug", emojiName: "🐛" } as never],
+        })
+        expect(route.requests().map((request) => request.body)).toEqual([
+            { type: 15, name: "help", available_tags: [{ name: "bug", emoji_name: "🐛" }] },
+        ])
+
+        for (const badTag of [
+            { id: "70", name: "bug" },
+            { id: null, name: "bug" },
+            { name: "bug", color: undefined },
+        ])
+            await expect(
+                api.create(api.fixtures.ids.guild, {
+                    type: ChannelType.Forum,
+                    name: "help",
+                    availableTags: [badTag as never],
+                }),
+            ).rejects.toMatchObject({
+                reason: "input",
+                outcome: "notDispatched",
+                inputValidation: { path: "availableTags[]", constraint: "allowedFields" },
+            })
+        expect(route.requests()).toHaveLength(1)
+    },
+)
+
+test.each(modes)(
     "%s sends the thread defaults of text and announcement channels, and null clears them",
     async (mode) => {
         const api = await open(mode)

@@ -260,41 +260,7 @@ export type ErrorMatchHandlers<E, R> = {
 }
 
 /** Call the handler named by the error's _tag, or the _ fallback. Returns the matched handler result when _ is supplied, or the result or undefined otherwise */
-function match<E, H extends ErrorMatchHandlers<E, unknown>>(
-    error: E,
-    handlers: H & {
-        /** Called for any value without a matching tag handler */
-        readonly _: (error: unknown) => unknown
-    } & ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
-            ? {}
-            : Record<H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never, never>),
-): H extends unknown
-    ? {
-          [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
-              ? Handler extends (...args: never[]) => infer Result
-                  ? Result
-                  : never
-              : never
-      }[keyof H]
-    : never
-function match<E, H extends ErrorMatchHandlers<E, unknown>>(
-    error: E,
-    handlers: H &
-        ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
-            ? {}
-            : Record<H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never, never>),
-):
-    | (H extends unknown
-          ? {
-                [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
-                    ? Handler extends (...args: never[]) => infer Result
-                        ? Result
-                        : never
-                    : never
-            }[keyof H]
-          : never)
-    | undefined
-function match(error: unknown, handlers: ErrorMatchHandlers<unknown, unknown>): unknown {
+const match: ErrorTools["match"] = ((error: unknown, handlers: ErrorMatchHandlers<unknown, unknown>): unknown => {
     const tag =
         typeof error === "object" && error !== null && typeof (error as { _tag?: unknown })._tag === "string"
             ? (error as unknown as { readonly _tag: string })._tag
@@ -305,7 +271,7 @@ function match(error: unknown, handlers: ErrorMatchHandlers<unknown, unknown>): 
             : undefined
     if (handler) return handler(error)
     return handlers._ ? handlers._(error) : undefined
-}
+}) as ErrorTools["match"]
 
 /**
  * Helpers for inspecting SDK errors in either entry point

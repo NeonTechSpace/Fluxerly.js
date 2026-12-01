@@ -557,7 +557,9 @@ export interface MemoryCooldownStore {
  *
  * @category Commands
  */
-export interface PrefixCommandRouter<R = never, M extends MessageCore = Message> {
+export interface PrefixCommandRouter<out R = never, M extends MessageCore = Message> {
+    /** Type-only variance marker naming services required when this router is attached */
+    readonly __services?: (_: never) => R
     /** Frozen executable-command information in registration order across groups, without callbacks or resource candidates. Grouped commands include canonical paths */
     readonly commands: readonly PrefixCommandMetadata[]
     /** Frozen group information in registration order, including empty groups. Groups organize lookup and help, not authorization */
@@ -593,17 +595,17 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
      * and the router requires all of the services.
      * Omitting type arguments infers `arguments`, guard narrowing and per-callback failures and services automatically.
      * Passing `E` and `R2` explicitly, such as `register<AuthError | DbError, Auth | Database>(...)`, instead limits every
-     * callback to the failures in `E` and the services in `R2`, and fixes omitted trailing type parameters (`S` and `G`)
-     * to their defaults. Undeclared `arguments` keys are rejected unless `S` is also passed, and built-in community guards
-     * do not narrow `context.message.guildId` when `G` is omitted, so omit type arguments and annotate callbacks when using
-     * `arguments` or narrowing guards.
+     * callback to the failures in `E` and the services in `R2`, and fixes omitted trailing type parameters (`S`, `G` and
+     * `AP`) to their defaults. Undeclared `arguments` keys are rejected unless `S` is also passed, and built-in community
+     * guards do not narrow `context.message.guildId` when `G` is omitted, so omit type arguments and annotate callbacks
+     * when using `arguments` or narrowing guards.
      * Names and aliases must not collide with sibling commands or groups under the router's case policy.
      * Invalid definitions, collisions and missing or alias-only parent paths throw ConfigurationError.
      * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. Earlier routers and active attachments remain unchanged
      */
     register<
-        E,
-        R2,
+        E = never,
+        R2 = never,
         const S extends CommandArgumentSchema = {},
         GuardServices = never,
         RejectServices = never,
@@ -616,6 +618,7 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
             | readonly PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>[],
         AfterParseServices = never,
         AfterParseErrors = never,
+        const AP = unknown,
     >(
         command: Omit<
             PrefixCommand<
@@ -633,7 +636,7 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
                 NoInfer<R2> | AfterParseServices,
                 NoInfer<E> | AfterParseErrors
             >,
-            "arguments" | "guard"
+            "arguments" | "guard" | "afterParse"
         > & {
             /**
              * Named positional conversions in property order. Omitted leaves parsed `args` unrestricted and converted
@@ -646,16 +649,38 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
              * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
              */
             readonly guard?: G
-        },
+            /**
+             * One post-parse guard or a list of post-parse guards, run in order after argument conversion and before cooldown claims.
+             * Receives the converted `values` and any message narrowing from `guard`. The first that denies rejects with `CommandGuardRejected` without consuming a cooldown
+             */
+            readonly afterParse?:
+                | PrefixCommandAfterParseGuard<
+                      [unknown] extends [NoInfer<AP>] ? NoInfer<E> | AfterParseErrors : unknown,
+                      [unknown] extends [NoInfer<AP>] ? NoInfer<R2> | AfterParseServices : unknown,
+                      S,
+                      M,
+                      G
+                  >
+                | readonly PrefixCommandAfterParseGuard<
+                      [unknown] extends [NoInfer<AP>] ? NoInfer<E> | AfterParseErrors : unknown,
+                      [unknown] extends [NoInfer<AP>] ? NoInfer<R2> | AfterParseServices : unknown,
+                      S,
+                      M,
+                      G
+                  >[]
+        } & AP,
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<
-        | R
-        | R2
-        | GuardServices
-        | CommandRequirements<{ readonly guard: G }>
-        | RejectServices
-        | CooldownServices
-        | AfterParseServices,
+        NoInfer<
+            | R
+            | R2
+            | GuardServices
+            | CommandRequirements<{ readonly guard: G }>
+            | RejectServices
+            | CooldownServices
+            | AfterParseServices
+            | CommandRequirements<{ readonly afterParse: AP[keyof AP & "afterParse"] }>
+        >,
         M
     >
     /**
@@ -863,7 +888,10 @@ interface StoredNativeCommand<M extends MessageCore> extends PrefixCommandDefini
     ) => Effect.Effect<unknown, unknown, unknown>
 }
 
-class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message> implements PrefixCommandRouter<R, M> {
+class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Message> implements PrefixCommandRouter<
+    R,
+    M
+> {
     readonly #registry: PrefixCommandRegistry<StoredNativeCommand<M>, M>
     readonly #settings: NativeRouterSettings<M>
 
@@ -884,77 +912,14 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
         return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
     }
 
-    register<
-        E,
-        R2,
-        const S extends CommandArgumentSchema = {},
-        GuardServices = never,
-        RejectServices = never,
-        CooldownServices = never,
-        GuardErrors = never,
-        RejectErrors = never,
-        CooldownErrors = never,
-        const G extends PrefixCommandGuard<unknown, unknown, M> | readonly PrefixCommandGuard<unknown, unknown, M>[] =
-            | PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>
-            | readonly PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>[],
-        AfterParseServices = never,
-        AfterParseErrors = never,
-    >(
-        command: Omit<
-            PrefixCommand<
-                E,
-                R2,
-                S,
-                M,
-                NoInfer<R2> | GuardServices,
-                NoInfer<R2> | RejectServices,
-                NoInfer<R2> | CooldownServices,
-                NoInfer<E> | GuardErrors,
-                NoInfer<E> | RejectErrors,
-                NoInfer<E> | CooldownErrors,
-                G,
-                NoInfer<R2> | AfterParseServices,
-                NoInfer<E> | AfterParseErrors
-            >,
-            "arguments" | "guard"
-        > & {
-            /**
-             * Named positional conversions in property order. Omitted leaves parsed `args` unrestricted and converted
-             * `values` empty. When `E` and `R2` are passed explicitly without `S`, keys are rejected so `values` cannot
-             * silently collapse to `{}`
-             */
-            readonly arguments?: S & ([keyof NoInfer<S>] extends [never] ? Readonly<Record<string, never>> : unknown)
-            /**
-             * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
-             * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
-             */
-            readonly guard?: G
-        },
-        options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<
-        | R
-        | R2
-        | GuardServices
-        | CommandRequirements<{ readonly guard: G }>
-        | RejectServices
-        | CooldownServices
-        | AfterParseServices,
-        M
-    > {
+    register(command: unknown, options?: PrefixCommandRegistrationOptions): PrefixCommandRouter<never, M> {
         return localSetup(() =>
             freezeRouter(
-                new NativePrefixCommandRouterOwner<
-                    | R
-                    | R2
-                    | GuardServices
-                    | CommandRequirements<{ readonly guard: G }>
-                    | RejectServices
-                    | CooldownServices
-                    | AfterParseServices,
-                    M
-                >(
+                new NativePrefixCommandRouterOwner<never, M>(
                     this.#registry.register(
-                        readCaller(() => snapshotNativeCommand(command)),
+                        readCaller(() =>
+                            snapshotNativeCommand(command as PrefixCommand<unknown, unknown, CommandArgumentSchema, M>),
+                        ),
                         options,
                     ),
                     this.#settings,

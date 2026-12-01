@@ -1136,7 +1136,7 @@ export function replyInput(
     input = messageObject(input)
     if (!record(input))
         return invalid(inputValidationFailure("input", "type", "Reply input must be a string or an object"))
-    if ("messageReference" in input)
+    if (input.messageReference !== undefined)
         return invalid(
             inputValidationFailure(
                 "messageReference",

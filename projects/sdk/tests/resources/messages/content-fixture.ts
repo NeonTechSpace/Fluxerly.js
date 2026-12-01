@@ -7,6 +7,7 @@ import {
     type Message,
     type CollectorResult,
     type EmbedInput,
+    type ReplyInput,
 } from "../../../src/index.js"
 import type { CollectorLimits } from "../../../src/collectors.js"
 import { createClient as createNative } from "../../../src/effect.js"
@@ -145,7 +146,7 @@ export async function driver(mode: Mode, maxBytes = 1_000_000) {
     return {
         send: (input: MessageInput): Promise<Message> =>
             regular ? settle(regular.messages.send("20", input)) : settle(native!.messages.send("20", input)),
-        reply: (input: MessageInput): Promise<Message> =>
+        reply: (input: ReplyInput): Promise<Message> =>
             regular ? settle(regular.messages.reply(target, input)) : settle(native!.messages.reply(target, input)),
         edit: (input: EditMessageInput): Promise<Message> =>
             regular ? settle(regular.messages.edit(target, input)) : settle(native!.messages.edit(target, input)),

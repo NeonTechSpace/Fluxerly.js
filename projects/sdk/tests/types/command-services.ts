@@ -6,12 +6,14 @@ import { Context, Data, Effect, type Scope } from "effect"
 import {
     commands,
     defineBot,
+    guards,
     runBot,
     type BotCommandEntries,
     type BotEvents,
     type BotEventServices,
     type CommandRequirements,
     type CooldownStore,
+    type MemberReference,
     type Message,
     type MessageCore,
     type PrefixCommandGuard,
@@ -538,4 +540,262 @@ export const explicitReadyTestTooNarrow = createTestBot<
         partitionReady: () => Metrics.use((metrics) => metrics.count),
         commands: {},
     },
+})
+
+// PrefixCommandRouter<out R> is covariant in R and refuses silent service erasure
+declare const dbRouter: PrefixCommandRouter<Database>
+declare const plainRouter: PrefixCommandRouter<never>
+export const routerWidensToUnion: PrefixCommandRouter<Database | Metrics> = dbRouter
+export const routerWidensToUnknown: PrefixCommandRouter<unknown> = dbRouter
+export const plainRouterWidensToDb: PrefixCommandRouter<Database> = plainRouter
+// @ts-expect-error A router requiring Database cannot be assigned to PrefixCommandRouter<never>
+export const routerCannotEraseServices: PrefixCommandRouter<never> = dbRouter
+// @ts-expect-error A router requiring Database cannot be assigned to PrefixCommandRouter (default R = never)
+export const routerCannotEraseDefaultServices: PrefixCommandRouter = dbRouter
+// @ts-expect-error A router requiring Database cannot be assigned to PrefixCommandRouter<Metrics>
+export const routerCannotSwapServices: PrefixCommandRouter<Metrics> = dbRouter
+
+// Union router callbacks keep every branch's services across runBot, createTestBot and defineBot
+type UnionRouterOptions =
+    | {
+          readonly prefix: string
+          readonly commands: (router: PrefixCommandRouter<never, Message>) => PrefixCommandRouter<Database, Message>
+      }
+    | {
+          readonly prefix: string
+          readonly commands: (router: PrefixCommandRouter<never, Message>) => PrefixCommandRouter<Metrics, Message>
+      }
+declare const unionRouterOptions: UnionRouterOptions
+
+export const unionRouterRun = runBot({ token: undefined, commands: unionRouterOptions })
+export const unionRouterRunRequires: Assert<Equal<Requirements<typeof unionRouterRun>, Database | Metrics>> = true
+export const unionRouterTest = createTestBot({ commands: unionRouterOptions })
+export const unionRouterTestRequires: Assert<Equal<Requirements<typeof unionRouterTest>, Database | Metrics>> = true
+const unionRouterDefined = defineBot({ commands: unionRouterOptions })
+export const unionRouterDefinedRun = runBot({ token: undefined, ...unionRouterDefined })
+export const unionRouterDefinedRunRequires: Assert<
+    Equal<Requirements<typeof unionRouterDefinedRun>, Database | Metrics>
+> = true
+export const unionRouterDefinedTest = createTestBot(unionRouterDefined)
+export const unionRouterDefinedTestRequires: Assert<
+    Equal<Requirements<typeof unionRouterDefinedTest>, Database | Metrics>
+> = true
+
+// Union router callback with selected messageFields keeps every branch's services
+type SelectedUnionRouterOptions =
+    | {
+          readonly prefix: string
+          readonly commands: (
+              router: PrefixCommandRouter<never, EmbedsOnly>,
+          ) => PrefixCommandRouter<Database, EmbedsOnly>
+      }
+    | {
+          readonly prefix: string
+          readonly commands: (
+              router: PrefixCommandRouter<never, EmbedsOnly>,
+          ) => PrefixCommandRouter<Metrics, EmbedsOnly>
+      }
+declare const selectedUnionRouterOptions: SelectedUnionRouterOptions
+export const selectedUnionRouterRun = runBot({
+    token: undefined,
+    messageFields: ["embeds"],
+    commands: selectedUnionRouterOptions,
+})
+export const selectedUnionRouterRunRequires: Assert<
+    Equal<Requirements<typeof selectedUnionRouterRun>, Database | Metrics>
+> = true
+
+// Malformed/void router callbacks are rejected on commands.commands across defineBot, runBot and createTestBot
+export const voidCallbackRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error Forgetting to return the registered router is rejected
+        commands: (router) => {
+            router.register({ name: "ping", execute: () => Effect.void })
+        },
+    },
+})
+export const voidCallbackDefine = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error Forgetting to return the registered router is rejected
+        commands: (router) => {
+            router.register({ name: "ping", execute: () => Effect.void })
+        },
+    },
+})
+export const voidCallbackTest = createTestBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error Forgetting to return the registered router is rejected
+        commands: (router) => {
+            router.register({ name: "ping", execute: () => Effect.void })
+        },
+    },
+})
+export const badReturnCallbackRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A function returning a non-router value is rejected
+        commands: () => 123,
+    },
+})
+export const badReturnCallbackDefine = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A function returning a non-router value is rejected
+        commands: () => 123,
+    },
+})
+export const badReturnCallbackTest = createTestBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A function returning a non-router value is rejected
+        commands: () => 123,
+    },
+})
+
+// Empty batches, Function-named string command keys (bind, call, apply) and valid router callbacks keep working
+export const emptyBatchRun = runBot({ token: undefined, commands: { prefix: "!", commands: {} } })
+export const emptyBatchDefine = defineBot({ commands: { prefix: "!", commands: {} } })
+export const emptyBatchTest = createTestBot({ commands: { prefix: "!", commands: {} } })
+export const functionNamedCommandsRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        commands: {
+            bind: { execute: () => Database.use((database) => database.prefix) },
+            call: { execute: () => Metrics.use((metrics) => metrics.count) },
+            apply: { execute: () => Effect.void },
+        },
+    },
+})
+export const functionNamedCommandsRequires: Assert<
+    Equal<Requirements<typeof functionNamedCommandsRun>, Database | Metrics>
+> = true
+export const validCallbackDefine = defineBot({
+    commands: {
+        prefix: "!",
+        commands: (router) =>
+            router.register({ name: "ping", execute: () => Database.use((database) => database.prefix) }),
+    },
+})
+export const validCallbackRun = runBot({ token: undefined, ...validCallbackDefine })
+export const validCallbackRunRequires: Assert<Equal<Requirements<typeof validCallbackRun>, Database>> = true
+export const validCallbackTest = createTestBot(validCallbackDefine)
+export const validCallbackTestRequires: Assert<Equal<Requirements<typeof validCallbackTest>, Database>> = true
+export const directInlineCallbackRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        commands: (router) =>
+            router
+                .register({ name: "ping", execute: () => Database.use((database) => database.prefix) })
+                .registerMany({ count: { execute: () => Metrics.use((metrics) => metrics.count) } }),
+    },
+})
+export const directInlineCallbackRunRequires: Assert<
+    Equal<Requirements<typeof directInlineCallbackRun>, Database | Metrics>
+> = true
+export const directInlineCallbackTest = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: (router) =>
+            router.register({ name: "ping", execute: () => Database.use((database) => database.prefix) }),
+    },
+})
+export const directInlineCallbackTestRequires: Assert<Equal<Requirements<typeof directInlineCallbackTest>, Database>> =
+    true
+export const explicitRouterServicesTooNarrow = runBot<
+    undefined,
+    unknown,
+    Readonly<Record<string, unknown>>,
+    BotCommandEntries<Readonly<Record<string, unknown>>>,
+    Database
+>({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error Metrics is not in explicit RouterServices
+        commands: (router) =>
+            router.register({ name: "count", execute: () => Metrics.use((metrics) => metrics.count) }),
+    },
+})
+
+// Heterogeneous afterParse arrays in register allow mixing guards.canManage and custom guards with distinct errors and services
+export const heterogeneousAfterParseCanManage = commands.create({ prefix: "!" }).register({
+    name: "kick",
+    guard: guards.guildOnly(),
+    arguments: { target: { type: "member" } },
+    afterParse: [
+        guards.canManage("target"),
+        ({ message, values }) => {
+            const guildId: Assert<Equal<typeof message.guildId, string>> = true
+            const target: Assert<Equal<typeof values.target, MemberReference>> = true
+            void [guildId, target]
+            return Auth.use((auth) => auth.allowed).pipe(
+                Effect.flatMap((allowed) => (allowed ? Effect.succeed(true as const) : Effect.fail(new AuthError()))),
+            )
+        },
+    ],
+    execute: ({ message, values }) => {
+        const guildId: Assert<Equal<typeof message.guildId, string>> = true
+        const target: Assert<Equal<typeof values.target, MemberReference>> = true
+        void [guildId, target]
+        return Database.use((database) => database.prefix)
+    },
+})
+export const heterogeneousAfterParseCanManageRequires: Assert<
+    Equal<RouterServices<typeof heterogeneousAfterParseCanManage>, Auth | Database>
+> = true
+
+export const heterogeneousAfterParseTwoCustom = commands.create({ prefix: "!" }).register({
+    name: "audit",
+    arguments: { note: { type: "text" } },
+    afterParse: [
+        ({ values }) => {
+            const note: Assert<Equal<typeof values.note, string>> = true
+            void note
+            return Database.use((database) => database.prefix).pipe(Effect.andThen(Effect.fail(new DbError())))
+        },
+        () => Metrics.use((metrics) => metrics.count).pipe(Effect.andThen(Effect.fail(new ReplyError()))),
+    ],
+    execute: () => Audit.use((audit) => audit.note),
+})
+export const heterogeneousAfterParseTwoCustomRequires: Assert<
+    Equal<RouterServices<typeof heterogeneousAfterParseTwoCustom>, Database | Metrics | Audit>
+> = true
+
+// Explicit <E, R2> bounds still reject disallowed afterParse services and errors
+export const explicitAfterParseTooNarrowService = commands.create({ prefix: "!" }).register<DbError, Database>({
+    name: "boundedService",
+    // @ts-expect-error Metrics is not in explicit R2
+    // @effect-diagnostics-next-line missingEffectContext:off
+    afterParse: [() => Metrics.use((metrics) => metrics.count).pipe(Effect.as(true as const))],
+    execute: () => Database.use((database) => database.prefix),
+})
+export const explicitAfterParseTooNarrowError = commands.create({ prefix: "!" }).register<DbError, never>({
+    name: "boundedError",
+    // @ts-expect-error AuthError is not in explicit E
+    // @effect-diagnostics-next-line missingEffectError:off
+    afterParse: [() => Effect.fail(new AuthError())],
+    execute: () => Effect.fail(new DbError()),
+})
+
+// guards.canManage still rejects missing or non-member argument names inside heterogeneous afterParse arrays
+commands.create({ prefix: "!" }).register({
+    name: "badCanManageName",
+    arguments: { target: { type: "member" } },
+    // @ts-expect-error "member" is not declared in arguments
+    afterParse: [guards.canManage("member"), () => Effect.succeed(true as const)],
+    execute: () => Effect.void,
+})
+commands.create({ prefix: "!" }).register({
+    name: "badCanManageType",
+    arguments: { target: { type: "text" } },
+    // @ts-expect-error "target" converts to string, not MemberReference
+    afterParse: [guards.canManage("target"), () => Effect.succeed(true as const)],
+    execute: () => Effect.void,
 })

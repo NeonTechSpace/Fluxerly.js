@@ -524,32 +524,35 @@ test("native command feedback preserves caller context and does not execute reje
     const executed: string[] = []
     const FeedbackService = Context.Service<{ readonly value: "native-context" }>("command-feedback")
     const store = nativeCommands.memoryCooldowns({ maxEntries: 1 })
-    let router = nativeCommands.create({ prefix: "!" })
-    router = router.register({
-        name: "blocked",
-        guard: () => Effect.succeed(false),
-        onReject: ({ message }, rejection) =>
-            Effect.service(FeedbackService).pipe(
-                Effect.tap(({ value }) =>
-                    Effect.sync(() => feedback.push({ content: `${value}:${message.content}`, tag: rejection._tag })),
+    const router = nativeCommands
+        .create({ prefix: "!" })
+        .register({
+            name: "blocked",
+            guard: () => Effect.succeed(false),
+            onReject: ({ message }, rejection) =>
+                Effect.service(FeedbackService).pipe(
+                    Effect.tap(({ value }) =>
+                        Effect.sync(() =>
+                            feedback.push({ content: `${value}:${message.content}`, tag: rejection._tag }),
+                        ),
+                    ),
                 ),
-            ),
-        execute: () => Effect.sync(() => executed.push("blocked")),
-    })
-    router = router.register({
-        name: "active",
-        cooldown: { store, durationMs: 60_000 },
-        onReject: ({ message }, rejection) =>
-            Effect.sync(() => {
-                const retryAtMs = rejection._tag === "CommandGuardRejected" ? undefined : rejection.retryAtMs
-                feedback.push({
-                    content: message.content,
-                    tag: rejection._tag,
-                    ...(retryAtMs === undefined ? {} : { retryAtMs }),
-                })
-            }),
-        execute: () => Effect.sync(() => executed.push("active")),
-    })
+            execute: () => Effect.sync(() => executed.push("blocked")),
+        })
+        .register({
+            name: "active",
+            cooldown: { store, durationMs: 60_000 },
+            onReject: ({ message }, rejection) =>
+                Effect.sync(() => {
+                    const retryAtMs = rejection._tag === "CommandGuardRejected" ? undefined : rejection.retryAtMs
+                    feedback.push({
+                        content: message.content,
+                        tag: rejection._tag,
+                        ...(retryAtMs === undefined ? {} : { retryAtMs }),
+                    })
+                }),
+            execute: () => Effect.sync(() => executed.push("active")),
+        })
     await Effect.runPromise(
         router
             .attach(client)

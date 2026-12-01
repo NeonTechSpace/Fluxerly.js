@@ -538,7 +538,7 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
 export function createTestBot<
     const F extends MessageFields | undefined = undefined,
     const Events = unknown,
-    const S extends Readonly<Record<string, unknown>> = {},
+    const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
     const C extends BotCommandEntries<S> = BotCommandEntries<S>,
     RouterServices = never,
     OptionsError = never,
@@ -558,7 +558,7 @@ export function createTestBot<
             SelectedMessage<F>,
             S,
             C,
-            RouterServices,
+            [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
             G

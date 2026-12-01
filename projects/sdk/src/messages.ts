@@ -701,7 +701,11 @@ export type MessageInput = MessageBody & {
  *
  * @category Messages
  */
-export type ReplyInput = MessageBody & Pick<MessageInput, "allowedMentions" | "flags" | "nonce" | "tts">
+export type ReplyInput = MessageBody &
+    Pick<MessageInput, "allowedMentions" | "flags" | "nonce" | "tts"> & {
+        /** The target argument supplies the reply reference, so do not set messageReference here */
+        readonly messageReference?: never
+    }
 
 /** Input for copying a source message into a new forward.
  * Fluxer captures the source. The SDK does not fetch it, check access beforehand or upload new content.

@@ -349,3 +349,36 @@ test.each(modes)(
         expect(requests).not.toContain("POST /api/v1/guilds/200/members-search")
     },
 )
+
+test.each(modes)(
+    "%s member search traversal accepts explicit limit: undefined, reads it once, and rejects defined values",
+    async (mode) => {
+        const api = await setup(mode)
+        const sent: Record<string, unknown>[] = []
+        stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+            const body = JSON.parse(String(init.body))
+            sent.push(body)
+            return page(["301"], 1)
+        })
+        let limitReads = 0
+        const filters = { isBot: false }
+        Object.defineProperty(filters, "limit", {
+            enumerable: true,
+            get() {
+                limitReads += 1
+                return limitReads === 1 ? undefined : 10
+            },
+        })
+        const items = await collect(api.iterate(filters as never, { maxItems: 2, pageSize: 2 }))
+        expect(items.map((item) => item.userId)).toEqual(["301"])
+        expect(limitReads).toBe(1)
+        expect(sent).toEqual([{ limit: 2, offset: 0, is_bot: false }])
+
+        for (const badFilters of [{ isBot: false, limit: 10 }, { limit: null }])
+            await expect(collect(api.iterate(badFilters as never, { maxItems: 2 }))).rejects.toMatchObject({
+                reason: "input",
+                inputValidation: { path: "filters", constraint: "allowedFields" },
+            })
+        expect(sent).toHaveLength(1)
+    },
+)

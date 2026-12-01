@@ -123,27 +123,36 @@ export type BotCommandEntries<S> = Readonly<
 >
 
 /**
- * The services required by the router-level callbacks of a runBot commands option O: A prefix resolver, onReject,
- * each use middleware, onUnmatched, onError and partitionReady. The functions runBot, defineBot and createTestBot add
- * them to their own requirements. A text prefix, a reply setting such as onReject "reply", and a callback that returns
- * no Effect require nothing
+ * The services required by the router-level callbacks and router-builder callbacks of a runBot commands option O: A
+ * prefix resolver, onReject, each use middleware, onUnmatched, onError, partitionReady and any commands router callback.
+ * The functions runBot, defineBot and createTestBot add them to their own requirements. A text prefix, a reply setting
+ * such as onReject "reply", and a callback that returns no Effect or requires no services require nothing
  *
  * @category Commands
  */
 export type BotCommandCallbackServices<O> =
     // Each member of a union of options is read on its own, so a callback that only some members have still counts
     O extends unknown
-        ?
-              | O[keyof O & ("prefix" | "onReject" | "onUnmatched" | "onError" | "partitionReady")]
-              | (O[keyof O & "use"] & readonly unknown[])[number] extends infer Callback
-            ? Callback extends (...args: never[]) => infer Returned
-                ? Returned extends Effect.Effect<unknown, unknown, infer R>
-                    ? unknown extends R
-                        ? never
-                        : R
+        ? | (
+                | O[keyof O & ("prefix" | "onReject" | "onUnmatched" | "onError" | "partitionReady")]
+                | (O[keyof O & "use"] & readonly unknown[])[number] extends infer Callback
+                ? Callback extends (...args: never[]) => infer Returned
+                    ? Returned extends Effect.Effect<unknown, unknown, infer R>
+                        ? unknown extends R
+                            ? never
+                            : R
+                        : never
                     : never
-                : never
-            : never
+                : never)
+          | (O[keyof O & "commands"] extends infer Commands
+                ? Commands extends (...args: never[]) => infer Returned
+                    ? Returned extends PrefixCommandRouter<infer R, MessageCore>
+                        ? unknown extends R
+                            ? never
+                            : R
+                        : never
+                    : never
+                : never)
         : never
 
 /**
@@ -180,7 +189,11 @@ export interface BotCommandsOptions<
      * client, and runBot fails with ApplicationError whose source is "runBot commands" and whose cause is the thrown value
      */
     readonly commands:
-        | (C & PrefixCommandBatch<M, S, G>)
+        | (C &
+              PrefixCommandBatch<M, S, G> & {
+                  /** Rejects function values on the batch branch so a malformed router callback fails typechecking */
+                  readonly [Symbol.hasInstance]?: never
+              })
         | ((router: PrefixCommandRouter<never, M>) => PrefixCommandRouter<RouterServices, M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
@@ -498,7 +511,7 @@ export function installNativeTestBot(
 export function defineBot<
     const F extends MessageFields | undefined = undefined,
     const Events = unknown,
-    const S extends Readonly<Record<string, unknown>> = {},
+    const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
     const C extends BotCommandEntries<S> = BotCommandEntries<S>,
     RouterServices = never,
     OptionsError = never,
@@ -519,7 +532,7 @@ export function defineBot<
             SelectedMessage<F>,
             S,
             C,
-            RouterServices,
+            [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
             G
@@ -635,7 +648,7 @@ export function defineBot<
 export function runBot<
     const F extends MessageFields | undefined = undefined,
     const Events = unknown,
-    const S extends Readonly<Record<string, unknown>> = {},
+    const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
     const C extends BotCommandEntries<S> = BotCommandEntries<S>,
     RouterServices = never,
     OptionsError = never,
@@ -653,7 +666,7 @@ export function runBot<
             SelectedMessage<F>,
             S,
             C,
-            RouterServices,
+            [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
             G
@@ -768,17 +781,5 @@ export function runBot<
             () => standaloneBotLogger(clientOptions, true),
         )
         return run
-    }) as Effect.Effect<
-        void,
-        ConnectError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError,
-        Exclude<
-            | BotEventServices<Events>
-            | BatchRequirements<C>
-            | RouterServices
-            | OptionsServices
-            | SetupServices
-            | ReadyServices,
-            Scope.Scope
-        >
-    >
+    }) as never
 }

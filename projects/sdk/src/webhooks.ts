@@ -406,8 +406,13 @@ export type WebhookClientOptions = (
            * applies to the token in a path. Keep it out of logs and public source code
            */
           readonly token: string
+          /** Do not combine a plain token with WebhookCredentials */
+          readonly revealToken?: never
       }
-    | WebhookCredentials
+    | (WebhookCredentials & {
+          /** Do not combine WebhookCredentials with a plain token */
+          readonly token?: never
+      })
 ) & {
     /**
      * Choose the Fluxer instance that hosts this webhook, not its destination community. Omit this setting for hosted Fluxer.

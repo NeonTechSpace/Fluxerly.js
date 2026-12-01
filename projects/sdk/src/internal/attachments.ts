@@ -205,6 +205,71 @@ export function encodeAttachments(value: unknown, edit: boolean, waveformTarget:
     return { metadata: metadataValues, files, uploadedFilenames }
 }
 
+const retainedAttachmentKeys = ["id", "title", "description"] as const
+const byteAttachmentKeys = [
+    "data",
+    "filename",
+    "contentType",
+    "title",
+    "description",
+    "spoiler",
+    "explicitMedia",
+    "duration",
+    "waveform",
+] as const
+const fileAttachmentKeys = [
+    "file",
+    "filename",
+    "contentType",
+    "title",
+    "description",
+    "spoiler",
+    "explicitMedia",
+    "duration",
+    "waveform",
+] as const
+const streamAttachmentKeys = [
+    "stream",
+    "size",
+    "filename",
+    "contentType",
+    "title",
+    "description",
+    "spoiler",
+    "explicitMedia",
+    "duration",
+    "waveform",
+] as const
+const allAttachmentKeys = [
+    "id",
+    "data",
+    "file",
+    "stream",
+    "size",
+    "filename",
+    "contentType",
+    "title",
+    "description",
+    "spoiler",
+    "explicitMedia",
+    "duration",
+    "waveform",
+] as const
+
+/** Reject unknown keys and any key disallowed for this attachment variant when its value is not undefined */
+function attachmentKeyFailure(
+    item: Record<string, unknown>,
+    field: (key: string) => unknown,
+    allowedKeys: readonly string[],
+    subject: string,
+): InputValidationFailure | undefined {
+    const unknown = unsupportedKeyFailure(item, allAttachmentKeys, "attachments[]", subject)
+    if (unknown) return unknown
+    const disallowed = allAttachmentKeys.find((key) => !allowedKeys.includes(key) && field(key) !== undefined)
+    if (disallowed === undefined) return undefined
+    return unsupportedKeyFailure({ [disallowed]: undefined }, allowedKeys, "attachments[]", subject)
+}
+
 /** Validate an attachment an edit keeps by ID, recording its ID in retained, and return its metadata */
 function encodeRetainedAttachment(
     item: Record<string, unknown>,
@@ -226,12 +291,7 @@ function encodeRetainedAttachment(
             "format",
             "Attachment IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
-    const unsupported = unsupportedKeyFailure(
-        item,
-        ["id", "title", "description"],
-        "attachments[]",
-        "A retained attachment",
-    )
+    const unsupported = attachmentKeyFailure(item, field, retainedAttachmentKeys, "A retained attachment")
     if (unsupported) return unsupported
     if (retained.has(retainedId))
         return inputValidationFailure("attachments[].id", "unique", "Retained attachment IDs must be unique")
@@ -260,26 +320,29 @@ function encodeAttachmentSource(
     item: Record<string, unknown>,
     field: (key: string) => unknown,
 ): SizedSource | InputValidationFailure {
-    if (Object.prototype.hasOwnProperty.call(item, "data")) return encodeByteSource(item, field)
-    if (Object.prototype.hasOwnProperty.call(item, "file")) return encodeFileSource(item, field)
-    if (Object.prototype.hasOwnProperty.call(item, "stream")) return encodeStreamSource(item, field)
-    return inputValidationFailure(
-        "attachments[]",
-        "required",
-        "Each new attachment must contain exactly one of data, file, or stream",
-    )
+    const hasData = field("data") !== undefined
+    const hasFile = field("file") !== undefined
+    const hasStream = field("stream") !== undefined
+    const sources = Number(hasData) + Number(hasFile) + Number(hasStream)
+    if (sources !== 1) {
+        const unknown = unsupportedKeyFailure(item, allAttachmentKeys, "attachments[]", "a new attachment")
+        if (unknown) return unknown
+        return inputValidationFailure(
+            "attachments[]",
+            sources === 0 ? "required" : "allowedFields",
+            "Each new attachment must contain exactly one of data, file, or stream",
+        )
+    }
+    if (hasData) return encodeByteSource(item, field)
+    if (hasFile) return encodeFileSource(item, field)
+    return encodeStreamSource(item, field)
 }
 
 function encodeByteSource(
     item: Record<string, unknown>,
     field: (key: string) => unknown,
 ): SizedSource | InputValidationFailure {
-    const unsupported = unsupportedKeyFailure(
-        item,
-        ["data", "filename", "contentType", "title", "description", "spoiler", "explicitMedia", "duration", "waveform"],
-        "attachments[]",
-        "A byte attachment",
-    )
+    const unsupported = attachmentKeyFailure(item, field, byteAttachmentKeys, "A byte attachment")
     if (unsupported) return unsupported
     const data = field("data")
     const buffer = data instanceof Uint8Array ? data.buffer : undefined
@@ -307,12 +370,7 @@ function encodeFileSource(
     item: Record<string, unknown>,
     field: (key: string) => unknown,
 ): SizedSource | InputValidationFailure {
-    const unsupported = unsupportedKeyFailure(
-        item,
-        ["file", "filename", "contentType", "title", "description", "spoiler", "explicitMedia", "duration", "waveform"],
-        "attachments[]",
-        "A file attachment",
-    )
+    const unsupported = attachmentKeyFailure(item, field, fileAttachmentKeys, "A file attachment")
     if (unsupported) return unsupported
     const file = field("file")
     const fileSize = fileSourceSize(file)
@@ -329,23 +387,7 @@ function encodeStreamSource(
     item: Record<string, unknown>,
     field: (key: string) => unknown,
 ): SizedSource | InputValidationFailure {
-    const unsupported = unsupportedKeyFailure(
-        item,
-        [
-            "stream",
-            "size",
-            "filename",
-            "contentType",
-            "title",
-            "description",
-            "spoiler",
-            "explicitMedia",
-            "duration",
-            "waveform",
-        ],
-        "attachments[]",
-        "A stream attachment",
-    )
+    const unsupported = attachmentKeyFailure(item, field, streamAttachmentKeys, "A stream attachment")
     if (unsupported) return unsupported
     const stream = field("stream")
     if (!streamSource(stream))

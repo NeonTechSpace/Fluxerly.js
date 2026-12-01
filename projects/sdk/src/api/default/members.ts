@@ -190,7 +190,10 @@ export interface Members {
      */
     iterateSearch(
         guildId: string,
-        filters: Omit<MemberSearchQuery, "limit">,
+        filters: Omit<MemberSearchQuery, "limit"> & {
+            /** Use limits.pageSize instead of filters.limit when iterating member search results */
+            readonly limit?: never
+        },
         limits: MemberSearchIterationLimits,
         options?: RequestOptions,
     ): AsyncIterable<

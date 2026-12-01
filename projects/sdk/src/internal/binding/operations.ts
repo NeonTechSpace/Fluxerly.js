@@ -682,7 +682,10 @@ function defineOperations<M extends MessageCore>() {
                 (
                     owner: Owner,
                     guildId: string,
-                    filters: Omit<MemberSearchQuery, "limit">,
+                    filters: Omit<MemberSearchQuery, "limit"> & {
+                        /** Use limits.pageSize instead of filters.limit when iterating member search results */
+                        readonly limit?: never
+                    },
                     limits: MemberSearchIterationLimits,
                     options?: RequestOptions,
                 ) => searchMemberPagination(owner, guildId, filters, limits, options),
@@ -933,7 +936,12 @@ function defineOperations<M extends MessageCore>() {
                 (
                     owner: Owner,
                     context: MessageSearchContext,
-                    filters: Omit<MessageSearchQuery, "limit" | "page">,
+                    filters: Omit<MessageSearchQuery, "limit" | "page"> & {
+                        /** Use limits.pageSize instead of filters.limit when iterating search results */
+                        readonly limit?: never
+                        /** Traversal manages page numbers automatically, so do not set filters.page */
+                        readonly page?: never
+                    },
                     limits: MessageSearchIterationLimits,
                     options?: RequestOptions,
                 ) => searchMessagePagination(owner, context, filters, limits, options),

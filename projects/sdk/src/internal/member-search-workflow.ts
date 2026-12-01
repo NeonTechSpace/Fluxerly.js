@@ -137,7 +137,8 @@ export function searchMemberPagination(
             )
         if (!record(filters))
             return invalid(inputValidationFailure("filters", "type", "Member search filters must be an object"))
-        if ("limit" in filters)
+        const rawFilters = filters as Record<string, unknown>
+        if (rawFilters.limit !== undefined)
             return invalid(
                 inputValidationFailure(
                     "filters",
@@ -200,7 +201,13 @@ export function searchMemberPagination(
                     "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
                 ),
             )
-        const validated = encodeMemberSearchQuery(filters)
+        const safeFilters = new Proxy(filters, {
+            get(target, key) {
+                if (key === "limit") return undefined
+                return Reflect.get(target, key, target)
+            },
+        })
+        const validated = encodeMemberSearchQuery(safeFilters)
         if (validated instanceof InputValidationFailure) return invalid(validated)
         const copied = validated.query
         const requestOptions = timeoutMs === undefined ? {} : { timeoutMs }
