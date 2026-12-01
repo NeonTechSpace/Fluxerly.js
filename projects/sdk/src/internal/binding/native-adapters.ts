@@ -81,10 +81,8 @@ export const nativeAttachmentStream =
                 if (consumed) return Effect.fail(usedAttachmentStream())
                 consumed = true
                 return Effect.gen(function* () {
-                    const source = yield* Effect.acquireRelease(
-                        Effect.interruptible(owner.streamAttachment(attachment, options)),
-                        (source) => source.closeEffect,
-                    )
+                    const scope = yield* Effect.scope
+                    const source = yield* owner.streamAttachment(attachment, options, scope)
                     return Stream.unfold(undefined, () =>
                         source.next.pipe(
                             Effect.map((chunk) => (chunk === undefined ? undefined : ([chunk, undefined] as const))),

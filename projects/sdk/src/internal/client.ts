@@ -469,9 +469,10 @@ export class ClientOwner<M extends MessageCore = Message> {
     streamAttachment(
         attachment: Attachment,
         options?: AttachmentDownloadOptions,
+        scope?: Scope.Scope,
     ): Effect.Effect<AttachmentDownloadSource, AttachmentDownloadFailure> {
         return this.#open(
-            (token) => this.rest.openDownload(token, attachment, options),
+            (token) => this.rest.openDownload(token, attachment, options, scope),
             () => new ClientClosedError(),
         )
     }

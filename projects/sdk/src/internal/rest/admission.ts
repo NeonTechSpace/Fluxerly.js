@@ -8,13 +8,15 @@
  * their own slots so upload sources cannot starve their own reads, and closure fails every waiting request.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { ClientClosedError } from "#sdk/errors"
 import { maximumTimerMs } from "../clock.js"
+import { mapCause } from "../effect-failures.js"
 import type { LogicalScheduler, LogicalTimer } from "../logical-scheduler.js"
 import { RateLimits } from "../rate-limits.js"
-import { RestFailure } from "./classify.js"
+import { RestFailure, restFailures } from "./classify.js"
 import { concurrencyPerShard, defaultRestConfiguration, maximumConcurrency, type RestConfiguration } from "./options.js"
 
 /** Longest client pause that repeated unidentified 429s grow to, unless a 429 itself asks for longer */
@@ -371,6 +373,23 @@ export class RestAdmission {
 
     /** Wait for a slot. The returned function releases it, is safe to call more than once and identifies the attempt */
     acquire(request: AdmissionRequest): Effect.Effect<AdmissionRelease, RestFailure | ClientClosedError> {
+        return this.withSlot(request, (release) => Effect.succeed(release), {
+            shouldRelease: (exit) => Exit.isFailure(exit),
+        })
+    }
+
+    /**
+     * Wait for a slot with interruption enabled only while waiting and while running use, never between slot grant and
+     * cleanup registration, so interruption cannot drop a granted slot or probe
+     */
+    withSlot<A, E, R, AE = RestFailure | ClientClosedError>(
+        request: AdmissionRequest,
+        use: (release: AdmissionRelease) => Effect.Effect<A, E, R>,
+        options?: {
+            readonly mapAcquireFailure?: (error: RestFailure | ClientClosedError) => AE
+            readonly shouldRelease?: (exit: Exit.Exit<A, E>) => boolean
+        },
+    ): Effect.Effect<A, E | AE, R> {
         const {
             route,
             group,
@@ -381,13 +400,21 @@ export class RestAdmission {
             media = false,
             probe = true,
         } = request
+        const mapAcquireFailure = options?.mapAcquireFailure
+        const shouldRelease = options?.shouldRelease ?? (() => true)
         return Effect.uninterruptibleMask((restore) =>
-            Effect.suspend(() => {
-                if (this.#closed) return Effect.fail(new ClientClosedError())
+            Effect.suspend((): Effect.Effect<A, E | AE, R> => {
+                const failAcquire = (cause: Cause.Cause<RestFailure | ClientClosedError>): Effect.Effect<never, AE> =>
+                    Effect.failCause(
+                        mapAcquireFailure === undefined
+                            ? (cause as Cause.Cause<AE>)
+                            : mapCause(cause, restFailures, mapAcquireFailure),
+                    )
+                if (this.#closed) return failAcquire(Cause.fail(new ClientClosedError()))
                 // A new request may enter directly when there is no backlog and a slot is available
                 if (!this.hasRoom(bytes)) {
                     this.onBusy()
-                    return Effect.fail(new RestFailure({ reason: "busy", outcome: "notDispatched" }))
+                    return failAcquire(Cause.fail(new RestFailure({ reason: "busy", outcome: "notDispatched" })))
                 }
                 let item: Pending | undefined
                 let handedOff = false
@@ -420,13 +447,17 @@ export class RestAdmission {
                         }
                     })
                 })
-                return restore(wait).pipe(
-                    Effect.onExit((exit) => {
-                        if (Exit.isSuccess(exit)) {
-                            handedOff = true
-                            return Effect.void
+                return Effect.exit(restore(wait)).pipe(
+                    Effect.flatMap((acquired): Effect.Effect<A, E | AE, R> => {
+                        if (Exit.isFailure(acquired)) {
+                            if (item?.release !== undefined) item.release()
+                            return failAcquire(acquired.cause)
                         }
-                        return item?.release !== undefined ? Effect.sync(item.release) : Effect.void
+                        handedOff = true
+                        const release = acquired.value
+                        return restore(Effect.suspend(() => use(release))).pipe(
+                            Effect.onExit((exit) => (shouldRelease(exit) ? Effect.sync(release) : Effect.void)),
+                        )
                     }),
                 )
             }),

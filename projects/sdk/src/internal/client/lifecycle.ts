@@ -202,7 +202,8 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
     return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
             const lifecycle = state.lifecycle
-            if (lifecycle.kind !== "open") return yield* Effect.fail(new ClientClosedError())
+            if (lifecycle.kind !== "open" || scope.state._tag === "Closed")
+                return yield* Effect.fail(new ClientClosedError())
             if (lifecycle.state === "Connected") return
             if (lifecycle.state !== "Disconnected") return yield* Effect.fail(new ClientBusyError())
             const { configuration } = lifecycle
@@ -245,19 +246,33 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
             const trackReady = state.subscribe((next) => {
                 if (next === "Connected") becameReady = true
             })
+            let cleaned = false
+            const cleanupUnready = () => {
+                if (cleaned) return
+                cleaned = true
+                trackReady()
+                if (!becameReady && !state.closingOrClosed()) {
+                    if (state.worker?.run === run) state.worker = undefined
+                    state.setLiveState("Disconnected")
+                }
+            }
+            // Start as uninterruptible so Effect.onExit is always installed even if interrupted before the first turn
             const fiber = yield* Effect.forkIn(
                 sharding.supervise(configuration, startup, run).pipe(
                     Effect.provideService(Clock.Clock, logical.clock),
+                    Effect.interruptible,
                     Effect.onExit((exit) =>
                         Effect.gen(function* () {
-                            trackReady()
                             run.exit = exit
                             const closing = state.closingOrClosed()
                             const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
                             const defect = Exit.isFailure(exit) && Cause.hasDies(exit.cause)
-                            if (closing && !defect) Deferred.doneUnsafe(startup, Effect.fail(new ClientClosedError()))
-                            else Deferred.doneUnsafe(startup, exit)
                             if (becameReady || defect) {
+                                cleaned = true
+                                trackReady()
+                                if (closing && !defect)
+                                    Deferred.doneUnsafe(startup, Effect.fail(new ClientClosedError()))
+                                else Deferred.doneUnsafe(startup, exit)
                                 const current = yield* Effect.withFiber((running) => Effect.succeed(running))
                                 const startedAt = Date.now()
                                 if (!closing) logShutdownStart(logging, current.context, true, "the connection ended")
@@ -304,9 +319,10 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                                     state.terminal,
                                     interrupted && !Exit.isFailure(services) ? Effect.void : outcome,
                                 )
-                            } else if (!closing) {
-                                state.worker = undefined
-                                state.setLiveState("Disconnected")
+                            } else {
+                                cleanupUnready()
+                                if (closing) Deferred.doneUnsafe(startup, Effect.fail(new ClientClosedError()))
+                                else Deferred.doneUnsafe(startup, exit)
                             }
                         }),
                     ),
@@ -314,11 +330,22 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                     Effect.catchCause(() => Effect.void),
                 ),
                 scope,
+                { uninterruptible: true },
             )
             state.worker = { fiber, run }
-            // A shutdown can interrupt the worker before it runs, and then its exit handler above never runs.
-            // Startup still ends, with the same ClientClosedError a closing client gives, instead of waiting forever
-            fiber.addObserver(() => Deferred.doneUnsafe(startup, Effect.fail(new ClientClosedError())))
+            // A shutdown or pre-start cancellation can end the worker before its exit handler runs.
+            // Reset unready startup state and finish startup so the client never stays stuck in Connecting
+            fiber.addObserver((fiberExit) => {
+                if (!becameReady) cleanupUnready()
+                Deferred.doneUnsafe(
+                    startup,
+                    state.closingOrClosed() || scope.state._tag === "Closed"
+                        ? Effect.fail(new ClientClosedError())
+                        : Exit.isFailure(fiberExit)
+                          ? fiberExit
+                          : Effect.fail(new ClientClosedError()),
+                )
+            })
             return yield* restore(Deferred.await(startup)).pipe(
                 Effect.tap(() =>
                     Effect.sync(() => identity.logConnected({ plan: state.plan, logging, context: creator.context })),
@@ -326,6 +353,7 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                 Effect.onInterrupt(() =>
                     Effect.gen(function* () {
                         yield* Fiber.interrupt(fiber)
+                        cleanupUnready()
                         const exit = run.exit
                         if (exit && Exit.isFailure(exit) && Cause.hasDies(exit.cause))
                             return yield* Effect.failCause(exit.cause)

@@ -194,15 +194,14 @@ export function executeRestRequest<M extends MessageCore, A>(
                 const resolved = runtime.instance
                 const instance =
                     resolved ??
-                    (yield* Effect.acquireUseRelease(
-                        // Discovery is not an API request, so a global pause, such as one another child learned,
-                        // cannot hold it past the operation's deadline
-                        Effect.interruptible(
-                            runtime.admission.acquire({ route: "discovery", bytes, rateLimited: false }),
-                        ),
-                        () => runtime.resolveInstance(),
-                        (release) => Effect.sync(release),
-                    ).pipe(mapFailureCause(discoveryFailures, instanceFailure)))
+                    (yield* runtime.admission
+                        .withSlot(
+                            // Discovery is not an API request, so a global pause, such as one another child learned,
+                            // cannot hold it past the operation's deadline
+                            { route: "discovery", bytes, rateLimited: false },
+                            () => runtime.resolveInstance(),
+                        )
+                        .pipe(mapFailureCause(discoveryFailures, instanceFailure)))
                 if (!resolved) runtime.instance = instance
                 request = { ...request, instance }
                 if (request.directMessageUser !== undefined) {

@@ -36,6 +36,11 @@ export function withoutOwnedWorker<A, E, R>(effect: Effect.Effect<A, E, R>): Eff
     return Effect.provideService(effect, CurrentOwnedWorker, undefined)
 }
 
+/** Remove any registration-time owned-worker identity from a captured Context so the live invocation keeps its own */
+export function omitOwnedWorker(context: Context.Context<never>): Context.Context<never> {
+    return Context.omit(CurrentOwnedWorker)(context)
+}
+
 /** Read the owned-worker identity from a fiber context, if any */
 export function currentOwnedWorker(context: Context.Context<never>): OwnedWorker | undefined {
     return Context.get(context, CurrentOwnedWorker)

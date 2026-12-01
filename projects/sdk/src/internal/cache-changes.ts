@@ -10,11 +10,11 @@
  * logged and counted Warn. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
-import type * as Context from "effect/Context"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Fiber from "effect/Fiber"
-import type * as Scope from "effect/Scope"
+import * as Scope from "effect/Scope"
 import type { CacheChange, CacheObserverOptions } from "#sdk/cache"
 import type { CacheKind } from "#sdk/client"
 import { ConfigurationError } from "#sdk/errors"
@@ -23,10 +23,12 @@ import type { CacheObserver } from "#sdk/api/default/cache"
 import type { CacheObserver as NativeCacheObserver } from "#sdk/api/effect/cache"
 import { localValue } from "#sdk/internal/binding/execute"
 import type { ClientOwner } from "./client.js"
+import { omitOwnedWorker } from "./client/ownership.js"
 import { record as isRecord } from "./decode/primitives.js"
 import { suspendInput } from "./defects.js"
 import { throwIfErr } from "./failures.js"
 import type { ClientLogger } from "./logging.js"
+import { omitRejectionScope } from "./rejection-scope.js"
 import { unsupportedKeyHint } from "./suggest.js"
 
 /** One registered listener in either entry point's form */
@@ -316,7 +318,10 @@ export const nativeCacheOnChange =
                 return yield* Effect.die(new ConfigurationError("listener", "Cache change listener must be a function"))
             // Invalid options are misuse, so they become a defect rather than a typed failure
             const bounds = yield* observerBounds(options).pipe(Effect.orDie)
-            const services = (yield* Effect.context<R>()) as Context.Context<never>
+            // Each listener call keeps registration services, gets its own Scope and drops registration-time worker/rejection state
+            const services = omitRejectionScope(
+                omitOwnedWorker(Context.omit(Scope.Scope)((yield* Effect.context<R>()) as Context.Context<never>)),
+            )
             const hub = owner.cacheChanges
             const id = hub.nextId()
             const close = yield* Effect.acquireRelease(
@@ -326,7 +331,9 @@ export const nativeCacheOnChange =
                     const queue = new ListenerQueue(id, bounds, owner.logging, (change, done) => {
                         try {
                             const fiber = Effect.runForkWith(services)(
-                                Effect.suspend(() => listener(change) as Effect.Effect<unknown, unknown>),
+                                Effect.scoped(
+                                    Effect.suspend(() => listener(change) as Effect.Effect<unknown, unknown>),
+                                ),
                             )
                             running.add(fiber)
                             fiber.addObserver((exit) => {

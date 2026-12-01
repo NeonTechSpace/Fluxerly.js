@@ -10,13 +10,12 @@ import type * as Redacted from "effect/Redacted"
 import { responseFieldText } from "#sdk/api-errors"
 import type { ClientClosedError } from "#sdk/errors"
 import type { MessageCore } from "#sdk/messages"
-import { mapFailureCause } from "#sdk/internal/effect-failures"
 import { maskText } from "#sdk/internal/masking"
 import { metrics } from "#sdk/internal/metrics"
 import { emitObservation } from "#sdk/internal/observer"
 import { rateRoute, routeTemplate } from "#sdk/internal/rate-limits"
 import { retriesAsRead, runAttempt, type AttemptResult, type Request } from "./attempt.js"
-import { restFailures, RestFailure, type Outcome } from "./classify.js"
+import { RestFailure, type Outcome } from "./classify.js"
 import { busyWarnIntervalMs, type RestRuntime } from "./runtime.js"
 
 /** An attempt that a confirmed rate limit ended */
@@ -226,22 +225,16 @@ export function runExchange<M extends MessageCore, A>(
             const attempt = yield* Effect.uninterruptibleMask((restore) =>
                 Effect.exit(
                     restore(
-                        Effect.acquireUseRelease(
-                            Effect.interruptible(
-                                runtime.admission.acquire({
-                                    route: route.key,
-                                    group: `${request.method} ${template}`,
-                                    bytes,
-                                    until,
-                                    deadline,
-                                    // A signed storage PUT says nothing about Fluxer's API limit, so it never probes it
-                                    probe: request.put === undefined,
-                                }),
-                            ).pipe(
-                                mapFailureCause(restFailures, (error) =>
-                                    error instanceof RestFailure ? error.withOutcome(progress.outcome) : error,
-                                ),
-                            ),
+                        runtime.admission.withSlot(
+                            {
+                                route: route.key,
+                                group: `${request.method} ${template}`,
+                                bytes,
+                                until,
+                                deadline,
+                                // A signed storage PUT says nothing about Fluxer's API limit, so it never probes it
+                                probe: request.put === undefined,
+                            },
                             (admission) =>
                                 runtime.logical.now() >= deadline
                                     ? Effect.fail(new RestFailure({ reason: "timeout", outcome: progress.outcome }))
@@ -256,7 +249,10 @@ export function runExchange<M extends MessageCore, A>(
                                           retryCount,
                                           admission,
                                       }),
-                            (release) => Effect.sync(release),
+                            {
+                                mapAcquireFailure: (error) =>
+                                    error instanceof RestFailure ? error.withOutcome(progress.outcome) : error,
+                            },
                         ),
                     ),
                 ).pipe(

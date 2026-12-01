@@ -10,6 +10,7 @@
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import type * as Redacted from "effect/Redacted"
+import type * as Scope from "effect/Scope"
 import type { RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import { BotApplicationOperationError, type BotApplicationOperation } from "#sdk/application"
 import {
@@ -158,8 +159,9 @@ export class RestOwner<M extends MessageCore = Message> {
         token: Redacted.Redacted<string>,
         attachment: Attachment,
         options?: AttachmentDownloadOptions,
+        scope?: Scope.Scope,
     ): Effect.Effect<AttachmentDownloadSource, AttachmentDownloadFailure> {
-        return openAttachmentStream(this.#runtime, token, attachment, options)
+        return openAttachmentStream(this.#runtime, token, attachment, options, scope)
     }
 
     download(

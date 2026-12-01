@@ -435,6 +435,7 @@ export class InstanceResolver {
     #cached: ResolvedContext | undefined
     #active: ResolveTask | undefined
     #closed = false
+    #shutdown: Deferred.Deferred<void> | undefined
     /** Time before which discovery sends no request, after Fluxer rate-limited the last one */
     #coolUntil = 0
 
@@ -464,9 +465,29 @@ export class InstanceResolver {
         return this.configuration.bootstrap === hostedBootstrap
     }
 
-    #start(): Effect.Effect<ResolveTask> {
+    #finalizeTask(task: ResolveTask, exit: Exit.Exit<ResolvedContext, InternalResolveError>) {
+        if (task.done) return
+        // A rate-limited discovery holds every later discovery request until its wait ends
+        const limited = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === "Fail") : undefined
+        if (limited?._tag === "Fail" && limited.error instanceof RateLimitError && limited.error.retryAfterMs !== null)
+            this.#coolUntil = Math.max(this.#coolUntil, this.now() + limited.error.retryAfterMs)
+        task.done = true
+        task.exit = exit
+        // Completing the deferred can resume a zero-delay retry synchronously
+        if (this.#active === task) this.#active = undefined
+        Deferred.doneUnsafe(task.finished, Effect.void)
+        Deferred.doneUnsafe(task.result, exit)
+    }
+
+    #fallbackExit(fiberExit: Exit.Exit<void>): Exit.Exit<ResolvedContext, InternalResolveError> {
+        if (this.#closed || this.scope.state._tag === "Closed") return Exit.fail(new ClientClosedError())
+        return Exit.isFailure(fiberExit) ? Exit.failCause(fiberExit.cause) : Exit.interrupt()
+    }
+
+    #start(): Effect.Effect<ResolveTask, ClientClosedError> {
         const owner = this
         return Effect.gen(function* () {
+            if (owner.#closed || owner.scope.state._tag === "Closed") return yield* Effect.fail(new ClientClosedError())
             const task: ResolveTask = {
                 result: Deferred.makeUnsafe<ResolvedContext, InternalResolveError>(),
                 finished: Deferred.makeUnsafe<void>(),
@@ -477,9 +498,10 @@ export class InstanceResolver {
                 fiber: undefined,
                 controller: new AbortController(),
             }
-            owner.#active = task
-            task.fiber = yield* Effect.forkIn(
+            // Start as uninterruptible so Effect.onExit is always installed even if interrupted before the first turn
+            const fiber = yield* Effect.forkIn(
                 discover(owner.configuration, task.controller, owner.http).pipe(
+                    Effect.interruptible,
                     Effect.tap((value) =>
                         Effect.sync(() => {
                             owner.#cached = value
@@ -490,32 +512,17 @@ export class InstanceResolver {
                             }
                         }),
                     ),
-                    Effect.onExit((exit) =>
-                        Effect.sync(() => {
-                            // A rate-limited discovery holds every later discovery request until its wait ends
-                            const limited = Exit.isFailure(exit)
-                                ? exit.cause.reasons.find((reason) => reason._tag === "Fail")
-                                : undefined
-                            if (
-                                limited?._tag === "Fail" &&
-                                limited.error instanceof RateLimitError &&
-                                limited.error.retryAfterMs !== null
-                            )
-                                owner.#coolUntil = Math.max(owner.#coolUntil, owner.now() + limited.error.retryAfterMs)
-                            task.done = true
-                            task.exit = exit
-                            // Completing the deferred can resume a zero-delay retry synchronously
-                            if (owner.#active === task) owner.#active = undefined
-                            Deferred.doneUnsafe(task.finished, Effect.void)
-                            Deferred.doneUnsafe(task.result, exit)
-                        }),
-                    ),
+                    Effect.onExit((exit) => Effect.sync(() => owner.#finalizeTask(task, exit))),
                     // allow-silent: The deferred above retains the original exit for every waiter
                     Effect.catchCause(() => Effect.void),
                     Effect.asVoid,
                 ),
                 owner.scope,
+                { uninterruptible: true },
             )
+            task.fiber = fiber
+            owner.#active = task
+            fiber.addObserver((fiberExit) => owner.#finalizeTask(task, owner.#fallbackExit(fiberExit)))
             return task
         })
     }
@@ -525,7 +532,10 @@ export class InstanceResolver {
             Effect.sync(() => task.controller.abort()).pipe(
                 Effect.andThen(Fiber.interrupt(task.fiber!)),
                 Effect.andThen(Fiber.await(task.fiber!)),
-                Effect.map(() => task.exit),
+                Effect.map((fiberExit) => {
+                    this.#finalizeTask(task, this.#fallbackExit(fiberExit))
+                    return task.exit
+                }),
             ),
         )
     }
@@ -553,7 +563,8 @@ export class InstanceResolver {
         return Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
                 while (true) {
-                    if (owner.#closed) return yield* Effect.fail(new ClientClosedError())
+                    if (owner.#closed || owner.scope.state._tag === "Closed")
+                        return yield* Effect.fail(new ClientClosedError())
                     if (owner.#cached) return owner.#cached.context
                     const active = owner.#active
                     // During a discovery rate limit, a new request would only be refused again
@@ -623,10 +634,16 @@ export class InstanceResolver {
     shutdown(): Effect.Effect<void> {
         return Effect.uninterruptible(
             Effect.suspend(() => {
-                if (this.#closed) return Effect.void
+                if (this.#shutdown !== undefined) return Deferred.await(this.#shutdown)
+                const done = Deferred.makeUnsafe<void>()
+                this.#shutdown = done
                 this.#closed = true
                 const task = this.#active
-                if (!task || task.done) return Effect.void
+                if (!task || task.done) {
+                    if (task) this.#finalizeTask(task, Exit.fail(new ClientClosedError()))
+                    Deferred.doneUnsafe(done, Effect.void)
+                    return Effect.void
+                }
                 task.stopping = true
                 Deferred.doneUnsafe(task.result, Effect.fail(new ClientClosedError()))
                 return this.#stop(task).pipe(
@@ -639,6 +656,7 @@ export class InstanceResolver {
                               )
                             : Effect.void,
                     ),
+                    Effect.onExit((exit) => Deferred.done(done, exit)),
                 )
             }),
         )

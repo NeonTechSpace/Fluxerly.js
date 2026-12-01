@@ -1,12 +1,14 @@
 import { setImmediate as turn } from "node:timers/promises"
-import { Effect, Exit, References, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, References, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { CacheChange, CacheObserverOptions } from "../../../src/cache.js"
 import type { Client, FailureReport, LogRecord } from "../../../src/index.js"
 import type { Client as NativeClient, FailureReport as NativeFailureReport } from "../../../src/effect.js"
 import type { ClientOwner } from "../../../src/internal/client.js"
+import { currentOwnedWorker } from "../../../src/internal/client/ownership.js"
 import { clientServices } from "../../../src/internal/client-registry.js"
+import { fiberRejectionScope } from "../../../src/internal/rejection-scope.js"
 import type { Message } from "../../../src/messages.js"
 import { describeBothApis, setup, type FixtureClientOptions, type Mode } from "../../support/both-apis.js"
 
@@ -447,4 +449,67 @@ test("native listeners run with registration services and stop when their Scope 
     storeUser(client, "2")
     await turn()
     expect(annotations).toEqual(["cache-changes"])
+})
+
+test("native cache.onChange registered inside a handler strips Scope, owned worker and rejection scope while preserving registration services", async () => {
+    class CacheTag extends Context.Service<CacheTag, string>()("test/CacheObserverTag") {}
+    const client = (await setup("native", { cache: { users: true } })) as NativeClient
+    const observerScope = Scope.makeUnsafe()
+    const subScope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(observerScope, Exit.void)))
+    onTestFinished(() => Effect.runPromise(Scope.close(subScope, Exit.void)))
+
+    const registered = Deferred.makeUnsafe<void>()
+    const observed = Deferred.makeUnsafe<{
+        readonly worker: unknown
+        readonly rejection: unknown
+        readonly tag: string
+    }>()
+    let invocationFinalizerRan = 0
+
+    await Effect.runPromise(
+        client
+            .on("typingStart", () =>
+                Effect.gen(function* () {
+                    yield* client.cache
+                        .onChange(() =>
+                            Effect.withFiber((fiber) =>
+                                Effect.gen(function* () {
+                                    // Per-invocation finalizer must close with this call rather than leak into observerScope
+                                    yield* Effect.addFinalizer(() =>
+                                        Effect.sync(() => {
+                                            invocationFinalizerRan++
+                                        }),
+                                    )
+                                    const tag = yield* CacheTag
+                                    Deferred.doneUnsafe(
+                                        observed,
+                                        Effect.succeed({
+                                            worker: currentOwnedWorker(fiber.context),
+                                            rejection: fiberRejectionScope(fiber.context),
+                                            tag,
+                                        }),
+                                    )
+                                }),
+                            ),
+                        )
+                        .pipe(Scope.provide(observerScope), Effect.provideService(CacheTag, "cache-service"))
+                    Deferred.doneUnsafe(registered, Effect.void)
+                }),
+            )
+            .pipe(Scope.provide(subScope)),
+    )
+
+    owner(client).events.offer("typingStart", Object.freeze({ channelId: "20", userId: "30", timestamp: 1 }), 10)
+    await Effect.runPromise(Deferred.await(registered))
+
+    storeUser(client, "1")
+    const result = await Effect.runPromise(Deferred.await(observed))
+    expect(result).toEqual({
+        worker: undefined,
+        rejection: undefined,
+        tag: "cache-service",
+    })
+    await vi.waitFor(() => expect(invocationFinalizerRan).toBe(1))
+    expect(observerScope.state._tag).toBe("Open")
 })

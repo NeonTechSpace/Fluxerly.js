@@ -4,6 +4,7 @@
  * webhook-only client still resolves its own instance. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Redacted from "effect/Redacted"
@@ -707,6 +708,7 @@ export function webhookMessageDelete(
 /** Token-only lifetime with its own bounded scheduler and no gateway, token store or observation cache */
 class WebhookOwner {
     #token: Redacted.Redacted<string> | undefined
+    #shutdown: Deferred.Deferred<void> | undefined
     readonly rest: RestOwner
     /** Token-only clients still own an independent immutable instance result and discovery worker */
     readonly instance: InstanceResolver
@@ -753,6 +755,9 @@ class WebhookOwner {
     shutdown() {
         return Effect.uninterruptible(
             Effect.suspend(() => {
+                if (this.#shutdown !== undefined) return Deferred.await(this.#shutdown)
+                const done = Deferred.makeUnsafe<void>()
+                this.#shutdown = done
                 const token = this.#token
                 this.#token = undefined
                 return Effect.all([Effect.exit(this.instance.shutdown()), Effect.exit(this.rest.shutdown())], {
@@ -771,6 +776,7 @@ class WebhookOwner {
                             }),
                         ),
                     ),
+                    Effect.onExit((exit) => Deferred.done(done, exit)),
                 )
             }),
         )

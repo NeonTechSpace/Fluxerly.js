@@ -171,6 +171,11 @@ export function withRejectionScope<A, E, R>(
     return scope === undefined ? effect : Effect.provideService(effect, CurrentRejectionScope, scope)
 }
 
+/** Remove any registration-time rejection scope from a captured Context so the live invocation keeps its own */
+export function omitRejectionScope(context: Context.Context<never>): Context.Context<never> {
+    return Context.omit(CurrentRejectionScope)(context)
+}
+
 /** The scope in a fiber context */
 export function fiberRejectionScope(context: Context.Context<never>): RejectionScope | undefined {
     return Context.get(context, CurrentRejectionScope)

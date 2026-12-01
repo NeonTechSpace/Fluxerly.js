@@ -6,7 +6,9 @@ import type { Client, FailureReport, TypingStart } from "../../src/index.js"
 import type { EventContext, EventInvocation } from "../../src/events.js"
 import type { Client as NativeClient, FailureReport as NativeFailureReport } from "../../src/effect.js"
 import type { ClientOwner } from "../../src/internal/client.js"
+import { currentOwnedWorker, type OwnedWorker } from "../../src/internal/client/ownership.js"
 import { clientServices } from "../../src/internal/client-registry.js"
+import { fiberRejectionScope, type RejectionScope } from "../../src/internal/rejection-scope.js"
 import { describeBothApis, setup, type FixtureClientOptions, type Mode } from "../support/both-apis.js"
 import type { ReceivedCommand } from "../support/gateway-server.js"
 import { sdkClock } from "../support/client-clock.js"
@@ -562,3 +564,89 @@ test.each(["awaited", "unawaited"] as const)(
         }
     },
 )
+
+test("native middleware registered inside a handler preserves registration services without overwriting the live owned worker or rejection scope", async () => {
+    class RegistrationTag extends Context.Service<RegistrationTag, string>()("test/RegistrationMiddlewareTag") {}
+    const client = (await setup("native")) as NativeClient
+    const registrationScope = Scope.makeUnsafe()
+    const subScope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(registrationScope, Exit.void)))
+    onTestFinished(() => Effect.runPromise(Scope.close(subScope, Exit.void)))
+
+    let firstWorker: OwnedWorker | undefined
+    let firstRejection: RejectionScope | undefined
+    let middlewareWorker: OwnedWorker | undefined
+    let middlewareRejection: RejectionScope | undefined
+    let middlewareTag: string | undefined
+    let secondWorker: OwnedWorker | undefined
+    let secondRejection: RejectionScope | undefined
+    const registered = Deferred.makeUnsafe<void>()
+    const secondDone = Deferred.makeUnsafe<void>()
+    const shutdownEntered = Deferred.makeUnsafe<void>()
+
+    await Effect.runPromise(
+        client
+            .on("typingStart", (event) =>
+                Effect.withFiber((fiber) =>
+                    Effect.gen(function* () {
+                        if (event.channelId === "1") {
+                            firstWorker = currentOwnedWorker(fiber.context)
+                            firstRejection = fiberRejectionScope(fiber.context)
+                            yield* client
+                                .use((invocation, next) =>
+                                    Effect.withFiber((mwFiber) =>
+                                        Effect.gen(function* () {
+                                            if (invocation.event !== "typingStart") return yield* next
+                                            if (invocation.payload.channelId === "2") {
+                                                middlewareWorker = currentOwnedWorker(mwFiber.context)
+                                                middlewareRejection = fiberRejectionScope(mwFiber.context)
+                                                middlewareTag = yield* RegistrationTag
+                                                yield* next
+                                                return
+                                            }
+                                            if (invocation.payload.channelId === "3") {
+                                                Deferred.doneUnsafe(shutdownEntered, Effect.void)
+                                                return yield* client.shutdown()
+                                            }
+                                            yield* next
+                                        }),
+                                    ),
+                                )
+                                .pipe(
+                                    Scope.provide(registrationScope),
+                                    Effect.provideService(RegistrationTag, "from-registration"),
+                                )
+                            Deferred.doneUnsafe(registered, Effect.void)
+                            return
+                        }
+                        if (event.channelId === "2") {
+                            secondWorker = currentOwnedWorker(fiber.context)
+                            secondRejection = fiberRejectionScope(fiber.context)
+                            Deferred.doneUnsafe(secondDone, Effect.void)
+                        }
+                    }),
+                ),
+            )
+            .pipe(Scope.provide(subScope)),
+    )
+
+    offer(client, "1")
+    await Effect.runPromise(Deferred.await(registered))
+    expect(firstWorker).toBeDefined()
+    expect(firstRejection).toBeDefined()
+
+    offer(client, "2")
+    await Effect.runPromise(Deferred.await(secondDone))
+    expect(secondWorker).toBeDefined()
+    expect(secondRejection).toBeDefined()
+    expect(secondWorker).not.toBe(firstWorker)
+    expect(secondRejection).not.toBe(firstRejection)
+    expect(middlewareTag).toBe("from-registration")
+    expect(middlewareWorker).toBe(secondWorker)
+    expect(middlewareRejection).toBe(secondRejection)
+
+    // Self-shutdown from middleware registered inside an earlier handler still uses the live invocation's owned worker
+    offer(client, "3")
+    await Effect.runPromise(Deferred.await(shutdownEntered))
+    await vi.waitFor(() => expect(client.state).toBe("Closed"))
+})

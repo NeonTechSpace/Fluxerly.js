@@ -503,6 +503,7 @@ export class OAuthOwner {
     #closed = false
     #active = 0
     #secret: string | undefined
+    #shutdown: Deferred.Deferred<void> | undefined
     readonly #controllers = new Set<AbortController>()
     readonly #operations = new Set<Deferred.Deferred<void>>()
     readonly #http: HttpTransport
@@ -530,21 +531,31 @@ export class OAuthOwner {
     shutdown(): Effect.Effect<void> {
         return Effect.uninterruptible(
             Effect.suspend(() => {
+                if (this.#shutdown !== undefined) return Deferred.await(this.#shutdown)
+                const done = Deferred.makeUnsafe<void>()
+                this.#shutdown = done
                 this.#closed = true
                 this.#secret = undefined
                 for (const controller of this.#controllers) controller.abort()
                 const operations = [...this.#operations]
                 return Effect.all(
                     [
-                        this.instance.shutdown(),
-                        Effect.forEach(operations, (operation) => Deferred.await(operation), {
-                            discard: true,
-                            concurrency: "unbounded",
-                        }),
+                        Effect.exit(this.instance.shutdown()),
+                        Effect.exit(
+                            Effect.forEach(operations, (operation) => Deferred.await(operation), {
+                                discard: true,
+                                concurrency: "unbounded",
+                            }),
+                        ),
                     ],
-                    { concurrency: "unbounded", discard: true },
+                    { concurrency: "unbounded" },
                 ).pipe(
+                    Effect.flatMap((exits) => {
+                        const reasons = exits.flatMap((exit) => (Exit.isFailure(exit) ? exit.cause.reasons : []))
+                        return reasons.length ? Effect.failCause(Cause.fromReasons<never>(reasons)) : Effect.void
+                    }),
                     Effect.ensuring(Effect.withFiber((fiber) => Effect.sync(() => this.logging.flush(fiber.context)))),
+                    Effect.onExit((exit) => Deferred.done(done, exit)),
                 )
             }),
         )
@@ -621,74 +632,88 @@ export class OAuthOwner {
                     )
                 }
                 const limit = validated.timeoutMs
-                if (this.#closed || !this.#secret) return Effect.fail(closedBeforeSend())
-                if (this.#active >= maximumConcurrentRequests)
-                    return Effect.fail(new OAuthError({ operation, reason: "busy", outcome: "notDispatched", read }))
-                this.#active += 1
-                const completed = Deferred.makeUnsafe<void>()
-                this.#operations.add(completed)
-                const deadline = limit ?? defaultTimeoutMs
-                const started = nowMs(clock)
-                const progress: { knownResponseFailure: OAuthOperationError | undefined } = {
-                    knownResponseFailure: undefined,
-                }
-                return this.instance.resolve().pipe(
-                    withDeadline(
-                        deadline,
-                        () => new OAuthError({ operation, reason: "timeout", outcome: "notDispatched", read }),
-                    ),
-                    mapFailureCause(
-                        failures(OAuthError, ClientClosedError, RateLimitError, ConnectionError),
-                        (error) =>
-                            error instanceof OAuthError
-                                ? error
-                                : error instanceof ClientClosedError
-                                  ? // Discovery closes without a request, so the closure reports that nothing was sent
-                                    error.outcome === undefined
-                                      ? closedBeforeSend()
-                                      : error
-                                  : this.#closed
-                                    ? closedBeforeSend()
-                                    : error instanceof RateLimitError
-                                      ? new OAuthError({
-                                            operation,
-                                            reason: "rateLimit",
-                                            outcome: "notDispatched",
-                                            status: 429,
-                                            retryAfterMs: error.retryAfterMs,
-                                            read,
-                                        })
-                                      : new OAuthError({
-                                            operation,
-                                            reason: "network",
-                                            outcome: "notDispatched",
-                                            read,
-                                            cause: new TransportError(error),
-                                        }),
-                    ),
-                    Effect.flatMap((endpoints): Effect.Effect<A, OAuthOperationError | ClientClosedError> =>
-                        this.#closed || !this.#secret
-                            ? Effect.fail(closedBeforeSend())
-                            : task(endpoints.apiPublic, endpoints.webapp, this.#secret, progress).pipe(
-                                  withDeadline(
-                                      Math.max(1, deadline - (nowMs(clock) - started)),
-                                      () =>
-                                          progress.knownResponseFailure ??
-                                          new OAuthError({ operation, reason: "timeout", outcome: "unknown", read }),
-                                  ),
-                              ),
-                    ),
-                    Effect.tapError((error) =>
-                        Effect.withFiber((fiber) => Effect.sync(() => this.#logRejection(error, fiber.context))),
-                    ),
-                    Effect.ensuring(
-                        Effect.sync(() => {
-                            this.#active -= 1
-                            this.#operations.delete(completed)
-                            Deferred.doneUnsafe(completed, Effect.void)
-                        }),
-                    ),
-                ) as Effect.Effect<A, OAuthOperationError | ClientClosedError>
+                return Effect.uninterruptibleMask((restore) => {
+                    if (this.#closed || !this.#secret) return Effect.fail(closedBeforeSend())
+                    if (this.#active >= maximumConcurrentRequests)
+                        return Effect.fail(
+                            new OAuthError({ operation, reason: "busy", outcome: "notDispatched", read }),
+                        )
+                    this.#active += 1
+                    const completed = Deferred.makeUnsafe<void>()
+                    this.#operations.add(completed)
+                    const deadline = limit ?? defaultTimeoutMs
+                    const started = nowMs(clock)
+                    const progress: { knownResponseFailure: OAuthOperationError | undefined } = {
+                        knownResponseFailure: undefined,
+                    }
+                    return restore(
+                        this.instance.resolve().pipe(
+                            withDeadline(
+                                deadline,
+                                () => new OAuthError({ operation, reason: "timeout", outcome: "notDispatched", read }),
+                            ),
+                            mapFailureCause(
+                                failures(OAuthError, ClientClosedError, RateLimitError, ConnectionError),
+                                (error) =>
+                                    error instanceof OAuthError
+                                        ? error
+                                        : error instanceof ClientClosedError
+                                          ? // Discovery closes without a request, so the closure reports that nothing was sent
+                                            error.outcome === undefined
+                                              ? closedBeforeSend()
+                                              : error
+                                          : this.#closed
+                                            ? closedBeforeSend()
+                                            : error instanceof RateLimitError
+                                              ? new OAuthError({
+                                                    operation,
+                                                    reason: "rateLimit",
+                                                    outcome: "notDispatched",
+                                                    status: 429,
+                                                    retryAfterMs: error.retryAfterMs,
+                                                    read,
+                                                })
+                                              : new OAuthError({
+                                                    operation,
+                                                    reason: "network",
+                                                    outcome: "notDispatched",
+                                                    read,
+                                                    cause: new TransportError(error),
+                                                }),
+                            ),
+                            Effect.flatMap((endpoints): Effect.Effect<A, OAuthOperationError | ClientClosedError> =>
+                                this.#closed || !this.#secret
+                                    ? Effect.fail(closedBeforeSend())
+                                    : task(endpoints.apiPublic, endpoints.webapp, this.#secret, progress).pipe(
+                                          withDeadline(
+                                              Math.max(1, deadline - (nowMs(clock) - started)),
+                                              () =>
+                                                  progress.knownResponseFailure ??
+                                                  new OAuthError({
+                                                      operation,
+                                                      reason: "timeout",
+                                                      outcome: "unknown",
+                                                      read,
+                                                  }),
+                                          ),
+                                      ),
+                            ),
+                            Effect.tapError((error) =>
+                                Effect.withFiber((fiber) =>
+                                    Effect.sync(() => this.#logRejection(error, fiber.context)),
+                                ),
+                            ),
+                        ),
+                    ).pipe(
+                        Effect.ensuring(
+                            Effect.sync(() => {
+                                this.#active -= 1
+                                this.#operations.delete(completed)
+                                Deferred.doneUnsafe(completed, Effect.void)
+                            }),
+                        ),
+                    ) as Effect.Effect<A, OAuthOperationError | ClientClosedError>
+                })
             }),
         )
     }
@@ -984,7 +1009,6 @@ export class OAuthOwner {
                     controller: AbortController
                     settled: Promise<void>
                     responseSettled: Promise<void>
-                    settleResponse: () => void
                     response: Response | undefined
                     dispatched: boolean
                     knownResponseFailure: OAuthOperationError | undefined
@@ -992,16 +1016,11 @@ export class OAuthOwner {
                     done: boolean
                 } => {
                     const controller = new AbortController()
-                    let settleResponse = () => {}
-                    const responseSettled = new Promise<void>((resolve) => {
-                        settleResponse = resolve
-                    })
                     this.#controllers.add(controller)
                     return {
                         controller,
                         settled: Promise.resolve(),
-                        responseSettled,
-                        settleResponse,
+                        responseSettled: Promise.resolve(),
                         response: undefined,
                         dispatched: false,
                         knownResponseFailure: undefined,
@@ -1013,6 +1032,10 @@ export class OAuthOwner {
             (state) =>
                 Effect.tryPromise({
                     try: () => {
+                        let settleResponse!: () => void
+                        state.responseSettled = new Promise<void>((resolve) => {
+                            settleResponse = resolve
+                        })
                         const work = (async () => {
                             let response: Response | undefined
                             try {
@@ -1031,7 +1054,7 @@ export class OAuthOwner {
                                         "unknown",
                                         { read },
                                     )
-                                state.settleResponse()
+                                settleResponse()
                                 if (state.controller.signal.aborted)
                                     throw operationError(operation, response, "unknown", { read })
                                 if (rawResponse && response.ok) return (await decodeRawResponse(response, state)) as A
@@ -1075,7 +1098,7 @@ export class OAuthOwner {
                                     { cause: error, read },
                                 )
                             } finally {
-                                state.settleResponse()
+                                settleResponse()
                             }
                         })()
                         // allow-silent: The work promise itself is returned and its rejection observed by the caller, so this only records settlement

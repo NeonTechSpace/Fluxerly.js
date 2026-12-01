@@ -14,9 +14,10 @@ import * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventInvocation, EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
+import { omitOwnedWorker } from "../client/ownership.js"
 import { throwIfErr } from "../failures.js"
 import { metrics } from "../metrics.js"
-import { fiberRejectionScope, inRejectionScope, type RejectionScope } from "../rejection-scope.js"
+import { fiberRejectionScope, inRejectionScope, omitRejectionScope, type RejectionScope } from "../rejection-scope.js"
 
 /** Mutable facts shared by the event worker and a command router that handles this invocation */
 export interface InvocationOutcome {
@@ -143,8 +144,8 @@ export function defaultMiddleware(
 }
 
 /**
- * Adapt native middleware to run with the services captured at registration, while its next Effect runs the rest of
- * the chain with the handler's own services
+ * Adapt native middleware to run with the services captured at registration, while preserving the live invocation's
+ * Scope, owned-worker identity and rejection scope, and running next with the handler's own services
  */
 export function nativeMiddleware(
     middleware: (
@@ -153,6 +154,7 @@ export function nativeMiddleware(
     ) => Effect.Effect<unknown, unknown, never>,
     services: Context.Context<never>,
 ): InternalMiddleware {
+    const preserved = omitRejectionScope(omitOwnedWorker(Context.omit(Scope.Scope)(services)))
     return (invocation, next) =>
         Effect.flatMap(Effect.context<never>(), (outer) =>
             Effect.suspend(() =>
@@ -160,7 +162,7 @@ export function nativeMiddleware(
                     invocation,
                     Effect.updateContext(next, () => outer),
                 ),
-            ).pipe(Effect.provideContext(services)),
+            ).pipe(Effect.provideContext(preserved)),
         )
 }
 

@@ -469,8 +469,13 @@ export function keepTypingOperation<M extends MessageCore, A, E, R>(
                         ),
                     )
                     host.typing.set(id, refresh)
+                    refresh.addObserver(() => host.typing.delete(id))
                     Deferred.doneUnsafe(started, Effect.void)
-                    return yield* restore(task).pipe(Effect.onExit(() => stopTypingFiber(refresh)))
+                    return yield* restore(task).pipe(
+                        Effect.onExit(() =>
+                            stopTypingFiber(refresh).pipe(Effect.ensuring(Effect.sync(() => host.typing.delete(id)))),
+                        ),
+                    )
                 }),
             ),
         ),
