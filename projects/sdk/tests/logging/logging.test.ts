@@ -6,7 +6,7 @@ import { ApplicationError, ConfigurationError } from "../../src/errors.js"
 import { MessageError } from "../../src/message-errors.js"
 import { createClient, describeError, type LogRecord } from "../../src/index.js"
 import type { LogCode } from "../../src/internal/code-catalogue.js"
-import { ClientLogger, loggingConfiguration } from "../../src/internal/logging.js"
+import { ClientLogger, loggingConfiguration, prettyLine } from "../../src/internal/logging.js"
 import { maskPayload, maskText } from "../../src/internal/masking.js"
 import { EventBus } from "../../src/internal/events.js"
 import { driveSdkTime, sdkClock } from "../support/client-clock.js"
@@ -492,6 +492,8 @@ test("console format and color are chosen per stream, and FLUXERLY_LOG_FORMAT se
     Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true })
     Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true })
     vi.stubEnv("NO_COLOR", undefined)
+    vi.stubEnv("FORCE_COLOR", undefined)
+    vi.stubEnv("TERM", "xterm-256color")
     vi.stubEnv("FLUXERLY_LOG_FORMAT", undefined)
     vi.stubEnv("FLUXERLY_LOG_COLOR", undefined)
     try {
@@ -696,4 +698,357 @@ test("native records carry the code, hint and details of every error in the caus
         "fluxerly.error.cause.status": 400,
         "fluxerly.error.cause.providerCode": "SOMETHING_NEW",
     })
+})
+
+test("ErrorInfo promotes retryable, retryAfterMs and capped masked validationErrors and reconstructs pretty output across JSON", () => {
+    const token = "1456074443980800001.fixtureOnlyNotACredential0123456789abcdefgh"
+    const manyErrors = Array.from({ length: 40 }, (_, index) => ({
+        path: `embeds.${index}.title`,
+        code: "CONTENT_EXCEEDS_MAX_LENGTH",
+        message: index === 0 ? `Bad field with ${token}` : `Too long ${index}`,
+    }))
+    const validationFailure = new MessageError({
+        reason: "rejected",
+        outcome: "rejected",
+        status: 400,
+        apiError: apiErrorDetail({ code: "INVALID_FORM_BODY", errors: manyErrors }),
+    })
+    const rateLimited = new MessageError({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 1_500,
+    })
+    const { logger, records } = collect({ dedupe: false })
+    logger.log({
+        level: "error",
+        category: "commands",
+        code: "commands.failed",
+        message: "Command send failed",
+        command: "send",
+        error: validationFailure,
+    })
+    logger.log({
+        level: "error",
+        category: "events",
+        code: "events.handlerFailed",
+        message: "The messageCreate handler failed",
+        error: rateLimited,
+    })
+
+    const validationInfo = records[0]!.error!
+    expect(validationInfo.retryable).toBe(false)
+    expect(validationInfo.validationErrors).toHaveLength(32)
+    expect(Object.isFrozen(validationInfo.validationErrors)).toBe(true)
+    expect(Object.isFrozen(validationInfo.validationErrors![0])).toBe(true)
+    expect(validationInfo.validationErrors![0]).toMatchObject({
+        path: "embeds.0.title",
+        providerCode: "CONTENT_EXCEEDS_MAX_LENGTH",
+    })
+    expect(JSON.stringify(validationInfo)).not.toContain("fixtureOnlyNotACredential")
+
+    expect(records[1]!.error).toMatchObject({ retryable: true, retryAfterMs: 1_500 })
+
+    // Re-parsing from JSON strips in-process WeakMap state (as in a supervised parent) yet keeps Retry and Validation rails
+    const roundTrippedValidation = JSON.parse(JSON.stringify(records[0])) as LogRecord
+    const renderedValidation = prettyLine(roundTrippedValidation, false)
+    expect(renderedValidation).toContain("  Retry: Do not retry unchanged")
+    expect(renderedValidation).toContain("  Validation:")
+    expect(renderedValidation).toContain("embeds.0.title [CONTENT_EXCEEDS_MAX_LENGTH]:")
+
+    const roundTrippedRateLimit = JSON.parse(JSON.stringify(records[1])) as LogRecord
+    expect(prettyLine(roundTrippedRateLimit, false)).toContain("  Retry: Safe to retry after 1500 ms")
+})
+
+test("Effect logger annotations mirror hint, requestId, retryable, retryAfterMs, validationErrors and otherErrors", async () => {
+    const annotations: Record<string, unknown>[] = []
+    const effectLogger = Logger.make((entry) => {
+        annotations.push({ ...entry.fiber.getRef(References.CurrentLogAnnotations) })
+    })
+    const primary = new MessageError({
+        reason: "rejected",
+        outcome: "rejected",
+        status: 400,
+        apiError: apiErrorDetail({
+            code: "INVALID_FORM_BODY",
+            errors: [{ path: "content", code: "CANNOT_SEND_EMPTY_MESSAGE" }],
+        }),
+    })
+    const cleanup = new MessageError({
+        reason: "rateLimit",
+        outcome: "rejected",
+        status: 429,
+        retryAfterMs: 2_500,
+    })
+    const cause = Cause.fromReasons([Cause.makeFailReason(primary), Cause.makeDieReason(cleanup)])
+    const nativeLogger = configured({}, true)
+    await Effect.runPromise(
+        nativeLogger
+            .logEffect({
+                level: "error",
+                category: "events",
+                code: "events.handlerFailed",
+                message: "The messageCreate handler failed",
+                hint: "Provide content or an embed",
+                requestId: 7,
+                error: primary,
+                cause,
+            })
+            .pipe(Effect.withLogger(effectLogger)),
+    )
+    expect(annotations[0]).toMatchObject({
+        "fluxerly.hint": "Provide content or an embed",
+        "fluxerly.requestId": 7,
+        "fluxerly.error.retryable": false,
+        "fluxerly.otherErrors.0.name": "MessageError",
+        "fluxerly.otherErrors.0.code": cleanup.code,
+        "fluxerly.otherErrors.0.retryable": true,
+        "fluxerly.otherErrors.0.retryAfterMs": 2_500,
+    })
+    expect(JSON.parse(String(annotations[0]!["fluxerly.error.validationErrors"]))).toEqual([
+        expect.objectContaining({ path: "content", providerCode: "CANNOT_SEND_EMPTY_MESSAGE" }),
+    ])
+})
+
+test("REST logs correlate attempts, retries, rate limits, rejections and payloads with monotonic requestId", async () => {
+    const clock = sdkClock()
+    let calls = 0
+    stubFetchWithHostedDiscovery(async () => {
+        calls++
+        if (calls === 1) return new Response(null, { status: 503 })
+        if (calls === 2) return Response.json({ retry_after: 0.02 }, { status: 429 })
+        if (calls === 3)
+            return Response.json({ id: "10", channel_id: "20", content: "ok", author: { id: "30", username: "a" } })
+        return Response.json({ code: "MISSING_PERMISSIONS", message: "Missing Permissions" }, { status: 403 })
+    })
+    const records: LogRecord[] = []
+    const client = createClient({
+        token: "fixture-only-not-a-credential-token",
+        logging: {
+            categories: { rest: "debug", ratelimit: "debug" },
+            unsafe: { payloads: true, categories: ["rest"] },
+            sink: (record) => records.push(record),
+        },
+    })
+    expect((await driveSdkTime(clock, client.messages.fetch({ id: "10", channelId: "20" }))).isOk()).toBe(true)
+    expect((await client.messages.send("20", { content: "hi" })).isErr()).toBe(true)
+    await vi.waitFor(() => expect(records.some((record) => record.code === "rest.payloadReceived")).toBe(true))
+    expect((await client.shutdown()).isOk()).toBe(true)
+
+    const firstId = records.find((record) => record.code === "rest.request" && record.attempt === 1)?.requestId
+    expect(firstId).toBe(1)
+    for (const code of ["rest.retry", "ratelimit.wait", "rest.payloadReceived"] as const) {
+        expect(records.find((record) => record.code === code)?.requestId).toBe(firstId)
+    }
+    const rejected = records.find((record) => record.code === "rest.rejected")!
+    expect(rejected.requestId).toBe(2)
+    expect(rejected.hint).toMatch(/Send messages/)
+    expect(records.find((record) => record.code === "rest.payloadSent")?.requestId).toBe(2)
+})
+
+test("NO_COLOR follows no-color.org empty-string rule, and FORCE_COLOR=0 and TERM=dumb disable automatic color", () => {
+    const stdoutTerminal = Object.getOwnPropertyDescriptor(process.stdout, "isTTY")
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true })
+    try {
+        vi.stubEnv("FLUXERLY_LOG_FORMAT", undefined)
+        vi.stubEnv("FLUXERLY_LOG_COLOR", undefined)
+        vi.stubEnv("FORCE_COLOR", undefined)
+        vi.stubEnv("TERM", "xterm-256color")
+
+        vi.stubEnv("NO_COLOR", "")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: true })
+
+        vi.stubEnv("NO_COLOR", "1")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: false })
+
+        vi.stubEnv("NO_COLOR", "")
+        vi.stubEnv("FORCE_COLOR", "0")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: false })
+
+        vi.stubEnv("FORCE_COLOR", undefined)
+        vi.stubEnv("TERM", "dumb")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: false })
+
+        // Explicit FLUXERLY_LOG_COLOR=1 forces color unless NO_COLOR is non-empty
+        vi.stubEnv("FLUXERLY_LOG_COLOR", "1")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: true })
+        vi.stubEnv("NO_COLOR", "1")
+        expect(configured({}).consoleFormat("stdout")).toEqual({ format: "pretty", color: false })
+    } finally {
+        if (stdoutTerminal) Object.defineProperty(process.stdout, "isTTY", stdoutTerminal)
+        else delete (process.stdout as { isTTY?: boolean }).isTTY
+    }
+})
+
+test("dedupe keeps warnings on different routes and commands separate", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    const { logger, records } = collect({ dedupe: { windowMs: 60_000 } })
+    logger.log({
+        level: "warn",
+        category: "rest",
+        code: "rest.responseRejected",
+        message: "Unexpected response",
+        route: "/channels/:id/messages",
+    })
+    logger.log({
+        level: "warn",
+        category: "rest",
+        code: "rest.responseRejected",
+        message: "Unexpected response",
+        route: "/guilds/:id/roles",
+    })
+    logger.log({
+        level: "warn",
+        category: "rest",
+        code: "rest.responseRejected",
+        message: "Unexpected response",
+        route: "/guilds/:id/roles",
+    })
+    logger.log({
+        level: "error",
+        category: "commands",
+        code: "commands.failed",
+        message: "Command failed",
+        command: "ping",
+    })
+    logger.log({
+        level: "error",
+        category: "commands",
+        code: "commands.failed",
+        message: "Command failed",
+        command: "ban",
+    })
+    expect(records.filter((record) => record.code === "rest.responseRejected").map((record) => record.route)).toEqual([
+        "/channels/:id/messages",
+        "/guilds/:id/roles",
+    ])
+    expect(records.filter((record) => record.code === "commands.failed").map((record) => record.command)).toEqual([
+        "ping",
+        "ban",
+    ])
+})
+
+test("prettyLine renders hint and payload rails, distinct styles, deduped handler message, ANSI sanitization and invalid timestamps", () => {
+    vi.stubEnv("TERM", "xterm-256color")
+    const { logger, records } = collect({ dedupe: false, unsafe: { payloads: true, categories: ["rest"] } })
+    logger.log({
+        level: "warn",
+        category: "events",
+        code: "events.dropped",
+        message: "Dropped event",
+        event: "messageCreate",
+    })
+    // Actionable warn code receives concise catalogue hint automatically
+    expect(records[0]!.hint).toContain("Handle events faster")
+    const plainDrop = prettyLine(records[0]!, false)
+    expect(plainDrop).toContain("\n    Hint: Handle events faster")
+    const colorDrop = prettyLine(records[0]!, true)
+    expect(colorDrop).toContain("Hint:")
+
+    // Payload traces print on a clean indented rail instead of double-JSON-escaped on line 1
+    logger.payload(
+        "rest",
+        "rest.payloadSent",
+        "POST /channels/:id/messages request body",
+        { content: "hello world" },
+        {
+            requestId: 4,
+            route: "/channels/:id/messages",
+        },
+    )
+    const payloadRecord = records.find((record) => record.code === "rest.payloadSent")!
+    const payloadPlain = prettyLine(payloadRecord, false)
+    const payloadLines = payloadPlain.split("\n")
+    expect(payloadLines[0]).toContain("requestId=4")
+    expect(payloadLines[0]).not.toContain("payload=")
+    expect(payloadLines[1]).toBe('    Payload: {"content":"hello world"}')
+
+    // Distinct success info, debug vs info, status tinting and #requestId in color mode
+    const readyColored = prettyLine(
+        {
+            time: "2026-12-01T00:00:00.000Z",
+            level: "info",
+            category: "lifecycle",
+            code: "lifecycle.ready",
+            message: "Ready",
+        },
+        true,
+    )
+    const restoredColored = prettyLine(
+        {
+            time: "2026-12-01T00:00:00.000Z",
+            level: "info",
+            category: "lifecycle",
+            code: "lifecycle.sessionRestored",
+            message: "Restored",
+        },
+        true,
+    )
+    expect(readyColored).toContain("\u001b[1;32m")
+    expect(restoredColored).toContain("\u001b[1;32m")
+
+    const debugColored = prettyLine(
+        {
+            time: "2026-12-01T00:00:00.000Z",
+            level: "debug",
+            category: "rest",
+            code: "rest.request",
+            message: "GET /x returned 200 in 5 ms",
+            requestId: 12,
+            status: 200,
+        },
+        true,
+    )
+    const infoColored = prettyLine(
+        {
+            time: "2026-12-01T00:00:00.000Z",
+            level: "info",
+            category: "gateway",
+            code: "lifecycle.starting",
+            message: "Starting",
+        },
+        true,
+    )
+    expect(debugColored).toContain("\u001b[35m")
+    expect(debugColored).toContain("#12")
+    expect(debugColored).toContain("\u001b[32m200")
+    expect(infoColored).toContain("\u001b[36m")
+
+    // Handler failure avoids repeating the full error message on line 1 when error follows on line 2
+    const longErr = new TypeError("A very long failure message that should not be repeated verbatim on line one")
+    const handlerPretty = prettyLine(
+        {
+            time: "2026-12-01T00:00:00.000Z",
+            level: "error",
+            category: "events",
+            code: "events.handlerFailed",
+            message: `The messageCreate handler failed: ${longErr.message}`,
+            error: { origin: "application", name: "TypeError", message: longErr.message },
+        },
+        false,
+    )
+    const handlerLines = handlerPretty.split("\n")
+    expect(handlerLines[0]).toContain("The messageCreate handler failed")
+    expect(handlerLines[0]).not.toContain(longErr.message)
+    expect(handlerLines[1]).toContain(longErr.message)
+
+    // Untrusted ANSI escapes and CR/LF cannot spoof terminal styling or break line 1, and invalid dates avoid NaN
+    const adversarial = prettyLine(
+        {
+            time: "not-a-date",
+            level: "warn",
+            category: "sdk",
+            code: "sdk.test",
+            message: "Line1\n\u001b[31mSPOOFED\u001b[0m\rOverwrite",
+            fields: { note: "bad\u001b[32mgreen\u001b[0m" },
+        },
+        false,
+    )
+    expect(adversarial.split("\n")).toHaveLength(1)
+    expect(adversarial).not.toContain("NaN")
+    expect(adversarial).toContain("not-a-date")
+    // oxlint-disable-next-line no-control-regex -- Verifies raw ANSI escapes are stripped from untrusted fields
+    expect(adversarial).not.toMatch(/\x1b\[/)
+    expect(adversarial).toContain("Line1\\nSPOOFED\\rOverwrite")
 })

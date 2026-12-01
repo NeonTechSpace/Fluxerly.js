@@ -147,6 +147,8 @@ export interface AttemptContext<A, M extends MessageCore = MessageCore> {
     readonly fiber: Fiber.Fiber<unknown, unknown>
     /** Zero-based attempt number, reported in logs and spans */
     readonly retryCount: number
+    /** Monotonic per-client request identifier correlating attempts, retries, rate limits and payloads */
+    readonly requestId?: number | undefined
     /** Release function of this attempt's admission, which identifies it to the client's rate-limit recovery */
     readonly admission?: AdmissionRelease
 }
@@ -238,7 +240,7 @@ function requestHeaders(
 export function runAttempt<A, M extends MessageCore>(
     context: AttemptContext<A, M>,
 ): Effect.Effect<AttemptResult<A>, RestFailure | ClientClosedError> {
-    const { runtime, request, route, progress, generation, fiber, retryCount } = context
+    const { runtime, request, route, progress, generation, fiber, retryCount, requestId } = context
     const rateAttempt = runtime.admission.rates.begin(route)
     const template =
         request.template ?? routeTemplate(request.put ? "/attachments/upload" : request.path, request.webhookId)
@@ -277,7 +279,7 @@ export function runAttempt<A, M extends MessageCore>(
                             "rest.payloadSent",
                             `${request.method} ${template} request body`,
                             parsedPayload(request.body.json),
-                            { route: template },
+                            { ...(requestId === undefined ? {} : { requestId }), route: template },
                         )
                     }
                     const work = runtime
@@ -360,6 +362,13 @@ export function runAttempt<A, M extends MessageCore>(
     /** The record of a rejected token or permission */
     const rejectedRecord = (rejection: RestFailure, status: number, apiError: string | undefined): LogInput => {
         const target = rejectionTarget()
+        // Token-authenticated webhook routes send the webhook token, not the bot token
+        const hint = apiErrorHint(
+            rejection.apiError,
+            status,
+            request.webhookId === undefined ? "bot" : "webhook",
+            routeAction(template, request.method),
+        )
         return {
             level: "warn",
             category: "rest",
@@ -370,19 +379,15 @@ export function runAttempt<A, M extends MessageCore>(
                     ? "Fluxer refused the request"
                     : `Fluxer returned ${apiError}, a code this SDK version does not describe yet`)
             } (${rejection.apiError === null || apiError === undefined ? "" : `${apiError}, `}HTTP ${status})`,
+            ...(requestId === undefined ? {} : { requestId }),
             route: template,
             status,
+            hint,
             fields: {
                 method: request.method,
                 apiError,
                 ...target.fields,
-                // Token-authenticated webhook routes send the webhook token, not the bot token
-                hint: apiErrorHint(
-                    rejection.apiError,
-                    status,
-                    request.webhookId === undefined ? "bot" : "webhook",
-                    routeAction(template, request.method),
-                ),
+                hint,
             },
         }
     }
@@ -446,6 +451,7 @@ export function runAttempt<A, M extends MessageCore>(
                     category: "rest",
                     code: "rest.request",
                     message: `${request.method} ${template} ${outcomeText(status, exit)} in ${durationMs} ms`,
+                    ...(requestId === undefined ? {} : { requestId }),
                     route: template,
                     ...(status === null ? {} : { status }),
                     durationMs,
@@ -510,7 +516,12 @@ export function runAttempt<A, M extends MessageCore>(
                                         "rest.payloadReceived",
                                         `${request.method} ${template} response body${truncated ? `, first ${payloadReadLimit} bytes` : ""}`,
                                         truncated ? text : parsedPayload(text),
-                                        { route: template, status: response.status, fields: { truncated } },
+                                        {
+                                            ...(requestId === undefined ? {} : { requestId }),
+                                            route: template,
+                                            status: response.status,
+                                            fields: { truncated },
+                                        },
                                     ),
                                 // allow-silent: A failed read of the logging copy leaves decoding to report the body
                                 () => undefined,

@@ -90,6 +90,8 @@ export class RestRuntime<M extends MessageCore> {
 
     /** Logical time of the last rest.busy Warn, repeated at most once per busyWarnIntervalMs */
     #busyWarnedAt: number | undefined
+    /** Monotonic per-client request identifier for correlating REST attempts, retries, rate limits and payloads */
+    #requestSequence = 0
     /** Logical time of the last ratelimit.queueHeld record per reason, repeated at most once per busyWarnIntervalMs */
     readonly #heldLoggedAt = new Map<RateLimitHold["reason"], number>()
     /**
@@ -117,6 +119,11 @@ export class RestRuntime<M extends MessageCore> {
         this.logging = options.logging
         this.resolveInstance = options.resolveInstance
         this.uploadMaxBytesOption = options.uploadMaxBytesOption ?? "uploads.maxBytes"
+    }
+
+    /** Return the next monotonic per-client REST request identifier */
+    nextRequestId(): number {
+        return ++this.#requestSequence
     }
 
     /**

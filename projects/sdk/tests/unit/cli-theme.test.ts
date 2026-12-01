@@ -2,10 +2,13 @@ import { describe, expect, test } from "vitest"
 import {
     createCliTheme,
     detectCliCapabilities,
+    isColorDisabledByEnv,
     mascotMinColumns,
     mascotMinRows,
     mascotSpriteLines,
     stripAnsi,
+    supportsTerminalColor,
+    supportsTerminalUnicode,
     truncateVisible,
     visibleLength,
     type CliStreamLike,
@@ -125,5 +128,29 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         expect(stripAnsi(cut)).not.toMatch(ansiPattern)
         expect(truncateVisible(theme.cyan("short"), 20, "…")).toBe(theme.cyan("short"))
         expect(truncateVisible(styled, 0, "…")).toBe("")
+    })
+
+    test("shared terminal helpers follow no-color.org empty NO_COLOR, FORCE_COLOR=0, TERM=dumb and overrides", () => {
+        // Per no-color.org, empty NO_COLOR="" does not disable color
+        expect(isColorDisabledByEnv({ NO_COLOR: "" })).toBe(false)
+        expect(isColorDisabledByEnv({ NO_COLOR: "1" })).toBe(true)
+        expect(isColorDisabledByEnv({ FORCE_COLOR: "0" })).toBe(true)
+        expect(isColorDisabledByEnv({ TERM: "dumb" })).toBe(true)
+
+        expect(
+            detectCliCapabilities(tty(), { env: { NO_COLOR: "", COLORTERM: "truecolor" }, platform: "linux" }).color,
+        ).toBe("truecolor")
+        expect(supportsTerminalColor(tty(), { env: { NO_COLOR: "" } })).toBe(true)
+        expect(supportsTerminalColor(tty(), { env: { NO_COLOR: "1" } })).toBe(false)
+        expect(supportsTerminalColor(tty(), { env: { NO_COLOR: "1" }, override: true })).toBe(false)
+        expect(supportsTerminalColor({ isTTY: false }, { env: { NO_COLOR: "" }, override: true })).toBe(true)
+        expect(supportsTerminalColor(tty(), { env: { FORCE_COLOR: "0" } })).toBe(false)
+        expect(supportsTerminalColor(tty(), { env: { TERM: "dumb" } })).toBe(false)
+        expect(supportsTerminalColor(tty(), { env: {}, override: false })).toBe(false)
+        expect(supportsTerminalColor(tty(), { env: {}, plain: true })).toBe(false)
+
+        expect(supportsTerminalUnicode({ TERM: "dumb" }, "linux")).toBe(false)
+        expect(supportsTerminalUnicode({ LC_ALL: "C.ISO-8859-1" }, "linux")).toBe(false)
+        expect(supportsTerminalUnicode({ LC_ALL: "C.UTF-8" }, "linux")).toBe(true)
     })
 })

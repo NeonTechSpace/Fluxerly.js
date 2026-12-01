@@ -82,6 +82,7 @@ export function runExchange<M extends MessageCore, A>(
     const bytes = retainedBytes + Buffer.byteLength(request.body?.json ?? "")
     return Effect.gen(function* () {
         const fiber = yield* Effect.withFiber((fiber) => Effect.succeed(fiber))
+        const requestId = runtime.nextRequestId()
         let retries = 0
         let attempts = 0
         let until = 0
@@ -101,6 +102,7 @@ export function runExchange<M extends MessageCore, A>(
                         category: "ratelimit",
                         code: "ratelimit.deadline",
                         message: `${request.method} ${template} is rate-limited for another ${error.retryAfterMs} ms, which is past its timeout, so it fails without waiting`,
+                        requestId,
                         route: template,
                         delayMs: error.retryAfterMs,
                         fields: { method: request.method },
@@ -117,6 +119,7 @@ export function runExchange<M extends MessageCore, A>(
                         category: "rest",
                         code: "rest.responseRejected",
                         message: `${request.method} ${template} returned an answer in an unexpected format${error.responseField === null ? "" : `: ${responseFieldText(error.responseField)}`}`,
+                        requestId,
                         route: template,
                         ...(error.status === null ? {} : { status: error.status }),
                         fields: { method: request.method, field: error.responseField ?? undefined },
@@ -143,6 +146,7 @@ export function runExchange<M extends MessageCore, A>(
                     category: "ratelimit",
                     code: "ratelimit.deadline",
                     message: `${request.method} ${template} was rate-limited${limitText(response)} for ${response.retry} ms, which is past its timeout, so it fails without waiting${pauseText(response)}`,
+                    requestId,
                     route: template,
                     status: 429,
                     delayMs: response.retry,
@@ -165,6 +169,7 @@ export function runExchange<M extends MessageCore, A>(
                     category: "ratelimit",
                     code: "ratelimit.notResent",
                     message: `${request.method} ${template} was rate-limited${limitText(response)} for ${response.retry} ms, and its upload body cannot be sent twice, so it fails without waiting${pauseText(response)}`,
+                    requestId,
                     route: template,
                     status: 429,
                     delayMs: response.retry,
@@ -205,6 +210,7 @@ export function runExchange<M extends MessageCore, A>(
                     category: "ratelimit",
                     code: "ratelimit.wait",
                     message: `${request.method} ${template} was rate-limited${limitText(response)}, so it waits ${response.retry} ms before retrying${pauseText(response)}`,
+                    requestId,
                     route: template,
                     status: 429,
                     delayMs: response.retry,
@@ -247,6 +253,7 @@ export function runExchange<M extends MessageCore, A>(
                                           generation,
                                           fiber,
                                           retryCount,
+                                          requestId,
                                           admission,
                                       }),
                             {
@@ -287,6 +294,7 @@ export function runExchange<M extends MessageCore, A>(
                         category: "rest",
                         code: "rest.retry",
                         message: `Retrying ${request.method} ${template} after ${error.status === null ? `a ${error.reason} failure` : `HTTP ${error.status}`} in ${Math.ceil(delay)} ms`,
+                        requestId,
                         route: template,
                         attempt: attempts + 1,
                         delayMs: Math.ceil(delay),

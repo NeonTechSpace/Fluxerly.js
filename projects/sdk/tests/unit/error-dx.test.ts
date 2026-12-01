@@ -1,4 +1,4 @@
-import { expect, test } from "vitest"
+import { afterEach, expect, test, vi } from "vitest"
 import { apiErrorDetail, apiErrorHint, apiErrorMappings, operationFailureHint } from "../../src/api-errors.js"
 import { AssetUrlError } from "../../src/assets.js"
 import { AttachmentDownloadError } from "../../src/attachments.js"
@@ -524,4 +524,38 @@ test("prettyLine and describeError({ color: true }) format icons, gutter rails a
     )
     expect(connected).toContain("INFO ")
     expect(connected).toContain("[lifecycle.connected]")
+})
+
+afterEach(() => {
+    vi.unstubAllEnvs()
+})
+
+test('describeError({ color: "auto" }) follows process.stderr.isTTY, NO_COLOR, FORCE_COLOR=0 and TERM=dumb', () => {
+    const stderrTerminal = Object.getOwnPropertyDescriptor(process.stderr, "isTTY")
+    const failure = new MessageError({ reason: "rejected", outcome: "rejected", status: 403 })
+    try {
+        Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true })
+        vi.stubEnv("NO_COLOR", "")
+        vi.stubEnv("FORCE_COLOR", undefined)
+        vi.stubEnv("TERM", "xterm-256color")
+        // oxlint-disable-next-line no-control-regex -- Verifies auto color enables ANSI on an interactive stderr TTY
+        expect(describeError(failure, { color: "auto" })).toMatch(/\x1b\[/)
+
+        vi.stubEnv("NO_COLOR", "1")
+        // oxlint-disable-next-line no-control-regex -- Verifies non-empty NO_COLOR disables auto color
+        expect(describeError(failure, { color: "auto" })).not.toMatch(/\x1b\[/)
+
+        vi.stubEnv("NO_COLOR", "")
+        vi.stubEnv("TERM", "dumb")
+        // oxlint-disable-next-line no-control-regex -- Verifies TERM=dumb disables auto color
+        expect(describeError(failure, { color: "auto" })).not.toMatch(/\x1b\[/)
+
+        vi.stubEnv("TERM", "xterm-256color")
+        Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true })
+        // oxlint-disable-next-line no-control-regex -- Verifies non-TTY stderr disables auto color
+        expect(describeError(failure, { color: "auto" })).not.toMatch(/\x1b\[/)
+    } finally {
+        if (stderrTerminal) Object.defineProperty(process.stderr, "isTTY", stderrTerminal)
+        else delete (process.stderr as { isTTY?: boolean }).isTTY
+    }
 })

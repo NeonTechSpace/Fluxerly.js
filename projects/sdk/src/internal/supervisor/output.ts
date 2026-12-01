@@ -21,13 +21,15 @@ function outputLabel(configuration: ChildConfiguration) {
     return shards.length === 1 ? `[shard ${shards[0]}]` : `[child ${configuration.id}]`
 }
 
-/** Whether a parsed child line is an SDK record, meaning an object with a string level, code and category */
+/** Whether a parsed child line is an SDK record, meaning an object with string time, level, code, category and message */
 function sdkRecord(value: unknown): value is Record<string, unknown> {
     return (
         record(value) &&
+        typeof value.time === "string" &&
         typeof value.level === "string" &&
         typeof value.code === "string" &&
-        typeof value.category === "string"
+        typeof value.category === "string" &&
+        typeof value.message === "string"
     )
 }
 

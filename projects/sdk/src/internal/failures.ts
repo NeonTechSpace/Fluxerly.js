@@ -17,6 +17,7 @@ import type { EventName } from "#sdk/events"
 import type { FailureKind, FailureMessageReference, FailureReport } from "#sdk/failures"
 import type { LogCategory } from "#sdk/logging"
 import { ownCleanup } from "./cleanup-owner.js"
+import { supportsTerminalColor } from "./cli-theme.js"
 import { withOwnedWorker, withoutOwnedWorker } from "./client/ownership.js"
 import { errorInfo, errorText, otherFailures, type ClientLogger, type LogInput } from "./logging.js"
 import { maskedMessage, maskText } from "./masking.js"
@@ -147,17 +148,19 @@ export function makeReport(input: ReportInput, secrets: readonly string[] = []):
         ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
         ...(input.taskName === undefined ? {} : { taskName: input.taskName }),
         ...(input.message === undefined ? {} : { message: input.message }),
-        describe: () =>
-            maskText(
+        describe: (options?: { readonly color?: boolean | "auto" }) => {
+            const color = options?.color === "auto" ? supportsTerminalColor(process.stderr) : options?.color === true
+            return maskText(
                 [
                     `${subject(input)}${context(input)}`,
-                    errorText(errorInfo(error, origin, secrets), "  "),
+                    errorText(errorInfo(error, origin, secrets), "  ", true, "", color),
                     ...otherFailures(cause, error).map((other) =>
-                        errorText(errorInfo(other, origin, secrets), "  ", true, "Also failed: "),
+                        errorText(errorInfo(other, origin, secrets), "  ", true, "Also failed: ", color),
                     ),
                 ].join("\n"),
                 secrets,
-            ),
+            )
+        },
     })
 }
 

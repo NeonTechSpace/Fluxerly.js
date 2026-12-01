@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause"
 import { FluxerlyError, type OperationOutcome } from "./errors.js"
 import { HelperError } from "./helpers.js"
 import type { ApiErrorCode, ApiErrorDetail, ApiProviderCode } from "./api-errors.js"
+import { supportsTerminalColor } from "#sdk/internal/cli-theme"
 import { errorInfo, errorText, isRetryableSdkError, ownRetryAfterMs } from "#sdk/internal/logging"
 
 /**
@@ -15,8 +16,11 @@ export interface DescribeErrorOptions {
      * ConfigurationError and SdkDefect print no frames, because their stacks only show SDK internals
      */
     readonly stack?: boolean
-    /** Format the error with ANSI colors, vertical gutter rails and icons for terminal output. Defaults to false */
-    readonly color?: boolean
+    /** Format the error with ANSI colors, vertical gutter rails and icons for terminal output.
+     * Pass `"auto"` to enable color only when standard error is an interactive terminal and color is not disabled by
+     * NO_COLOR, FORCE_COLOR=0 or TERM=dumb. Defaults to false
+     */
+    readonly color?: boolean | "auto"
 }
 
 /**
@@ -49,7 +53,7 @@ export interface DescribeErrorOptions {
  */
 export function describeError(error: unknown, options?: DescribeErrorOptions): string {
     const stack = options?.stack !== false
-    const color = options?.color === true
+    const color = options?.color === "auto" ? supportsTerminalColor(process.stderr) : options?.color === true
     const cause = causeOf(error)
     if (!cause) return describeOne(error, "", stack, color)
     // Each reason of an Effect Cause is described in order, so a cleanup defect is not lost behind the first failure

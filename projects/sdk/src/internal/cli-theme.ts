@@ -16,9 +16,6 @@ const cliPalette: Readonly<{
     readonly gold: Rgb
     readonly success: Rgb
     readonly error: Rgb
-    readonly ink: Rgb
-    readonly muted: Rgb
-    readonly faint: Rgb
     readonly visorDark: Rgb
     readonly visorMid: Rgb
 }> = Object.freeze({
@@ -28,9 +25,6 @@ const cliPalette: Readonly<{
     gold: [236, 196, 110] as const,
     success: [127, 227, 166] as const,
     error: [255, 143, 156] as const,
-    ink: [238, 240, 255] as const,
-    muted: [195, 200, 230] as const,
-    faint: [154, 161, 198] as const,
     visorDark: [7, 10, 38] as const,
     visorMid: [17, 24, 66] as const,
 })
@@ -164,24 +158,53 @@ export interface CliCapabilities {
 const truecolorValuePattern = /^(?:truecolor|24bit)$/i
 const truecolorProgramPattern = /^(?:vscode|WezTerm|iTerm\.app|Hyper|mintty)$/i
 const windowsUnicodeProgramPattern = /^(?:vscode|WezTerm|mintty|alacritty|hyper)$/i
-const asciiLocalePattern = /^(?:C|POSIX)(?:\.(?:ASCII|ANSI_X3\.4-1968))?$/i
+const posixLocalePattern = /^(?:C|POSIX)(?:\..+)?$/i
+const utf8LocalePattern = /utf-?8/i
 
 /** Minimum terminal dimensions that fit the 7-row mascot beside concise copy without wrapping */
 export const mascotMinColumns = 60
 export const mascotMinRows = 16
 
-function supportsUnicode(env: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform): boolean {
+export interface TerminalColorOptions {
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined
+    /** Explicit color override such as FLUXERLY_LOG_COLOR: True forces color unless NO_COLOR is non-empty, false disables it */
+    readonly override?: boolean | undefined
+    readonly plain?: boolean | undefined
+}
+
+/** Whether the environment disables ANSI color: Non-empty NO_COLOR per no-color.org, FORCE_COLOR=0 or TERM=dumb */
+export function isColorDisabledByEnv(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+    return Boolean(env.NO_COLOR) || env.FORCE_COLOR === "0" || env.TERM === "dumb"
+}
+
+/** Whether the target stream should emit ANSI color, shared by SDK pretty logs, describeError("auto") and CLI output */
+export function supportsTerminalColor(stream: CliStreamLike | undefined, options: TerminalColorOptions = {}): boolean {
+    if (options.plain === true) return false
+    const env = options.env ?? process.env
+    // Per no-color.org, any non-empty NO_COLOR disables color even when an override tries to force it
+    if (env.NO_COLOR) return false
+    if (options.override !== undefined) return options.override
+    if (env.FORCE_COLOR === "0" || env.TERM === "dumb") return false
+    return stream?.isTTY === true
+}
+
+/** Whether the current terminal safely renders Unicode symbols, box drawing and gutter rails */
+export function supportsTerminalUnicode(
+    env: Readonly<Record<string, string | undefined>> = process.env,
+    platform: NodeJS.Platform = process.platform,
+): boolean {
     if (env.TERM === "dumb") return false
     if (platform === "win32")
         return (
             Boolean(env.WT_SESSION) ||
             Boolean(env.ConEmuTask) ||
+            env.ConEmuANSI === "ON" ||
             windowsUnicodeProgramPattern.test(env.TERM_PROGRAM ?? "") ||
             truecolorValuePattern.test(env.COLORTERM ?? "") ||
             env.TERM === "xterm-256color"
         )
     const locale = env.LC_ALL || env.LC_CTYPE || env.LANG
-    if (locale && asciiLocalePattern.test(locale)) return false
+    if (locale && posixLocalePattern.test(locale) && !utf8LocalePattern.test(locale)) return false
     return true
 }
 
@@ -192,8 +215,7 @@ function detectColorTier(
     plain: boolean,
 ): ColorTier {
     if (plain || !isTTY) return "none"
-    if (env.NO_COLOR !== undefined && env.NO_COLOR !== "") return "none"
-    if (env.FORCE_COLOR === "0" || env.TERM === "dumb") return "none"
+    if (isColorDisabledByEnv(env)) return "none"
     const depth = stream?.getColorDepth?.()
     if (
         (depth !== undefined && depth >= 24) ||
@@ -218,7 +240,7 @@ export function detectCliCapabilities(
     const columns = typeof stream?.columns === "number" && stream.columns > 0 ? Math.floor(stream.columns) : 80
     const rows = typeof stream?.rows === "number" && stream.rows > 0 ? Math.floor(stream.rows) : 24
     const color = detectColorTier(stream, env, isTTY, plain)
-    const unicode = supportsUnicode(env, platform)
+    const unicode = supportsTerminalUnicode(env, platform)
     const mascot = color === "truecolor" && unicode && columns >= mascotMinColumns && rows >= mascotMinRows
     return { isTTY, color, unicode, columns, rows, mascot }
 }

@@ -1613,7 +1613,7 @@ field|shared|FailureMessageReference.guildId|string | undefined|optional=true|nu
 field|shared|FailureMessageReference.id|string|optional=false|nullable=false
 field|native|FailureReport.cause|Cause<unknown>|optional=false|nullable=false
 field|shared|FailureReport.command|string | undefined|optional=true|nullable=false
-field|shared|FailureReport.describe|() => string|optional=false|nullable=false
+field|shared|FailureReport.describe|(options?: { readonly color?: "auto" | boolean; } | undefined) => string|optional=false|nullable=false
 field|shared|FailureReport.error|unknown|optional=false|nullable=false
 field|shared|FailureReport.event|keyof EventMap<Message> | undefined|optional=true|nullable=false
 field|shared|FailureReport.kind|FailureKind|optional=false|nullable=false

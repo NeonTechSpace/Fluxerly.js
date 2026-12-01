@@ -36,7 +36,7 @@ export type LogCategory =
 
 /** Readable facts about an error attached to a log record or failure report.
  * Application errors keep their name, string code, message, stack, cause chain and AggregateError members with credentials masked.
- * SDK errors add their fixed code and hint
+ * SDK errors add their fixed code, hint, retry safety, wait and validation problems
  *
  * @category Logging and diagnostics
  */
@@ -51,6 +51,19 @@ export interface ErrorInfo {
     readonly code?: string
     /** Suggested next step from an SDK error */
     readonly hint?: string
+    /** Whether repeating the same call is safe and may succeed, present for SDK errors */
+    readonly retryable?: boolean
+    /** Milliseconds to wait before repeating a rate-limited or busy-slot call, when known */
+    readonly retryAfterMs?: number
+    /** Validation problems reported by Fluxer inside an API error, masked and capped at 32 items */
+    readonly validationErrors?: readonly {
+        /** Dot-separated request field path, when Fluxer named one */
+        readonly path?: string
+        /** Fluxer's validation error code, when Fluxer named one */
+        readonly providerCode?: string
+        /** Plain-language explanation of the validation failure */
+        readonly explanation: string
+    }[]
     /** Stack trace, when the value had one */
     readonly stack?: string
     /** The next error in the cause chain, limited to a few levels */
@@ -65,11 +78,13 @@ export interface ErrorInfo {
 }
 
 /** One structured SDK log record, delivered frozen to sinks and printed by the built-in console output.
- * Records mask the bot token and recognized credentials: Authorization, Cookie and X-API-Key headers, a value after a name
- * ending in token, secret, password, passwd or API key, written as api_key, apiKey or X-API-Key, in forms such as
- * password=x, "apiKey": "x" or secret: 'x', invite links, OAuth codes and webhook tokens in URLs, and the user information
- * of a URL, such as user:password in https://user:password@host/path. A secret written another way, such as token: abc in a sentence, stays readable.
- * Message payload bodies appear only in explicit unsafe payload mode
+ * Records mask the bot token and recognized credentials: Authorization, Proxy-Authorization, Cookie, Set-Cookie and X-API-Key
+ * headers, values under names ending in token, secret, password, passwd, apiKey, secretAccessKey or privateKey (ignoring case,
+ * hyphens and underscores) in forms such as password=x, "apiKey": "x" or secret: 'x', voice keys such as e2eeKey and ICE
+ * credentials, OAuth authorization codes and PKCE codeVerifier values, signed link parameters such as hm, X-Amz-Signature,
+ * X-Goog-Signature and Azure SAS sig, signed JSON tokens such as JWTs, invite links, webhook tokens in URLs and the user
+ * information of a URL, such as user:password in https://user:password@host/path. A secret written another way, such as
+ * token: abc in a sentence, stays readable. Message payload bodies appear only in explicit unsafe payload mode
  *
  * @category Logging and diagnostics
  */
@@ -84,6 +99,10 @@ export interface LogRecord {
     readonly code: string
     /** Readable sentence describing what happened, which can change between releases */
     readonly message: string
+    /** Suggested next step for an actionable warning or failure, masked like other record text */
+    readonly hint?: string
+    /** Monotonic per-client identifier that correlates a REST request across attempts, retries, rate limits and payloads */
+    readonly requestId?: number
     /** Local shard that the record concerns */
     readonly shardId?: number
     /** REST route template with IDs replaced by placeholders, such as /channels/:id/messages */
@@ -158,7 +177,8 @@ export interface LoggingOptions {
      * Without this setting, the FLUXERLY_LOG_FORMAT environment variable, pretty or json, read when the client is created,
      * chooses the format for both streams, and FLUXERLY_LOG_COLOR forces color on with 1, true, yes or on, and off with
      * 0, false, no or off, for pretty output. Another nonempty value of either variable is ignored with one
-     * sdk.unknownEnvironmentValue Warn at startup. NO_COLOR still disables color. A supervisor makes its default-API children log JSON and prints their records in the format of its own streams.
+     * sdk.unknownEnvironmentValue Warn at startup. Any non-empty NO_COLOR still disables color, and FORCE_COLOR=0 or TERM=dumb
+     * disables automatic color. A supervisor makes its default-API children log JSON and prints their records in the format of its own streams.
      * Native clients without sink or format send records to the Effect logger instead, and the environment variables do not change that
      */
     readonly format?: "pretty" | "json"
@@ -166,8 +186,8 @@ export interface LoggingOptions {
      * Each sink is called synchronously in order for every emitted record
      */
     readonly sink?: LogSink | readonly LogSink[]
-    /** Collapse repeated identical Warn, Error and Fatal records within a window. Records about different shards or
-     * subscriptions are not identical, so each one's first occurrence is shown.
+    /** Collapse repeated identical Warn, Error and Fatal records within a window. Records about different shards,
+     * subscriptions, routes or commands are not identical, so each one's first occurrence is shown.
      * The next identical record after the window reports how many were suppressed in fields.repeated and as "(repeated N× since last shown)" in its message,
      * and shutdown reports any remainder the same way. When more than 512 distinct records are tracked, the oldest one's window ends early and its count is reported then.
      * Default { windowMs: 60000 }. A false value or a windowMs of 0 disables collapsing

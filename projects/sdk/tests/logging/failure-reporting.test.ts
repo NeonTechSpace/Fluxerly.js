@@ -14,6 +14,7 @@ import { settle } from "../support/settle.js"
 vi.mock("ws", (original) => import("../support/ws-redirect.js").then((ws) => ws.redirectWebSocket(original)))
 afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
 })
 
@@ -447,5 +448,49 @@ test("a native subscription onError hook calling draining shutdown records its c
             ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
             : []
         expect(defects).toContain(fault)
+    }
+})
+
+test('FailureReport.describe supports { color: true } and { color: "auto" } while preserving credential masking', async () => {
+    const secret = "1456074443980800001.fixtureOnlyNotACredential0123456789abcdefgh"
+    const stderrTerminal = Object.getOwnPropertyDescriptor(process.stderr, "isTTY")
+    const seen: FailureReport[] = []
+    const stub = createTestClient({
+        onError: (report) => {
+            seen.push(report)
+        },
+    })
+    onTestFinished(() => stub.shutdown())
+    stub.client.on("typingStart", () => {
+        throw new Error(`Boom with ${secret}`)
+    })
+    await stub.ready()
+    stub.emit("TYPING_START", typing(1))
+    await stub.idle()
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    const report = seen[0]!
+
+    try {
+        // oxlint-disable-next-line no-control-regex -- Verifies default describe stays plain text
+        expect(report.describe()).not.toMatch(/\x1b\[/)
+        const colored = report.describe({ color: true })
+        // oxlint-disable-next-line no-control-regex -- Verifies explicit color emits ANSI escapes
+        expect(colored).toMatch(/\x1b\[/)
+        expect(colored).not.toContain("fixtureOnlyNotACredential")
+        expect(colored).toContain("[redacted]")
+
+        Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true })
+        vi.stubEnv("NO_COLOR", "")
+        vi.stubEnv("FORCE_COLOR", undefined)
+        vi.stubEnv("TERM", "xterm-256color")
+        // oxlint-disable-next-line no-control-regex -- Verifies auto color enables ANSI on an interactive stderr TTY
+        expect(report.describe({ color: "auto" })).toMatch(/\x1b\[/)
+
+        vi.stubEnv("NO_COLOR", "1")
+        // oxlint-disable-next-line no-control-regex -- Verifies non-empty NO_COLOR disables auto color
+        expect(report.describe({ color: "auto" })).not.toMatch(/\x1b\[/)
+    } finally {
+        if (stderrTerminal) Object.defineProperty(process.stderr, "isTTY", stderrTerminal)
+        else delete (process.stderr as { isTTY?: boolean }).isTTY
     }
 })

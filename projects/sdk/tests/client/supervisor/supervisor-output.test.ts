@@ -215,6 +215,9 @@ test("json prefix output stays valid JSON Lines with the child ID in each record
 test("a child SDK record reaches a JSON stderr intact while stdout is a terminal and shows readable text there", async () => {
     vi.stubEnv("FLUXERLY_LOG_FORMAT", undefined)
     vi.stubEnv("FLUXERLY_LOG_COLOR", undefined)
+    vi.stubEnv("NO_COLOR", undefined)
+    vi.stubEnv("FORCE_COLOR", undefined)
+    vi.stubEnv("TERM", "xterm-256color")
     // The parent chooses pretty for a terminal stdout and json for a redirected stderr, as in node bot.js 2> errors.log
     const stdoutTerminal = Object.getOwnPropertyDescriptor(process.stdout, "isTTY")
     const stderrTerminal = Object.getOwnPropertyDescriptor(process.stderr, "isTTY")

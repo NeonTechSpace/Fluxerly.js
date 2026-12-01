@@ -18,11 +18,12 @@ import type { ClientCounters, ErrorInfo, LogCategory, LogLevel, LogRecord, LogSi
 import { ConfigurationError, FluxerlyError, type ConnectionError } from "#sdk/errors"
 import { record } from "./decode/primitives.js"
 import { readCaller, suspendMarked } from "./defects.js"
+import { supportsTerminalColor, supportsTerminalUnicode } from "./cli-theme.js"
 import { metrics } from "./metrics.js"
 import { maskedErrorCode, maskedSummary, maskPayload, maskText, maskValue } from "./masking.js"
 import { retryableConnection } from "./retryable-connection.js"
 import { unsupportedKeyHint } from "./suggest.js"
-import { errorCodes, type LogCode } from "./code-catalogue.js"
+import { errorCodes, logCodes, type LogCode } from "./code-catalogue.js"
 
 const logCategories = [
     "lifecycle",
@@ -71,6 +72,8 @@ export interface LogInput {
     /** A catalogued code, so every emitted code has an entry on the error and log codes page */
     readonly code: LogCode
     readonly message: string
+    readonly hint?: string | undefined
+    readonly requestId?: number | undefined
     readonly shardId?: number | undefined
     readonly route?: string | undefined
     readonly event?: string | undefined
@@ -98,8 +101,9 @@ export type DropReason = keyof ClientCounters["eventsDropped"]
 /** Extra safe presentation lines for SDK errors in describeError and pretty logs */
 interface ErrorPresentation {
     readonly retry?: string | undefined
-    readonly validation?: readonly string[] | undefined
 }
+
+type ErrorValidationEntry = NonNullable<ErrorInfo["validationErrors"]>[number]
 
 /** ErrorInfo values built from SDK errors, whose stacks only show SDK internals */
 const sdkInfos = new WeakSet<ErrorInfo>()
@@ -203,42 +207,69 @@ function retryGuidance(error: FluxerlyError): string | undefined {
     return "Do not retry unchanged"
 }
 
-/** Safe allowlisted validation entries from a recognized ApiErrorDetail for indented display */
-function validationLines(apiError: unknown, secrets: readonly string[]): readonly string[] {
+/** Safe allowlisted validation entries from a recognized ApiErrorDetail for ErrorInfo and indented display */
+function validationEntries(apiError: unknown, secrets: readonly string[]): readonly ErrorValidationEntry[] {
     if (!record(apiError) || !Array.isArray(apiError.validationErrors) || apiError.validationErrors.length === 0)
         return []
-    const lines: string[] = []
+    const entries: ErrorValidationEntry[] = []
     for (const item of apiError.validationErrors.slice(0, 32)) {
         if (!record(item) || typeof item.explanation !== "string") continue
-        const path = typeof item.path === "string" ? maskText(item.path, secrets) : undefined
+        const path = typeof item.path === "string" && item.path.length > 0 ? maskText(item.path, secrets) : undefined
         const providerCode =
             typeof item.providerCode === "string" && item.providerCode.length > 0
                 ? maskText(item.providerCode, secrets)
                 : undefined
         const explanation = maskText(item.explanation, secrets)
-        if (path !== undefined && providerCode !== undefined) lines.push(`${path} [${providerCode}]: ${explanation}`)
-        else if (path !== undefined) lines.push(`${path}: ${explanation}`)
-        else if (providerCode !== undefined) lines.push(`[${providerCode}]: ${explanation}`)
-        else lines.push(explanation)
+        entries.push(
+            Object.freeze({
+                ...(path === undefined ? {} : { path }),
+                ...(providerCode === undefined ? {} : { providerCode }),
+                explanation,
+            }),
+        )
     }
-    return Object.freeze(lines)
+    return Object.freeze(entries)
 }
 
-/** Attach SDK presentation lines (retry guidance and validation fields) to an ErrorInfo */
-function attachSdkPresentation(
-    info: ErrorInfo,
-    value: FluxerlyError,
-    apiError: unknown,
-    secrets: readonly string[],
-): void {
+/** Format one structured validation entry as a single safe display line */
+function formatValidationEntry(item: unknown): string | undefined {
+    if (!record(item) || typeof item.explanation !== "string") return undefined
+    const path = typeof item.path === "string" && item.path.length > 0 ? sanitizeSingleLine(item.path) : undefined
+    const providerCode =
+        typeof item.providerCode === "string" && item.providerCode.length > 0
+            ? sanitizeSingleLine(item.providerCode)
+            : undefined
+    const explanation = sanitizeSingleLine(item.explanation)
+    if (path !== undefined && providerCode !== undefined) return `${path} [${providerCode}]: ${explanation}`
+    if (path !== undefined) return `${path}: ${explanation}`
+    if (providerCode !== undefined) return `[${providerCode}]: ${explanation}`
+    return explanation
+}
+
+/** Reconstruct retry guidance from in-process presentation or serialized ErrorInfo fields */
+function retryLineFor(info: ErrorInfo): string | undefined {
+    const presentation = sdkPresentation.get(info)
+    if (presentation?.retry !== undefined) return presentation.retry
+    if (typeof info.retryable !== "boolean" || localMisuseTags.has(info.name)) return undefined
+    const wait =
+        typeof info.retryAfterMs === "number" && Number.isFinite(info.retryAfterMs) && info.retryAfterMs >= 0
+            ? info.retryAfterMs
+            : undefined
+    if (info.retryable) return wait !== undefined ? `Safe to retry after ${wait} ms` : "Safe to retry"
+    if (info.details?.streamUsed === true)
+        return wait !== undefined
+            ? `Do not retry unchanged (wait at least ${wait} ms and retry with a fresh stream or bytes)`
+            : "Do not retry unchanged (retry with a fresh stream or bytes)"
+    if (info.details?.outcome === "unknown" && info.details?.read !== true)
+        return "Do not retry blindly (outcome is unknown and the change may have been applied)"
+    return "Do not retry unchanged"
+}
+
+/** Attach SDK presentation lines (nuanced retry guidance) to an ErrorInfo */
+function attachSdkPresentation(info: ErrorInfo, value: FluxerlyError): void {
     sdkInfos.add(info)
     const retry = retryGuidance(value)
-    const validation = validationLines(apiError, secrets)
-    if (retry !== undefined || validation.length > 0)
-        sdkPresentation.set(info, {
-            ...(retry === undefined ? {} : { retry }),
-            ...(validation.length > 0 ? { validation } : {}),
-        })
+    if (retry !== undefined) sdkPresentation.set(info, { retry })
 }
 
 /** Catalogued SDK error codes as patterns, where a family such as guild.<reason> matches any one reason */
@@ -258,6 +289,23 @@ export function markSdkErrors(info: ErrorInfo | undefined, depth = 0): void {
 
 /** Most member errors of an AggregateError kept in ErrorInfo */
 const maximumMembers = 10
+
+/** Structured SDK fields copied onto ErrorInfo for FluxerlyError values */
+function sdkErrorExtras(
+    value: FluxerlyError,
+    apiError: unknown,
+    secrets: readonly string[],
+): Pick<ErrorInfo, "hint" | "retryable" | "retryAfterMs" | "validationErrors" | "details"> {
+    const retryAfterMs = ownRetryAfterMs(value)
+    const validation = validationEntries(apiError, secrets)
+    return {
+        ...(value.hint === undefined ? {} : { hint: value.hint }),
+        retryable: isRetryableSdkError(value),
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        ...(validation.length > 0 ? { validationErrors: validation } : {}),
+        ...(Object.keys(value.details).length > 0 ? { details: value.details } : {}),
+    }
+}
 
 /** Convert any thrown or failed value to masked ErrorInfo, following the cause chain a few levels.
  * Never throws: Getters, proxies and null-prototype objects that reject inspection get a guarded description
@@ -286,7 +334,7 @@ export function errorInfo(
                 name: maskText(String(value.name), secrets),
                 message: maskText(String(value.message), secrets),
                 ...(code === undefined ? {} : { code: sdk ? code : maskedErrorCode(value, code, secrets) }),
-                ...(sdk && value.hint !== undefined ? { hint: value.hint } : {}),
+                ...(sdk ? sdkErrorExtras(value, apiError, secrets) : {}),
                 ...(typeof stack === "string" ? { stack: maskText(stack, secrets) } : {}),
                 ...(cause === undefined || depth >= 4 ? {} : { cause: errorInfo(cause, origin, secrets, depth + 1) }),
                 ...(!Array.isArray(members) || members.length === 0 || depth >= 4
@@ -298,9 +346,8 @@ export function errorInfo(
                                   .map((member) => errorInfo(member, origin, secrets, depth + 1)),
                           ),
                       }),
-                ...(sdk && Object.keys(value.details).length ? { details: value.details } : {}),
             })
-            if (sdk) attachSdkPresentation(info, value, apiError, secrets)
+            if (sdk) attachSdkPresentation(info, value)
             return info
         }
     } catch {
@@ -424,21 +471,17 @@ function detailText(value: unknown): string {
     return typeof value === "string" ? maskText(value) : maskPayload(value)
 }
 
-/** Whether the current terminal safely renders Unicode log icons and vertical gutter rails */
-function supportsLogUnicode(): boolean {
-    if (process.platform === "win32") {
-        return Boolean(
-            process.env.WT_SESSION ||
-            process.env.TERM_PROGRAM ||
-            process.env.ConEmuANSI === "ON" ||
-            process.env.TERM === "xterm-256color" ||
-            process.env.TERM === "xterm" ||
-            process.env.COLORTERM,
-        )
-    }
-    const locale = process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || ""
-    if (/^(?:C|POSIX)(?:\..+)?$/i.test(locale) && !/utf-?8/i.test(locale)) return false
-    return true
+// oxlint-disable-next-line no-control-regex -- Strips ANSI CSI/OSC escapes and stray ESC so untrusted strings cannot spoof terminal styling
+const terminalEscapePattern = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x1b/g
+
+/** Strip raw ANSI escape sequences so untrusted text cannot inject terminal styling */
+function stripTerminalEscapes(text: string): string {
+    return text.replace(terminalEscapePattern, "")
+}
+
+/** Sanitize text for a single log line by stripping ANSI escapes and escaping carriage returns and newlines */
+function sanitizeSingleLine(text: string): string {
+    return stripTerminalEscapes(text).replace(/\r\n/g, "\\n").replace(/\r/g, "\\r").replace(/\n/g, "\\n")
 }
 
 const ansi = {
@@ -499,25 +542,35 @@ function styledValidationEntry(item: string): string {
  */
 export function errorText(info: ErrorInfo, indent = "    ", stack = true, label = "", color = false): string {
     const lines: string[] = []
-    const symbols = color ? logSymbols(supportsLogUnicode()) : undefined
+    const symbols = color ? logSymbols(supportsTerminalUnicode()) : undefined
     const add = (start: ErrorInfo, at: string, startLabel: string) => {
         let current: ErrorInfo | undefined = start
         let prefix = startLabel
         while (current) {
+            const safeName = sanitizeSingleLine(current.name)
+            const safeCode = current.code === undefined ? undefined : sanitizeSingleLine(current.code)
+            const safeMessage = stripTerminalEscapes(current.message)
+            const safeHint = current.hint ? sanitizeSingleLine(current.hint) : undefined
+            const retry = retryLineFor(current)
+            const safeRetry = retry === undefined ? undefined : sanitizeSingleLine(retry)
+            const validation = Array.isArray(current.validationErrors)
+                ? current.validationErrors
+                      .map((item) => formatValidationEntry(item))
+                      .filter((line): line is string => line !== undefined)
+                : []
             if (!color) {
-                const title = `${current.name}${current.code === undefined ? "" : ` [${current.code}]`}: ${current.message}`
+                const title = `${safeName}${safeCode === undefined ? "" : ` [${safeCode}]`}: ${safeMessage}`
                 lines.push(`${at}${prefix}${title}`)
-                if (current.hint) lines.push(`${at}  Hint: ${current.hint}`)
+                if (safeHint) lines.push(`${at}  Hint: ${safeHint}`)
                 const details = Object.entries(current.details ?? {})
                 if (details.length)
                     lines.push(
-                        `${at}  Details: ${details.map(([key, value]) => `${key}=${detailText(value)}`).join(" ")}`,
+                        `${at}  Details: ${details.map(([key, value]) => `${sanitizeSingleLine(key)}=${sanitizeSingleLine(detailText(value))}`).join(" ")}`,
                     )
-                const presentation = sdkPresentation.get(current)
-                if (presentation?.retry) lines.push(`${at}  Retry: ${presentation.retry}`)
-                if (presentation?.validation && presentation.validation.length > 0) {
+                if (safeRetry) lines.push(`${at}  Retry: ${safeRetry}`)
+                if (validation.length > 0) {
                     lines.push(`${at}  Validation:`)
-                    for (const item of presentation.validation) lines.push(`${at}    ${item}`)
+                    for (const item of validation) lines.push(`${at}    ${item}`)
                 }
                 if (stack && current.stack && !internalStack(current)) {
                     let hidden = 0
@@ -532,7 +585,7 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
                             continue
                         }
                         flush()
-                        lines.push(`${at}  ${frame.trim()}`)
+                        lines.push(`${at}  ${sanitizeSingleLine(frame.trim())}`)
                     }
                     flush()
                 }
@@ -542,25 +595,27 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
                 const rail = `${nested ? ansi.yellow : ansi.red}${sym.rail}${ansi.reset}`
                 const lead = `${at}${rail} `
                 const prefixText = nested ? `${ansi.boldYellow}${sym.cause} ${prefix}${ansi.reset}` : ""
-                const codeText = current.code === undefined ? "" : ` ${ansi.dim}[${current.code}]${ansi.reset}`
-                const nameText = `${ansi.boldRed}${nested ? "" : `${sym.error} `}${current.name}${ansi.reset}`
-                lines.push(`${lead}${prefixText}${nameText}${codeText}: ${ansi.bold}${current.message}${ansi.reset}`)
-                if (current.hint) lines.push(`${lead}  ${ansi.boldCyan}${sym.hint} Hint:${ansi.reset} ${current.hint}`)
+                const codeText = safeCode === undefined ? "" : ` ${ansi.dim}[${safeCode}]${ansi.reset}`
+                const nameText = `${ansi.boldRed}${nested ? "" : `${sym.error} `}${safeName}${ansi.reset}`
+                lines.push(`${lead}${prefixText}${nameText}${codeText}: ${ansi.bold}${safeMessage}${ansi.reset}`)
+                if (safeHint) lines.push(`${lead}  ${ansi.boldCyan}${sym.hint} Hint:${ansi.reset} ${safeHint}`)
                 const details = Object.entries(current.details ?? {})
                 if (details.length) {
                     const pairs = details
-                        .map(([key, value]) => `${ansi.dim}${key}=${ansi.reset}${detailText(value)}`)
+                        .map(
+                            ([key, value]) =>
+                                `${ansi.dim}${sanitizeSingleLine(key)}=${ansi.reset}${sanitizeSingleLine(detailText(value))}`,
+                        )
                         .join(" ")
                     lines.push(`${lead}  ${ansi.dim}Details:${ansi.reset} ${pairs}`)
                 }
-                const presentation = sdkPresentation.get(current)
-                if (presentation?.retry) {
-                    const retryTone = presentation.retry.startsWith("Safe to retry") ? ansi.boldGreen : ansi.boldYellow
-                    lines.push(`${lead}  ${retryTone}${sym.retry} Retry:${ansi.reset} ${presentation.retry}`)
+                if (safeRetry) {
+                    const retryTone = safeRetry.startsWith("Safe to retry") ? ansi.boldGreen : ansi.boldYellow
+                    lines.push(`${lead}  ${retryTone}${sym.retry} Retry:${ansi.reset} ${safeRetry}`)
                 }
-                if (presentation?.validation && presentation.validation.length > 0) {
+                if (validation.length > 0) {
                     lines.push(`${lead}  ${ansi.boldYellow}Validation:${ansi.reset}`)
-                    for (const item of presentation.validation) lines.push(`${lead}    ${styledValidationEntry(item)}`)
+                    for (const item of validation) lines.push(`${lead}    ${styledValidationEntry(item)}`)
                 }
                 if (stack && current.stack && !internalStack(current)) {
                     let hidden = 0
@@ -577,7 +632,7 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
                             continue
                         }
                         flush()
-                        lines.push(`${lead}  ${ansi.dim}${frame.trim()}${ansi.reset}`)
+                        lines.push(`${lead}  ${ansi.dim}${sanitizeSingleLine(frame.trim())}${ansi.reset}`)
                     }
                     flush()
                 }
@@ -592,23 +647,45 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
     return lines.join("\n")
 }
 
-function formatTime(date: Date) {
+function formatTime(raw: string): string {
+    const date = new Date(raw)
+    if (Number.isNaN(date.getTime())) return sanitizeSingleLine(raw) || "invalid-time"
     const pad = (value: number, width = 2) => String(value).padStart(width, "0")
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
 }
 
-const successInfoCodes = new Set<string>(["lifecycle.connected", "lifecycle.drained", "lifecycle.shutdownComplete"])
+const successInfoCodes = new Set<string>([
+    "lifecycle.ready",
+    "lifecycle.connected",
+    "lifecycle.sessionRestored",
+    "lifecycle.drained",
+    "lifecycle.shutdownComplete",
+])
 
 const levelStyles: Record<LogLevel, string> = {
     trace: ansi.dim,
-    debug: ansi.cyan,
+    debug: ansi.magenta,
     info: ansi.cyan,
     warn: ansi.boldYellow,
     error: ansi.boldRed,
     fatal: ansi.boldMagenta,
 }
 
+const categoryStyles: Record<LogCategory, string> = {
+    lifecycle: ansi.green,
+    gateway: ansi.cyan,
+    rest: ansi.magenta,
+    ratelimit: ansi.yellow,
+    cache: ansi.dim,
+    events: ansi.cyan,
+    commands: ansi.magenta,
+    collectors: ansi.magenta,
+    supervisor: ansi.yellow,
+    sdk: ansi.dim,
+}
+
 const recordKeys = [
+    "requestId",
     "shardId",
     "route",
     "event",
@@ -621,45 +698,145 @@ const recordKeys = [
     "durationMs",
 ] as const
 
-/** One readable line per record, with key facts and an indented error */
-export function prettyLine(entry: LogRecord, color: boolean): string {
+/** Actionable warn/error log codes whose catalogue action serves as a concise fallback hint when no error hint exists */
+const actionableHintCodes = new Set<string>([
+    "lifecycle.drainTimedOut",
+    "gateway.dispatchRejected",
+    "gateway.threadSkipped",
+    "gateway.memberSkipped",
+    "gateway.gatewayError",
+    "gateway.ignoredEventRegistered",
+    "rest.busy",
+    "rest.responseRejected",
+    "ratelimit.wait",
+    "ratelimit.queueHeld",
+    "ratelimit.deadline",
+    "ratelimit.notResent",
+    "events.dropped",
+    "events.overflow",
+    "events.registeredAfterShutdown",
+    "cache.changesDropped",
+    "supervisor.startupTimeout",
+    "supervisor.terminated",
+    "sdk.unknownDebugCategory",
+    "sdk.unknownEnvironmentValue",
+    "sdk.unsafePayloads",
+])
+
+/** Avoid duplicating a record's error message verbatim on line 1 when entry.error immediately follows on line 2 */
+function prettyMessage(entry: LogRecord): string {
+    const raw = entry.message
+    const errorMessage = entry.error?.message
+    if (!errorMessage) return raw
+    const suffix = `: ${errorMessage}`
+    if (raw.length > suffix.length && raw.endsWith(suffix)) return raw.slice(0, -suffix.length)
+    const index = raw.indexOf(`${suffix} (`)
+    if (index > 0) return `${raw.slice(0, index)}${raw.slice(index + suffix.length)}`
+    return raw
+}
+
+function statusStyle(status: number): string {
+    if (status >= 200 && status < 300) return ansi.green
+    if (status >= 400 && status < 500) return ansi.yellow
+    if (status >= 500) return ansi.red
+    return ""
+}
+
+function formatFactValue(value: string | number | boolean | null): string {
+    if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(1)
+    if (typeof value === "string") {
+        const clean = stripTerminalEscapes(value)
+        return /\s/.test(clean) ? JSON.stringify(clean) : sanitizeSingleLine(clean)
+    }
+    return String(value)
+}
+
+function prettyFacts(
+    entry: LogRecord,
+    color: boolean,
+    topHint: string | undefined,
+): { readonly facts: readonly string[]; readonly payload: string | undefined } {
     const facts: string[] = []
     for (const key of recordKeys) {
         const value = entry[key]
         if (value === undefined) continue
-        facts.push(`${key}=${typeof value === "number" && !Number.isInteger(value) ? value.toFixed(1) : value}`)
+        const formatted = formatFactValue(value)
+        if (!color) {
+            facts.push(`${key}=${formatted}`)
+        } else if (key === "requestId") {
+            facts.push(`${ansi.cyan}#${formatted}${ansi.reset}`)
+        } else if (key === "status" && typeof value === "number") {
+            const tone = statusStyle(value)
+            facts.push(`${ansi.dim}status=${ansi.reset}${tone}${formatted}${tone ? ansi.reset : ""}`)
+        } else {
+            facts.push(`${ansi.dim}${key}=${ansi.reset}${formatted}`)
+        }
     }
-    for (const [key, value] of Object.entries(entry.fields ?? {}))
-        facts.push(`${key}=${typeof value === "string" && /\s/.test(value) ? JSON.stringify(value) : value}`)
-    const level = entry.level.toUpperCase().padEnd(5)
-    const timestamp = formatTime(new Date(entry.time))
-    let head: string
-    let line: string
-    if (!color) {
-        head = `${timestamp} ${level} ${entry.category.padEnd(10)} [${entry.code}] ${entry.message}`
-        line = facts.length ? `${head} ${facts.join(" ")}` : head
-    } else {
-        const sym = logSymbols(supportsLogUnicode())
-        const positiveInfo = entry.level === "info" && successInfoCodes.has(entry.code)
-        const icon = positiveInfo ? sym.ok : sym[entry.level]
-        const levelColor = positiveInfo ? ansi.boldGreen : levelStyles[entry.level]
-        const badge = `${levelColor}${icon} ${level}${ansi.reset}`
-        const category = `${ansi.magenta}${entry.category.padEnd(10)}${ansi.reset}`
-        const code = `${ansi.dim}[${entry.code}]${ansi.reset}`
-        const message =
-            entry.level === "error" || entry.level === "fatal"
-                ? `${ansi.bold}${entry.message}${ansi.reset}`
-                : entry.level === "trace"
-                  ? `${ansi.dim}${entry.message}${ansi.reset}`
-                  : entry.message
-        head = `${ansi.dim}${timestamp}${ansi.reset} ${badge} ${category} ${code} ${message}`
-        line = facts.length ? `${head} ${ansi.dim}${facts.join(" ")}${ansi.reset}` : head
+    let payload: string | undefined
+    for (const [key, value] of Object.entries(entry.fields ?? {})) {
+        if (key === "payload" && typeof value === "string") {
+            payload = value
+            continue
+        }
+        // Skip fields.hint when the indented Hint rail renders the same text below line 1
+        if (key === "hint" && typeof value === "string" && topHint === value) continue
+        const safeKey = sanitizeSingleLine(key)
+        const formatted = formatFactValue(value)
+        facts.push(color ? `${ansi.dim}${safeKey}=${ansi.reset}${formatted}` : `${safeKey}=${formatted}`)
     }
-    if (!entry.error) return line
-    const others = (entry.otherErrors ?? []).map(
-        (other) => `\n${errorText(other, "    ", true, "Also failed: ", color)}`,
-    )
-    return `${line}\n${errorText(entry.error, "    ", true, "", color)}${others.join("")}`
+    return { facts, payload }
+}
+
+function prettyHeader(entry: LogRecord, color: boolean, sym: ReturnType<typeof logSymbols> | undefined): string {
+    const level = sanitizeSingleLine(entry.level).toUpperCase().padEnd(5)
+    const timestamp = formatTime(entry.time)
+    const safeCategory = sanitizeSingleLine(entry.category).padEnd(10)
+    const safeCode = sanitizeSingleLine(entry.code)
+    const safeMessage = sanitizeSingleLine(prettyMessage(entry))
+    if (!color) return `${timestamp} ${level} ${safeCategory} [${safeCode}] ${safeMessage}`
+    const icons = sym!
+    const positiveInfo = entry.level === "info" && successInfoCodes.has(entry.code)
+    const icon = positiveInfo ? icons.ok : (icons[entry.level] ?? icons.info)
+    const levelColor = positiveInfo ? ansi.boldGreen : (levelStyles[entry.level] ?? ansi.dim)
+    const badge = `${levelColor}${icon} ${level}${ansi.reset}`
+    const category = `${categoryStyles[entry.category] ?? ansi.magenta}${safeCategory}${ansi.reset}`
+    const code = `${ansi.dim}[${safeCode}]${ansi.reset}`
+    const message =
+        entry.level === "error" || entry.level === "fatal"
+            ? `${ansi.bold}${safeMessage}${ansi.reset}`
+            : entry.level === "trace" || entry.level === "debug"
+              ? `${ansi.dim}${safeMessage}${ansi.reset}`
+              : safeMessage
+    return `${ansi.dim}${timestamp}${ansi.reset} ${badge} ${category} ${code} ${message}`
+}
+
+/** One readable line per record, with key facts and indented hint, payload and error rails */
+export function prettyLine(entry: LogRecord, color: boolean): string {
+    const topHint =
+        typeof entry.hint === "string" && entry.hint.length > 0
+            ? entry.hint
+            : typeof entry.fields?.hint === "string" && entry.fields.hint.length > 0
+              ? entry.fields.hint
+              : undefined
+    const { facts, payload } = prettyFacts(entry, color, topHint)
+    const sym = color ? logSymbols(supportsTerminalUnicode()) : undefined
+    const head = prettyHeader(entry, color, sym)
+    const lines: string[] = [facts.length ? `${head} ${facts.join(" ")}` : head]
+    if (topHint !== undefined && topHint !== entry.error?.hint) {
+        const safeHint = sanitizeSingleLine(topHint)
+        lines.push(color ? `    ${ansi.boldCyan}${sym!.hint} Hint:${ansi.reset} ${safeHint}` : `    Hint: ${safeHint}`)
+    }
+    if (payload !== undefined) {
+        const safePayload = sanitizeSingleLine(payload)
+        lines.push(
+            color ? `    ${ansi.dim}${sym!.rail} Payload:${ansi.reset} ${safePayload}` : `    Payload: ${safePayload}`,
+        )
+    }
+    if (entry.error) {
+        lines.push(errorText(entry.error, "    ", true, "", color))
+        for (const other of entry.otherErrors ?? []) lines.push(errorText(other, "    ", true, "Also failed: ", color))
+    }
+    return lines.join("\n")
 }
 
 function jsonLine(entry: LogRecord): string {
@@ -932,9 +1109,9 @@ export class ClientLogger {
         if (rank[input.level] >= rank.error && typeof input.error === "object" && input.error !== null)
             this.#loggedErrors.add(input.error)
         if (rank[input.level] >= rank.warn && this.#settings.dedupeMs !== undefined) {
-            // The shard and subscription keep the same fault on different shards or subscriptions apart. The message is
+            // The shard, subscription, route and command keep the same fault on different targets apart. The message is
             // compared as printed, so messages that differ only in a hidden credential are repeats
-            const key = `${input.level}|${input.code}|${input.shardId ?? ""}|${input.subscriptionId ?? ""}|${maskText(input.message, this.#secrets)}|${this.#errorKey(input.error, input.cause)}`
+            const key = `${input.level}|${input.code}|${input.shardId ?? ""}|${input.subscriptionId ?? ""}|${input.route ?? ""}|${input.command ?? ""}|${maskText(input.message, this.#secrets)}|${this.#errorKey(input.error, input.cause)}`
             const now = Date.now()
             const entry = this.#dedupe.get(key)
             if (entry && now - entry.shownAt < this.#settings.dedupeMs) {
@@ -1018,13 +1195,29 @@ export class ClientLogger {
             code: input.code,
             message: maskText(input.message, this.#secrets),
         }
+        let info: ErrorInfo | undefined
+        if (input.error !== undefined) {
+            info = errorInfo(input.error, input.origin ?? "sdk", this.#secrets)
+        }
+        const catalogueEntry = actionableHintCodes.has(input.code)
+            ? (logCodes as Readonly<Record<string, { readonly action?: string }>>)[input.code]
+            : undefined
+        const hint =
+            input.hint !== undefined
+                ? maskText(input.hint, this.#secrets)
+                : typeof fields.hint === "string"
+                  ? fields.hint
+                  : rank[input.level] >= rank.warn && info?.hint === undefined
+                    ? catalogueEntry?.action
+                    : undefined
+        if (hint !== undefined) entry.hint = hint
         for (const key of recordKeys) {
             const value = input[key]
             if (value !== undefined) entry[key] = typeof value === "string" ? maskText(value, this.#secrets) : value
         }
         if (Object.keys(fields).length) entry.fields = Object.freeze(fields)
-        if (input.error !== undefined) {
-            entry.error = errorInfo(input.error, input.origin ?? "sdk", this.#secrets)
+        if (info !== undefined) {
+            entry.error = info
             const others = otherFailures(input.cause, input.error)
             if (others.length)
                 entry.otherErrors = Object.freeze(
@@ -1066,10 +1259,11 @@ export class ClientLogger {
      * Warn and higher records go to standard error
      */
     consoleFormat(stream: "stdout" | "stderr"): { readonly format: "pretty" | "json"; readonly color: boolean } {
-        const terminal = Boolean((stream === "stderr" ? process.stderr : process.stdout).isTTY)
+        const target = stream === "stderr" ? process.stderr : process.stdout
+        const terminal = Boolean(target.isTTY)
         const format = this.#settings.format ?? this.#settings.environmentFormat ?? (terminal ? "pretty" : "json")
         const color =
-            format === "pretty" && process.env.NO_COLOR === undefined && (this.#settings.environmentColor ?? terminal)
+            format === "pretty" && supportsTerminalColor(target, { override: this.#settings.environmentColor })
         return { format, color }
     }
 
@@ -1090,15 +1284,33 @@ export class ClientLogger {
             "fluxerly.category": entry.category,
             "fluxerly.code": entry.code,
         }
+        if (entry.hint !== undefined) annotations["fluxerly.hint"] = entry.hint
         for (const key of recordKeys) if (entry[key] !== undefined) annotations[`fluxerly.${key}`] = entry[key]
         for (const [key, value] of Object.entries(entry.fields ?? {})) annotations[`fluxerly.${key}`] = value
-        // The code, hint and safe details of each error in the cause chain, which the default console output prints too.
-        // The first cause uses the prefix fluxerly.error.cause., its cause fluxerly.error.cause.cause., and so on
-        for (let error = entry.error, prefix = "fluxerly.error."; error; error = error.cause, prefix += "cause.") {
-            if (error.code !== undefined) annotations[`${prefix}code`] = error.code
-            if (error.hint !== undefined) annotations[`${prefix}hint`] = error.hint
-            for (const [key, value] of Object.entries(error.details ?? {}))
-                annotations[`${prefix}${key}`] = typeof value === "object" && value !== null ? detailText(value) : value
+        // The code, hint, retry safety, validation issues and safe details of each error in the cause chain, which the
+        // default console output prints too. The first cause uses fluxerly.error.cause., its cause fluxerly.error.cause.cause., and so on
+        const annotateError = (root: ErrorInfo | undefined, basePrefix: string) => {
+            for (let error = root, prefix = basePrefix; error; error = error.cause, prefix += "cause.") {
+                if (error.code !== undefined) annotations[`${prefix}code`] = error.code
+                if (error.hint !== undefined) annotations[`${prefix}hint`] = error.hint
+                if (error.retryable !== undefined) annotations[`${prefix}retryable`] = error.retryable
+                if (error.retryAfterMs !== undefined) annotations[`${prefix}retryAfterMs`] = error.retryAfterMs
+                if (error.validationErrors && error.validationErrors.length > 0)
+                    annotations[`${prefix}validationErrors`] = JSON.stringify(error.validationErrors)
+                for (const [key, value] of Object.entries(error.details ?? {}))
+                    annotations[`${prefix}${key}`] =
+                        typeof value === "object" && value !== null ? detailText(value) : value
+            }
+        }
+        annotateError(entry.error, "fluxerly.error.")
+        if (entry.otherErrors && entry.otherErrors.length > 0) {
+            for (let index = 0; index < entry.otherErrors.length; index++) {
+                const other = entry.otherErrors[index]!
+                const prefix = `fluxerly.otherErrors.${index}.`
+                annotations[`${prefix}name`] = other.name
+                annotations[`${prefix}message`] = other.message
+                annotateError(other, prefix)
+            }
         }
         let cause: Cause.Cause<unknown> | undefined
         try {

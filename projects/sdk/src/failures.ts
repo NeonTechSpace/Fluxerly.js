@@ -53,7 +53,11 @@ export interface FailureReport {
     /** IDs of the message being handled, when there was one */
     readonly message?: FailureMessageReference
     /** Readable multi-line summary with the error's name, application code, message, stack and cause chain.
-     * Credential patterns and the client's configured credentials are masked, without changing the original error
+     * Credential patterns and the client's configured credentials are masked, without changing the original error.
+     * Pass `{ color: true }` for ANSI terminal styling or `{ color: "auto" }` to follow standard error's terminal state
      */
-    describe(): string
+    describe(options?: {
+        /** Format the summary with ANSI colors, vertical gutter rails and icons. Pass `"auto"` to follow standard error's terminal state. Defaults to false */
+        readonly color?: boolean | "auto"
+    }): string
 }
