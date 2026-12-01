@@ -1737,7 +1737,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
     display: flex;
     flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-family: var(--font-mono);
     font-size: var(--type-small);
     color: rgb(195 200 230 / 0.74);
@@ -2227,7 +2227,7 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
     }
 }
 
-@container (max-width: 620px) {
+@container (max-width: 675px) {
     .pg-counter-boot {
         display: none;
     }

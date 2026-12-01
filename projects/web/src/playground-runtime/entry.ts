@@ -82,12 +82,14 @@ interface SandboxTestRest {
 const personaKeys: readonly SandboxPersona[] = ["owner", "moderator", "member", "dm"]
 
 interface RequestMeta {
-    readonly status: number
+    readonly status?: number
     readonly faultInjected: boolean
     readonly responseBody?: string
     readonly sentMessage?: EchoedWireMessage
     readonly editedMessage?: EchoedWireMessage
     readonly deletedId?: string
+    readonly minLogIndex?: number
+    readonly completedSeq?: number
 }
 
 interface PersonaFixture {
@@ -103,11 +105,13 @@ interface ReactionBucket {
 }
 
 interface SandboxBotState {
+    readonly rest: SandboxTestRest
     readonly requestMeta: WeakMap<object, RequestMeta>
     readonly sentMessagesById: Map<string, EchoedWireMessage>
     readonly reactionsByMessage: Map<string, Map<string, ReactionBucket>>
     readonly personas: Record<SandboxPersona, PersonaFixture>
     readonly usesEchoResponders: boolean
+    completedSeq: number
 }
 
 interface BotTurnDelta {
@@ -424,22 +428,25 @@ interface MatchedRestLog {
 function matchRestRequestLogs(
     rawLogs: readonly unknown[],
     allRequests: readonly unknown[],
+    state?: SandboxBotState,
 ): WeakMap<object, MatchedRestLog> {
     const restRequestLogs: {
+        readonly logIndex: number
         readonly method?: string
         readonly route?: string
         readonly status?: number
         readonly requestId?: number
         used: boolean
     }[] = []
-    for (const item of rawLogs) {
-        const entry = item as Record<string, unknown>
+    for (let logIndex = 0; logIndex < rawLogs.length; logIndex++) {
+        const entry = rawLogs[logIndex] as Record<string, unknown>
         if (entry.code !== "rest.request") continue
         const fields =
             typeof entry.fields === "object" && entry.fields !== null
                 ? (entry.fields as Record<string, unknown>)
                 : undefined
         restRequestLogs.push({
+            logIndex,
             ...(typeof fields?.method === "string" ? { method: fields.method.toUpperCase() } : {}),
             ...(typeof entry.route === "string" ? { route: entry.route } : {}),
             ...(typeof entry.status === "number" ? { status: entry.status } : {}),
@@ -448,30 +455,71 @@ function matchRestRequestLogs(
         })
     }
 
-    const matchRestLog = (method: string, path: string) => {
-        for (const candidate of restRequestLogs) {
-            if (candidate.used) continue
-            if (candidate.method && candidate.method !== method) continue
-            if (candidate.route && !routeMatchesPath(candidate.route, path)) continue
-            candidate.used = true
-            return candidate
+    const matchRestLog = (method: string, path: string, minLogIndex: number, expectedStatus?: number) => {
+        const take = (
+            predicate: (candidate: (typeof restRequestLogs)[number]) => boolean,
+        ): (typeof restRequestLogs)[number] | undefined => {
+            for (const candidate of restRequestLogs) {
+                if (candidate.used) continue
+                if (candidate.logIndex < minLogIndex) continue
+                if (!predicate(candidate)) continue
+                candidate.used = true
+                return candidate
+            }
+            return undefined
         }
-        for (const candidate of restRequestLogs) {
-            if (candidate.used) continue
-            if (candidate.method && candidate.method !== method) continue
-            candidate.used = true
-            return candidate
+        const methodMatches = (candidate: (typeof restRequestLogs)[number]) =>
+            !candidate.method || candidate.method === method
+        const routeMatches = (candidate: (typeof restRequestLogs)[number]) =>
+            !candidate.route || routeMatchesPath(candidate.route, path)
+        if (expectedStatus !== undefined) {
+            const exactWithStatus = take(
+                (candidate) =>
+                    methodMatches(candidate) && routeMatches(candidate) && candidate.status === expectedStatus,
+            )
+            if (exactWithStatus) return exactWithStatus
         }
-        return undefined
+        const exact = take((candidate) => methodMatches(candidate) && routeMatches(candidate))
+        if (exact) return exact
+        if (expectedStatus !== undefined) {
+            const methodWithStatus = take(
+                (candidate) => methodMatches(candidate) && candidate.status === expectedStatus,
+            )
+            if (methodWithStatus) return methodWithStatus
+        }
+        return take((candidate) => methodMatches(candidate))
     }
 
-    const matches = new WeakMap<object, MatchedRestLog>()
+    const constrained: { readonly req: Record<string, unknown>; readonly meta: RequestMeta }[] = []
+    const unconstrained: Record<string, unknown>[] = []
     for (const item of allRequests) {
         if (typeof item !== "object" || item === null) continue
         const req = item as Record<string, unknown>
+        const meta = state?.requestMeta.get(req)
+        if (meta?.minLogIndex !== undefined) {
+            constrained.push({ req, meta })
+        } else {
+            unconstrained.push(req)
+        }
+    }
+    constrained.sort(
+        (a, b) =>
+            (a.meta.minLogIndex ?? 0) - (b.meta.minLogIndex ?? 0) ||
+            (a.meta.completedSeq ?? 0) - (b.meta.completedSeq ?? 0),
+    )
+
+    const matches = new WeakMap<object, MatchedRestLog>()
+    for (const { req, meta } of constrained) {
         const method = typeof req.method === "string" ? req.method : "GET"
         const path = typeof req.path === "string" ? req.path : "/"
-        const matched = matchRestLog(method, path)
+        const matched = matchRestLog(method, path, meta.minLogIndex ?? 0, meta.status)
+        if (matched) matches.set(req, matched)
+    }
+    for (const req of unconstrained) {
+        const method = typeof req.method === "string" ? req.method : "GET"
+        const path = typeof req.path === "string" ? req.path : "/"
+        const meta = state?.requestMeta.get(req)
+        const matched = matchRestLog(method, path, 0, meta?.status)
         if (matched) matches.set(req, matched)
     }
     return matches
@@ -521,7 +569,7 @@ function collectTelemetry(
     })
 
     const allRequests = source.requests()
-    const logMatches = matchRestRequestLogs(rawLogs, allRequests)
+    const logMatches = matchRestRequestLogs(rawLogs, allRequests, state)
     const mappedRequests: SandboxRestEntry[] = allRequests.map((item, idx) => {
         const req = item as Record<string, unknown>
         const method = typeof req.method === "string" ? req.method : "GET"
@@ -753,10 +801,72 @@ function buildPersonas(fixtures: DefaultTestBot["fixtures"]): {
     }
 }
 
+function wrapSandboxRest(
+    rest: SandboxTestRest,
+    getLogs: () => readonly unknown[],
+    state: SandboxBotState,
+): SandboxTestRest {
+    return Object.freeze({
+        respond(
+            matcher: fluxerlyTesting.TestRequestMatcher,
+            response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
+        ) {
+            if (typeof response !== "function") return rest.respond(matcher, response)
+            return rest.respond(matcher, (request) => {
+                const recordCompletion = (result?: unknown) => {
+                    const existing = state.requestMeta.get(request)
+                    let resolvedStatus = existing?.status
+                    if (resolvedStatus === undefined) {
+                        if (result instanceof Response) {
+                            resolvedStatus = result.status
+                        } else if (typeof result === "object" && result !== null) {
+                            const desc = result as { readonly status?: unknown; readonly body?: unknown }
+                            resolvedStatus =
+                                typeof desc.status === "number" ? desc.status : desc.body === undefined ? 204 : 200
+                        }
+                    }
+                    state.requestMeta.set(request, {
+                        ...(existing ?? { faultInjected: false }),
+                        ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
+                        minLogIndex: getLogs().length,
+                        completedSeq: ++state.completedSeq,
+                    })
+                }
+                try {
+                    const out = response(request)
+                    if (
+                        out !== null &&
+                        (typeof out === "object" || typeof out === "function") &&
+                        "then" in out &&
+                        typeof (out as PromiseLike<unknown>).then === "function"
+                    ) {
+                        return (out as Promise<fluxerlyTesting.TestResponse>).then(
+                            (resolved) => {
+                                recordCompletion(resolved)
+                                return resolved
+                            },
+                            (error) => {
+                                recordCompletion()
+                                throw error
+                            },
+                        )
+                    }
+                    recordCompletion(out)
+                    return out
+                } catch (error) {
+                    recordCompletion()
+                    throw error
+                }
+            })
+        },
+    })
+}
+
 function installDefaultSandboxFixtures(
     target: {
         readonly fixtures: DefaultTestBot["fixtures"]
         readonly rest: SandboxTestRest
+        logs(): readonly unknown[]
     },
     options: { readonly installEchoResponders?: boolean } = {},
 ): SandboxBotState {
@@ -768,16 +878,20 @@ function installDefaultSandboxFixtures(
     const { personas, roles, botMember, dmChannel, guildChannel, guildObj, appObj } = built
 
     const state: SandboxBotState = {
+        rest: target.rest,
         requestMeta,
         sentMessagesById,
         reactionsByMessage,
         personas,
         usesEchoResponders: options.installEchoResponders === true,
+        completedSeq: 0,
     }
+    const trackedRest = wrapSandboxRest(target.rest, () => target.logs(), state)
+    ;(state as { rest: SandboxTestRest }).rest = trackedRest
 
     const respondFixture = (matcher: string, body: unknown, status = 200) => {
         const pretty = body === undefined ? undefined : safeJsonPretty(body)
-        target.rest.respond(matcher, (request) => {
+        trackedRest.respond(matcher, (request) => {
             requestMeta.set(request, {
                 status,
                 faultInjected: false,
@@ -802,21 +916,21 @@ function installDefaultSandboxFixtures(
     respondFixture("GET /oauth2/applications/@me", appObj)
 
     // Default 204 reaction and message-delete responders installed before user/fault routes so overrides still win
-    target.rest.respond("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
+    trackedRest.respond("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
         if (messageId && rawEmoji)
             mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "add")
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
-    target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
+    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
         if (messageId && rawEmoji)
             mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "remove")
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
-    target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request) => {
+    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request) => {
         const [, , , , messageId, , rawEmoji, userId] = request.path.split("/")
         if (messageId && rawEmoji && userId) {
             mutateReaction(
@@ -830,19 +944,19 @@ function installDefaultSandboxFixtures(
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
-    target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji", (request) => {
+    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji", (request) => {
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
         if (messageId && rawEmoji) state.reactionsByMessage.get(messageId)?.delete(decodeEmojiSegment(rawEmoji))
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
-    target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions", (request) => {
+    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions", (request) => {
         const [, , , , messageId] = request.path.split("/")
         if (messageId) state.reactionsByMessage.get(messageId)?.clear()
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
-    target.rest.respond("DELETE /channels/:channelId/messages/:messageId", (request) => {
+    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId", (request) => {
         const [, , , , messageId] = request.path.split("/")
         if (messageId) {
             state.sentMessagesById.delete(messageId)
@@ -854,7 +968,7 @@ function installDefaultSandboxFixtures(
 
     if (options.installEchoResponders) {
         const botAuthor = target.fixtures.botUser()
-        target.rest.respond("POST /channels/:channelId/messages", (request) => {
+        trackedRest.respond("POST /channels/:channelId/messages", (request) => {
             const [, , channelId] = request.path.split("/")
             const body =
                 typeof request.body === "object" && request.body !== null
@@ -877,7 +991,7 @@ function installDefaultSandboxFixtures(
             return { status: 200, body: message }
         })
 
-        target.rest.respond("PATCH /channels/:channelId/messages/:messageId", (request) => {
+        trackedRest.respond("PATCH /channels/:channelId/messages/:messageId", (request) => {
             const [, , channelId, , messageId] = request.path.split("/")
             const body =
                 typeof request.body === "object" && request.body !== null
@@ -1072,7 +1186,7 @@ function createBotHandle(adapter: {
         kind: adapter.kind,
         botName,
         canSay: adapter.canSay,
-        rest: bot.rest,
+        rest: state.rest,
         state,
         totalSendCount: countSends,
         async say(content: string, persona: SandboxPersona) {
@@ -1086,14 +1200,14 @@ function createBotHandle(adapter: {
                     () => snapshotBotDiagnostics(bot),
                 )
                 const allReqs = bot.requests()
-                const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+                const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
                 return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
             }
             const beforeSendCount = countSends()
             const rawReplies = await adapter.sayFallback(content, overrides)
             const allReqs = bot.requests()
             const slice = allReqs.slice(beforeReqs)
-            const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+            const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
             const acceptedSendRequestIds = slice
                 .filter((req) => isMessageSendPath(req.method, req.path))
                 .filter((_req, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
@@ -1130,7 +1244,7 @@ function createBotHandle(adapter: {
                 () => snapshotBotDiagnostics(bot),
             )
             const allReqs = bot.requests()
-            const logMatches = matchRestRequestLogs(bot.logs(), allReqs)
+            const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
             return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
         },
         async disconnect() {
@@ -1333,9 +1447,20 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         ...fluxerlyTesting,
         createTestBot: ((options: Record<string, unknown> | undefined) => {
             const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options ?? {}) as never)
-            trackedStates.set(bot, installDefaultSandboxFixtures(bot, { installEchoResponders: false }))
+            const state = installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+            const wrapped = Object.freeze(
+                Object.defineProperties(
+                    {},
+                    {
+                        ...Object.getOwnPropertyDescriptors(bot),
+                        rest: { value: state.rest, enumerable: true, configurable: false, writable: false },
+                    },
+                ),
+            ) as DefaultTestBot
+            trackedStates.set(bot, state)
+            trackedStates.set(wrapped, state)
             trackedBots.push(bot)
-            return bot
+            return wrapped
         }) as unknown as typeof fluxerlyTesting.createTestBot,
     })
 
@@ -1722,6 +1847,6 @@ globalThis.addEventListener("message", (event: MessageEvent<ParentToSandboxMessa
 
 post({
     type: "booted",
-    bootMs: Math.round((isWorkerScope ? performance.now() : performance.now() - processStartMs) * 10) / 10,
+    bootMs: Math.round(isWorkerScope ? performance.now() : performance.now() - processStartMs),
     sdkVersion: sdkMeta.version,
 })

@@ -583,6 +583,107 @@ export default defineBot({
             "Each reply must link to its own REST send request",
         )
 
+        // Parallel out-of-order async responders must keep each request paired with its own status and #requestId
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { setTimeout as delay } from "node:timers/promises"
+import { createTestBot } from "@neontechspace/fluxerly/testing"
+
+const bot = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            race: {
+                execute: async ({ reply }) => {
+                    await Promise.all([reply("Slow"), reply("Fast")])
+                },
+            },
+        },
+    },
+})
+
+bot.rest.respond("POST /channels/:id/messages", async (request) => {
+    const body = request.body as { content?: string } | undefined
+    const text = body?.content ?? ""
+    if (text === "Slow") {
+        await delay(40)
+        return { status: 201, body: bot.fixtures.message({ content: "Slow" }) }
+    }
+    return { status: 200, body: bot.fixtures.message({ content: "Fast" }) }
+})
+
+export default bot`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!race" })
+        const raceSay = await sandbox.nextMessage("sayResult")
+        assert.equal(raceSay.ok, true, `race say failed: ${JSON.stringify(raceSay.error)}`)
+        const raceTelemetry = raceSay.telemetry as {
+            requests: { method: string; path: string; status?: number; requestId?: number; body?: string }[]
+            logs: { code: string; status?: number; requestId?: number }[]
+        }
+        const sendReqs = raceTelemetry.requests.filter(
+            (req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path),
+        )
+        assert.equal(sendReqs.length, 2, `Expected 2 send requests: ${JSON.stringify(sendReqs)}`)
+        const slowReq = sendReqs.find((req) => req.body?.includes('"Slow"'))
+        const fastReq = sendReqs.find((req) => req.body?.includes('"Fast"'))
+        assert.equal(slowReq?.status, 201, `Slow request status swapped: ${JSON.stringify(sendReqs)}`)
+        assert.equal(fastReq?.status, 200, `Fast request status swapped: ${JSON.stringify(sendReqs)}`)
+        const restLogs = raceTelemetry.logs.filter((entry) => entry.code === "rest.request")
+        const slowLog = restLogs.find((entry) => entry.status === 201)
+        const fastLog = restLogs.find((entry) => entry.status === 200)
+        assert.ok(
+            slowLog?.requestId && fastLog?.requestId,
+            `Expected rest.request logs for 201 and 200: ${JSON.stringify(restLogs)}`,
+        )
+        assert.equal(
+            slowReq?.requestId,
+            slowLog.requestId,
+            `Slow request linked to wrong #requestId: ${JSON.stringify({ sendReqs, restLogs })}`,
+        )
+        assert.equal(
+            fastReq?.requestId,
+            fastLog.requestId,
+            `Fast request linked to wrong #requestId: ${JSON.stringify({ sendReqs, restLogs })}`,
+        )
+
+        // Re-load the interactive reaction/edit/delete bot for confirm/paginate tests
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            deploy: {
+                execute: async ({ client, confirm }) => {
+                    const outcome = await confirm("Deploy build?")
+                    if (outcome.isOk() && outcome.value.confirmed) {
+                        await client.messages.edit(outcome.value.message, { content: "Deployed cleanly" })
+                    }
+                },
+            },
+            pages: {
+                execute: ({ paginate }) => paginate(["Page 1", "Page 2"]),
+            },
+            remove: {
+                execute: async ({ client, reply }) => {
+                    const sent = await reply("Temporary notice")
+                    if (sent.isOk()) await client.messages.delete(sent.value)
+                },
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
         // confirm(): say settles promptly with prompt message and ✅/❌ bot reactions
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!deploy" })
         const deploySay = await sandbox.nextMessage("sayResult")
