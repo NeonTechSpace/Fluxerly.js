@@ -4,6 +4,7 @@ import { test } from "node:test"
 import vm from "node:vm"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
+import { toRunnableBot } from "../src/lib/playground-export.ts"
 import { titleCase } from "../src/lib/title-case.ts"
 
 // Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
@@ -375,9 +376,238 @@ export default bot`,
         const deadlineLog = structuredLogs.find((entry) => entry.code === "commands.failed" && entry.errorRetryable === true)
         assert.ok(deadlineLog, `Expected retryable commands.failed on rate-limit deadline: ${JSON.stringify(structuredLogs)}`)
         assert.ok(typeof deadlineLog.errorRetryAfterMs === "number" && deadlineLog.errorRetryAfterMs > 0)
+
+        // Verify REST telemetry accuracy: faultInjected is strictly true for armed faults, false for fixture GETs,
+        // HTTP status and requestId are populated, and full pretty JSON is preserved beyond 260 chars
+        const longText = "Fluxerly telemetry payload verification ".repeat(12).trim()
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { builders, defineBot, guards } from "@neontechspace/fluxerly"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            big: {
+                guard: [guards.requirePermissions(["ManageMessages"])],
+                execute: ({ reply }) =>
+                    reply({
+                        content: "Long payload",
+                        embeds: [builders.embed().title("Details").description(${JSON.stringify(longText)}).build()],
+                    }),
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+        sandbox.send({ type: "fault", requestId: reqSeq++, fault: "429" })
+        assert.equal((await sandbox.nextMessage("faultResult")).ok, true)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!big" })
+        const bigSay = await sandbox.nextMessage("sayResult")
+        assert.equal(bigSay.ok, true)
+        const bigReqs = (
+            bigSay.telemetry as {
+                requests: {
+                    method: string
+                    path: string
+                    matched: boolean
+                    faultInjected: boolean
+                    status?: number
+                    requestId?: number
+                    body?: string
+                    responseBody?: string
+                }[]
+            }
+        ).requests
+        const guildGet = bigReqs.find((req) => req.method === "GET" && req.path.startsWith("/guilds/"))
+        assert.ok(guildGet, `Expected fixture GET /guilds/... request: ${JSON.stringify(bigReqs)}`)
+        assert.equal(guildGet.matched, true)
+        assert.equal(guildGet.faultInjected, false, "Normal fixture GET route must never report faultInjected=true")
+        assert.equal(guildGet.status, 200)
+        assert.equal(typeof guildGet.requestId, "number")
+        assert.ok(guildGet.responseBody && guildGet.responseBody.includes("Fixture Guild"))
+
+        const faultedPost = bigReqs.find((req) => req.method === "POST" && req.status === 429)
+        assert.ok(faultedPost, `Expected 429 POST request: ${JSON.stringify(bigReqs)}`)
+        assert.equal(faultedPost.faultInjected, true)
+        assert.equal(typeof faultedPost.requestId, "number")
+        assert.ok(faultedPost.responseBody && faultedPost.responseBody.includes("RATE_LIMITED"))
+
+        const succeededPost = bigReqs.find((req) => req.method === "POST" && req.status === 200)
+        assert.ok(succeededPost, `Expected retried 200 POST request: ${JSON.stringify(bigReqs)}`)
+        assert.equal(succeededPost.faultInjected, false)
+        assert.ok(
+            succeededPost.body && succeededPost.body.length > 300 && succeededPost.body.includes(longText),
+            `Expected untruncated pretty JSON body >300 chars, got length=${succeededPost.body?.length}`,
+        )
+
+        // Verify sender personas (owner, moderator, member, dm) with real SDK guards
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { defineBot, guards } from "@neontechspace/fluxerly"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            owner: { guard: guards.guildOwnerOnly(), execute: ({ reply }) => reply("Owner allowed") },
+            mod: { guard: guards.requirePermissions(["ManageMessages"]), execute: ({ reply }) => reply("Mod allowed") },
+            dm: { guard: guards.dmOnly(), execute: ({ reply }) => reply("DM allowed") },
+            guild: { guard: guards.guildOnly(), execute: ({ reply }) => reply("Guild allowed") },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        const sayAs = async (content: string, persona: "owner" | "moderator" | "member" | "dm") => {
+            sandbox.send({ type: "say", requestId: reqSeq++, content, persona })
+            const res = await sandbox.nextMessage("sayResult")
+            assert.equal(res.ok, true, `say(${content}, ${persona}) failed: ${JSON.stringify(res.error)}`)
+            return ((res.replies as { content: string }[])[0]?.content ?? "")
+        }
+
+        assert.equal(await sayAs("!owner", "owner"), "Owner allowed")
+        assert.match(await sayAs("!owner", "moderator"), /community owner/i)
+        assert.equal(await sayAs("!mod", "moderator"), "Mod allowed")
+        assert.match(await sayAs("!mod", "member"), /requires these permissions/i)
+        assert.match(await sayAs("!dm", "owner"), /direct messages/i)
+        assert.equal(await sayAs("!dm", "dm"), "DM allowed")
+        assert.match(await sayAs("!guild", "dm"), /works only in a community/i)
+
+        // Verify interactive reactions (confirm and paginate) plus in-place message edits and deletes
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            deploy: {
+                execute: async ({ client, confirm }) => {
+                    const outcome = await confirm("Deploy build?")
+                    if (outcome.isOk() && outcome.value.confirmed) {
+                        await client.messages.edit(outcome.value.message, { content: "Deployed cleanly" })
+                    }
+                },
+            },
+            pages: {
+                execute: ({ paginate }) => paginate(["Page 1", "Page 2"]),
+            },
+            remove: {
+                execute: async ({ client, reply }) => {
+                    const sent = await reply("Temporary notice")
+                    if (sent.isOk()) await client.messages.delete(sent.value)
+                },
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        // confirm(): say settles promptly with prompt message and ✅/❌ bot reactions
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!deploy" })
+        const deploySay = await sandbox.nextMessage("sayResult")
+        assert.equal(deploySay.ok, true, `confirm say failed: ${JSON.stringify(deploySay.error)}`)
+        const deployPrompt = (deploySay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string; byBot: boolean }[] }[])[0]
+        assert.ok(deployPrompt && deployPrompt.content === "Deploy build?")
+        const promptReactions = deployPrompt.reactions ?? []
+        assert.ok(promptReactions.some((item) => item.emoji === "✅" && item.byBot), `Expected ✅ bot reaction: ${JSON.stringify(promptReactions)}`)
+        assert.ok(promptReactions.some((item) => item.emoji === "❌" && item.byBot), `Expected ❌ bot reaction: ${JSON.stringify(promptReactions)}`)
+
+        // Reacting with ✅ completes confirm(), cleans up bot reactions and returns the in-place edit
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: deployPrompt.id,
+            channelId: deployPrompt.channelId,
+            emoji: "✅",
+            action: "add",
+            persona: "owner",
+        })
+        const deployReact = await sandbox.nextMessage("reactResult")
+        assert.equal(deployReact.ok, true, `confirm react failed: ${JSON.stringify(deployReact.error)}`)
+        const deployEdits = deployReact.edits as { id: string; content?: string }[]
+        assert.ok(deployEdits.some((edit) => edit.id === deployPrompt.id && edit.content === "Deployed cleanly"), `Expected in-place edit: ${JSON.stringify(deployEdits)}`)
+
+        // paginate(): say settles with Page 1 and ◀️/▶️ reactions, clicking ▶️ edits message to Page 2
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!pages" })
+        const pageSay = await sandbox.nextMessage("sayResult")
+        assert.equal(pageSay.ok, true)
+        const pageMsg = (pageSay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string }[] }[])[0]
+        assert.ok(pageMsg && pageMsg.content === "Page 1")
+        assert.ok((pageMsg.reactions ?? []).some((item) => item.emoji === "▶️"))
+
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: pageMsg.id,
+            channelId: pageMsg.channelId,
+            emoji: "▶️",
+            action: "add",
+            persona: "owner",
+        })
+        const pageReact = await sandbox.nextMessage("reactResult")
+        assert.equal(pageReact.ok, true)
+        const pageEdits = pageReact.edits as { id: string; content?: string }[]
+        assert.ok(pageEdits.some((edit) => edit.id === pageMsg.id && edit.content === "Page 2"), `Expected Page 2 edit: ${JSON.stringify(pageEdits)}`)
+
+        // Message delete populates deletedIds and console entries carry finite epoch timestamps
+        sandbox.messages.length = 0
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!remove" })
+        const removeSay = await sandbox.nextMessage("sayResult")
+        assert.equal(removeSay.ok, true)
+        const removedMsg = (removeSay.replies as { id: string }[])[0]
+        assert.ok(removedMsg)
+        assert.ok((removeSay.deletedIds as string[]).includes(removedMsg.id))
+
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `console.log("timestamp check")`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+        const stampedConsole = sandbox.messages.find((item) => item.type === "console")
+        assert.ok(stampedConsole)
+        assert.equal(typeof (stampedConsole.entry as { at?: unknown }).at, "number")
+        assert.ok(Number.isFinite((stampedConsole.entry as { at: number }).at))
     } finally {
         await sandbox.close()
     }
+})
+
+test("toRunnableBot converts Default and Effect defineBot configs and leaves standalone scripts intact", () => {
+    const defaultPreset = playgroundPresets.find((preset) => preset.id === "commands")!
+    const runnableDefault = toRunnableBot(defaultPreset.code, "default")
+    assert.match(runnableDefault, /import \{[^}]*\brunBot\b[^}]*\} from "@neontechspace\/fluxerly"/)
+    assert.match(runnableDefault, /const bot = defineBot\(/)
+    assert.match(runnableDefault, /await runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)/)
+    assert.doesNotMatch(runnableDefault, /export default defineBot/)
+
+    const effectPreset = playgroundPresets.find((preset) => preset.id === "effect")!
+    const runnableEffect = toRunnableBot(effectPreset.code, "effect")
+    assert.match(runnableEffect, /import \{[^}]*\brunBot\b[^}]*\} from "@neontechspace\/fluxerly\/effect"/)
+    assert.match(runnableEffect, /const bot = defineBot\(/)
+    assert.match(runnableEffect, /await Effect\.runPromise\(\s*runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\),\s*\)/)
+
+    const plainObject = `export default {\n    commands: { prefix: "!", commands: {} },\n}\n`
+    const runnablePlain = toRunnableBot(plainObject, "default")
+    assert.match(runnablePlain, /import \{ runBot \} from "@neontechspace\/fluxerly"/)
+    assert.match(runnablePlain, /const bot = \{/)
+    assert.match(runnablePlain, /await runBot\(/)
+
+    const alreadyRunnable = `import { runBot } from "@neontechspace/fluxerly"\nawait runBot({ token: process.env.FLUXER_BOT_TOKEN })\n`
+    assert.equal(toRunnableBot(alreadyRunnable, "default"), alreadyRunnable)
+
+    const testScript = `import { createTestBot } from "@neontechspace/fluxerly/testing"\nconst bot = createTestBot({})\n`
+    assert.equal(toRunnableBot(testScript, "default"), testScript)
 })
 
 test("built playground and homepage markup keep valid ARIA roles, label-in-name and Escape-dismissable tooltips", () => {
@@ -419,18 +649,6 @@ test("built playground and homepage markup keep valid ARIA roles, label-in-name 
         assert.match(panel, /\brole="tabpanel"/)
         assert.match(panel, /\btabindex="0"/)
     }
-
-    // Nightly tooltip includes a full-width hover bridge and scrollable panes define an inset focus ring
-    const playgroundCss = readFileSync(new URL("../src/islands/playground.css", import.meta.url), "utf8")
-    assert.match(
-        playgroundCss,
-        /\.pg-channel-info::after\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*-\d+px\s+0\s+100%;/,
-        "Nightly tooltip must include a full-width hover bridge above the panel",
-    )
-    const focusRule = /\.pg-chat-log:focus-visible,\s*\.pg-inspector-body:focus-visible\s*\{([^}]*)\}/.exec(playgroundCss)
-    assert.ok(focusRule, "Scrollable playground panes must define an inset :focus-visible outline")
-    assert.match(focusRule[1]!, /outline:\s*2px\s+solid\s+var\(--color-cyan\)/)
-    assert.match(focusRule[1]!, /outline-offset:\s*-\d+px/)
 
     // Homepage AlreadyThere log entries do not place aria-label on generic <p> elements
     const homePath = new URL("../dist/index.html", import.meta.url)

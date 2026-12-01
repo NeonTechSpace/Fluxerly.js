@@ -4,11 +4,14 @@ export type SandboxMode = "default" | "effect"
 
 export type SandboxFaultKind = "429" | "403" | "404" | "disconnect"
 
+export type SandboxPersona = "owner" | "moderator" | "member" | "dm"
+
 export interface SandboxConsoleEntry {
     readonly id: number
     readonly level: "log" | "info" | "warn" | "error"
     readonly text: string
     readonly timeMs: number
+    readonly at: number
 }
 
 export interface SandboxValidationError {
@@ -45,7 +48,12 @@ export interface SandboxRestEntry {
     readonly method: string
     readonly path: string
     readonly matched: boolean
+    readonly faultInjected: boolean
+    readonly status?: number
+    readonly requestId?: number
     readonly bodyPreview?: string
+    readonly body?: string
+    readonly responseBody?: string
     readonly content?: string
     readonly hasEmbeds: boolean
 }
@@ -56,6 +64,7 @@ export interface SandboxGatewayEntry {
     readonly opName: string
     readonly shardId: number | null
     readonly summary: string
+    readonly payload?: string
 }
 
 export interface SandboxEmbedField {
@@ -75,11 +84,27 @@ export interface SandboxEmbed {
     readonly fields: readonly SandboxEmbedField[]
 }
 
+export interface SandboxReaction {
+    readonly emoji: string
+    readonly count: number
+    readonly byBot: boolean
+    readonly byUser: boolean
+}
+
 export interface SandboxBotReply {
     readonly id: string
+    readonly channelId?: string
     readonly author: string
     readonly content: string
     readonly embeds: readonly SandboxEmbed[]
+    readonly reactions?: readonly SandboxReaction[]
+}
+
+export interface SandboxMessageEdit {
+    readonly id: string
+    readonly channelId?: string
+    readonly content?: string
+    readonly embeds?: readonly SandboxEmbed[]
 }
 
 export interface SandboxCounters {
@@ -119,6 +144,16 @@ export type ParentToSandboxMessage =
           readonly requestId: number
           readonly content: string
           readonly authorName?: string
+          readonly persona?: SandboxPersona
+      }
+    | {
+          readonly type: "react"
+          readonly requestId: number
+          readonly messageId: string
+          readonly channelId?: string
+          readonly emoji: string
+          readonly action: "add" | "remove"
+          readonly persona?: SandboxPersona
       }
     | {
           readonly type: "fault"
@@ -167,6 +202,21 @@ export type SandboxToParentMessage =
           readonly ok: boolean
           readonly durationMs: number
           readonly replies: readonly SandboxBotReply[]
+          readonly edits?: readonly SandboxMessageEdit[]
+          readonly deletedIds?: readonly string[]
+          readonly reactions?: Readonly<Record<string, readonly SandboxReaction[]>>
+          readonly telemetry: SandboxTelemetry
+          readonly error?: SandboxErrorPayload
+      }
+    | {
+          readonly type: "reactResult"
+          readonly requestId: number
+          readonly ok: boolean
+          readonly durationMs: number
+          readonly replies: readonly SandboxBotReply[]
+          readonly edits: readonly SandboxMessageEdit[]
+          readonly deletedIds: readonly string[]
+          readonly reactions: Readonly<Record<string, readonly SandboxReaction[]>>
           readonly telemetry: SandboxTelemetry
           readonly error?: SandboxErrorPayload
       }

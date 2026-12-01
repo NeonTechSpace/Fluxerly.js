@@ -14,7 +14,7 @@ const stableVersion = sdkPackage.version
 const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 ---
 
-<Site {title} {description} graph={featurePageGraph({ title: "Fluxerly SDK Sandbox", description, path: "/playground/" })}>
+<Site {title} {description} plainFooter graph={featurePageGraph({ title: "Fluxerly SDK Sandbox", description, path: "/playground/" })}>
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
             <div class="playground-shell">
@@ -39,9 +39,13 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 </Site>
 
 <style>
+    :global(.space:has(.playground-page)) {
+        padding-bottom: 16px;
+    }
+
     .playground-page {
-        padding-top: 82px;
-        padding-bottom: 32px;
+        padding-top: 76px;
+        padding-bottom: 16px;
     }
 
     .playground-shell {
@@ -49,14 +53,18 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
         z-index: 3;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
-        gap: 12px;
-        margin-inline: var(--frame-inline);
+        gap: 10px;
+        max-width: 1720px;
+        margin-inline: auto;
+        padding-inline: clamp(16px, 2vw, 32px);
+        box-sizing: border-box;
+        width: 100%;
     }
 
-    @media (max-width: 1440px), (max-height: 820px) {
+    @media (max-width: 1440px), (max-height: 740px) {
         .playground-page {
-            padding-top: 68px;
-            padding-bottom: 20px;
+            padding-top: 66px;
+            padding-bottom: 12px;
         }
 
         .playground-shell {
@@ -66,7 +74,12 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 
     @media (max-width: 640px) {
         .playground-page {
-            padding-top: 64px;
+            padding-top: 60px;
+            padding-bottom: 8px;
+        }
+
+        .playground-shell {
+            padding-inline: 12px;
         }
     }
 

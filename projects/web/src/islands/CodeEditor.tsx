@@ -1,11 +1,13 @@
 // Fast, lightweight CodeMirror 6 TypeScript/JavaScript editor themed to match Fluxerly's exact shiki-fluxerly palette,
 // backed by a lazy-loaded static TypeScript 6.0 Web Worker for type-aware autocomplete, hover docs and live squiggles
-import { useEffect, useRef } from "react"
-import { EditorState, StateEffect, StateField } from "@codemirror/state"
+import { useEffect, useRef, useState } from "react"
+import { Compartment, EditorState, RangeSet, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state"
 import {
     Decoration,
     type DecorationSet,
     EditorView,
+    gutter,
+    GutterMarker,
     highlightActiveLine,
     highlightActiveLineGutter,
     hoverTooltip,
@@ -75,9 +77,19 @@ const fluxerlyEditorTheme = EditorView.theme(
             paddingRight: "6px",
             zIndex: "2",
         },
+        ".cm-diag-gutter": {
+            width: "14px",
+            minWidth: "14px",
+        },
+        ".cm-diag-gutter .cm-gutterElement": {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "0 0 0 6px",
+        },
         ".cm-lineNumbers .cm-gutterElement": {
-            padding: "0 10px 0 12px",
-            minWidth: "36px",
+            padding: "0 10px 0 4px",
+            minWidth: "32px",
         },
         ".cm-activeLine": {
             backgroundColor: "rgb(70 227 239 / 0.05)",
@@ -151,6 +163,29 @@ const fallbackCompletions: readonly Completion[] = [
 ]
 
 const setTsDiagnosticsEffect = StateEffect.define<readonly TsDiagnostic[]>()
+const setRuntimeErrorLineEffect = StateEffect.define<number | null>()
+
+class DiagnosticDotMarker extends GutterMarker {
+    readonly severity: "error" | "warning" | "spacer"
+    constructor(severity: "error" | "warning" | "spacer") {
+        super()
+        this.severity = severity
+    }
+    override toDOM(): HTMLElement {
+        const el = document.createElement("span")
+        el.setAttribute("aria-hidden", "true")
+        if (this.severity === "spacer") {
+            el.className = "cm-diag-dot cm-diag-dot-spacer"
+        } else {
+            el.className = this.severity === "warning" ? "cm-diag-dot cm-diag-dot-warn" : "cm-diag-dot cm-diag-dot-error"
+        }
+        return el
+    }
+}
+
+const errorGutterMarker = new DiagnosticDotMarker("error")
+const warnGutterMarker = new DiagnosticDotMarker("warning")
+const spacerGutterMarker = new DiagnosticDotMarker("spacer")
 
 const tsDiagnosticsListField = StateField.define<readonly TsDiagnostic[]>({
     create: () => [],
@@ -167,6 +202,59 @@ const tsDiagnosticsListField = StateField.define<readonly TsDiagnostic[]>({
             if (from < to) mapped.push({ ...diag, from, to })
         }
         return mapped
+    },
+})
+
+const runtimeErrorLineField = StateField.define<number | null>({
+    create: () => null,
+    update(current, tr) {
+        for (const effect of tr.effects) {
+            if (effect.is(setRuntimeErrorLineEffect)) return effect.value
+        }
+        return current
+    },
+})
+
+function buildGutterMarkers(state: EditorState): RangeSet<GutterMarker> {
+    const doc = state.doc
+    const diagnostics = state.field(tsDiagnosticsListField)
+    const runLine = state.field(runtimeErrorLineField)
+    const byLine = new Map<number, "error" | "warning">()
+
+    for (const diag of diagnostics) {
+        const pos = Math.max(0, Math.min(diag.from, doc.length))
+        const lineNumber = doc.lineAt(pos).number
+        const existing = byLine.get(lineNumber)
+        if (!existing || diag.severity === "error") {
+            byLine.set(lineNumber, diag.severity)
+        }
+    }
+    if (runLine !== null && runLine >= 1 && runLine <= doc.lines) {
+        byLine.set(runLine, "error")
+    }
+    if (byLine.size === 0) return RangeSet.empty
+
+    const builder = new RangeSetBuilder<GutterMarker>()
+    for (const lineNumber of [...byLine.keys()].sort((a, b) => a - b)) {
+        const severity = byLine.get(lineNumber)!
+        builder.add(doc.line(lineNumber).from, doc.line(lineNumber).from, severity === "warning" ? warnGutterMarker : errorGutterMarker)
+    }
+    return builder.finish()
+}
+
+const diagnosticGutterField = StateField.define<RangeSet<GutterMarker>>({
+    create: () => RangeSet.empty,
+    update(current, tr) {
+        let dirty = tr.docChanged
+        if (!dirty) {
+            for (const effect of tr.effects) {
+                if (effect.is(setTsDiagnosticsEffect) || effect.is(setRuntimeErrorLineEffect)) {
+                    dirty = true
+                    break
+                }
+            }
+        }
+        return dirty ? buildGutterMarkers(tr.state) : current
     },
 })
 
@@ -295,13 +383,17 @@ function buildDiagnosticHoverNode(
 
 export interface CodeEditorJumpTarget {
     readonly offset?: number
+    readonly to?: number
     readonly line?: number
+    readonly column?: number
     readonly seq: number
 }
 
 interface CodeEditorProps {
     readonly value: string
     readonly filename?: string
+    readonly wordWrap?: boolean
+    readonly runtimeErrorLine?: number | null
     readonly onChange: (next: string) => void
     readonly onRunShortcut: () => void
     readonly onDiagnosticsChange?: (diagnostics: readonly TsDiagnostic[]) => void
@@ -312,6 +404,8 @@ interface CodeEditorProps {
 export default function CodeEditor({
     value,
     filename = "bot.ts",
+    wordWrap = false,
+    runtimeErrorLine = null,
     onChange,
     onRunShortcut,
     onDiagnosticsChange,
@@ -320,17 +414,23 @@ export default function CodeEditor({
 }: CodeEditorProps) {
     const hostRef = useRef<HTMLDivElement>(null)
     const viewRef = useRef<EditorView | null>(null)
+    const wrapCompartmentRef = useRef<Compartment>(new Compartment())
+    const [mounted, setMounted] = useState(false)
     const onChangeRef = useRef(onChange)
     const onRunRef = useRef(onRunShortcut)
     const onDiagnosticsRef = useRef(onDiagnosticsChange)
     const filenameRef = useRef(filename)
     const lastSyncedFileRef = useRef(filename)
     const valueRef = useRef(value)
+    const wordWrapRef = useRef(wordWrap)
+    const runtimeErrorLineRef = useRef(runtimeErrorLine)
     onChangeRef.current = onChange
     onRunRef.current = onRunShortcut
     onDiagnosticsRef.current = onDiagnosticsChange
     filenameRef.current = filename
     valueRef.current = value
+    wordWrapRef.current = wordWrap
+    runtimeErrorLineRef.current = runtimeErrorLine
 
     useEffect(() => {
         const host = hostRef.current
@@ -472,10 +572,19 @@ export default function CodeEditor({
 
         // WCAG 2.1.2: Escape releases Tab indentation so the next Tab or Shift+Tab moves focus out of the editor
         let tabReleased = false
+        const wrapCompartment = wrapCompartmentRef.current
 
         const state = EditorState.create({
             doc: valueRef.current,
             extensions: [
+                tsDiagnosticsListField,
+                runtimeErrorLineField,
+                diagnosticGutterField,
+                gutter({
+                    class: "cm-diag-gutter",
+                    markers: (view) => view.state.field(diagnosticGutterField),
+                    initialSpacer: () => spacerGutterMarker,
+                }),
                 lineNumbers(),
                 highlightActiveLineGutter(),
                 highlightActiveLine(),
@@ -486,7 +595,7 @@ export default function CodeEditor({
                 javascript({ typescript: true }),
                 syntaxHighlighting(fluxerlyHighlight),
                 fluxerlyEditorTheme,
-                tsDiagnosticsListField,
+                wrapCompartment.of(wordWrapRef.current ? EditorView.lineWrapping : []),
                 tsDiagnosticDecorationsField,
                 tooltips({ parent: document.body }),
                 autocompletion({
@@ -539,6 +648,13 @@ export default function CodeEditor({
                         },
                     },
                     {
+                        key: "Mod-s",
+                        run: () => {
+                            onRunRef.current()
+                            return true
+                        },
+                    },
+                    {
                         key: "Escape",
                         run: (view) => {
                             if (completionStatus(view.state) !== null) return false
@@ -580,6 +696,10 @@ export default function CodeEditor({
 
         const view = new EditorView({ state, parent: host })
         viewRef.current = view
+        if (runtimeErrorLineRef.current !== null) {
+            view.dispatch({ effects: setRuntimeErrorLineEffect.of(runtimeErrorLineRef.current) })
+        }
+        setMounted(true)
 
         const unsubscribeDiagnostics = playgroundTsClient.subscribeDiagnostics((diagFile, _version, diagnostics) => {
             if (diagFile !== filenameRef.current) return
@@ -605,8 +725,27 @@ export default function CodeEditor({
             warmUp.abort()
             view.destroy()
             viewRef.current = null
+            setMounted(false)
         }
     }, [ariaLabel])
+
+    // Sync word wrapping cleanly via CodeMirror Compartment
+    useEffect(() => {
+        const view = viewRef.current
+        if (!view) return
+        view.dispatch({
+            effects: wrapCompartmentRef.current.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+        })
+    }, [wordWrap])
+
+    // Sync runtime / compile error line into the diagnostic gutter
+    useEffect(() => {
+        const view = viewRef.current
+        if (!view) return
+        view.dispatch({
+            effects: setRuntimeErrorLineEffect.of(runtimeErrorLine),
+        })
+    }, [runtimeErrorLine])
 
     // Sync external value or filename changes (preset switches, reset, shared URL load) without bypassing typing debounce
     useEffect(() => {
@@ -627,23 +766,39 @@ export default function CodeEditor({
         }
     }, [value, filename])
 
+    // Jump to an exact [from, to] span or 1-based line:col and center it in view
     useEffect(() => {
         if (!jumpToOffset) return
         const view = viewRef.current
         if (!view) return
-        let pos: number
+        const doc = view.state.doc
+        let from: number
+        let to: number
         if (jumpToOffset.line !== undefined) {
-            const lineNumber = Math.max(1, Math.min(jumpToOffset.line, view.state.doc.lines))
-            pos = view.state.doc.line(lineNumber).from
+            const lineNumber = Math.max(1, Math.min(jumpToOffset.line, doc.lines))
+            const lineObj = doc.line(lineNumber)
+            const colOffset = jumpToOffset.column !== undefined ? Math.max(0, Math.min(jumpToOffset.column - 1, lineObj.length)) : 0
+            from = lineObj.from + colOffset
+            to = from
         } else {
-            pos = Math.max(0, Math.min(jumpToOffset.offset ?? 0, view.state.doc.length))
+            from = Math.max(0, Math.min(jumpToOffset.offset ?? 0, doc.length))
+            to = jumpToOffset.to !== undefined ? Math.max(from, Math.min(jumpToOffset.to, doc.length)) : from
         }
         view.focus()
         view.dispatch({
-            selection: { anchor: pos },
-            scrollIntoView: true,
+            selection: to > from ? { anchor: from, head: to } : { anchor: from },
+            effects: EditorView.scrollIntoView(from, { y: "center" }),
         })
     }, [jumpToOffset])
 
-    return <div ref={hostRef} className="pg-cm-host" />
+    return (
+        <div className="pg-cm-wrap">
+            {!mounted && (
+                <pre className="pg-ssr-code" aria-hidden="true">
+                    <code>{value}</code>
+                </pre>
+            )}
+            <div ref={hostRef} className="pg-cm-host" />
+        </div>
+    )
 }

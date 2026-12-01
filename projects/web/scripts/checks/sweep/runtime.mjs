@@ -10,7 +10,7 @@ import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "../li
 
 // Every check part, longest first, so the long ones start first instead of finishing alone at the end. A misspelled name
 // in --only would otherwise run nothing and report clean
-export const groups = ["alive", "questions", "scroll", "install", "layout", "docs", "choice", "tour", "menus", "water", "pages", "titles", "parts", "sky", "noscript"]
+export const groups = ["alive", "questions", "scroll", "install", "layout", "docs", "choice", "tour", "menus", "water", "pages", "playground", "titles", "parts", "sky", "noscript"]
 
 export const routes = ["/", "/commands/", "/effect/", "/first-reply/", "/playground/", "/docs/", "/docs/commands/", "/docs/api/", "/docs/api/tasks/", "/docs/api/endpoints/", "/docs/codes/", "/does-not-exist/"]
 
@@ -180,6 +180,153 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         if (!tour) await page.addInitScript((key) => { try { localStorage.setItem(key, "1") } catch {} }, tourKey)
         return { context, page }
     }
+
+    part("playground", ["/playground/"], async () => {
+        // Desktop computed-style checks: hover bridge, inset :focus-visible rings, aligned pane headers and split resize
+        {
+            const { context, page } = await openPage({ width: 1440, height: 900 })
+            await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
+            await settle(page)
+
+            const desktopChecks = await page.evaluate(() => {
+                const issues = []
+                const info = document.querySelector(".pg-channel-info")
+                if (info) {
+                    const bridge = getComputedStyle(info, "::after")
+                    if (bridge.position !== "absolute") issues.push("nightly tooltip hover bridge is not position: absolute")
+                    if (!(Number.parseFloat(bridge.top) < 0)) issues.push(`nightly tooltip hover bridge top is ${bridge.top}, expected negative`)
+                    if (bridge.left !== "0px" || bridge.right !== "0px") issues.push(`nightly tooltip hover bridge does not span full width (${bridge.left}..${bridge.right})`)
+                }
+
+                const editorHead = document.querySelector(".pg-editor-pane .pg-pane-head")?.getBoundingClientRect()
+                const rightHead = document.querySelector(".pg-right-pane .pg-pane-head")?.getBoundingClientRect()
+                if (!editorHead || !rightHead) {
+                    issues.push("playground pane headers missing on desktop")
+                } else if (Math.abs(editorHead.height - rightHead.height) > 2) {
+                    issues.push(`playground pane headers misaligned (${Math.round(editorHead.height)}px vs ${Math.round(rightHead.height)}px)`)
+                }
+
+                if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+                    issues.push("playground overflows horizontally on desktop")
+                }
+                return issues
+            })
+            for (const issue of desktopChecks) report(issue, "desktop /playground/")
+
+            // Verify real :focus-visible inset cyan outline on .pg-chat-log and .pg-inspector-body via keyboard modality
+            await page.keyboard.press("Tab")
+            await page.locator(".pg-chat-log").focus()
+            const chatFocus = await page.evaluate(() => {
+                const el = document.querySelector(".pg-chat-log")
+                if (!el) return { found: false }
+                const style = getComputedStyle(el)
+                return {
+                    found: true,
+                    focusVisible: el.matches(":focus-visible"),
+                    outlineStyle: style.outlineStyle,
+                    outlineWidth: style.outlineWidth,
+                    outlineOffset: Number.parseFloat(style.outlineOffset),
+                    outlineColor: style.outlineColor,
+                }
+            })
+            if (!chatFocus.found) report("missing .pg-chat-log on desktop", "desktop /playground/")
+            else if (!chatFocus.focusVisible || chatFocus.outlineStyle !== "solid" || chatFocus.outlineWidth !== "2px" || !(chatFocus.outlineOffset < 0) || chatFocus.outlineColor !== "rgb(70, 227, 239)") {
+                report(`chat log :focus-visible inset outline wrong (${JSON.stringify(chatFocus)})`, "desktop /playground/")
+            }
+
+            await page.locator('[id$="-tab-channel"]').focus()
+            await page.keyboard.press("ArrowRight")
+            await frames(page)
+            await page.locator('[id$="-panel-logs"]').focus()
+            const inspectorFocus = await page.evaluate(() => {
+                const el = document.querySelector('[id$="-panel-logs"]')
+                if (!el) return { found: false }
+                const style = getComputedStyle(el)
+                return {
+                    found: true,
+                    focusVisible: el.matches(":focus-visible"),
+                    outlineStyle: style.outlineStyle,
+                    outlineWidth: style.outlineWidth,
+                    outlineOffset: Number.parseFloat(style.outlineOffset),
+                    outlineColor: style.outlineColor,
+                }
+            })
+            if (!inspectorFocus.found) report("missing logs .pg-inspector-body on desktop", "desktop /playground/")
+            else if (!inspectorFocus.focusVisible || inspectorFocus.outlineStyle !== "solid" || inspectorFocus.outlineWidth !== "2px" || !(inspectorFocus.outlineOffset < 0) || inspectorFocus.outlineColor !== "rgb(70, 227, 239)") {
+                report(`inspector :focus-visible inset outline wrong (${JSON.stringify(inspectorFocus)})`, "desktop /playground/")
+            }
+
+            // Verify keyboard split resizing and Home reset on desktop separator
+            const separator = page.locator('.pg-split-handle[role="separator"]')
+            const beforeSplit = await page.evaluate(() => ({
+                width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
+                value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
+            }))
+            await separator.focus()
+            await page.keyboard.press("ArrowRight")
+            await page.keyboard.press("ArrowRight")
+            await frames(page)
+            const afterGrow = await page.evaluate(() => ({
+                width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
+                value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
+            }))
+            if (!(afterGrow.value > beforeSplit.value) || !(afterGrow.width > beforeSplit.width + 20)) {
+                report(`desktop split resize did not expand editor (${beforeSplit.value}% -> ${afterGrow.value}%)`, "desktop /playground/")
+            }
+            await page.keyboard.press("Home")
+            await frames(page)
+            const afterReset = Number(await separator.getAttribute("aria-valuenow"))
+            if (afterReset !== 54) {
+                report(`desktop split Home reset expected 54%, got ${afterReset}%`, "desktop /playground/")
+            }
+
+            await context.close()
+        }
+
+        // Mobile 3-pane switcher check: single active pane at a time and zero horizontal overflow
+        {
+            const { context, page } = await openPage({ width: 390, height: 844, touch: true })
+            await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
+            await settle(page)
+
+            const readMobileState = () =>
+                page.evaluate(() => ({
+                    switcherVisible: (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect().height ?? 0) > 0,
+                    handleHidden: getComputedStyle(document.querySelector(".pg-split-handle")).display === "none",
+                    editorVisible: (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0) > 0,
+                    rightVisible: (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) > 0,
+                    overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                }))
+
+            const initial = await readMobileState()
+            if (!initial.switcherVisible || !initial.handleHidden || !initial.editorVisible || initial.rightVisible || initial.overflow) {
+                report(`mobile Code pane state wrong (${JSON.stringify(initial)})`, "mobile /playground/")
+            }
+
+            await page.locator(".pg-mobile-seg", { hasText: "Channel" }).click()
+            await frames(page)
+            const onChannel = await readMobileState()
+            if (onChannel.editorVisible || !onChannel.rightVisible || onChannel.overflow) {
+                report(`mobile Channel pane state wrong (${JSON.stringify(onChannel)})`, "mobile /playground/")
+            }
+
+            await page.locator(".pg-mobile-seg", { hasText: "Inspector" }).click()
+            await frames(page)
+            const onInspector = await readMobileState()
+            if (onInspector.editorVisible || !onInspector.rightVisible || onInspector.overflow) {
+                report(`mobile Inspector pane state wrong (${JSON.stringify(onInspector)})`, "mobile /playground/")
+            }
+
+            await page.locator(".pg-mobile-seg", { hasText: "Code" }).click()
+            await frames(page)
+            const backToCode = await readMobileState()
+            if (!backToCode.editorVisible || backToCode.rightVisible || backToCode.overflow) {
+                report(`mobile switch back to Code failed (${JSON.stringify(backToCode)})`, "mobile /playground/")
+            }
+
+            await context.close()
+        }
+    })
 
     async function run() {
         const chosen = groups.map((name) => parts.get(name)).filter((check) => (!only || only.includes(check.name)) && check.pages.some(covers))
