@@ -478,7 +478,7 @@ export class EventBus<M extends MessageCore = Message> {
      * Register a handler for one event in the given scope, with its delivery options, an optional failure hook, an
      * optional command name for reports and observations, and an optional partitionReady hook
      */
-    on<K extends EventName, E, R, E2, R2>(
+    on<K extends EventName, E = never, R = never, E2 = never, R2 = never>(
         event: K,
         subscription: {
             readonly handler: (message: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>
@@ -523,7 +523,7 @@ export class EventBus<M extends MessageCore = Message> {
     /**
      * Register one handler for several distinct events sharing a single bounded queue and partition order
      */
-    onMany<K extends EventName, E, R, E2, R2>(
+    onMany<K extends EventName, E = never, R = never, E2 = never, R2 = never>(
         events: readonly K[],
         subscription: {
             readonly handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>

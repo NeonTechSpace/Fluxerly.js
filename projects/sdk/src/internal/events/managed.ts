@@ -15,6 +15,7 @@ import type * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
+import { withOwnedWorker } from "../client/ownership.js"
 import {
     logHandlerReport,
     makeReport,
@@ -245,22 +246,33 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                 const rejections = new RejectionScope()
                 invocationOutcomes.set(rejections, outcome)
                 let untrack: (() => void) | undefined
+                let closingForShutdown = false
                 const invocation = Effect.gen(function* () {
                     host.addHandlerFiber(fiber.id)
                     untrack = host.callbackRuns.track(rejections)
-                    yield* Effect.scoped(
-                        Effect.suspend(() =>
-                            invokeWithMiddleware({
-                                chain: host.middleware(),
-                                sourceId: source.id,
-                                deliveryEvent,
-                                message,
-                                context: deliveryContext,
-                                outcome,
-                                deliver,
-                                failed,
-                            }),
+                    yield* withOwnedWorker(
+                        Effect.scoped(
+                            Effect.suspend(() =>
+                                invokeWithMiddleware({
+                                    chain: host.middleware(),
+                                    sourceId: source.id,
+                                    deliveryEvent,
+                                    message,
+                                    context: deliveryContext,
+                                    outcome,
+                                    deliver,
+                                    failed,
+                                }),
+                            ),
                         ),
+                        {
+                            kind: "handler",
+                            owner: host.callbackRuns,
+                            fiber,
+                            onSelfShutdown: () => {
+                                closingForShutdown = true
+                            },
+                        },
                     ).pipe(
                         Effect.withSpan(
                             command === undefined ? "fluxerly.event.handle" : "fluxerly.command.execute",
@@ -276,11 +288,11 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                         ),
                         Effect.onExit((exit) =>
                             Effect.sync(() => {
-                                source.recordCleanup(exit)
+                                source.recordCleanup(exit, closingForShutdown)
                             }),
                         ),
                         Effect.catchCause((cause) => {
-                            if (Cause.hasInterrupts(cause))
+                            if (closingForShutdown || Cause.hasInterrupts(cause))
                                 return Effect.failCause(
                                     Cause.fromReasons(cause.reasons.filter((reason) => reason._tag !== "Fail")),
                                 )
@@ -316,49 +328,64 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
          * A defect in the cleanup of an interrupted hook joins the subscription's outcome, like a handler's
          */
         const settle = (key: string, entry: Readiness) =>
-            Effect.withFiber((fiber) => {
-                addReadinessFiber(host.callbackRuns, fiber.id)
-                return Effect.suspend((): Effect.Effect<unknown, unknown> => {
-                    const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
-                    return Effect.isEffect(result)
-                        ? result
-                        : Effect.fail(
-                              new ConfigurationError(
-                                  "partitionReady",
-                                  'The option "partitionReady" must return an Effect',
-                              ),
-                          )
-                }).pipe(
-                    Effect.scoped,
-                    Effect.provideContext(context!),
-                    Effect.onExit((exit) =>
-                        Effect.sync(() => {
-                            source.recordCleanup(exit)
+            Effect.withFiber((fiber) =>
+                Effect.uninterruptibleMask((restore) => {
+                    addReadinessFiber(host.callbackRuns, fiber.id)
+                    let closingForShutdown = false
+                    const work = withOwnedWorker(
+                        Effect.scoped(
+                            Effect.suspend((): Effect.Effect<unknown, unknown> => {
+                                const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
+                                return Effect.isEffect(result)
+                                    ? result
+                                    : Effect.fail(
+                                          new ConfigurationError(
+                                              "partitionReady",
+                                              'The option "partitionReady" must return an Effect',
+                                          ),
+                                      )
+                            }),
+                        ),
+                        {
+                            kind: "readiness",
+                            owner: host.callbackRuns,
+                            fiber,
+                            onSelfShutdown: () => {
+                                closingForShutdown = true
+                            },
+                        },
+                    ).pipe(Effect.provideContext(context!))
+                    return Effect.exit(restore(work)).pipe(
+                        Effect.flatMap((exit) => {
+                            source.recordCleanup(exit, closingForShutdown)
+                            if (!source.active || readiness!.get(key) !== entry) return Effect.void
+                            if (Exit.isSuccess(exit)) {
+                                entry.ready = true
+                                forgetIdle(key)
+                                wake()
+                                return Effect.void
+                            }
+                            readiness!.delete(key)
+                            const held = source.takeKey(key)
+                            const notify = Effect.sync(() => {
+                                host.signalProgress()
+                                wake()
+                            })
+                            if (closingForShutdown) {
+                                if (held.length) source.recordDiscarded(held, "clientClosed")
+                                return notify
+                            }
+                            if (Cause.hasInterrupts(exit.cause)) return notify
+                            return Effect.forEach(
+                                held,
+                                (item) => report("handler", exit.cause, item.event, item.message),
+                                { discard: true },
+                            ).pipe(Effect.andThen(notify))
                         }),
-                    ),
-                    Effect.exit,
-                    Effect.flatMap((exit) => {
-                        if (!source.active || readiness!.get(key) !== entry) return Effect.void
-                        if (Exit.isSuccess(exit)) {
-                            entry.ready = true
-                            forgetIdle(key)
-                            wake()
-                            return Effect.void
-                        }
-                        readiness!.delete(key)
-                        const held = source.takeKey(key)
-                        const notify = Effect.sync(() => {
-                            host.signalProgress()
-                            wake()
-                        })
-                        if (Cause.hasInterrupts(exit.cause)) return notify
-                        return Effect.forEach(held, (item) => report("handler", exit.cause, item.event, item.message), {
-                            discard: true,
-                        }).pipe(Effect.andThen(notify))
-                    }),
-                    Effect.ensuring(Effect.sync(() => deleteReadinessFiber(host.callbackRuns, fiber.id))),
-                )
-            })
+                        Effect.ensuring(Effect.sync(() => deleteReadinessFiber(host.callbackRuns, fiber.id))),
+                    )
+                }),
+            )
         /** Start the hook of every key that has none yet, including keys that a hook admits while it runs */
         const startReadiness = () =>
             Effect.gen(function* () {
@@ -414,18 +441,25 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                             continue
                         }
                         key = selected
-                        busyKeys.add(key)
                     }
-                    active++
-                    host.invocationStarted()
-                    const invocation = yield* Effect.forkScoped(
-                        worker(delivery).pipe(
-                            // allow-silent: The worker reports handler failures itself, so only interruption reaches this point
-                            Effect.catchCause(() => Effect.void),
-                        ),
-                    )
+                    const selectedDelivery = delivery
                     const selectedKey = key
-                    invocation.addObserver(() => finished(invocation.id, selectedKey))
+                    yield* Effect.uninterruptible(
+                        Effect.gen(function* () {
+                            if (selectedKey !== undefined) busyKeys.add(selectedKey)
+                            active++
+                            host.invocationStarted()
+                            const invocation = yield* Effect.forkScoped(
+                                Effect.interruptible(
+                                    worker(selectedDelivery).pipe(
+                                        // allow-silent: The worker reports handler failures itself, so only interruption reaches this point
+                                        Effect.catchCause(() => Effect.void),
+                                    ),
+                                ),
+                            )
+                            invocation.addObserver(() => finished(invocation.id, selectedKey))
+                        }),
+                    )
                 }
             }).pipe(
                 Effect.onExit(() =>

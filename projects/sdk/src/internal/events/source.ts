@@ -330,10 +330,10 @@ export class EventSource<A = Message> {
     }
 
     /** Count the waiting events a stop discards and log one summary: Info when the client closes, Debug when the subscription closes */
-    #discarded(reason: "clientClosed" | "subscriptionClosed") {
-        const count = this.#pending.length
+    #discarded(reason: "clientClosed" | "subscriptionClosed", discarded: readonly Delivery<A>[] = this.#pending) {
+        const count = discarded.length
         const logger = this.meta.logger?.()
-        for (const [droppedEvent, amount] of countEvents(this.#pending.map((item) => item.event)))
+        for (const [droppedEvent, amount] of countEvents(discarded.map((item) => item.event)))
             logger?.countDrop("closed", amount, droppedEvent)
         logger?.log({
             level: reason === "clientClosed" ? "info" : "debug",
@@ -346,14 +346,19 @@ export class EventSource<A = Message> {
         })
     }
 
+    /** Count and log held events discarded directly during shutdown, such as by an interrupted partitionReady hook */
+    recordDiscarded(events: readonly Delivery<A>[], reason: "clientClosed" | "subscriptionClosed") {
+        if (events.length) this.#discarded(reason, events)
+    }
+
     manage(stopWorker: () => void) {
         this.#managed = true
         this.#stopWorker = stopWorker
         if (!this.#active) stopWorker()
     }
 
-    recordCleanup(exit: Exit.Exit<unknown, unknown>) {
-        if (!this.#active && Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
+    recordCleanup(exit: Exit.Exit<unknown, unknown>, force = false) {
+        if ((force || !this.#active) && Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
             this.#cleanupCause = Cause.combine(
                 this.#cleanupCause,
                 Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag !== "Fail")),
@@ -400,10 +405,10 @@ export class EventSource<A = Message> {
     }
 
     next(): Effect.Effect<A | null, EventReadError> {
-        return Effect.suspend((): Effect.Effect<A | null, EventReadError> => {
+        return Effect.uninterruptibleMask((restore): Effect.Effect<A | null, EventReadError> => {
             if (this.#reading) return Effect.fail(new EventReadBusyError())
             this.#reading = true
-            return this.take().pipe(
+            return restore(this.take()).pipe(
                 Effect.ensuring(
                     Effect.sync(() => {
                         this.#reading = false

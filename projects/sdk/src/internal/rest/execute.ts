@@ -173,7 +173,7 @@ export function executeRestRequest<M extends MessageCore, A>(
 ): Effect.Effect<A, RestFailure | ClientClosedError> {
     const { runtime, uploadMaxBytes, token, options, optionKeys, stringifyPayload } = params
     let request = params.request
-    return Effect.suspend((): Effect.Effect<A, RestFailure | ClientClosedError> => {
+    return Effect.uninterruptibleMask((restore): Effect.Effect<A, RestFailure | ClientClosedError> => {
         const prepared = reserveExecution({ runtime, uploadMaxBytes, request, options, optionKeys })
         if (!prepared.ok)
             return "defect" in prepared ? Effect.failCause(prepared.defect) : Effect.fail(prepared.failure)
@@ -189,62 +189,68 @@ export function executeRestRequest<M extends MessageCore, A>(
         if (channelGuard) request = { ...request, channelGuard }
         const operation = Deferred.makeUnsafe<void>()
         runtime.operations.add(operation)
-        return Effect.gen(function* () {
-            const resolved = runtime.instance
-            const instance =
-                resolved ??
-                (yield* Effect.acquireUseRelease(
-                    // Discovery is not an API request, so a global pause, such as one another child learned,
-                    // cannot hold it past the operation's deadline
-                    Effect.interruptible(runtime.admission.acquire({ route: "discovery", bytes, rateLimited: false })),
-                    () => runtime.resolveInstance(),
-                    (release) => Effect.sync(release),
-                ).pipe(mapFailureCause(discoveryFailures, instanceFailure)))
-            if (!resolved) runtime.instance = instance
-            request = { ...request, instance }
-            if (request.directMessageUser !== undefined) {
-                const channel = yield* openDirectMessageChannel({
-                    runtime,
-                    token,
-                    recipientId: request.directMessageUser,
-                    instance,
-                    generation,
-                    deadline,
-                    retainedBytes: bytes,
-                })
-                request = {
-                    ...request,
-                    channel: channel.id,
-                    path: `/channels/${channel.id}/messages`,
-                    decode: (response, _instance, signal) => request.decodeDirectMessage!(response, channel.id, signal),
+        return restore(
+            Effect.gen(function* () {
+                const resolved = runtime.instance
+                const instance =
+                    resolved ??
+                    (yield* Effect.acquireUseRelease(
+                        // Discovery is not an API request, so a global pause, such as one another child learned,
+                        // cannot hold it past the operation's deadline
+                        Effect.interruptible(
+                            runtime.admission.acquire({ route: "discovery", bytes, rateLimited: false }),
+                        ),
+                        () => runtime.resolveInstance(),
+                        (release) => Effect.sync(release),
+                    ).pipe(mapFailureCause(discoveryFailures, instanceFailure)))
+                if (!resolved) runtime.instance = instance
+                request = { ...request, instance }
+                if (request.directMessageUser !== undefined) {
+                    const channel = yield* openDirectMessageChannel({
+                        runtime,
+                        token,
+                        recipientId: request.directMessageUser,
+                        instance,
+                        generation,
+                        deadline,
+                        retainedBytes: bytes,
+                    })
+                    request = {
+                        ...request,
+                        channel: channel.id,
+                        path: `/channels/${channel.id}/messages`,
+                        decode: (response, _instance, signal) =>
+                            request.decodeDirectMessage!(response, channel.id, signal),
+                    }
                 }
-            }
-            if (request.body?.files.length && !request.webhookId && !request.inlineAttachments) {
-                const uploadMode = yield* prepareUploads({
-                    runtime,
-                    token,
-                    body: request.body,
-                    sources: request.sources ?? [],
-                    channel: request.channel,
-                    instance,
-                    progress,
-                    generation,
-                    deadline,
-                    stringifyPayload,
-                })
-                if (uploadMode === "inline") request = { ...request, inlineAttachments: true }
-            }
-            return yield* runExchange(runtime, token, { request, progress, generation, deadline })
-        }).pipe(
-            // Admission and the attempt close without knowing how far the request got, so the progress decides:
-            // Queued is notDispatched, waiting out a 429 is rejected and in flight is unknown
-            mapFailureCause(restFailures, (error) =>
-                error instanceof ClientClosedError && error.outcome === undefined
-                    ? new ClientClosedError({ outcome: progress.outcome, read: isReadRequest(request) })
-                    : error,
+                if (request.body?.files.length && !request.webhookId && !request.inlineAttachments) {
+                    const uploadMode = yield* prepareUploads({
+                        runtime,
+                        token,
+                        body: request.body,
+                        sources: request.sources ?? [],
+                        channel: request.channel,
+                        instance,
+                        progress,
+                        generation,
+                        deadline,
+                        stringifyPayload,
+                    })
+                    if (uploadMode === "inline") request = { ...request, inlineAttachments: true }
+                }
+                return yield* runExchange(runtime, token, { request, progress, generation, deadline })
+            }).pipe(
+                // Admission and the attempt close without knowing how far the request got, so the progress decides:
+                // Queued is notDispatched, waiting out a 429 is rejected and in flight is unknown
+                mapFailureCause(restFailures, (error) =>
+                    error instanceof ClientClosedError && error.outcome === undefined
+                        ? new ClientClosedError({ outcome: progress.outcome, read: isReadRequest(request) })
+                        : error,
+                ),
+                withDeadline(timeout, () => new RestFailure({ reason: "timeout", outcome: progress.outcome })),
+                Effect.provideService(Clock.Clock, runtime.logical.clock),
             ),
-            withDeadline(timeout, () => new RestFailure({ reason: "timeout", outcome: progress.outcome })),
-            Effect.provideService(Clock.Clock, runtime.logical.clock),
+        ).pipe(
             Effect.ensuring(
                 Effect.promise(() =>
                     completeCleanup((request.sources ?? []).map((source) => () => source.close())),

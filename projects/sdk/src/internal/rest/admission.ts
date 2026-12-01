@@ -9,6 +9,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import { ClientClosedError } from "#sdk/errors"
 import { maximumTimerMs } from "../clock.js"
 import type { LogicalScheduler, LogicalTimer } from "../logical-scheduler.js"
@@ -34,6 +35,8 @@ type Pending = {
     media: boolean
     /** Whether this request may become the probe that ends an unidentified pause */
     probe: boolean
+    /** Slot release handed to this entry once #pump grants it, so cancellation can release it */
+    release: AdmissionRelease | undefined
     resume: (effect: Effect.Effect<() => void, RestFailure | ClientClosedError>) => void
 }
 
@@ -325,6 +328,7 @@ export class RestAdmission {
             if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
                 this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
             }
+            item.release = release
             item.resume(Effect.succeed(release))
         }
         if (earliest !== Infinity)
@@ -377,30 +381,56 @@ export class RestAdmission {
             media = false,
             probe = true,
         } = request
-        return Effect.callback((resume) => {
-            if (this.#closed) {
-                resume(Effect.fail(new ClientClosedError()))
-                return
-            }
-            // A new request may enter directly when there is no backlog and a slot is available
-            if (!this.hasRoom(bytes)) {
-                this.onBusy()
-                resume(Effect.fail(new RestFailure({ reason: "busy", outcome: "notDispatched" })))
-                return
-            }
-            const item = { route, group, bytes, until, deadline, rateLimited, media, probe, resume }
-            this.#pending.push(item)
-            this.#bytes += bytes
-            this.#pump()
-            return Effect.sync(() => {
-                const index = this.#pending.indexOf(item)
-                if (index !== -1) {
-                    this.#pending.splice(index, 1)
-                    this.#bytes -= bytes
-                    this.#pump()
+        return Effect.uninterruptibleMask((restore) =>
+            Effect.suspend(() => {
+                if (this.#closed) return Effect.fail(new ClientClosedError())
+                // A new request may enter directly when there is no backlog and a slot is available
+                if (!this.hasRoom(bytes)) {
+                    this.onBusy()
+                    return Effect.fail(new RestFailure({ reason: "busy", outcome: "notDispatched" }))
                 }
-            })
-        })
+                let item: Pending | undefined
+                let handedOff = false
+                const wait = Effect.callback<AdmissionRelease, RestFailure | ClientClosedError>((resume) => {
+                    const entry: Pending = {
+                        route,
+                        group,
+                        bytes,
+                        until,
+                        deadline,
+                        rateLimited,
+                        media,
+                        probe,
+                        release: undefined,
+                        resume,
+                    }
+                    item = entry
+                    this.#pending.push(entry)
+                    this.#bytes += bytes
+                    this.#pump()
+                    return Effect.sync(() => {
+                        const index = this.#pending.indexOf(entry)
+                        if (index !== -1) {
+                            this.#pending.splice(index, 1)
+                            this.#bytes -= bytes
+                            this.#pump()
+                        } else if (!handedOff && entry.release !== undefined) {
+                            // #pump already granted a slot before interruption reached this caller
+                            entry.release()
+                        }
+                    })
+                })
+                return restore(wait).pipe(
+                    Effect.onExit((exit) => {
+                        if (Exit.isSuccess(exit)) {
+                            handedOff = true
+                            return Effect.void
+                        }
+                        return item?.release !== undefined ? Effect.sync(item.release) : Effect.void
+                    }),
+                )
+            }),
+        )
     }
 
     /** Stop admission, forget learned rate state and fail every waiting request with ClientClosedError */

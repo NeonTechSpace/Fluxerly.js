@@ -16,6 +16,7 @@ import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { EventName } from "#sdk/events"
 import type { MessageCore, MessageReference } from "#sdk/messages"
 import type { ClientOwner } from "./client.js"
+import { withOwnedWorker } from "./client/ownership.js"
 import { inputGatewayId, record } from "./decode/primitives.js"
 import { readCaller, readInput, thrownCause } from "./defects.js"
 import { messageIds, primaryError, type FailureReporter } from "./failures.js"
@@ -194,30 +195,37 @@ export class CollectorEngine<
             engine.#untrack = engine.#adapter!.track(owner)
             engine.#logger = owner.logging
             engine.#failures = owner.failures
-            const work = Effect.gen(function* () {
-                while (engine.#active) {
-                    const item = yield* Deferred.await(engine.#next)
-                    engine.#next = Deferred.makeUnsafe<Item>()
-                    yield* Effect.scoped(Effect.suspend(() => handler(item))).pipe(
-                        Effect.catchCause((cause) =>
-                            !engine.#active
-                                ? Cause.hasDies(cause)
-                                    ? Effect.failCause(
-                                          Cause.fromReasons<never>(
-                                              cause.reasons.filter((reason) => reason._tag !== "Fail"),
-                                          ),
-                                      )
-                                    : Effect.void
-                                : Effect.sync(() => engine.fail(engine.#handlerFailure(cause), { cause, item })),
-                        ),
-                    )
-                    engine.#busy = false
-                    if (!engine.#active) return
-                    if (engine.#expired()) return
-                    if (engine.#items.length === engine.#config!.maxItems) engine.#succeed("limit")
-                    else engine.#scheduleDrain()
-                }
-            }).pipe(
+            const work = Effect.withFiber((fiber) =>
+                Effect.gen(function* () {
+                    while (engine.#active) {
+                        const item = yield* Deferred.await(engine.#next)
+                        engine.#next = Deferred.makeUnsafe<Item>()
+                        yield* withOwnedWorker(Effect.scoped(Effect.suspend(() => handler(item))), {
+                            kind: "collector",
+                            owner: owner.events.callbackRuns,
+                            fiber,
+                            onSelfShutdown: () => engine.fail(new ClientClosedError()),
+                        }).pipe(
+                            Effect.catchCause((cause) =>
+                                !engine.#active
+                                    ? Cause.hasDies(cause)
+                                        ? Effect.failCause(
+                                              Cause.fromReasons<never>(
+                                                  cause.reasons.filter((reason) => reason._tag !== "Fail"),
+                                              ),
+                                          )
+                                        : Effect.void
+                                    : Effect.sync(() => engine.fail(engine.#handlerFailure(cause), { cause, item })),
+                            ),
+                        )
+                        engine.#busy = false
+                        if (!engine.#active) return
+                        if (engine.#expired()) return
+                        if (engine.#items.length === engine.#config!.maxItems) engine.#succeed("limit")
+                        else engine.#scheduleDrain()
+                    }
+                }),
+            ).pipe(
                 Effect.interruptible,
                 Effect.onExit((exit) => Effect.sync(() => engine.#workerFinished(exit))),
             )

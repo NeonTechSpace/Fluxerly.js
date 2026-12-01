@@ -290,3 +290,130 @@ test("an onError hook's cleanup defect fails shutdown and counts as a cleanup fa
     expect(observed.records[0]).toMatchObject({ error: { message: fault.message } })
     expect(observed.records[0]?.message).toContain("onError hook")
 })
+
+test("explicit shutdown with both handler and scheduled task cleanup defects reports both once on shutdown and waitForClose", async () => {
+    const handlerFault = new Error("handler-sibling-cleanup-sentinel")
+    const taskFault = new Error("task-sibling-cleanup-sentinel")
+    let observed:
+        | {
+              shutdownExit: Exit.Exit<void>
+              waitExit: Exit.Exit<void, unknown>
+              cleanupRecords: readonly LogRecord[]
+              completeRecords: number
+              counted: number
+          }
+        | undefined
+    await Effect.runPromiseExit(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const test = yield* createTestClient()
+                yield* test.ready()
+                const handlerStarted = yield* Deferred.make<void>()
+                const taskStarted = yield* Deferred.make<void>()
+                yield* test.client.on("messageCreate", () =>
+                    Deferred.succeed(handlerStarted, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                        Effect.ensuring(Effect.die(handlerFault)),
+                    ),
+                )
+                yield* test.client.schedule(
+                    Deferred.succeed(taskStarted, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                        Effect.ensuring(Effect.die(taskFault)),
+                    ),
+                    { name: "cleanup job" },
+                )
+                yield* test.emit("MESSAGE_CREATE", test.fixtures.message())
+                yield* Deferred.await(handlerStarted)
+                yield* Deferred.await(taskStarted)
+                const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                const waitExit = yield* Effect.exit(test.client.waitForClose())
+                observed = {
+                    shutdownExit,
+                    waitExit,
+                    cleanupRecords: test.logs().filter((record) => record.code === "lifecycle.cleanupFailed"),
+                    completeRecords: test.logs().filter((record) => record.code === "lifecycle.shutdownComplete")
+                        .length,
+                    counted: test.counters().cleanupFailures,
+                }
+            }),
+        ),
+    )
+    if (!observed) throw new Error("The scenario did not finish")
+    expect(observed.cleanupRecords).toHaveLength(2)
+    expect(observed.completeRecords).toBe(1)
+    expect(observed.counted).toBe(2)
+    for (const exit of [observed.shutdownExit, observed.waitExit] as readonly Exit.Exit<unknown, unknown>[]) {
+        expect(Exit.isFailure(exit)).toBe(true)
+        const defects = Exit.isFailure(exit)
+            ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+            : []
+        expect(defects).toContain(handlerFault)
+        expect(defects).toContain(taskFault)
+    }
+})
+
+test("a fatal 4004 during an active drain fails shutdown with the collector cleanup defect and never logs lifecycle.drained", async () => {
+    const fault = new Error("drain-fatal-collector-cleanup-sentinel")
+    let observed:
+        | {
+              shutdownExit: Exit.Exit<void>
+              waitExit: Exit.Exit<void, unknown>
+              codes: readonly string[]
+              counted: number
+          }
+        | undefined
+    await Effect.runPromiseExit(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const test = yield* createTestClient({ gateway: { ignoredEvents: [] } })
+                yield* test.ready()
+                const handlerStarted = yield* Deferred.make<void>()
+                const collectorStarted = yield* Deferred.make<void>()
+                yield* test.client.on("typingStart", () =>
+                    Deferred.succeed(handlerStarted, undefined).pipe(Effect.andThen(Effect.never)),
+                )
+                yield* test.client.messages.collect(test.fixtures.ids.channel, {
+                    maxMessages: 2,
+                    onMessage: () =>
+                        Deferred.succeed(collectorStarted, undefined).pipe(
+                            Effect.andThen(Effect.never),
+                            Effect.ensuring(Effect.die(fault)),
+                        ),
+                })
+                yield* test.emit("TYPING_START", {
+                    channel_id: test.fixtures.ids.channel,
+                    user_id: test.fixtures.ids.user,
+                    timestamp: 1,
+                })
+                yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "in-collector" }))
+                yield* Deferred.await(handlerStarted)
+                yield* Deferred.await(collectorStarted)
+                const draining = yield* Effect.forkChild(Effect.exit(test.client.shutdown({ drainMs: 5_000 })))
+                yield* Effect.promise(() =>
+                    hostTurnsUntil(() => test.logs().some((record) => record.code === "lifecycle.draining")),
+                )
+                yield* test.disconnect({ code: 4004 })
+                const shutdownExit = yield* Fiber.join(draining)
+                const waitExit = yield* Effect.exit(test.client.waitForClose())
+                observed = {
+                    shutdownExit,
+                    waitExit,
+                    codes: test.logs().map((record) => record.code),
+                    counted: test.counters().cleanupFailures,
+                }
+            }),
+        ),
+    )
+    if (!observed) throw new Error("The scenario did not finish")
+    expect(observed.counted).toBe(1)
+    expect(observed.codes.filter((code) => code === "lifecycle.shutdownComplete")).toHaveLength(1)
+    expect(observed.codes).not.toContain("lifecycle.drained")
+    for (const exit of [observed.shutdownExit, observed.waitExit] as readonly Exit.Exit<unknown, unknown>[]) {
+        expect(Exit.isFailure(exit)).toBe(true)
+        const defects = Exit.isFailure(exit)
+            ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+            : []
+        expect(defects).toContain(fault)
+    }
+})

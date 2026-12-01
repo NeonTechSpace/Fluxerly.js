@@ -568,15 +568,12 @@ export function submitGatewayCommand<M extends MessageCore>(
         // resumes cannot withdraw a sent frame. It is counted, never refused
         const sent = op === Opcode.requestGuildMembers ? () => host.memberChunks.countSent() : undefined
         return shard.submit(op, JSON.parse(encoded), sent).pipe(
-            mapFailureCause(
-                isSubmitFailure,
-                (reason) =>
-                    new GatewaySendError({
-                        reason: reason === "busy" ? "busy" : "notReady",
-                        shardId,
-                        opcode: op,
-                    }),
-            ),
+            mapFailureCause(isSubmitFailure, (reason): GatewaySendFailure => {
+                if (reason === "busy") return new GatewaySendError({ reason: "busy", shardId, opcode: op })
+                return host.state.closingOrClosed()
+                    ? new ClientClosedError()
+                    : new GatewaySendError({ reason: "notReady", shardId, opcode: op })
+            }),
         )
     })
 }

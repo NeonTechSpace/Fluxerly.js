@@ -651,4 +651,175 @@ describe("native API drain", () => {
         expect(Exit.isSuccess(await Effect.runPromise(Fiber.await(run)))).toBe(true)
         expect(outcomes).toEqual([true])
     })
+
+    test("a handler calling client.shutdown from Effect.all or Effect.timeout child fibers completes without deadlocking", async () => {
+        for (const mode of ["all", "timeout"] as const) {
+            const observed = await Effect.runPromise(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const test = yield* createNativeTestClient()
+                        yield* test.client.on("messageCreate", () =>
+                            mode === "all"
+                                ? Effect.all([Effect.void, test.client.shutdown()], { concurrency: "unbounded" })
+                                : test.client.shutdown().pipe(Effect.timeout("5 seconds")),
+                        )
+                        yield* test.ready()
+                        yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "stop" }))
+                        yield* test.client.waitForClose()
+                        yield* test.client.shutdown()
+                        return {
+                            state: test.client.state,
+                            activeHandlers: test.client.diagnostics().events.activeHandlers,
+                        }
+                    }),
+                ),
+            )
+            expect(observed).toEqual({ state: "Closed", activeHandlers: 0 })
+        }
+    })
+
+    test("a message collector callback calling client.shutdown from a child fiber completes without deadlocking", async () => {
+        const reports: FailureReport[] = []
+        const observed = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const test = yield* createNativeTestClient({
+                        gateway: { ignoredEvents: [] },
+                        onError: (report) => Effect.sync(() => void reports.push(report)),
+                    })
+                    yield* test.ready()
+                    const collector = yield* test.client.messages.collect(test.fixtures.ids.channel, {
+                        maxMessages: 2,
+                        onMessage: () =>
+                            Effect.all([Effect.void, test.client.shutdown()], { concurrency: "unbounded" }),
+                    })
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "stop" }))
+                    const collectorExit = yield* Effect.exit(collector.result())
+                    yield* test.client.waitForClose()
+                    yield* test.client.shutdown()
+                    return { collectorExit, state: test.client.state }
+                }),
+            ),
+        )
+        expect(observed.state).toBe("Closed")
+        expect(Exit.isFailure(observed.collectorExit)).toBe(true)
+        if (Exit.isFailure(observed.collectorExit))
+            expect(observed.collectorExit.cause.reasons).toMatchObject([
+                { _tag: "Fail", error: { _tag: "ClientClosedError" } },
+            ])
+        expect(reports).toEqual([])
+    })
+
+    test("a handler on client A shutting down client B treats client B as external while client A stays open", async () => {
+        const handledA: string[] = []
+        let clientBClosedInsideHandler = false
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const clientA = yield* createNativeTestClient()
+                    const clientB = yield* createNativeTestClient()
+                    const finished = yield* Deferred.make<void>()
+                    yield* clientA.client.on("messageCreate", (message) =>
+                        Effect.gen(function* () {
+                            handledA.push(message.content)
+                            if (message.content === "stop-b") {
+                                yield* clientB.client.shutdown()
+                                clientBClosedInsideHandler = clientB.client.state === "Closed"
+                            } else {
+                                yield* Deferred.succeed(finished, undefined)
+                            }
+                        }),
+                    )
+                    yield* clientA.ready()
+                    yield* clientB.ready()
+                    yield* clientA.emit("MESSAGE_CREATE", clientA.fixtures.message({ content: "stop-b" }))
+                    yield* clientB.client.waitForClose()
+                    yield* clientA.emit("MESSAGE_CREATE", clientA.fixtures.message({ content: "still-open" }))
+                    yield* Deferred.await(finished)
+                    expect(clientA.client.state).toBe("Connected")
+                    expect(clientB.client.state).toBe("Closed")
+                }),
+            ),
+        )
+        expect(clientBClosedInsideHandler).toBe(true)
+        expect(handledA).toEqual(["stop-b", "still-open"])
+    })
+
+    test("a handler calling draining shutdown preserves its cleanup defect instead of swallowing it", async () => {
+        const fault = new Error("handler-drain-cleanup-sentinel")
+        const reports: FailureReport[] = []
+        let observed: { waitExit: Exit.Exit<void, unknown>; shutdownExit: Exit.Exit<void>; counted: number } | undefined
+        await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const test = yield* createNativeTestClient({
+                        onError: (report) => Effect.sync(() => void reports.push(report)),
+                    })
+                    yield* test.client.on("typingStart", () =>
+                        test.client.shutdown({ drainMs: 500 }).pipe(Effect.ensuring(Effect.die(fault))),
+                    )
+                    yield* test.ready()
+                    yield* test.emit("TYPING_START", { channel_id: "20", user_id: "30", timestamp: 1 })
+                    const waitExit = yield* Effect.exit(test.client.waitForClose())
+                    const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                    observed = { waitExit, shutdownExit, counted: test.counters().cleanupFailures }
+                }),
+            ),
+        )
+        if (!observed) throw new Error("The scenario did not finish")
+        expect(reports).toEqual([])
+        expect(observed.counted).toBe(1)
+        for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            const defects = Exit.isFailure(exit)
+                ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+                : []
+            expect(defects).toContain(fault)
+        }
+    })
+
+    test("a handler calling immediate shutdown during an active drain preserves its cleanup defect", async () => {
+        const fault = new Error("handler-active-drain-cleanup-sentinel")
+        const reports: FailureReport[] = []
+        let observed: { waitExit: Exit.Exit<void, unknown>; shutdownExit: Exit.Exit<void>; counted: number } | undefined
+        await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const test = yield* createNativeTestClient({
+                        onError: (report) => Effect.sync(() => void reports.push(report)),
+                    })
+                    const gate = yield* Deferred.make<void>()
+                    yield* test.client.on("typingStart", () =>
+                        Deferred.await(gate).pipe(
+                            Effect.andThen(test.client.shutdown()),
+                            Effect.ensuring(Effect.die(fault)),
+                        ),
+                    )
+                    yield* test.ready()
+                    yield* test.emit("TYPING_START", { channel_id: "20", user_id: "30", timestamp: 1 })
+                    yield* Effect.promise(() =>
+                        vi.waitFor(() => expect(test.client.diagnostics().events.activeHandlers).toBe(1)),
+                    )
+                    const draining = yield* Effect.forkChild(Effect.exit(test.client.shutdown({ drainMs: 5_000 })))
+                    yield* Effect.promise(() =>
+                        vi.waitFor(() => expect(codes(test.logs())).toContain("lifecycle.draining")),
+                    )
+                    yield* Deferred.succeed(gate, undefined)
+                    const shutdownExit = yield* Fiber.join(draining)
+                    const waitExit = yield* Effect.exit(test.client.waitForClose())
+                    observed = { waitExit, shutdownExit, counted: test.counters().cleanupFailures }
+                }),
+            ),
+        )
+        if (!observed) throw new Error("The scenario did not finish")
+        expect(reports).toEqual([])
+        expect(observed.counted).toBe(1)
+        for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            const defects = Exit.isFailure(exit)
+                ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+                : []
+            expect(defects).toContain(fault)
+        }
+    })
 })

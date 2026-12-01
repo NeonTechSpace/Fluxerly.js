@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Scope } from "effect"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { ConfigurationError, type FailureReport } from "../../src/index.js"
 import { snapshotBotEvents } from "../../src/internal/bot-runner.js"
@@ -418,5 +418,69 @@ describe("native API partitionReady", () => {
         expect(test.client.state).toBe("Closed")
         expect(handled).toEqual([])
         expect(reports).toEqual([])
+    })
+
+    test("a hook calling draining shutdown records its cleanup defect and logs and counts dropped held events", async () => {
+        const fault = new Error("partition-ready-drain-cleanup-sentinel")
+        const reports: FailureReport[] = []
+        const handled: string[] = []
+        let observed:
+            | {
+                  waitExit: Exit.Exit<void, unknown>
+                  shutdownExit: Exit.Exit<void>
+                  discardedLogs: readonly { readonly level: string; readonly fields?: Record<string, unknown> }[]
+                  closedDrops: number
+                  counted: number
+              }
+            | undefined
+        await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const test = yield* createNativeTestClient()
+                    yield* test.client.on(
+                        "messageCreate",
+                        (message) => Effect.sync(() => void handled.push(message.content)),
+                        {
+                            partition: keyOf,
+                            partitionReady: () =>
+                                test.client.shutdown({ drainMs: 500 }).pipe(Effect.ensuring(Effect.die(fault))),
+                            onError: (report) => Effect.sync(() => void reports.push(report)),
+                        },
+                    )
+                    yield* test.ready()
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "a:1" }))
+                    const waitExit = yield* Effect.exit(test.client.waitForClose())
+                    const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                    observed = {
+                        waitExit,
+                        shutdownExit,
+                        discardedLogs: test
+                            .logs()
+                            .filter((record) => record.code === "events.discarded")
+                            .map((record) => ({
+                                level: record.level,
+                                ...(record.fields === undefined ? {} : { fields: record.fields }),
+                            })),
+                        closedDrops: test.counters().eventsDropped.closed,
+                        counted: test.counters().cleanupFailures,
+                    }
+                }),
+            ),
+        )
+        if (!observed) throw new Error("The scenario did not finish")
+        expect(handled).toEqual([])
+        expect(reports).toEqual([])
+        expect(observed.closedDrops).toBe(1)
+        expect(observed.discardedLogs).toEqual([
+            expect.objectContaining({ level: "info", fields: { discarded: 1, reason: "clientClosed" } }),
+        ])
+        expect(observed.counted).toBe(1)
+        for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            const defects = Exit.isFailure(exit)
+                ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+                : []
+            expect(defects).toContain(fault)
+        }
     })
 })

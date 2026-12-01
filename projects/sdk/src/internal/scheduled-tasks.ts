@@ -13,6 +13,7 @@ import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import { ownCleanup } from "./cleanup-owner.js"
+import { withOwnedWorker } from "./client/ownership.js"
 import { maximumTimerMs } from "./clock.js"
 import { record } from "./decode/primitives.js"
 import type { FailureReporter } from "./failures.js"
@@ -134,39 +135,50 @@ export class ScheduledTasks {
             )
         // A failed run is reported and the task continues. Interruption ends the task, after reporting any failure with it.
         // A defect in the cleanup of a run that shutdown interrupted is a cleanup fault, so shutdown fails with it instead
-        const once = Effect.uninterruptibleMask((restore) => {
-            state.running = true
-            owner.#running++
-            return restore(run).pipe(
-                Effect.catchCause((cause) => {
-                    if (!Cause.hasInterrupts(cause)) return report(cause)
-                    let reasons = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason))
-                    if (owner.#stopped) {
-                        // The cleanup record names the task, so faults of tasks sharing a release helper stay apart
-                        const subject =
-                            timing.name === undefined
-                                ? "a scheduled task"
-                                : `the scheduled task ${JSON.stringify(timing.name)}`
-                        owner.#cleanupDefects.push(
-                            ...reasons
-                                .filter(Cause.isDieReason)
-                                .map((reason) => ownCleanup(reason, { subject, task: timing.name })),
+        const once = Effect.withFiber((fiber) =>
+            Effect.uninterruptibleMask((restore) => {
+                state.running = true
+                owner.#running++
+                let closingForShutdown = false
+                const ownedRun = withOwnedWorker(run, {
+                    kind: "task",
+                    owner,
+                    fiber,
+                    onSelfShutdown: () => {
+                        closingForShutdown = true
+                    },
+                })
+                return restore(ownedRun).pipe(
+                    Effect.catchCause((cause) => {
+                        if (!closingForShutdown && !Cause.hasInterrupts(cause)) return report(cause)
+                        let reasons = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason))
+                        if (owner.#stopped || closingForShutdown) {
+                            // The cleanup record names the task, so faults of tasks sharing a release helper stay apart
+                            const subject =
+                                timing.name === undefined
+                                    ? "a scheduled task"
+                                    : `the scheduled task ${JSON.stringify(timing.name)}`
+                            owner.#cleanupDefects.push(
+                                ...reasons
+                                    .filter(Cause.isDieReason)
+                                    .map((reason) => ownCleanup(reason, { subject, task: timing.name })),
+                            )
+                            reasons = reasons.filter((reason) => !Cause.isDieReason(reason))
+                        }
+                        return (reasons.length ? report(Cause.fromReasons(reasons)) : Effect.void).pipe(
+                            Effect.andThen(Effect.interrupt),
                         )
-                        reasons = reasons.filter((reason) => !Cause.isDieReason(reason))
-                    }
-                    return (reasons.length ? report(Cause.fromReasons(reasons)) : Effect.void).pipe(
-                        Effect.andThen(Effect.interrupt),
-                    )
-                }),
-                Effect.ensuring(
-                    Effect.sync(() => {
-                        state.running = false
-                        owner.#running--
-                        owner.#signalProgress()
                     }),
-                ),
-            )
-        })
+                    Effect.ensuring(
+                        Effect.sync(() => {
+                            state.running = false
+                            owner.#running--
+                            owner.#signalProgress()
+                        }),
+                    ),
+                )
+            }),
+        )
         const task = Effect.gen(function* () {
             let delayMs = timing.delayMs
             while (true) {
@@ -216,7 +228,7 @@ export class ScheduledTasks {
             }).pipe(
                 Effect.flatMap((exits) => {
                     const reasons = [
-                        ...this.#cleanupDefects,
+                        ...this.#cleanupDefects.splice(0),
                         ...exits.flatMap((exit) =>
                             Exit.isFailure(exit) ? exit.cause.reasons.filter((reason) => reason._tag === "Die") : [],
                         ),

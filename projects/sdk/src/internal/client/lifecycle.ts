@@ -31,11 +31,15 @@ import type { ScheduledTasks } from "../scheduled-tasks.js"
 import { drainWork } from "./drain.js"
 import type { BotIdentity } from "./identity.js"
 import { closeAll, defectsOnly, formatDuration, logShutdownEnd, logShutdownStart } from "./lifetime.js"
+import { currentOwnedWorker, type OwnedWorker } from "./ownership.js"
 import type { ShardCoordinator } from "./sharding.js"
 import type { ClientState, WorkerRun } from "./state.js"
 
 /** Time allowed for each session store save during shutdown */
 const sessionSaveTimeoutMs = 5_000
+
+/** Workers whose own exit handler already logged shutdown completion */
+const workerLoggedEnd = new WeakSet<WorkerRun>()
 
 /** What lifecycle orchestration needs from its owning client */
 export interface LifecycleHost<M extends MessageCore> {
@@ -288,12 +292,14 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                                     : exit
                                 run.exit = outcome
                                 host.finish()
-                                if (!closing)
+                                if (!closing) {
+                                    workerLoggedEnd.add(run)
                                     logShutdownEnd(logging, current.context, {
                                         everStarted: true,
                                         startedAt,
                                         services,
                                     })
+                                }
                                 Deferred.doneUnsafe(
                                     state.terminal,
                                     interrupted && !Exit.isFailure(services) ? Effect.void : outcome,
@@ -339,22 +345,46 @@ export function connectClient<M extends MessageCore>(host: LifecycleHost<M>): Ef
     })
 }
 
+/** Whether the given owned callback belongs to this client's host */
+function matchesHost<M extends MessageCore>(host: LifecycleHost<M>, worker: OwnedWorker): boolean {
+    switch (worker.kind) {
+        case "handler":
+        case "readiness":
+        case "collector":
+            return worker.owner === host.events.callbackRuns
+        case "task":
+            return worker.owner === host.tasks
+        case "hook":
+            return worker.owner === host.failures
+    }
+}
+
 /** The shutdown steps after any drain. A connection that ended during the drain has already closed the client */
-function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>): Effect.Effect<void> {
+function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fromDrain = false): Effect.Effect<void> {
     const { state, events, rest, tasks, logging } = host
     return Effect.suspend(() => {
         const lifecycle = state.lifecycle
-        if (lifecycle.kind === "closed") return Effect.void
+        if (lifecycle.kind === "closed") {
+            return Effect.exit(Deferred.await(state.terminal)).pipe(
+                Effect.flatMap((exit) => {
+                    if (Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+                        return Effect.failCause(
+                            Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag !== "Fail")),
+                        )
+                    return Effect.void
+                }),
+            )
+        }
         const everStarted = lifecycle.everStarted
+        const wasClosing = lifecycle.kind === "closing"
         // Only sessions that are live now are worth resuming later
-        const saveOnClose =
-            lifecycle.kind === "closing"
-                ? undefined
-                : new Set(
-                      [...state.shards.values()]
-                          .filter((shard) => shard.state === "Connected")
-                          .map((shard) => shard.shardId),
-                  )
+        const saveOnClose = wasClosing
+            ? undefined
+            : new Set(
+                  [...state.shards.values()]
+                      .filter((shard) => shard.state === "Connected")
+                      .map((shard) => shard.shardId),
+              )
         state.enterClosing(saveOnClose)
         events.stop()
         rest.stop()
@@ -363,7 +393,7 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>): E
         return Effect.gen(function* () {
             const fiber = yield* Effect.withFiber((running) => Effect.succeed(running))
             const startedAt = Date.now()
-            logShutdownStart(logging, fiber.context, everStarted, undefined)
+            if (!(fromDrain && wasClosing)) logShutdownStart(logging, fiber.context, everStarted, undefined)
             if (worker) yield* Fiber.interrupt(worker.fiber)
             // Every shard's socket is closed now, so a saved session cannot receive further dispatches
             yield* saveLiveSessions(state, logging)
@@ -378,20 +408,30 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>): E
                       )
                     : services
             host.finish()
-            logShutdownEnd(logging, fiber.context, {
-                everStarted,
-                startedAt,
-                services: cleaned,
-            })
-            if (Exit.isFailure(services)) {
-                Deferred.doneUnsafe(state.terminal, services)
-                return yield* Effect.failCause(services.cause)
+            const alreadyLoggedEnd = worker !== undefined && workerLoggedEnd.has(worker.run)
+            if (!alreadyLoggedEnd || Exit.isFailure(cleaned)) {
+                logShutdownEnd(logging, fiber.context, {
+                    everStarted: !alreadyLoggedEnd && everStarted,
+                    startedAt,
+                    services: cleaned,
+                })
             }
-            if (exit && Exit.isFailure(exit) && Cause.hasDies(exit.cause)) {
-                Deferred.doneUnsafe(state.terminal, exit)
-                return yield* Effect.failCause(
-                    Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag !== "Fail")),
-                )
+            const exitCause =
+                exit && Exit.isFailure(exit) && Cause.hasDies(exit.cause)
+                    ? Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag !== "Fail"))
+                    : Cause.empty
+            const serviceCause = Exit.isFailure(services) ? services.cause : Cause.empty
+            const cleanupCause =
+                exitCause.reasons.length > 0 && serviceCause.reasons.length > 0
+                    ? Cause.combine(exitCause, serviceCause)
+                    : exitCause.reasons.length > 0
+                      ? exitCause
+                      : Exit.isFailure(cleaned)
+                        ? cleaned.cause
+                        : Cause.empty
+            if (cleanupCause.reasons.length > 0) {
+                Deferred.doneUnsafe(state.terminal, Exit.failCause(cleanupCause))
+                return yield* Effect.failCause(cleanupCause)
             }
             Deferred.doneUnsafe(state.terminal, Effect.void)
         })
@@ -423,18 +463,31 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
             const drain =
                 drainMs > 0
                     ? Effect.withFiber((fiber) =>
-                          drainWork({
-                              events,
-                              tasks,
-                              requests: () => rest.inFlight(),
-                              logging,
-                              drainMs,
-                              context: fiber.context,
-                          }).pipe(Effect.provideService(Clock.Clock, logical.clock)),
+                          Effect.suspend(() => {
+                              const closedByConnection = Deferred.makeUnsafe<void>()
+                              const holdOnClose = Deferred.makeUnsafe<void>()
+                              const unsubscribe = state.subscribe((next) => {
+                                  if (next === "Closing" || next === "Closed")
+                                      Deferred.doneUnsafe(closedByConnection, Effect.void)
+                              })
+                              return Effect.raceFirst(
+                                  Effect.interruptible(Deferred.await(closedByConnection)),
+                                  Effect.interruptible(
+                                      drainWork({
+                                          events,
+                                          tasks,
+                                          requests: () => (state.closingOrClosed() ? [holdOnClose] : rest.inFlight()),
+                                          logging,
+                                          drainMs,
+                                          context: fiber.context,
+                                      }).pipe(Effect.provideService(Clock.Clock, logical.clock)),
+                                  ),
+                              ).pipe(Effect.ensuring(Effect.sync(unsubscribe)))
+                          }),
                       )
                     : Effect.void
             return drain.pipe(
-                Effect.andThen(closeClientAfterDrain(host)),
+                Effect.andThen(closeClientAfterDrain(host, drainMs > 0)),
                 Effect.onExit((exit) => Deferred.done(done, exit)),
             )
         }),
@@ -447,25 +500,42 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
  */
 export function shutdownClient<M extends MessageCore>(host: LifecycleHost<M>, drainMs = 0): Effect.Effect<void> {
     return Effect.withFiber((fiber) => {
-        const collector =
-            [...host.messageCollectors].find((entry) => entry.owns(fiber.id)) ??
-            [...host.reactionCollectors].find((entry) => entry.owns(fiber.id))
+        const owned = currentOwnedWorker(fiber.context)
+        const matches = owned !== undefined && matchesHost(host, owned)
+        const fallbackCollector = matches
+            ? undefined
+            : ([...host.messageCollectors].find((entry) => entry.owns(fiber.id)) ??
+              [...host.reactionCollectors].find((entry) => entry.owns(fiber.id)))
         if (
-            collector !== undefined ||
+            matches ||
+            fallbackCollector !== undefined ||
             host.events.ownsHandler(fiber.id) ||
             ownsReadinessFiber(host.events.callbackRuns, fiber.id) ||
             host.failures.owns(fiber.id) ||
             host.tasks.owns(fiber.id)
         ) {
-            // A native handler cannot join its own cleanup: The client scope owns shutdown and interrupts this caller
-            // directly so uninterruptible finalizers never deadlock and an active drain never waits for this caller.
-            // Starting immediate shutdown eagerly marks services closing before the caller's cleanup runs, and a
-            // collector callback ends with ClientClosedError after the fork so interruption never skips the fork or
-            // misclassifies shutdown as a collector handler failure
+            // A native handler or descendant fiber cannot join its own cleanup: The client scope owns shutdown and
+            // interrupts this caller directly so uninterruptible finalizers never deadlock and an active drain never
+            // waits for this caller. Non-collector callbacks mark themselves closing before the fork so draining
+            // shutdown still records cleanup defects, while collectors fail with ClientClosedError after the fork so
+            // interruption never skips the fork or misclassifies shutdown as a collector handler failure
             return Effect.uninterruptible(
-                Effect.forkIn(performClientShutdown(host, drainMs), host.scope, {
-                    startImmediately: drainMs === 0,
-                }).pipe(Effect.tap(() => Effect.sync(() => collector?.fail(new ClientClosedError())))),
+                Effect.sync(() => {
+                    if (matches && owned.kind !== "collector") owned.onSelfShutdown()
+                }).pipe(
+                    Effect.andThen(
+                        Effect.forkIn(performClientShutdown(host, drainMs), host.scope, {
+                            startImmediately: drainMs === 0,
+                        }),
+                    ),
+                    Effect.tap(() =>
+                        Effect.sync(() => {
+                            if (matches && owned.kind === "collector") owned.onSelfShutdown()
+                            else fallbackCollector?.fail(new ClientClosedError())
+                            if (matches && owned.fiber.id !== fiber.id) owned.fiber.interruptUnsafe()
+                        }),
+                    ),
+                ),
             ).pipe(Effect.andThen(Effect.interrupt))
         }
         return performClientShutdown(host, drainMs)

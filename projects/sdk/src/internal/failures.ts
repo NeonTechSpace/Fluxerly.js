@@ -17,6 +17,7 @@ import type { EventName } from "#sdk/events"
 import type { FailureKind, FailureMessageReference, FailureReport } from "#sdk/failures"
 import type { LogCategory } from "#sdk/logging"
 import { ownCleanup } from "./cleanup-owner.js"
+import { withOwnedWorker, withoutOwnedWorker } from "./client/ownership.js"
 import { errorInfo, errorText, otherFailures, type ClientLogger, type LogInput } from "./logging.js"
 import { maskedMessage, maskText } from "./masking.js"
 import { applicationMarked } from "./defects.js"
@@ -310,6 +311,8 @@ export class HookQueue {
     #current: InternalReport | undefined
     readonly #cleanupDefects: Cause.Die[] = []
     #closed = false
+    /** Set when the running hook itself starts client shutdown, so later queued reports never invoke it */
+    #shuttingDown = false
 
     constructor(
         private readonly logger: () => ClientLogger | undefined,
@@ -318,6 +321,7 @@ export class HookQueue {
         capacity: number,
         private readonly closedOutcome: "clientClosed" | "subscriptionClosed",
         private readonly track: { add(queue: HookQueue): void; delete(queue: HookQueue): void; closed(): boolean },
+        private readonly owner?: FailureReporter | undefined,
     ) {
         this.#queue = Effect.runSync(Queue.bounded<InternalReport>(capacity))
     }
@@ -331,7 +335,7 @@ export class HookQueue {
     offer(report: InternalReport) {
         const logger = this.logger()
         try {
-            if (this.#closed || this.track.closed()) {
+            if (this.#closed || this.#shuttingDown || this.track.closed()) {
                 if (logger) logReport(logger, report, { outcome: this.closedOutcome })
                 return
             }
@@ -346,28 +350,51 @@ export class HookQueue {
         }
     }
 
+    #beginShutdown() {
+        this.#shuttingDown = true
+    }
+
     #start() {
-        if (this.#worker || this.#closed) return
+        if (this.#worker || this.#closed || this.#shuttingDown) return
         const owner = this
-        const work = Effect.gen(function* () {
-            // Because runFork can start synchronously, yield so the worker is recorded before a hook can ask for shutdown
-            yield* Effect.yieldNow
-            while (!owner.#closed) {
-                const next = Queue.takeUnsafe(owner.#queue)
-                if (next === undefined || Exit.isFailure(next)) return
-                const report = next.value
-                owner.#current = report
-                const exit = yield* Effect.exit(Effect.suspend(() => owner.hook(report)))
-                // The close() call already logged a report whose hook it interrupted. A defect raised while the hook
-                // cleaned up is a cleanup fault, which shutdown returns
-                if (owner.#current !== report) {
-                    if (Exit.isFailure(exit)) owner.#keepCleanupDefects(exit.cause)
-                    return
-                }
-                owner.#current = undefined
-                owner.#settle(report, exit)
-            }
-        })
+        const work = Effect.withFiber((fiber) =>
+            Effect.uninterruptibleMask((restore) =>
+                Effect.gen(function* () {
+                    // Because runFork can start synchronously, yield so the worker is recorded before a hook can ask for shutdown
+                    yield* restore(Effect.yieldNow)
+                    while (!owner.#closed && !owner.#shuttingDown) {
+                        const next = Queue.takeUnsafe(owner.#queue)
+                        if (next === undefined || Exit.isFailure(next)) return
+                        const report = next.value
+                        owner.#current = report
+                        const invoke = Effect.suspend(() => owner.hook(report))
+                        const guarded =
+                            owner.owner === undefined
+                                ? withoutOwnedWorker(invoke)
+                                : withOwnedWorker(invoke, {
+                                      kind: "hook",
+                                      owner: owner.owner,
+                                      fiber,
+                                      onSelfShutdown: () => owner.#beginShutdown(),
+                                  })
+                        const exit = yield* Effect.exit(restore(guarded))
+                        // The close() call already logged a report whose hook it interrupted. A defect raised while the hook
+                        // cleaned up is a cleanup fault, which shutdown returns
+                        if (owner.#current !== report || owner.#shuttingDown) {
+                            if (Exit.isFailure(exit)) owner.#keepCleanupDefects(exit.cause)
+                            if (owner.#current === report) {
+                                owner.#current = undefined
+                                const logger = owner.logger()
+                                if (logger) logReport(logger, report, { outcome: "interrupted" })
+                            }
+                            return
+                        }
+                        owner.#current = undefined
+                        owner.#settle(report, exit)
+                    }
+                }),
+            ),
+        )
         const context = this.context()
         this.track.add(this)
         const fiber = (context ? Effect.runForkWith(context) : Effect.runFork)(
@@ -376,9 +403,10 @@ export class HookQueue {
                     Effect.sync(() => {
                         if (owner.#worker !== fiber) return
                         owner.#worker = undefined
-                        owner.track.delete(owner)
+                        // Stay tracked while shutting down so FailureReporter.shutdown drains queued reports and cleanup defects
+                        if (!owner.#shuttingDown) owner.track.delete(owner)
                         // A report offered while this worker was finishing starts a new one
-                        if (!owner.#closed && Queue.sizeUnsafe(owner.#queue) > 0) owner.#start()
+                        if (!owner.#closed && !owner.#shuttingDown && Queue.sizeUnsafe(owner.#queue) > 0) owner.#start()
                     }),
                 ),
             ),
@@ -393,10 +421,10 @@ export class HookQueue {
                 this.#cleanupDefects.push(ownCleanup(reason, { subject: "an onError hook" }))
     }
 
-    /** Defects raised while hooks that close() interrupted cleaned up, including those in the worker's own exit */
+    /** Take and clear defects raised while hooks that close() interrupted cleaned up, including those in the worker's own exit */
     cleanupDefects(workerExit: Exit.Exit<unknown, unknown> | undefined): readonly Cause.Die[] {
         if (workerExit !== undefined && Exit.isFailure(workerExit)) this.#keepCleanupDefects(workerExit.cause)
-        return this.#cleanupDefects
+        return this.#cleanupDefects.splice(0)
     }
 
     #settle(report: InternalReport, exit: Exit.Exit<unknown, unknown>) {
@@ -465,7 +493,8 @@ export class FailureReporter {
         hook: ((report: InternalReport) => Effect.Effect<unknown, unknown>) | undefined,
         context: () => Context.Context<never> | undefined,
     ) {
-        this.#client = hook && new HookQueue(() => logger, hook, context, clientCapacity, "clientClosed", this.#tracker)
+        this.#client =
+            hook && new HookQueue(() => logger, hook, context, clientCapacity, "clientClosed", this.#tracker, this)
     }
 
     get hasHook() {
@@ -490,6 +519,7 @@ export class FailureReporter {
             subscriptionHookCapacity,
             "subscriptionClosed",
             this.#tracker,
+            this,
         )
     }
 
@@ -513,19 +543,36 @@ export class FailureReporter {
     shutdown(): Effect.Effect<void> {
         return Effect.suspend(() => {
             this.#closed = true
-            const closing = [this.#client, ...this.#active].flatMap((queue) => {
-                const worker = queue?.close()
-                return queue === undefined || worker === undefined ? [] : [{ queue, worker }]
-            })
-            if (closing.length === 0) return Effect.void
+            const queues = new Set<HookQueue>()
+            if (this.#client) queues.add(this.#client)
+            for (const queue of this.#active) queues.add(queue)
+            const closing: { readonly queue: HookQueue; readonly worker: Fiber.Fiber<void> }[] = []
+            const finishedDefects: Cause.Die[] = []
+            for (const queue of queues) {
+                const worker = queue.close()
+                if (worker !== undefined) closing.push({ queue, worker })
+                else finishedDefects.push(...queue.cleanupDefects(undefined))
+            }
+            if (closing.length === 0)
+                return finishedDefects.length
+                    ? Effect.failCause(Cause.fromReasons<never>(finishedDefects))
+                    : Effect.void
             // A defect raised while an interrupted hook cleaned up fails shutdown, as other cleanup faults do
             const finished = Fiber.awaitAll(closing.map(({ worker }) => worker)).pipe(
                 Effect.flatMap((exits) => {
-                    const defects = closing.flatMap(({ queue }, index) => queue.cleanupDefects(exits[index]))
+                    const defects = [
+                        ...finishedDefects,
+                        ...closing.flatMap(({ queue }, index) => queue.cleanupDefects(exits[index])),
+                    ]
                     return defects.length ? Effect.failCause(Cause.fromReasons<never>(defects)) : Effect.void
                 }),
             )
-            return Effect.raceFirst(finished, wallDelay(hookInterruptGraceMs))
+            const timedOut = wallDelay(hookInterruptGraceMs).pipe(
+                Effect.andThen(
+                    finishedDefects.length ? Effect.failCause(Cause.fromReasons<never>(finishedDefects)) : Effect.void,
+                ),
+            )
+            return Effect.raceFirst(finished, timedOut)
         })
     }
 }

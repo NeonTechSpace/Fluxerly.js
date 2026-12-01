@@ -105,6 +105,24 @@ describeBothApis("gateway.send", (mode) => {
         await settle((client as Client).shutdown())
         expect(await expectErr(send(client, 0, 15, null))).toBeInstanceOf(ClientClosedError)
     })
+
+    test("fails queued gateway commands with ClientClosedError when shutdown closes the client", async () => {
+        const { server, client } = await connected(mode)
+        // Fill the shard pacer's 500-command rolling window so later concurrent sends wait in the pacer queue
+        const burst = Array.from({ length: 500 }, (_, index) => settle(send(client, 0, 15, index)))
+        await Promise.all(burst)
+        await vi.waitFor(() => expect(server.commandsWithOp(15)).toHaveLength(500))
+        const queued = [
+            expectErr(send(client, 0, 15, "queued-1")),
+            expectErr(send(client, 0, 15, "queued-2")),
+            expectErr(send(client, 0, 15, "queued-3")),
+        ]
+        // Let the queued submissions enter the pacer before shutdown closes the shard
+        await Promise.resolve()
+        await settle((client as Client).shutdown())
+        const errors = await Promise.all(queued)
+        for (const error of errors) expect(error).toBeInstanceOf(ClientClosedError)
+    })
 })
 
 describe("outbound command pacing", () => {

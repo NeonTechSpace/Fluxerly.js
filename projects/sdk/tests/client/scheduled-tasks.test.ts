@@ -500,6 +500,70 @@ test("a native task calling immediate shutdown during an active drain ends at on
     expect(bot.client.state).toBe("Closed")
 })
 
+test("a native scheduled task calling client.shutdown from a child fiber completes without deadlocking", async () => {
+    const scope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+    const bot = await Effect.runPromise(createNativeTestBot({}).pipe(Scope.provide(scope)))
+    await Effect.runPromise(bot.ready())
+    await Effect.runPromise(
+        bot.client.schedule(Effect.all([Effect.void, bot.client.shutdown()], { concurrency: "unbounded" })),
+    )
+    await Effect.runPromise(bot.client.waitForClose())
+    await Effect.runPromise(bot.client.shutdown())
+    expect(bot.client.state).toBe("Closed")
+    expect(bot.failures()).toEqual([])
+})
+
+test("a native scheduled task calling draining shutdown records its cleanup defect instead of reporting a task failure", async () => {
+    const fault = new Error("task-drain-cleanup-sentinel")
+    const reports: FailureReport[] = []
+    let observed:
+        | {
+              waitExit: Exit.Exit<void, unknown>
+              shutdownExit: Exit.Exit<void>
+              taskFailedLogs: number
+              cleanupRecords: readonly LogRecord[]
+              counted: number
+          }
+        | undefined
+    await Effect.runPromiseExit(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const bot = yield* createNativeTestBot({
+                    onError: (report) => Effect.sync(() => void reports.push(report)),
+                })
+                yield* bot.ready()
+                yield* bot.client.schedule(
+                    bot.client.shutdown({ drainMs: 500 }).pipe(Effect.ensuring(Effect.die(fault))),
+                    { name: "nightly cleanup" },
+                )
+                const waitExit = yield* Effect.exit(bot.client.waitForClose())
+                const shutdownExit = yield* Effect.exit(bot.client.shutdown())
+                observed = {
+                    waitExit,
+                    shutdownExit,
+                    taskFailedLogs: bot.logs().filter((record) => record.code === "lifecycle.taskFailed").length,
+                    cleanupRecords: bot.logs().filter((record) => record.code === "lifecycle.cleanupFailed"),
+                    counted: bot.counters().cleanupFailures,
+                }
+            }),
+        ),
+    )
+    if (!observed) throw new Error("The scenario did not finish")
+    expect(reports).toEqual([])
+    expect(observed.taskFailedLogs).toBe(0)
+    expect(observed.counted).toBe(1)
+    expect(observed.cleanupRecords).toHaveLength(1)
+    expect(observed.cleanupRecords[0]).toMatchObject({ fields: { task: "nightly cleanup" } })
+    for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+        expect(Exit.isFailure(exit)).toBe(true)
+        const defects = Exit.isFailure(exit)
+            ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+            : []
+        expect(defects).toContain(fault)
+    }
+})
+
 describe("runBot", () => {
     // The default setup once documented background work as untracked, so a stop cut it off without a drain
     test.each(modes)("%s lets a task started in setup finish when its signal stops the bot", async (mode) => {

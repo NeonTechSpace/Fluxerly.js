@@ -1,8 +1,9 @@
 import { setImmediate as turn } from "node:timers/promises"
-import { Effect, Exit, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Scope } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { Client, FailureReport, LogRecord } from "../../src/index.js"
 import { createTestClient } from "../../src/testing.js"
+import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import type { Client as NativeClient } from "../../src/effect.js"
 import { modes, setup, type Mode } from "../support/both-apis.js"
 import { startGatewayServer } from "../support/gateway-server.js"
@@ -290,4 +291,161 @@ test.each(modes)("%s collector filter and callback failures reach onError with m
         message: { id: "11", channelId: "21", guildId: "40" },
     })
     expect(JSON.stringify(reports.map((report) => report.describe()))).not.toContain("private content")
+})
+
+test.each([0, 500] as const)(
+    "a native client onError hook calling shutdown (drainMs=%i) records its cleanup defect and stops before later queued reports",
+    async (drainMs) => {
+        const fault = new Error(`hook-shutdown-cleanup-${drainMs}`)
+        const seen: string[] = []
+        let observed:
+            | {
+                  waitExit: Exit.Exit<void, unknown>
+                  shutdownExit: Exit.Exit<void>
+                  logs: readonly LogRecord[]
+                  hookFailures: number
+                  cleanupFailures: number
+              }
+            | undefined
+        await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const releaseFirst = yield* Deferred.make<void>()
+                    const firstEntered = yield* Deferred.make<void>()
+                    let stopClient!: () => Effect.Effect<void>
+                    const test = yield* createNativeTestClient({
+                        logging: { dedupe: false },
+                        onError: (report) =>
+                            Effect.gen(function* () {
+                                const message = (report.error as Error).message
+                                seen.push(message)
+                                if (message === "fail-1") {
+                                    yield* Deferred.succeed(firstEntered, undefined)
+                                    yield* Deferred.await(releaseFirst)
+                                    yield* stopClient().pipe(Effect.ensuring(Effect.die(fault)))
+                                }
+                            }),
+                    })
+                    stopClient = () => test.client.shutdown(drainMs === 0 ? undefined : { drainMs })
+                    yield* test.client.on("typingStart", (event) => Effect.fail(new Error(`fail-${event.timestamp}`)))
+                    yield* test.ready()
+                    yield* test.emit("TYPING_START", typing(1))
+                    yield* Deferred.await(firstEntered)
+                    // Enqueue a second report while onError is still inside the first one
+                    yield* test.emit("TYPING_START", typing(2))
+                    yield* Effect.promise(() => vi.waitFor(() => expect(test.counters().handlerFailures).toBe(2)))
+                    yield* Deferred.succeed(releaseFirst, undefined)
+                    const waitExit = yield* Effect.exit(test.client.waitForClose())
+                    const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                    observed = {
+                        waitExit,
+                        shutdownExit,
+                        logs: test.logs(),
+                        hookFailures: test.counters().hookFailures,
+                        cleanupFailures: test.counters().cleanupFailures,
+                    }
+                }),
+            ),
+        )
+        if (!observed) throw new Error("The scenario did not finish")
+        expect(seen).toEqual(["fail-1"])
+        expect(observed.hookFailures).toBe(0)
+        expect(observed.cleanupFailures).toBe(1)
+        expect(observed.logs.filter((record) => record.code === "events.hookFailed")).toEqual([])
+        const handlerLogs = observed.logs.filter(
+            (record) => record.code === "events.handlerFailed" && record.level === "error",
+        )
+        expect(handlerLogs).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    error: expect.objectContaining({ message: "fail-1" }),
+                    fields: expect.objectContaining({ reportOutcome: "interrupted" }),
+                }),
+                expect.objectContaining({
+                    error: expect.objectContaining({ message: "fail-2" }),
+                    fields: expect.objectContaining({ reportOutcome: "clientClosed" }),
+                }),
+            ]),
+        )
+        for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            const defects = Exit.isFailure(exit)
+                ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+                : []
+            expect(defects).toContain(fault)
+        }
+    },
+)
+
+test("a native subscription onError hook calling draining shutdown records its cleanup defect and skips later queued reports", async () => {
+    const fault = new Error("subscription-hook-drain-cleanup-sentinel")
+    const seen: string[] = []
+    let observed:
+        | {
+              waitExit: Exit.Exit<void, unknown>
+              shutdownExit: Exit.Exit<void>
+              logs: readonly LogRecord[]
+              hookFailures: number
+              cleanupFailures: number
+          }
+        | undefined
+    await Effect.runPromiseExit(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const releaseFirst = yield* Deferred.make<void>()
+                const firstEntered = yield* Deferred.make<void>()
+                const test = yield* createNativeTestClient({ logging: { dedupe: false } })
+                yield* test.client.on("typingStart", (event) => Effect.fail(new Error(`sub-fail-${event.timestamp}`)), {
+                    onError: (report) =>
+                        Effect.gen(function* () {
+                            const message = (report.error as Error).message
+                            seen.push(message)
+                            if (message === "sub-fail-1") {
+                                yield* Deferred.succeed(firstEntered, undefined)
+                                yield* Deferred.await(releaseFirst)
+                                yield* test.client.shutdown({ drainMs: 500 }).pipe(Effect.ensuring(Effect.die(fault)))
+                            }
+                        }),
+                })
+                yield* test.ready()
+                yield* test.emit("TYPING_START", typing(1))
+                yield* Deferred.await(firstEntered)
+                yield* test.emit("TYPING_START", typing(2))
+                yield* Effect.promise(() => vi.waitFor(() => expect(test.counters().handlerFailures).toBe(2)))
+                yield* Deferred.succeed(releaseFirst, undefined)
+                const waitExit = yield* Effect.exit(test.client.waitForClose())
+                const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                observed = {
+                    waitExit,
+                    shutdownExit,
+                    logs: test.logs(),
+                    hookFailures: test.counters().hookFailures,
+                    cleanupFailures: test.counters().cleanupFailures,
+                }
+            }),
+        ),
+    )
+    if (!observed) throw new Error("The scenario did not finish")
+    expect(seen).toEqual(["sub-fail-1"])
+    expect(observed.hookFailures).toBe(0)
+    expect(observed.cleanupFailures).toBe(1)
+    expect(observed.logs.filter((record) => record.code === "events.hookFailed")).toEqual([])
+    const handlerLogs = observed.logs.filter(
+        (record) => record.code === "events.handlerFailed" && record.level === "error",
+    )
+    expect(handlerLogs).toEqual(
+        expect.arrayContaining([
+            expect.objectContaining({
+                error: expect.objectContaining({ message: "sub-fail-2" }),
+                fields: expect.objectContaining({ reportOutcome: "subscriptionClosed" }),
+            }),
+        ]),
+    )
+    for (const exit of [observed.waitExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+        expect(Exit.isFailure(exit)).toBe(true)
+        const defects = Exit.isFailure(exit)
+            ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+            : []
+        expect(defects).toContain(fault)
+    }
 })
