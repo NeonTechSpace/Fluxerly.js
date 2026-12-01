@@ -1,9 +1,10 @@
 // @ts-check
-// Runs the workspace checks side by side: node scripts/check.mjs [--changed] [sdk|web|release|contributions ...]
+// Runs the workspace checks side by side: node scripts/check.mjs [--changed | --all] [sdk|web|release|contributions ...]
 // Each step starts as soon as the steps it reads from have passed, so independent checks share the machine instead of
 // waiting in line. Without a name it runs every group except public, which checks the deployed site instead of the local
 // one. A named group skips steps of other groups, so the web and public groups expect a built SDK, as their package
-// checks always have. With --changed, only the fast affected checks for uncommitted and branch changes run. With
+// checks always have. With --changed, only the fast affected checks for uncommitted and branch changes run. With --all,
+// the slower offline npm-consumer, browser-screen and published-versions checks join the same deduplicated graph. With
 // CHECK_RESULTS_FILE set, the run also writes each check's result, time and first error line as JSON for the job summary
 // action
 import { execFileSync, spawn } from "node:child_process"
@@ -26,6 +27,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url))
  *   alone?: boolean,
  *   weight?: number,
  *   priority?: number,
+ *   allOnly?: boolean,
  * }} Step
  */
 
@@ -161,6 +163,38 @@ const steps = [
         priority: 78,
     },
 
+    // Additional offline gate checks joined into the same deduplicated DAG under --all
+    {
+        name: "sdk npm",
+        group: "sdk",
+        folder: "sdk",
+        script: "test:npm",
+        after: ["sdk build"],
+        weight: 2,
+        priority: 82,
+        allOnly: true,
+    },
+    {
+        name: "web screens",
+        group: "web",
+        folder: "web",
+        script: "test:browser",
+        after: ["web build", "sdk unit tests", "sdk process tests"],
+        alone: true,
+        priority: 72,
+        allOnly: true,
+    },
+    {
+        name: "web versions",
+        group: "web",
+        folder: "web",
+        script: "test:versions",
+        after: ["web build", "sdk unit tests", "sdk process tests"],
+        weight: 3,
+        priority: 76,
+        allOnly: true,
+    },
+
     // The deployed site, built from the published versions' snapshots. It also expects a built SDK
     { name: "public lint", group: "public", folder: "web", script: "lint", weight: 2, priority: 50 },
     { name: "public generate", group: "public", folder: "web", script: "generate", weight: 2, priority: 90 },
@@ -271,6 +305,8 @@ export function failureLine(output) {
  */
 export function stepResources(step, total, processEnv = process.env) {
     if (step.alone) {
+        // Browser screen sweeps launch SwiftShader Chromium processes, so keep them strictly exclusive on every host
+        if (step.script === "test:browser") return { need: total, exclusive: true, env: {} }
         if (total < 10) return { need: total, exclusive: true, env: {} }
         // High-core local machine: Allocate strictly over half of the 65% CPU budget so unit and process suites never
         // overlap each other, while critical-path build and package work shares the remaining slots within the host ceiling
@@ -282,7 +318,7 @@ export function stepResources(step, total, processEnv = process.env) {
     /** @type {NodeJS.ProcessEnv} */
     const env = {}
     if (step.script === "test:package" && !processEnv.FLUXERLY_PACKAGE_CONCURRENCY && total >= 4) {
-        env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.min(6, Math.max(need, Math.floor(total / 2))))
+        env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.min(4, Math.max(need, Math.floor(total / 2))))
     }
     if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS && total >= 4) {
         env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, need + 1)))
@@ -306,18 +342,58 @@ export function stepResources(step, total, processEnv = process.env) {
 /**
  * Selects the check steps for the given groups, or every non-public step when none are requested
  * @param {string[]} groups
+ * @param {{ all?: boolean }} [options]
  */
-export function selectedSteps(groups) {
+export function selectedSteps(groups, options = {}) {
+    const all = Boolean(options.all)
     const unknown = groups.filter((group) => !steps.some((step) => step.group === group))
     if (unknown.length > 0)
         throw new Error(`Unknown check group ${unknown.join(", ")}. Groups: contributions, release, sdk, web, public`)
-    return steps.filter((step) => (groups.length === 0 ? step.group !== "public" : groups.includes(step.group)))
+    return steps.filter(
+        (step) =>
+            (all || !step.allOnly) && (groups.length === 0 ? step.group !== "public" : groups.includes(step.group)),
+    )
 }
 
-/** @param {string[]} groups */
-async function check(groups) {
-    const selected = selectedSteps(groups)
-    const names = new Set(selected.map((step) => step.name))
+/**
+ * Builds the deduplicated dependency graph for the selected check steps
+ * @param {string[]} [groups]
+ * @param {{ all?: boolean }} [options]
+ */
+export function planCheckDag(groups = [], options = {}) {
+    const selected = selectedSteps(groups, options)
+    /** @type {Set<string>} */
+    const names = new Set()
+    for (const step of selected) {
+        if (names.has(step.name)) throw new Error(`Duplicate check step ${step.name}`)
+        names.add(step.name)
+    }
+    const nodes = selected.map((step) => ({
+        step,
+        after: (step.after ?? []).filter((dependency) => names.has(dependency)),
+    }))
+    const dependenciesByName = new Map(nodes.map(({ step, after }) => [step.name, after]))
+    /** @type {Map<string, 1 | 2>} */
+    const state = new Map()
+    /** @param {string} name */
+    const visit = (name) => {
+        const current = state.get(name)
+        if (current === 1) throw new Error(`Circular check dependency involving ${name}`)
+        if (current === 2) return
+        state.set(name, 1)
+        for (const dependency of dependenciesByName.get(name) ?? []) visit(dependency)
+        state.set(name, 2)
+    }
+    for (const name of names) visit(name)
+    return { steps: selected, names, nodes }
+}
+
+/**
+ * @param {string[]} groups
+ * @param {{ all?: boolean }} [options]
+ */
+async function check(groups, options = {}) {
+    const { steps: selected, names } = planCheckDag(groups, options)
     const started = Date.now()
     // Every step's result exists before any step starts, so a step waits for the steps it needs wherever they are listed
     const results = new Map(selected.map((step) => [step.name, Promise.withResolvers()]))
@@ -483,14 +559,15 @@ export function changedGroups(files = changedFiles()) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const args = process.argv.slice(2)
     const changed = args.includes("--changed")
-    const requested = args.filter((arg) => arg !== "--changed")
-    if (changed && requested.length > 0) throw new Error("Use --changed without explicit group names")
+    const all = args.includes("--all")
+    const requested = args.filter((arg) => arg !== "--changed" && arg !== "--all")
+    if (changed && (requested.length > 0 || all)) throw new Error("Use --changed without --all or explicit group names")
     const groups = changed ? changedGroups() : requested
     if (changed && groups.length === 0) {
         console.log("No changed files to check")
         process.exitCode = 0
     } else {
         if (changed) console.log(`Changed groups: ${groups.join(", ")}`)
-        process.exitCode = (await check(groups)) ? 0 : 1
+        process.exitCode = (await check(groups, { all })) ? 0 : 1
     }
 }

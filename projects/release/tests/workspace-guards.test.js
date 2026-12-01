@@ -5,7 +5,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { changedFiles, changedGroups, commandOf, selectedSteps, stepResources } from "../../scripts/check.mjs"
+import {
+    changedFiles,
+    changedGroups,
+    commandOf,
+    planCheckDag,
+    selectedSteps,
+    stepResources,
+} from "../../scripts/check.mjs"
 import { goMaxProcsFor } from "../../scripts/concurrency.mjs"
 import { checkDocument } from "../../scripts/docs-links.mjs"
 import { scanEmDashes } from "../../scripts/em-dashes.mjs"
@@ -14,7 +21,13 @@ import {
     scanSource,
     selfTest as networkIsolationSelfTest,
 } from "../../scripts/network-isolation.mjs"
-import { packageTscEnv, planExampleTsconfigs, planInitInstallArgs } from "../../sdk/tests/packaging/package-check.js"
+import {
+    packageTscEnv,
+    planExampleTsconfigs,
+    planInitInstallArgs,
+    planPackageConcurrency,
+    shouldRetryPreferOffline,
+} from "../../sdk/tests/packaging/package-check.js"
 
 const guardPath = fileURLToPath(new URL("../../scripts/no-fluxer-network.mjs", import.meta.url))
 const guardUrl = pathToFileURL(guardPath).href
@@ -422,9 +435,9 @@ test("stepResources scales FLUXERLY_PACKAGE_CONCURRENCY politely within the host
     for (const total of [4, 6, 8, 10, 12, 16, 20]) {
         const res = stepResources(packageStep, total, {})
         const concurrency = Number(res.env.FLUXERLY_PACKAGE_CONCURRENCY)
-        const expected = Math.min(6, Math.max(res.need, Math.floor(total / 2)))
+        const expected = Math.min(4, Math.max(res.need, Math.floor(total / 2)))
         assert.equal(concurrency, expected, `total=${total}`)
-        assert.ok(concurrency <= 6 && concurrency <= total, `total=${total} concurrency=${concurrency}`)
+        assert.ok(concurrency <= 4 && concurrency <= total, `total=${total} concurrency=${concurrency}`)
     }
     assert.equal(
         stepResources(packageStep, 12, { FLUXERLY_PACKAGE_CONCURRENCY: "2" }).env.FLUXERLY_PACKAGE_CONCURRENCY,
@@ -496,6 +509,24 @@ test("planExampleTsconfigs deduplicates identical compilerOptions and plans star
     assert.deepEqual(defaultStrict.tsconfig.files, ["guide-a.ts", "repo-a.ts", "extra-doc.ts", "javascript-tooling.js"])
     assert.equal(defaultStrict.tsconfig.compilerOptions.strict, true)
     assert.equal(defaultStrict.tsconfig.compilerOptions.checkJs, true)
+    assert.equal(defaultStrict.tsconfig.compilerOptions.erasableSyntaxOnly, true)
+
+    const withRunBot = planExampleTsconfigs({
+        consumer: "/consumer",
+        guideTypescriptFiles: ["guide-a.ts"],
+        runBotFiles: ["run-bot-example.ts", "logging-example.ts", "bot.ts", "readme-example-0.ts"],
+        additionalExamples: ["extra-doc.ts"],
+    })
+    assert.equal(withRunBot.length, 1, "runBotFiles fold into guide-and-example-typescript-tsconfig.json")
+    assert.deepEqual(withRunBot[0].tsconfig.files, [
+        "guide-a.ts",
+        "run-bot-example.ts",
+        "logging-example.ts",
+        "bot.ts",
+        "readme-example-0.ts",
+        "extra-doc.ts",
+    ])
+    assert.equal(withRunBot[0].tsconfig.compilerOptions.erasableSyntaxOnly, true)
 
     const repoJs = defaultPlans.find(({ config }) => config === "repository-example-javascript-tsconfig.json")
     assert.ok(repoJs, "Expected repository-example-javascript-tsconfig.json for default consumer")
@@ -578,4 +609,141 @@ test("planInitInstallArgs builds a single combined pnpm add command per starter 
     assert.ok(defaultEffectArgs.some((arg) => arg.startsWith("@types/node@")))
     assert.ok(defaultEffectArgs.some((arg) => arg.startsWith("typescript@")))
     assert.deepEqual(defaultEffectArgs.slice(-2), ["--prefer-offline", "--ignore-scripts"])
+})
+
+test("shouldRetryPreferOffline retries only on pnpm offline cache and metadata misses", () => {
+    const retryCases = [
+        "Error: ERR_PNPM_NO_OFFLINE_META Failed to resolve left-pad@1.3.0 in package mirror",
+        "\u001b[31mERR_PNPM_NO_OFFLINE_TARBALL\u001b[0m Tarball not cached",
+        "ERR_PNPM_FETCH_404 GET https://registry.npmjs.org/example - 404",
+        "Error: ERR_PNPM_TARBALL_SIBLING_FETCH_FAILED\nFailed to fetch tarball for ws@8.17.1 in offline mode: snapshot not present in local store",
+        "Package ws@8.23.0 not found in offline store",
+    ]
+    for (const output of retryCases) {
+        assert.equal(shouldRetryPreferOffline(output), true, `Expected retry for: ${output}`)
+    }
+
+    const noRetryCases = [
+        "",
+        undefined,
+        null,
+        "[ERR_PNPM_PEER_DEP_ISSUES] Unmet peer dependencies\nunmet peer effect@^4.1.2",
+        "ERR_PNPM_NO_MATCHING_VERSION No matching version found for effect@99.0.0",
+        "ERR_PNPM_TARBALL_INTEGRITY Got unexpected checksum for tarball",
+        "npm error ERESOLVE unable to resolve dependency tree",
+        "Error: ERR_PNPM_TARBALL_SIBLING_FETCH_FAILED\nFailed to fetch tarball: socket hang up",
+        "ERR_PNPM_PEER_DEP_ISSUES and ERR_PNPM_NO_OFFLINE_META together",
+        "Generic command exit code 1",
+    ]
+    for (const output of noRetryCases) {
+        assert.equal(shouldRetryPreferOffline(output), false, `Expected no retry for: ${String(output)}`)
+    }
+})
+
+test("planPackageConcurrency keeps GOMAXPROCS >= 3 on high-core hosts and separates install and tsc limits", () => {
+    for (const cpus of [2, 4]) {
+        const plan = planPackageConcurrency({ baseEnv: {}, cpus })
+        assert.equal(plan.tscLimit, 1, `cpus=${cpus} tscLimit`)
+        assert.equal(plan.installLimit, 1, `cpus=${cpus} installLimit`)
+        assert.equal(plan.lightLimit, 1, `cpus=${cpus} lightLimit`)
+        assert.equal(plan.tscEnv.GOMAXPROCS, undefined, `cpus=${cpus} GOMAXPROCS`)
+    }
+
+    for (const cpus of [10, 12, 16, 20, 24, 32]) {
+        const plan = planPackageConcurrency({ baseEnv: {}, cpus })
+        assert.ok(plan.tscLimit >= 2 && plan.tscLimit <= 4, `cpus=${cpus} tscLimit=${plan.tscLimit}`)
+        assert.ok(plan.installLimit >= 2 && plan.installLimit <= 3, `cpus=${cpus} installLimit=${plan.installLimit}`)
+        assert.ok(
+            Number(plan.tscEnv.GOMAXPROCS) >= 3,
+            `cpus=${cpus} expected GOMAXPROCS >= 3, got ${plan.tscEnv.GOMAXPROCS}`,
+        )
+    }
+
+    // Explicit concurrency override expands tsc lanes while keeping pnpm installs capped at 3
+    const forcedHigh = planPackageConcurrency({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "6" }, cpus: 20 })
+    assert.equal(forcedHigh.tscLimit, 6)
+    assert.equal(forcedHigh.installLimit, 3)
+
+    const forcedSingle = planPackageConcurrency({ baseEnv: { FLUXERLY_PACKAGE_CONCURRENCY: "1" }, cpus: 20 })
+    assert.equal(forcedSingle.tscLimit, 1)
+    assert.equal(forcedSingle.installLimit, 1)
+    assert.equal(forcedSingle.lightLimit, 1)
+
+    // check.mjs stepResources paired with planPackageConcurrency keeps GOMAXPROCS >= 3 on 20-core hosts (total=13)
+    const packageStep = selectedSteps(["sdk"]).find((step) => step.name === "sdk package")
+    assert.ok(packageStep)
+    const runnerResources = stepResources(packageStep, 13, {})
+    assert.equal(runnerResources.env.FLUXERLY_PACKAGE_CONCURRENCY, "4")
+    const pairedPlan = planPackageConcurrency({ baseEnv: runnerResources.env, cpus: 20 })
+    assert.equal(pairedPlan.tscLimit, 4)
+    assert.equal(pairedPlan.installLimit, 3)
+    assert.equal(pairedPlan.tscEnv.GOMAXPROCS, "3")
+})
+
+test("check:all builds one deduplicated offline DAG while default check keeps the exact 34 checks unchanged", () => {
+    const workspaceManifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+    assert.equal(workspaceManifest.scripts.check, "node scripts/check.mjs")
+    assert.equal(workspaceManifest.scripts["check:all"], "node scripts/check.mjs --all")
+
+    const defaultDag = planCheckDag([])
+    assert.equal(defaultDag.steps.length, 34, "Default check must keep the exact 34 checks")
+    assert.equal(defaultDag.names.size, 34)
+    for (const excluded of ["sdk npm", "web screens", "web versions"]) {
+        assert.equal(defaultDag.names.has(excluded), false, `Default check must not include ${excluded}`)
+    }
+    assert.equal(
+        defaultDag.steps.some((step) => step.group === "public"),
+        false,
+        "Default check must exclude the public group",
+    )
+
+    const allDag = planCheckDag([], { all: true })
+    assert.equal(allDag.steps.length, 37, "check:all must add exactly the 3 additional offline steps")
+    assert.equal(allDag.names.size, allDag.steps.length, "Every check:all step name must be unique")
+    assert.equal(
+        allDag.steps.some((step) => step.group === "public"),
+        false,
+        "check:all must remain offline and exclude the public group",
+    )
+
+    for (const name of ["sdk build", "web build", "web types", "web tests"]) {
+        const occurrences = allDag.steps.filter((step) => step.name === name).length
+        assert.equal(occurrences, 1, `check:all must run ${name} exactly once`)
+    }
+
+    const nodeByName = new Map(allDag.nodes.map((node) => [node.step.name, node]))
+
+    const sdkNpm = nodeByName.get("sdk npm")
+    assert.ok(sdkNpm, "check:all must include sdk npm")
+    assert.equal(sdkNpm.step.folder, "sdk")
+    assert.equal(sdkNpm.step.script, "test:npm")
+    assert.ok(sdkNpm.after.includes("sdk build"), "sdk npm must wait for sdk build")
+
+    const webScreens = nodeByName.get("web screens")
+    assert.ok(webScreens, "check:all must include web screens")
+    assert.equal(webScreens.step.folder, "web")
+    assert.equal(webScreens.step.script, "test:browser")
+    assert.equal(webScreens.step.alone, true)
+    for (const dep of ["web build", "sdk unit tests", "sdk process tests"]) {
+        assert.ok(webScreens.after.includes(dep), `web screens must wait for ${dep}`)
+    }
+    for (const total of [4, 8, 12, 20]) {
+        assert.deepEqual(
+            stepResources(webScreens.step, total, {}),
+            { need: total, exclusive: true, env: {} },
+            `web screens must stay exclusive at total=${total}`,
+        )
+    }
+
+    const webVersions = nodeByName.get("web versions")
+    assert.ok(webVersions, "check:all must include web versions")
+    assert.equal(webVersions.step.folder, "web")
+    assert.equal(webVersions.step.script, "test:versions")
+    for (const dep of ["web build", "sdk unit tests", "sdk process tests"]) {
+        assert.ok(webVersions.after.includes(dep), `web versions must wait for ${dep}`)
+    }
+    assert.ok(
+        (webVersions.step.priority ?? 0) > (webScreens.step.priority ?? 0),
+        "web versions must prioritize ahead of exclusive web screens so it overlaps the lint tail instead of running serially after sweep",
+    )
 })
