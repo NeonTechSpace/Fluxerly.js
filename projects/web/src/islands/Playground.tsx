@@ -1192,7 +1192,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         aria-labelledby={`${baseId}-tab-channel`}
                         hidden={rightTab !== "channel"}
                     >
-                        <div ref={chatLogRef} className="pg-chat-log" aria-live="polite">
+                        <div
+                            ref={chatLogRef}
+                            className="pg-chat-log"
+                            role="region"
+                            aria-label="Simulated Channel Messages"
+                            tabIndex={0}
+                            aria-live="polite"
+                        >
                             <div className="pg-guide-bar">
                                 <span className="pg-guide-label">Try</span>
                                 <span>{activePreset.guide}</span>
@@ -1280,6 +1287,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         role="tabpanel"
                         id={`${baseId}-panel-logs`}
                         aria-labelledby={`${baseId}-tab-logs`}
+                        tabIndex={0}
                         hidden={rightTab !== "logs"}
                     >
                         <div className="pg-log-list">
@@ -1314,6 +1322,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         role="tabpanel"
                         id={`${baseId}-panel-rest`}
                         aria-labelledby={`${baseId}-tab-rest`}
+                        tabIndex={0}
                         hidden={rightTab !== "rest"}
                     >
                         <div className="pg-log-list">
@@ -1341,6 +1350,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         role="tabpanel"
                         id={`${baseId}-panel-gateway`}
                         aria-labelledby={`${baseId}-tab-gateway`}
+                        tabIndex={0}
                         hidden={rightTab !== "gateway"}
                     >
                         <div className="pg-log-list">

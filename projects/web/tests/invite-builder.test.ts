@@ -1,9 +1,15 @@
 // Verifies SDK-derived permissions.json parity, InviteBuilder offline calculation/validation/formatting and clean Markdown fallback
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
+import vm from "node:vm"
+import { build } from "esbuild"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { guideAsMarkdown } from "../scripts/docs/remark-guides.mjs"
 import {
     buildInstallationUrl,
@@ -269,11 +275,191 @@ test("create-a-bot.md expands {{invite-builder}} to clean Markdown without raw H
     assert.match(markdown, /links\.installation\("1234567890123456789", \{ permissions \}\)/)
 })
 
-test("built InviteBuilder renders a disabled button instead of aria-disabled on a span and mounts a polite status region", () => {
-    const builtPath = join(webRoot, "dist/docs/create-a-bot/index.html")
-    assert.ok(existsSync(builtPath), "Build the site first: the check reads dist/docs/create-a-bot/index.html")
-    const html = readFileSync(builtPath, "utf8")
-    assert.doesNotMatch(html, /<span\b[^>]*\bib-open-disabled\b[^>]*\baria-disabled=/, "Generic <span> must not carry aria-disabled")
-    assert.match(html, /<button\b[^>]*\btype="button"[^>]*\bdisabled(?:=""|(?=\s|>))[^>]*\bclass="ib-open-disabled"/)
-    assert.match(html, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/)
+function assertInviteBuilderMarkup(html: string, source: string) {
+    assert.doesNotMatch(html, /<span\b[^>]*\bib-open-disabled\b[^>]*\baria-disabled=/, `${source}: Generic <span> must not carry aria-disabled`)
+    assert.match(html, /<button\b[^>]*\btype="button"[^>]*\bdisabled(?:=""|(?=\s|>))[^>]*\bclass="ib-open-disabled"/, `${source}: Expected disabled button for Open Authorization Page`)
+    assert.match(html, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/, `${source}: Expected polite live status region`)
+}
+
+function verifyBuiltInviteBuilderInDist(distDir: string) {
+    // Public builds (build-public.mjs) write _redirects and serve published Stable at dist/docs/ alongside Nightly at dist/docs/nightly/
+    const isPublicBuild = existsSync(join(distDir, "_redirects"))
+    const stablePath = join(distDir, "docs/create-a-bot/index.html")
+    assert.ok(existsSync(stablePath), "Build the site first: the check reads dist/docs/create-a-bot/index.html")
+    if (!isPublicBuild) {
+        const html = readFileSync(stablePath, "utf8")
+        assert.ok(html.includes("invite-builder-host"), "Expected dist/docs/create-a-bot/index.html to mount InviteBuilder")
+        assertInviteBuilderMarkup(html, "dist/docs/create-a-bot/index.html")
+        return
+    }
+    const candidates = [
+        { path: stablePath, label: "dist/docs/create-a-bot/index.html" },
+        { path: join(distDir, "docs/nightly/create-a-bot/index.html"), label: "dist/docs/nightly/create-a-bot/index.html" },
+    ]
+    for (const candidate of candidates) {
+        if (!existsSync(candidate.path)) continue
+        const html = readFileSync(candidate.path, "utf8")
+        if (!html.includes("invite-builder-host")) continue
+        assertInviteBuilderMarkup(html, candidate.label)
+    }
+}
+
+let cachedInviteBuilderCjs: Promise<string> | undefined
+function bundleInviteBuilderCjs(): Promise<string> {
+    if (!cachedInviteBuilderCjs) {
+        cachedInviteBuilderCjs = build({
+            entryPoints: [join(webRoot, "src/islands/InviteBuilder.tsx")],
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            packages: "external",
+            jsx: "automatic",
+            define: { "import.meta.env": "{}" },
+            loader: { ".css": "empty" },
+            write: false,
+        }).then((result) => result.outputFiles[0]!.text)
+    }
+    return cachedInviteBuilderCjs
+}
+
+const phosphorStub = new Proxy({}, { get: () => () => null })
+
+function loadInviteBuilder(cjsSource: string, reactOverride?: Record<string, unknown>) {
+    const localRequire = createRequire(import.meta.url)
+    const moduleRequire = (id: string) => {
+        if (id === "@phosphor-icons/react") return phosphorStub
+        if (reactOverride && id === "react") return reactOverride
+        return localRequire(id)
+    }
+    const mod: { exports: Record<string, unknown> } = { exports: {} }
+    vm.runInNewContext(cjsSource, { require: moduleRequire, exports: mod.exports, module: mod, URL, URLSearchParams })
+    return mod.exports.default as (props: { data: PermissionsData }) => ReturnType<typeof createElement>
+}
+
+test("InviteBuilder SSR and built pages render a disabled button instead of aria-disabled on a span and mount a polite status region", async () => {
+    const generated = JSON.parse(readFileSync(permissionsJsonPath, "utf8")) as PermissionsData
+    const InviteBuilder = loadInviteBuilder(await bundleInviteBuilderCjs())
+    const ssrHtml = renderToStaticMarkup(createElement(InviteBuilder, { data: generated }))
+    assertInviteBuilderMarkup(ssrHtml, "SSR InviteBuilder")
+    verifyBuiltInviteBuilderInDist(join(webRoot, "dist"))
+})
+
+test("public snapshot builds skip pre-InviteBuilder Stable pages while verifying mounted Nightly pages", () => {
+    const validMountedHtml =
+        '<div class="invite-builder-host"><button type="button" disabled="" class="ib-open-disabled">Open Authorization Page</button><span class="sr-only" role="status" aria-live="polite"></span></div>'
+    const brokenMountedHtml =
+        '<div class="invite-builder-host"><span class="ib-open-disabled" aria-disabled="true">Open Authorization Page</span></div>'
+    const writePage = (pagePath: string, html: string) => {
+        mkdirSync(resolve(pagePath, ".."), { recursive: true })
+        writeFileSync(pagePath, html)
+    }
+    const root = mkdtempSync(join(tmpdir(), "fluxerly-ib-public-"))
+    try {
+        // Local build without mounted InviteBuilder fails
+        const localDist = join(root, "local")
+        writePage(join(localDist, "docs/create-a-bot/index.html"), "<main>No builder</main>")
+        assert.throws(() => verifyBuiltInviteBuilderInDist(localDist), /mount InviteBuilder/)
+
+        // Public build with pre-InviteBuilder Stable (1003.1.1) only passes
+        const stableOnly = join(root, "stable-only")
+        writePage(join(stableOnly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
+        writeFileSync(join(stableOnly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.doesNotThrow(() => verifyBuiltInviteBuilderInDist(stableOnly))
+
+        // Public build with pre-InviteBuilder Stable and valid Nightly passes
+        const validNightly = join(root, "valid-nightly")
+        writePage(join(validNightly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
+        writePage(join(validNightly, "docs/nightly/create-a-bot/index.html"), validMountedHtml)
+        writeFileSync(join(validNightly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.doesNotThrow(() => verifyBuiltInviteBuilderInDist(validNightly))
+
+        // Public build with broken Nightly markup fails
+        const brokenNightly = join(root, "broken-nightly")
+        writePage(join(brokenNightly, "docs/create-a-bot/index.html"), "<main>1003.1.1 guide</main>")
+        writePage(join(brokenNightly, "docs/nightly/create-a-bot/index.html"), brokenMountedHtml)
+        writeFileSync(join(brokenNightly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.throws(() => verifyBuiltInviteBuilderInDist(brokenNightly), /must not carry aria-disabled/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("InviteBuilder Clear Filter resets the filter text and restores focus to the filter input", async () => {
+    const generated = JSON.parse(readFileSync(permissionsJsonPath, "utf8")) as PermissionsData
+    const states: unknown[] = []
+    const refs: { current: unknown }[] = []
+    let stateCursor = 0
+    let refCursor = 0
+    const reactHarness = {
+        Fragment: Symbol.for("react.fragment"),
+        useId: () => "ib-test",
+        useEffect: () => {},
+        useMemo: <T,>(factory: () => T) => factory(),
+        useState: <T,>(initial: T | (() => T)) => {
+            const index = stateCursor++
+            if (!(index in states)) states[index] = typeof initial === "function" ? (initial as () => T)() : initial
+            const setState = (next: T | ((prev: T) => T)) => {
+                states[index] = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
+            }
+            return [states[index] as T, setState] as const
+        },
+        useRef: <T,>(initial: T) => {
+            const index = refCursor++
+            if (!(index in refs)) refs[index] = { current: initial }
+            return refs[index]!
+        },
+    }
+    const InviteBuilder = loadInviteBuilder(await bundleInviteBuilderCjs(), reactHarness)
+    const render = () => {
+        stateCursor = 0
+        refCursor = 0
+        return InviteBuilder({ data: generated }) as unknown
+    }
+    interface ElementNode {
+        type?: unknown
+        props?: Record<string, unknown>
+        ref?: { current: unknown }
+    }
+    const findElement = (node: unknown, predicate: (el: ElementNode) => boolean): ElementNode | undefined => {
+        if (!node || typeof node !== "object") return undefined
+        if (Array.isArray(node)) {
+            for (const item of node) {
+                const found = findElement(item, predicate)
+                if (found) return found
+            }
+            return undefined
+        }
+        const el = node as ElementNode
+        if (predicate(el)) return el
+        return findElement(el.props?.children, predicate)
+    }
+
+    const initialTree = render()
+    const filterInput = findElement(initialTree, (el) => el.type === "input" && el.props?.className === "ib-filter-input")
+    assert.ok(filterInput, "Expected input.ib-filter-input")
+    const inputRef = (filterInput.props?.ref ?? filterInput.ref) as { current: { focus: () => void } | null } | undefined
+    assert.ok(inputRef && typeof inputRef === "object", "Expected ref attached to input.ib-filter-input")
+    let focusCalls = 0
+    inputRef.current = {
+        focus() {
+            focusCalls += 1
+        },
+    }
+
+    ;(filterInput.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: "send" } })
+    const filteredTree = render()
+    const clearButton = findElement(filteredTree, (el) => el.type === "button" && el.props?.className === "ib-filter-clear")
+    assert.ok(clearButton, "Expected Clear Filter button once filter text is non-empty")
+    assert.equal(clearButton.props?.["aria-label"], "Clear Filter")
+
+    ;(clearButton.props!.onClick as () => void)()
+    assert.equal(focusCalls, 1, "Clear Filter must return focus to input.ib-filter-input")
+
+    const clearedTree = render()
+    const clearedInput = findElement(clearedTree, (el) => el.type === "input" && el.props?.className === "ib-filter-input")
+    assert.equal(clearedInput?.props?.value, "")
+    assert.equal(
+        findElement(clearedTree, (el) => el.type === "button" && el.props?.className === "ib-filter-clear"),
+        undefined,
+    )
 })

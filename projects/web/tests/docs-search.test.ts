@@ -380,3 +380,14 @@ test("search results place role=\"option\" on the link inside a presentational l
         assert.doesNotMatch(aBody, /<(?:a|button|input|select|textarea)\b/i, `role="option" must contain no nested interactive descendants: ${aBody}`)
     }
 })
+
+test("docs search input keeps a visible keyboard focus indicator on its search field", () => {
+    const docsCss = readFileSync(new URL("../src/styles/docs.css", import.meta.url), "utf8")
+    const fieldFocus = /\.search-field:has\(input:focus-visible\)\s*\{([^}]*)\}/.exec(docsCss)
+    assert.ok(fieldFocus, "Expected .search-field:has(input:focus-visible) focus indicator in src/styles/docs.css")
+    assert.match(fieldFocus[1]!, /border-bottom-color:\s*var\(--tone,\s*var\(--accent\)\)/)
+    assert.match(fieldFocus[1]!, /box-shadow:\s*inset\s+0\s+-2px\s+0\s+var\(--tone,\s*var\(--accent\)\)/)
+    const inputFocus = /\.search-field\s+input:focus-visible\s*\{([^}]*)\}/.exec(docsCss)
+    assert.ok(inputFocus, "Expected .search-field input:focus-visible rule for high-contrast focus outlines")
+    assert.match(inputFocus[1]!, /outline:\s*2px\s+solid\s+transparent/)
+})

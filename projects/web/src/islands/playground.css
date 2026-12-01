@@ -477,6 +477,13 @@
     transform: rotate(45deg);
 }
 
+/* Bridges the gap to the button, so the pointer can move onto the tooltip without losing it */
+.pg-channel-info::after {
+    content: "";
+    position: absolute;
+    inset: -12px 0 100%;
+}
+
 .pg-channel-nightly-wrap:not([data-dismissed="true"]):hover .pg-channel-info,
 .pg-channel-nightly-wrap:not([data-dismissed="true"]):focus-within .pg-channel-info,
 .pg-channel-nightly-wrap:not([data-dismissed="true"]) .pg-channel-info[data-open="true"] {
@@ -1057,6 +1064,12 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
     background: rgb(4 5 26 / 0.68);
     scrollbar-width: thin;
     scrollbar-color: rgb(160 190 255 / 0.25) transparent;
+}
+
+.pg-chat-log:focus-visible,
+.pg-inspector-body:focus-visible {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: -2px;
 }
 
 .pg-log-list {

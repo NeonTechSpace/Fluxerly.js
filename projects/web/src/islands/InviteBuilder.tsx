@@ -68,6 +68,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
     const [pm, setPm] = useState<PackageManager>("npm")
     const [copiedTarget, setCopiedTarget] = useState<CopyTarget | null>(null)
     const copyTimerRef = useRef<number | undefined>(undefined)
+    const filterInputRef = useRef<HTMLInputElement>(null)
 
     // Sync package manager choice bidirectionally with fluxerly.pm.v1 and docs command chips
     useEffect(() => {
@@ -305,6 +306,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                     </label>
                     <MagnifyingGlassIcon className="ib-filter-icon" size={17} aria-hidden="true" />
                     <input
+                        ref={filterInputRef}
                         id={filterInputId}
                         className="ib-filter-input"
                         type="text"
@@ -319,7 +321,10 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                             type="button"
                             className="ib-filter-clear"
                             aria-label="Clear Filter"
-                            onClick={() => setFilterText("")}
+                            onClick={() => {
+                                setFilterText("")
+                                filterInputRef.current?.focus()
+                            }}
                         >
                             <XIcon size={17} aria-hidden="true" />
                         </button>

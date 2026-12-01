@@ -4,6 +4,7 @@ import { test } from "node:test"
 import vm from "node:vm"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
+import { titleCase } from "../src/lib/title-case.ts"
 
 // Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
 async function startSandboxVm() {
@@ -313,6 +314,35 @@ test("built playground and homepage markup keep valid ARIA roles, label-in-name 
 
     // Quick Test Messages row carries an explicit group role
     assert.match(pgHtml, /<div\b[^>]*\bclass="pg-quick-row"[^>]*\brole="group"[^>]*\baria-label="Quick Test Messages"/)
+
+    // Scrollable chat log and inspector tabpanels are keyboard-focusable with accessible names
+    const chatLog = /<div\b[^>]*\bclass="pg-chat-log"[^>]*>/.exec(pgHtml)
+    assert.ok(chatLog, "Expected .pg-chat-log in dist/playground/index.html")
+    assert.match(chatLog[0], /\brole="region"/)
+    assert.match(chatLog[0], /\baria-label="Simulated Channel Messages"/)
+    assert.match(chatLog[0], /\btabindex="0"/)
+    assert.equal(titleCase("Simulated Channel Messages"), "Simulated Channel Messages")
+
+    const inspectorPanels = [...pgHtml.matchAll(/<div\b[^>]*\bclass="pg-inspector-body"[^>]*>/g)].map((match) => match[0])
+    assert.equal(inspectorPanels.length, 3, `Expected 3 inspector tabpanels, got ${inspectorPanels.length}`)
+    for (const panelName of ["panel-logs", "panel-rest", "panel-gateway"]) {
+        const panel = inspectorPanels.find((tag) => tag.includes(`-${panelName}"`))
+        assert.ok(panel, `Expected .pg-inspector-body for ${panelName}`)
+        assert.match(panel, /\brole="tabpanel"/)
+        assert.match(panel, /\btabindex="0"/)
+    }
+
+    // Nightly tooltip includes a full-width hover bridge and scrollable panes define an inset focus ring
+    const playgroundCss = readFileSync(new URL("../src/islands/playground.css", import.meta.url), "utf8")
+    assert.match(
+        playgroundCss,
+        /\.pg-channel-info::after\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*-\d+px\s+0\s+100%;/,
+        "Nightly tooltip must include a full-width hover bridge above the panel",
+    )
+    const focusRule = /\.pg-chat-log:focus-visible,\s*\.pg-inspector-body:focus-visible\s*\{([^}]*)\}/.exec(playgroundCss)
+    assert.ok(focusRule, "Scrollable playground panes must define an inset :focus-visible outline")
+    assert.match(focusRule[1]!, /outline:\s*2px\s+solid\s+var\(--color-cyan\)/)
+    assert.match(focusRule[1]!, /outline-offset:\s*-\d+px/)
 
     // Homepage AlreadyThere log entries do not place aria-label on generic <p> elements
     const homePath = new URL("../dist/index.html", import.meta.url)

@@ -81,7 +81,7 @@ The runner refuses Per run and Person present checks, and passes no `FLUXER_TEST
 | `--help`                | Prints the usage                                                                                                                                                                                                                                                                    |
 
 Each check writes `<check>.log` and the run writes `summary.txt` with results, durations, request counts, hosted 429s and any remaining lock files or journals.
-`timeline.jsonl` records when the build and each harness command started and ended, and `<check>.stages.jsonl` the time of each stage line a harness printed, with only its mode, stage name and outcome.
+The `timeline.jsonl` file records when the build and each harness command started and ended, and `<check>.stages.jsonl` records the time of each stage line a harness printed, with only its mode, stage name and outcome.
 A check whose journal existed when the run started only cleans up, so the summary lists it as recovered rather than passed, and it needs another run to be tested.
 The exit code is nonzero when a check fails, is skipped or only recovered, the run was throttled, or a lock file or journal remains.
 Every check shares one request budget. Beyond the per-route limits, Fluxer has answered any route with a plain-text 429 and `Retry-After: 5` after a burst of requests, and kept refusing for a while. Its threshold and window are not known, so the harness paces itself instead of relying on them. A calibration on November 3, 2026 met it at 140 read requests a minute after a clean 130. It likely counts all traffic from one address and may cover docs.fluxer.com and Fluxer's other hosts too, so a script that downloads Fluxer's docs spends the same allowance as the sandbox bot.
@@ -107,11 +107,11 @@ Do not send manual requests with the sandbox bot's token, or run another live su
 ### Categories
 
 During work, run only the categories that cover the change, never the full suite. Each category finishes in about three minutes or less at the safe pace, with both APIs.
-`test:live:all -- --changed` picks them from the files changed since HEAD left the pushed `main`, committed or not, and `--list` shows the pick without sending anything.
+Running `test:live:all -- --changed` picks them from the files changed since HEAD left the pushed `main`, committed or not, and `--list` shows the pick without sending anything.
 SDK source files select their area's categories, a changed harness selects the categories that hold its checks, and a source file outside every area, the live support code, the runner, `messages.js`, `command-conveniences.js` or the SDK manifest selects `smoke`. Changes to documentation, the website, release tooling or offline tests run nothing live.
-`smoke` is the quick confidence check: Sending, receiving and replying, filtered event waits, discovery, the SDK's own rate-limit handling and a forced resume with its heartbeat. It does not cover the other resources, uploads, long recovery windows or most failure paths
+The `smoke` category is the quick confidence check: Sending, receiving and replying, filtered event waits, discovery, the SDK's own rate-limit handling and a forced resume with its heartbeat. It does not cover the other resources, uploads, long recovery windows or most failure paths
 
-A check that alone takes longer than a category may is split by API mode, as `<check>@default` and `<check>@effect` in two categories. Selecting both halves runs the whole check, its modes one after the other. `recovery-window` keeps all its state in its own process and sockets, so it declares a lock per mode and its two 165-second observation windows run at once
+A check that alone takes longer than a category is split by API mode, as `<check>@default` and `<check>@effect` in two categories. Selecting both halves runs the whole check, its modes one after the other. The `recovery-window` check keeps all its state in its own process and sockets, so it declares a lock per mode and its two 165-second observation windows run at once
 
 The times below replay the request logs of a full run at 80 requests a minute through the runner's two lanes, from first request to last exit, with the shared pacer. A run adds the compile of the private build copy, 11 to 16 seconds in the measured runs
 
@@ -158,7 +158,7 @@ Only the `recover` scenario waits for a heartbeat acknowledgement after its forc
 ### Pace calibration
 
 The 750 ms pace is measured safe: Runs of several thousand requests at that pace met no hosted 429.
-A faster pace needs a measurement, never a guess or a probe. `node tests/live/calibrate-pace.js` measures one, only with process-only `FLUXERLY_LIVE_CALIBRATE=1` and only when a maintainer decides to.
+A faster pace needs a measurement, never a guess or a probe. Running `node tests/live/calibrate-pace.js` measures one, only with process-only `FLUXERLY_LIVE_CALIBRATE=1` and only when a maintainer decides to.
 It holds the exclusive sandbox lock and sends only read-only requests, rotating over five reads the checks already make. It starts at 80 a minute and adds 10 a minute every two minutes, up to 160 a minute or process-only `FLUXERLY_LIVE_CALIBRATE_CEILING`, about 2,200 requests over 18 minutes when nothing refuses one.
 It stops at the first 429, front door or route, and that 429 pauses every sender and marks the run throttled as above. It stores 80% of the highest rate that finished without one in the ignored `.env.test.pace-calibration.json`.
 A run uses that pace only with `--calibrated-pace`, and the stored result counts for 14 days. Wait at least the `Retry-After` after a calibration that met a 429

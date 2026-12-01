@@ -2,8 +2,11 @@
 // that take any number of arguments, static members and exports without a category, on small fixtures and on the
 // generated model itself
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 import type { Entry, Member, Signature } from "../src/lib/reference.ts"
 import { checkedText, firstSentence, referenceText, referenceTextProblems, shownSentence, tasksMarkdown } from "../src/lib/reference-text.ts"
 
@@ -107,6 +110,47 @@ test("a regular parameter with a truncated readonly tuple is a problem, while va
     assert.deepEqual(referenceTextProblems([entry([method("pair", { p: [{ n: "entry", t: distinctPair }], r: stringType })])]), [])
 })
 
+function verifyBuiltOnManyRoot(docRoot: URL, label: string, requirePresent: boolean): boolean {
+    const llmsRefPath = new URL("llms-reference.txt", docRoot)
+    assert.ok(existsSync(llmsRefPath), `Build the site first: the check reads ${label}/llms-reference.txt`)
+    const llmsRef = readFileSync(llmsRefPath, "utf8")
+    const builtOnMany = llmsRef.split("\n").filter((line) => line.includes("`onMany<"))
+    const clientPages = (["js-ts", "effect"] as const).map((entryKey) => {
+        const htmlPath = new URL(`api/${entryKey}/client/index.html`, docRoot)
+        assert.ok(existsSync(htmlPath), `Build the site first: missing ${label}/api/${entryKey}/client/index.html`)
+        const plain = readFileSync(htmlPath, "utf8").replace(/<[^>]+>/g, "").replace(/\s+/g, " ")
+        return { entryKey, plain }
+    })
+    assert.ok(!llmsRef.includes("events: readonly [K, K]"), `${label}/llms-reference.txt still renders truncated tuple`)
+    for (const { entryKey, plain } of clientPages) {
+        assert.ok(!plain.includes("events: readonly [K, K]"), `${label} ${entryKey} Client HTML still renders truncated tuple`)
+    }
+    const hasOnMany = builtOnMany.length > 0 || clientPages.some(({ plain }) => plain.includes("onMany&lt;") || plain.includes("onMany<"))
+    if (!requirePresent && !hasOnMany) return false
+    assert.equal(builtOnMany.length, 2, `Expected JS/TS and Effect onMany signatures in ${label}/llms-reference.txt, got ${builtOnMany.length}`)
+    for (const line of builtOnMany) {
+        assert.ok(line.includes("events: readonly [K, ...K[]]"), `${label}/llms-reference.txt lost rest marker: ${line}`)
+    }
+    for (const { entryKey, plain } of clientPages) {
+        assert.ok(plain.includes("events: readonly [K, ...K[]]"), `${label} ${entryKey} Client HTML lost rest marker on onMany`)
+    }
+    return true
+}
+
+function verifyBuiltOnManyInDist(distDir: URL) {
+    // Public builds (build-public.mjs) write _redirects and serve published Stable at dist/docs/ alongside Nightly at dist/docs/nightly/
+    const isPublicBuild = existsSync(new URL("_redirects", distDir))
+    const docsRoot = new URL("docs/", distDir)
+    if (!isPublicBuild) {
+        verifyBuiltOnManyRoot(docsRoot, "dist/docs", true)
+        return
+    }
+    const roots: { url: URL; label: string }[] = [{ url: docsRoot, label: "dist/docs" }]
+    const nightlyRoot = new URL("docs/nightly/", distDir)
+    if (existsSync(nightlyRoot)) roots.push({ url: nightlyRoot, label: "dist/docs/nightly" })
+    for (const root of roots) verifyBuiltOnManyRoot(root.url, root.label, false)
+}
+
 test("the generated model gives a text reference and task list with no problems", () => {
     const model = JSON.parse(readFileSync(new URL("../content/reference/model.json", import.meta.url), "utf8")) as { entries: Entry[] }
     assert.deepEqual(referenceTextProblems(model.entries), [])
@@ -119,21 +163,66 @@ test("the generated model gives a text reference and task list with no problems"
         assert.ok(line.includes("events: readonly [K, ...K[]]"), `Expected variadic readonly tuple in: ${line}`)
         assert.ok(!line.includes("events: readonly [K, K]"), `Truncated tuple leaked into: ${line}`)
     }
-    const llmsRefPath = new URL("../dist/docs/llms-reference.txt", import.meta.url)
-    assert.ok(existsSync(llmsRefPath), "Build the site first: the check reads dist/docs/llms-reference.txt")
-    const llmsRef = readFileSync(llmsRefPath, "utf8")
-    const builtOnMany = llmsRef.split("\n").filter((line) => line.includes("`onMany<"))
-    assert.equal(builtOnMany.length, 2)
-    for (const line of builtOnMany) assert.ok(line.includes("events: readonly [K, ...K[]]"), `Built llms-reference.txt lost rest marker: ${line}`)
-    for (const entryKey of ["js-ts", "effect"]) {
-        const htmlPath = new URL(`../dist/docs/api/${entryKey}/client/index.html`, import.meta.url)
-        assert.ok(existsSync(htmlPath), `Build the site first: missing ${htmlPath.pathname}`)
-        const plain = readFileSync(htmlPath, "utf8").replace(/<[^>]+>/g, "").replace(/\s+/g, " ")
-        assert.ok(plain.includes("events: readonly [K, ...K[]]"), `${entryKey} Client HTML lost rest marker on onMany`)
-        assert.ok(!plain.includes("events: readonly [K, K]"), `${entryKey} Client HTML still renders truncated tuple`)
-    }
+    verifyBuiltOnManyInDist(new URL("../dist/", import.meta.url))
     // Public text ends no line with a period. A type cut short ends with an ellipsis instead
     const periodLines = (output: string) => output.split("\n").filter((line) => /(?<!\.)\.$/.test(line))
     assert.deepEqual(periodLines(text), [])
     assert.deepEqual(periodLines(tasksMarkdown(model.entries, context)), [])
+})
+
+test("public snapshot builds skip pre-onMany Stable docs while strictly verifying Nightly or newer roots", () => {
+    const writeDocRoot = (rootDir: string, llmsRef: string, clientHtml: string) => {
+        mkdirSync(join(rootDir, "api/js-ts/client"), { recursive: true })
+        mkdirSync(join(rootDir, "api/effect/client"), { recursive: true })
+        writeFileSync(join(rootDir, "llms-reference.txt"), llmsRef)
+        writeFileSync(join(rootDir, "api/js-ts/client/index.html"), clientHtml)
+        writeFileSync(join(rootDir, "api/effect/client/index.html"), clientHtml)
+    }
+    const validLlms = [
+        "- `onMany<K extends keyof ClientEvents>(events: readonly [K, ...K[]]): void`",
+        "- `onMany<K extends keyof ClientEvents>(events: readonly [K, ...K[]]): Effect`",
+    ].join("\n")
+    const validHtml = "<code>onMany&lt;K&gt;(events: readonly [K, ...K[]])</code>"
+    const truncatedLlms = [
+        "- `onMany<K extends keyof ClientEvents>(events: readonly [K, K]): void`",
+        "- `onMany<K extends keyof ClientEvents>(events: readonly [K, K]): Effect`",
+    ].join("\n")
+    const truncatedHtml = "<code>onMany&lt;K&gt;(events: readonly [K, K])</code>"
+
+    const root = mkdtempSync(join(tmpdir(), "fluxerly-ref-public-"))
+    try {
+        // Local build (no _redirects) requires onMany in dist/docs/
+        const localDist = join(root, "local")
+        writeDocRoot(join(localDist, "docs"), "# Older docs without onMany\n", "<code>on&lt;K&gt;()</code>")
+        assert.throws(() => verifyBuiltOnManyInDist(pathToFileURL(`${localDist}/`)), /Expected JS\/TS and Effect onMany/)
+
+        // Public build with pre-onMany Stable only passes
+        const stableOnly = join(root, "stable-only")
+        writeDocRoot(join(stableOnly, "docs"), "# 1003.1.1 docs\n", "<code>on&lt;K&gt;()</code>")
+        writeFileSync(join(stableOnly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.doesNotThrow(() => verifyBuiltOnManyInDist(pathToFileURL(`${stableOnly}/`)))
+
+        // Public build with pre-onMany Stable and valid Nightly verifies Nightly strictly
+        const withValidNightly = join(root, "valid-nightly")
+        writeDocRoot(join(withValidNightly, "docs"), "# 1003.1.1 docs\n", "<code>on&lt;K&gt;()</code>")
+        writeDocRoot(join(withValidNightly, "docs/nightly"), validLlms, validHtml)
+        writeFileSync(join(withValidNightly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.doesNotThrow(() => verifyBuiltOnManyInDist(pathToFileURL(`${withValidNightly}/`)))
+
+        // Public build with truncated tuple in Nightly fails
+        const withBrokenNightly = join(root, "broken-nightly")
+        writeDocRoot(join(withBrokenNightly, "docs"), "# 1003.1.1 docs\n", "<code>on&lt;K&gt;()</code>")
+        writeDocRoot(join(withBrokenNightly, "docs/nightly"), truncatedLlms, truncatedHtml)
+        writeFileSync(join(withBrokenNightly, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.throws(() => verifyBuiltOnManyInDist(pathToFileURL(`${withBrokenNightly}/`)), /truncated tuple/)
+
+        // Public build where Nightly HTML has onMany but llms-reference.txt dropped it fails
+        const withMissingText = join(root, "missing-text-nightly")
+        writeDocRoot(join(withMissingText, "docs"), "# 1003.1.1 docs\n", "<code>on&lt;K&gt;()</code>")
+        writeDocRoot(join(withMissingText, "docs/nightly"), "# Missing onMany\n", validHtml)
+        writeFileSync(join(withMissingText, "_redirects"), "/docs/latest /docs/ 302\n")
+        assert.throws(() => verifyBuiltOnManyInDist(pathToFileURL(`${withMissingText}/`)), /Expected JS\/TS and Effect onMany/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
 })
