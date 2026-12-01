@@ -344,7 +344,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * }
      * ```
      */
-    on<E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(
+    on<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
         event: K,
         handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
         options?: EventHandlerOptions<E2, R2, EventMap<M>[K]>,
@@ -806,7 +806,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                 gateway: namespaces.gateway,
                 voice: namespaces.voice,
                 logging: namespaces.logging,
-                on: <E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(
+                on: <const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
                     event: K,
                     handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
                     options?: EventHandlerOptions<E2, R2, EventMap<M>[K]>,

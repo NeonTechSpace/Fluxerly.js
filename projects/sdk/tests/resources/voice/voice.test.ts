@@ -778,6 +778,125 @@ describeBothApis("client.voice signaling", (mode) => {
         await vi.waitFor(() => expect(nativeClient.diagnostics().events.subscriptions).toBe(0))
     })
 
+    test("joinVoiceChannel example ignores other-shard refusals, exits on client close and cleans up subscriptions", async () => {
+        const guildOnShard0 = guildForShard(0, 2)
+        const channelId = "1189375284394692610"
+
+        type DefaultJoinOutcome =
+            | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+            | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+            | { readonly kind: "closed" }
+            | { readonly kind: "timeout" }
+
+        const defaultJoin = async (client: Client, guildId: string, targetChannelId: string) => {
+            const shardId = client.shardIdForGuild(guildId)
+            const { promise: outcome, resolve: settle } = Promise.withResolvers<DefaultJoinOutcome>()
+            const closeController = new AbortController()
+            const grantSub = client.on("voiceServerUpdate", (grant) => {
+                if (grant.guildId === guildId && grant.channelId === targetChannelId) settle({ kind: "grant", grant })
+            })
+            const refusalSub = client.on("gatewayError", (refusal) => {
+                if (shardId !== undefined && refusal.shardId !== shardId) return
+                settle({ kind: "refusal", refusal })
+            })
+            const timer = setTimeout(() => settle({ kind: "timeout" }), 10_000)
+            const closed = client.waitForClose({ signal: closeController.signal }).then(
+                (result) => {
+                    if (result.isOk() || result.error._tag !== "CancelledError") settle({ kind: "closed" })
+                },
+                () => settle({ kind: "closed" }),
+            )
+            try {
+                const joined = await client.voice.join({ guildId, channelId: targetChannelId, selfDeaf: true })
+                if (joined.isErr()) return { kind: "joinFailed" as const, error: joined.error }
+                return await outcome
+            } finally {
+                clearTimeout(timer)
+                closeController.abort()
+                grantSub.close()
+                refusalSub.close()
+                await Promise.allSettled([grantSub.waitForClose(), refusalSub.waitForClose(), closed])
+            }
+        }
+
+        const nativeJoin = (client: NativeClient, guildId: string, targetChannelId: string) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const shardId = client.shardIdForGuild(guildId)
+                    const outcome = yield* Deferred.make<
+                        | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+                        | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+                    >()
+                    yield* client.on("voiceServerUpdate", (grant) =>
+                        grant.guildId === guildId && grant.channelId === targetChannelId
+                            ? Deferred.succeed(outcome, { kind: "grant", grant })
+                            : Effect.void,
+                    )
+                    yield* client.on("gatewayError", (refusal) =>
+                        shardId === undefined || refusal.shardId === shardId
+                            ? Deferred.succeed(outcome, { kind: "refusal", refusal })
+                            : Effect.void,
+                    )
+                    yield* client.voice.join({ guildId, channelId: targetChannelId, selfDeaf: true })
+                    return yield* Effect.raceFirst(
+                        Deferred.await(outcome),
+                        client.waitForClose().pipe(Effect.as({ kind: "closed" as const })),
+                    ).pipe(Effect.timeout(10_000))
+                }),
+            )
+
+        // Multi-shard refusal on shard 1 must not cancel a join on shard 0
+        const { server, client } = await connected(
+            mode,
+            { gateway: { ignoredEvents: "auto" }, sharding: { totalShards: 2, shardIds: [0, 1] } },
+            {
+                ready: (identify) => ({ shard: identify.d.shard }),
+                onCommand: ({ op, d }, socket) => {
+                    if (op !== Opcode.voiceStateUpdate || d.channel_id !== channelId) return
+                    const otherSocket = server.sockets.find((candidate) => candidate !== socket)
+                    otherSocket?.send(
+                        JSON.stringify({
+                            op: Opcode.gatewayError,
+                            d: { code: "VOICE_PERMISSION_DENIED", message: "Other shard refusal" },
+                        }),
+                    )
+                    server.dispatch(
+                        "VOICE_SERVER_UPDATE",
+                        {
+                            connection_id: "conn-shard-0",
+                            channel_id: channelId,
+                            guild_id: guildOnShard0,
+                            endpoint: "wss://voice.example.test",
+                            token: "fixture-only-voice-token",
+                        },
+                        socket,
+                    )
+                },
+            },
+        )
+        const grantOutcome =
+            mode === "default"
+                ? await defaultJoin(client as Client, guildOnShard0, channelId)
+                : await Effect.runPromise(nativeJoin(client as NativeClient, guildOnShard0, channelId))
+        expect(grantOutcome.kind).toBe("grant")
+        if (grantOutcome.kind === "grant") expect(grantOutcome.grant.connectionId).toBe("conn-shard-0")
+        await vi.waitFor(() => expect(client.diagnostics().events.subscriptions).toBe(0))
+
+        // Closing the client mid-join resolves immediately with kind "closed" instead of waiting 10 seconds
+        const { server: closeServer, client: closeClient } = await connected(mode, {
+            gateway: { ignoredEvents: "auto" },
+        })
+        const pending =
+            mode === "default"
+                ? defaultJoin(closeClient as Client, guildOnShard0, channelId)
+                : Effect.runPromise(nativeJoin(closeClient as NativeClient, guildOnShard0, channelId))
+        await vi.waitFor(() => expect(closeServer.commandsWithOp(Opcode.voiceStateUpdate)).toHaveLength(1))
+        await settle((closeClient as Client).shutdown())
+        const closeOutcome = await pending
+        expect(closeOutcome).toEqual({ kind: "closed" })
+        await vi.waitFor(() => expect(closeClient.diagnostics().events.subscriptions).toBe(0))
+    })
+
     test("pairs client.voice.join with opcode 12 gatewayError refusal frames without disconnecting the shard", async () => {
         const refusals: GatewayErrorEvent[] = []
         const guildId = "1189375284394692608"

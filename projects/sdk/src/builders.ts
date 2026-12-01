@@ -1,5 +1,16 @@
 import type { AttachmentInput } from "./attachments.js"
-import type { EmbedAuthorInput, EmbedFieldInput, EmbedFooterInput, EmbedInput, EmbedMediaInput } from "./embeds.js"
+import type {
+    Embed,
+    EmbedAuthor,
+    EmbedAuthorInput,
+    EmbedChild,
+    EmbedFieldInput,
+    EmbedFooter,
+    EmbedFooterInput,
+    EmbedInput,
+    EmbedMedia,
+    EmbedMediaInput,
+} from "./embeds.js"
 import {
     MessageFlags,
     type AllowedMentions,
@@ -45,15 +56,16 @@ export class EmbedBuilder {
     private imageValue: EmbedMediaInput | undefined
     private thumbnailValue: EmbedMediaInput | undefined
     private readonly fieldValues: EmbedFieldInput[] = []
+    private extraFields: Record<PropertyKey, unknown> | undefined
 
     /**
-     * Create a new mutable EmbedBuilder by deep-copying an existing EmbedInput object, received Embed or EmbedBuilder.
+     * Create a new mutable EmbedBuilder by deep-copying an existing EmbedInput object, received Embed, EmbedChild or EmbedBuilder.
      * Server-generated read-only fields from a received Embed, such as `type`, `provider`, `proxyIconUrl` and media
      * metadata, are omitted so the built embed passes message validation on send or edit.
      * Later changes to the source or the returned builder do not affect each other.
      * Non-object input or a non-array fields property throws ConfigurationError
      */
-    static from(embed: EmbedInput | EmbedBuilder): EmbedBuilder {
+    static from(embed: EmbedInput | Embed | EmbedChild | EmbedBuilder): EmbedBuilder {
         if (embed instanceof EmbedBuilder) return embed.clone()
         if (!structuralRecord(embed))
             throw new ConfigurationError("embed", "EmbedBuilder.from requires an embed object or EmbedBuilder")
@@ -71,6 +83,8 @@ export class EmbedBuilder {
         if (source.image !== undefined) builder.imageValue = source.image
         if (source.thumbnail !== undefined) builder.thumbnailValue = source.thumbnail
         if (source.fields !== undefined) builder.fieldValues.push(...source.fields)
+        const extra = copyOwnProperties(source, embedInputKeys)
+        if (extra !== undefined) builder.extraFields = extra
         return builder
     }
 
@@ -87,6 +101,7 @@ export class EmbedBuilder {
         if (this.imageValue !== undefined) copy.imageValue = copyEmbedMedia(this.imageValue)
         if (this.thumbnailValue !== undefined) copy.thumbnailValue = copyEmbedMedia(this.thumbnailValue)
         copy.fieldValues.push(...this.fieldValues.map(copyEmbedField))
+        if (this.extraFields !== undefined) copy.extraFields = copyOwnProperties(this.extraFields)
         return copy
     }
 
@@ -137,26 +152,26 @@ export class EmbedBuilder {
         return this
     }
 
-    /** Replace the author label and optional links, copy the supplied object, then return this builder */
-    author(value: EmbedAuthorInput): this {
+    /** Replace the author label and optional links, copy the supplied object while omitting server-only fields, then return this builder */
+    author(value: EmbedAuthorInput | EmbedAuthor): this {
         this.authorValue = copyEmbedAuthor(value)
         return this
     }
 
-    /** Replace the footer text and optional icon, then return this builder. A string sets `{ text }`, and an object is copied */
-    footer(value: string | EmbedFooterInput): this {
+    /** Replace the footer text and optional icon, then return this builder. A string sets `{ text }`, and an object is copied while omitting server-only fields */
+    footer(value: string | EmbedFooterInput | EmbedFooter): this {
         this.footerValue = typeof value === "string" ? { text: value } : copyEmbedFooter(value)
         return this
     }
 
-    /** Replace the full-size image URL and optional alternative text, then return this builder. A string sets `{ url }`, and an object is copied. No image is uploaded or fetched */
-    image(value: string | EmbedMediaInput): this {
+    /** Replace the full-size image URL and optional alternative text, then return this builder. A string sets `{ url }`, and an object is copied while omitting server-only fields. No image is uploaded or fetched */
+    image(value: string | EmbedMediaInput | EmbedMedia): this {
         this.imageValue = typeof value === "string" ? { url: value } : copyEmbedMedia(value)
         return this
     }
 
-    /** Replace the small image URL and optional alternative text, then return this builder. A string sets `{ url }`, and an object is copied. No image is uploaded or fetched */
-    thumbnail(value: string | EmbedMediaInput): this {
+    /** Replace the small image URL and optional alternative text, then return this builder. A string sets `{ url }`, and an object is copied while omitting server-only fields. No image is uploaded or fetched */
+    thumbnail(value: string | EmbedMediaInput | EmbedMedia): this {
         this.thumbnailValue = typeof value === "string" ? { url: value } : copyEmbedMedia(value)
         return this
     }
@@ -192,6 +207,7 @@ export class EmbedBuilder {
      */
     build(): EmbedInput {
         return {
+            ...(this.extraFields === undefined ? {} : (copyOwnProperties(this.extraFields) ?? {})),
             ...(this.titleValue === undefined ? {} : { title: this.titleValue }),
             ...(this.descriptionValue === undefined ? {} : { description: this.descriptionValue }),
             ...(this.urlValue === undefined ? {} : { url: this.urlValue }),
@@ -211,7 +227,7 @@ export class EmbedBuilder {
  * A send or reply operation builds a supplied builder once when it reads its input, so later changes do not affect that operation.
  * Methods change the same builder. Content and settings replace earlier values, while embeds, attachments and stickers append.
  * The builder reads supported properties by name, including inherited properties and getters that do not appear in normal key lists.
- * Server-generated read-only fields on a received Embed and its nested author, footer and media objects are omitted so a received embed can be edited or resent, while non-object values and other unknown own enumerable fields remain for the message operation to validate.
+ * Copy a received Embed with `EmbedBuilder.from` before passing it to `embed` or `addEmbeds`. Non-object values and unknown own enumerable fields remain for the message operation to validate.
  * Building does not send or validate a message. The tts, suppressEmbeds and suppressNotifications methods throw ConfigurationError for non-boolean arguments. In TypeScript, select content, an embed, an attachment or a sticker before passing the builder or calling build.
  * JavaScript can pass or build an empty builder, but message operations reject it. The HasBody type parameter tracks whether a body was selected, not whether its content is valid
  *
@@ -409,6 +425,20 @@ export const builders: Readonly<{
     message: () => new MessageBuilder(),
 })
 
+/** Writable top-level keys of EmbedInput */
+const embedInputKeys: ReadonlySet<PropertyKey> = new Set([
+    "title",
+    "description",
+    "url",
+    "color",
+    "timestamp",
+    "author",
+    "footer",
+    "image",
+    "thumbnail",
+    "fields",
+])
+
 /** Server-only fields present on received Embed objects that message sends and edits reject locally */
 const embedReadOnlyKeys: ReadonlySet<PropertyKey> = new Set([
     "type",
@@ -434,9 +464,9 @@ const embedMediaReadOnlyKeys: ReadonlySet<PropertyKey> = new Set([
     "flags",
 ])
 
-function copyEmbed(value: EmbedInput): EmbedInput {
-    const copied = copyStructuralInput(
-        value,
+function copyEmbed(value: EmbedInput | Embed | EmbedChild): EmbedInput {
+    const copied = copyStructuralInput<EmbedInput>(
+        value as EmbedInput,
         ["title", "description", "url", "color", "timestamp", "author", "footer", "image", "thumbnail", "fields"],
         embedReadOnlyKeys,
     )
@@ -461,20 +491,50 @@ function copyAllowedMentions(value: AllowedMentions): AllowedMentions {
     }
 }
 
-function copyEmbedAuthor(value: EmbedAuthorInput): EmbedAuthorInput {
-    return copyStructuralInput(value, ["name", "url", "iconUrl"], embedAuthorReadOnlyKeys)
+function copyEmbedAuthor(value: EmbedAuthorInput | EmbedAuthor): EmbedAuthorInput {
+    return copyStructuralInput<EmbedAuthorInput>(
+        value as EmbedAuthorInput,
+        ["name", "url", "iconUrl"],
+        embedAuthorReadOnlyKeys,
+    )
 }
 
-function copyEmbedFooter(value: EmbedFooterInput): EmbedFooterInput {
-    return copyStructuralInput(value, ["text", "iconUrl"], embedFooterReadOnlyKeys)
+function copyEmbedFooter(value: EmbedFooterInput | EmbedFooter): EmbedFooterInput {
+    return copyStructuralInput<EmbedFooterInput>(
+        value as EmbedFooterInput,
+        ["text", "iconUrl"],
+        embedFooterReadOnlyKeys,
+    )
 }
 
-function copyEmbedMedia(value: EmbedMediaInput): EmbedMediaInput {
-    return copyStructuralInput(value, ["url", "description"], embedMediaReadOnlyKeys)
+function copyEmbedMedia(value: EmbedMediaInput | EmbedMedia): EmbedMediaInput {
+    return copyStructuralInput<EmbedMediaInput>(
+        value as EmbedMediaInput,
+        ["url", "description"],
+        embedMediaReadOnlyKeys,
+    )
 }
 
 function copyEmbedField(value: EmbedFieldInput): EmbedFieldInput {
     return copyStructuralInput(value, ["name", "value", "inline"])
+}
+
+function copyOwnProperties(
+    source: object,
+    omittedKeys?: ReadonlySet<PropertyKey>,
+): Record<PropertyKey, unknown> | undefined {
+    const copied: Record<PropertyKey, unknown> = {}
+    let hasKeys = false
+    for (const key of Reflect.ownKeys(source)) {
+        if (omittedKeys?.has(key)) continue
+        if (!Object.prototype.propertyIsEnumerable.call(source, key)) continue
+        hasKeys = true
+        const item = (source as Record<PropertyKey, unknown>)[key]
+        if (key === "__proto__")
+            Object.defineProperty(copied, key, { value: item, enumerable: true, writable: true, configurable: true })
+        else copied[key] = item
+    }
+    return hasKeys ? copied : undefined
 }
 
 function copyAttachment(value: AttachmentInput): AttachmentInput {

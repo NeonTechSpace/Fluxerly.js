@@ -1018,6 +1018,27 @@ test.each(modes)(
             })
         })
         const client = await setup(mode)
+
+        // Compile-time guard: received Embed and nested received objects cannot be passed or spread as EmbedInput
+        if (false) {
+            // @ts-expect-error Received Embed carries server-only read fields
+            void client.messages.send("20", { embeds: [received] })
+            // @ts-expect-error Spreading a received Embed retains server-only read fields
+            void client.messages.send("20", { embeds: [{ ...received, title: "New" }] })
+            // @ts-expect-error Received EmbedMedia carries server-only fields such as flags and proxyUrl
+            void client.messages.send("20", { embeds: [{ image: received.image! }] })
+            // @ts-expect-error Received EmbedMedia carries server-only fields on thumbnail as well
+            void client.messages.send("20", { embeds: [{ thumbnail: received.thumbnail! }] })
+            // @ts-expect-error Received EmbedAuthor carries server-only proxyIconUrl
+            void client.messages.send("20", { embeds: [{ author: received.author! }] })
+            // @ts-expect-error Received EmbedFooter carries server-only proxyIconUrl
+            void client.messages.send("20", { embeds: [{ footer: received.footer! }] })
+            // @ts-expect-error MessageBuilder.embed requires EmbedInput or EmbedBuilder rather than raw received Embed
+            void builders.message().embed(received)
+            // @ts-expect-error MessageBuilder.addEmbeds requires EmbedInput or EmbedBuilder rather than raw received Embed
+            void builders.message().addEmbeds(received)
+        }
+
         await settle(client.messages.send("20", { embeds: [built] }))
         await settle(client.messages.edit({ id: "100", channelId: "20" }, { embeds: [rebuilt] }))
         await settle(
@@ -1025,7 +1046,8 @@ test.each(modes)(
                 "20",
                 builders
                     .message()
-                    .embed(received)
+                    .embed(EmbedBuilder.from(received))
+                    .embed(EmbedBuilder.from(received.children![0]!))
                     .embed(
                         builders
                             .embed()
@@ -1057,7 +1079,7 @@ test.each(modes)(
         ])
         expect(sentBodies[1]!.body.embeds).toEqual(sentBodies[0]!.body.embeds)
 
-        // Unknown user-supplied nested keys still surface as local allowedFields validation errors
+        // Unknown user-supplied nested and top-level keys still surface as local allowedFields validation errors
         const badNested = EmbedBuilder.from({
             title: "Bad",
             author: { name: "Author", icon_url: "https://example.com/a.png" } as never,
@@ -1066,6 +1088,17 @@ test.each(modes)(
             _tag: "MessageError",
             reason: "input",
             inputValidation: { path: "embeds[].author", constraint: "allowedFields" },
+        })
+        const badTopLevel = EmbedBuilder.from({ title: "Bad", colour: 0xff0000 } as never)
+        expect(await expectErr(client.messages.send("20", { embeds: [badTopLevel] }))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
+        })
+        expect(await expectErr(client.messages.send("20", { embeds: [badTopLevel.clone()] }))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[]", constraint: "allowedFields" },
         })
     },
 )

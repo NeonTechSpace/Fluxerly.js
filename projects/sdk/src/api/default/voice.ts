@@ -47,27 +47,40 @@ export interface Voice {
      *
      * @example
      * ```ts
-     * import type { Client } from "@neontechspace/fluxerly"
+     * import type { Client, GatewayErrorEvent, VoiceServerUpdate } from "@neontechspace/fluxerly"
+     * type JoinOutcome =
+     *     | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+     *     | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+     *     | { readonly kind: "closed" }
+     *     | { readonly kind: "timeout" }
      * export async function joinVoiceChannel(client: Client, guildId: string, channelId: string) {
-     *     const controller = new AbortController()
-     *     const grant = client.waitFor("voiceServerUpdate", {
-     *         filter: (update) => update.guildId === guildId && update.channelId === channelId,
-     *         timeoutMs: 10_000,
-     *         signal: controller.signal,
+     *     const shardId = client.shardIdForGuild(guildId)
+     *     const { promise: outcome, resolve: settle } = Promise.withResolvers<JoinOutcome>()
+     *     const closeController = new AbortController()
+     *     const grantSub = client.on("voiceServerUpdate", (grant) => {
+     *         if (grant.guildId === guildId && grant.channelId === channelId) settle({ kind: "grant", grant })
      *     })
-     *     const refusal = client.waitFor("gatewayError", {
-     *         timeoutMs: 10_000,
-     *         signal: controller.signal,
+     *     const refusalSub = client.on("gatewayError", (refusal) => {
+     *         if (shardId !== undefined && refusal.shardId !== shardId) return
+     *         settle({ kind: "refusal", refusal })
      *     })
+     *     const timer = setTimeout(() => settle({ kind: "timeout" }), 10_000)
+     *     const closed = client.waitForClose({ signal: closeController.signal }).then(
+     *         (result) => {
+     *             if (result.isOk() || result.error._tag !== "CancelledError") settle({ kind: "closed" })
+     *         },
+     *         () => settle({ kind: "closed" }),
+     *     )
      *     try {
      *         const joined = await client.voice.join({ guildId, channelId, selfDeaf: true })
      *         if (joined.isErr()) return { kind: "joinFailed" as const, error: joined.error }
-     *         return await Promise.race([
-     *             Promise.resolve(grant).then((result) => ({ kind: "grant" as const, result })),
-     *             Promise.resolve(refusal).then((result) => ({ kind: "refusal" as const, result })),
-     *         ])
+     *         return await outcome
      *     } finally {
-     *         controller.abort()
+     *         clearTimeout(timer)
+     *         closeController.abort()
+     *         grantSub.close()
+     *         refusalSub.close()
+     *         await Promise.allSettled([grantSub.waitForClose(), refusalSub.waitForClose(), closed])
      *     }
      * }
      * ```
@@ -134,8 +147,9 @@ export interface Voice {
      *     channelId: string,
      *     connectionId: string,
      *     selfMute: boolean,
+     *     selfDeaf = true,
      * ) {
-     *     return client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf: false })
+     *     return client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf })
      * }
      * ```
      */

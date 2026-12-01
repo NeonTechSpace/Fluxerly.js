@@ -21,6 +21,7 @@ import {
     ChannelType,
     Permissions,
     MessageFlags,
+    EmbedBuilder,
     builders,
     commands,
     supervisor,
@@ -606,6 +607,17 @@ export async function useEmbeds(client: Client, channelId: string) {
     sent.value.embeds.push({ type: "rich" })
     // @ts-expect-error Received-only metadata is not a send field
     client.messages.send(channelId, { embeds: [{ type: "rich" }] })
+    const received = sent.value.embeds[0]
+    if (received) {
+        // @ts-expect-error Received Embed objects must be copied through EmbedBuilder.from before sending
+        client.messages.send(channelId, { embeds: [received] })
+        // @ts-expect-error Spreading a received Embed preserves server-only read fields
+        client.messages.send(channelId, { embeds: [{ ...received, title: "Updated" }] })
+        // @ts-expect-error Received EmbedMedia preserves server-only read fields
+        if (received.image) client.messages.send(channelId, { embeds: [{ image: received.image }] })
+        await client.messages.send(channelId, { embeds: [EmbedBuilder.from(received).title("Updated").build()] })
+        await client.messages.send(channelId, builders.message().embed(EmbedBuilder.from(received)))
+    }
 }
 
 export const cacheSettings: MessageCacheSettings = {

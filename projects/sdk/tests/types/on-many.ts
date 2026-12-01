@@ -2,7 +2,15 @@
 // client.onMany narrows entry.payload from entry.event, passes typed entries to partition, rejects empty arrays,
 // preserves selected MessageFields and propagates Effect service requirements
 import { Context, Data, Effect, type Scope } from "effect"
-import type { Client, EventContext, EventEntry, Message, MessageReaction, SelectedMessage } from "../../src/index.js"
+import type {
+    Client,
+    EventContext,
+    EventEntry,
+    Message,
+    MessageReaction,
+    SelectedMessage,
+    TypingStart,
+} from "../../src/index.js"
 import type { Client as NativeClient } from "../../src/effect.js"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -124,5 +132,61 @@ export function nativeOnManyTypes(client: NativeClient, selectedClient: NativeCl
     // @ts-expect-error Empty event array is rejected at compile time
     const empty = client.onMany([], () => Effect.void)
 
-    return { reactions, required, mixed, explicit, explicitRequires, explicitBadEvent, explicitBadError, empty }
+    // Effect client.on places K first (matching onMany and default client.on) while preserving full automatic inference
+    const inferredOn = client.on(
+        "messageCreate",
+        (message) => {
+            const checkMessage: Assert<Equal<typeof message, Message>> = true
+            void checkMessage
+            return RolesService.use((roles) => roles.sync(message.author.id))
+        },
+        {
+            partition: (message) => message.channelId,
+            partitionReady: (key) => ReadinessService.use((readiness) => readiness.prepare(key)),
+        },
+    )
+    const inferredOnRequires: Assert<Equal<Requirements<typeof inferredOn>, RolesService | ReadinessService>> = true
+
+    const selectedOn = selectedClient.on("messageCreate", (message) => {
+        const embeds: number = message.embeds.length
+        // @ts-expect-error Unselected message fields remain unavailable in native on
+        void message.attachments
+        return Effect.succeed(embeds)
+    })
+
+    const explicitOn = client.on<"typingStart", SyncError, RolesService>("typingStart", (typing) => {
+        const checkTyping: Assert<Equal<typeof typing, TypingStart>> = true
+        void checkTyping
+        return RolesService.use((roles) => roles.sync(typing.userId)).pipe(Effect.andThen(Effect.fail(new SyncError())))
+    })
+    const explicitOnRequires: Assert<Equal<Requirements<typeof explicitOn>, RolesService>> = true
+    const explicitOnBadEvent = client.on<"typingStart", SyncError, RolesService>(
+        // @ts-expect-error messageCreate does not match explicit K = "typingStart"
+        "messageCreate",
+        () => Effect.fail(new SyncError()),
+    )
+    const explicitOnBadError = client.on<"typingStart", SyncError, RolesService>(
+        "typingStart",
+        // @ts-expect-error UnlistedError is not in the explicit E error type
+        // @effect-diagnostics-next-line missingEffectError:off
+        () => Effect.fail(new UnlistedError()),
+    )
+
+    return {
+        reactions,
+        required,
+        mixed,
+        explicit,
+        explicitRequires,
+        explicitBadEvent,
+        explicitBadError,
+        empty,
+        inferredOn,
+        inferredOnRequires,
+        selectedOn,
+        explicitOn,
+        explicitOnRequires,
+        explicitOnBadEvent,
+        explicitOnBadError,
+    }
 }

@@ -344,7 +344,7 @@ Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAudi
 
 ## Voice controls versus a voice connection
 
-Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) together with typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` refusal events, all while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (`members.move`, `members.disconnect`, `members.setMute`, `members.setDeafen`) also work subject to Fluxer's permissions
+Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) together with typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` refusal events, all while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (`members.move`, `members.disconnect`, `members.setMute`, `members.setDeaf`) also work subject to Fluxer's permissions
 
 A voice state, whether from `voiceStateUpdate`, a `voiceStateSnapshot` or a private call, also reports `isE2eeCapable` for a client that supports encrypted call media, `isPeerToPeer` for a connection that does not pass through LiveKit, and `version`, Fluxer's counter for that participant's state. An omitted flag reads as `false`. Fluxer's server issues the key for that encryption, so it is not end-to-end encryption
 

@@ -873,7 +873,7 @@ export type ConnectionFailure =
 export type ConnectError = ConnectionFailure | ClientBusyError | ClientClosedError
 
 /** Details of what caused an SdkDefect in the default API.
- * Failure holds an expected SDK error, Defect holds an unexpected fault with its original value, and Interruption marks cancellation.
+ * Failure holds an expected SDK or application-setup failure, Defect holds an unexpected fault with its original value, and Interruption marks cancellation.
  * More than one entry can describe both the original failure and a cleanup fault.
  * Effect reports an expected failure that occurs together with a fault as a fault too, so that failure appears as a Defect
  * entry holding the expected SDK error
@@ -882,12 +882,13 @@ export type ConnectError = ConnectionFailure | ClientBusyError | ClientClosedErr
  */
 export type DefectReason =
     | {
-          /** This cause entry retains an expected SDK failure */
+          /** This cause entry retains an expected failure */
           readonly kind: "Failure"
-          /** Typed expected failure preserved alongside the unexpected fault */
+          /** Typed expected failure preserved alongside the unexpected fault, including ApplicationError from runBot setup or command registration */
           readonly failure:
               | ConnectError
               | ConfigurationError
+              | ApplicationError
               | import("./message-errors.js").EventReadError
               | import("./message-errors.js").EventWaitError
               | import("./message-errors.js").MessageError

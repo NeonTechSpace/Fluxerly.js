@@ -242,7 +242,7 @@ operation|native|Channels.setPermissionOverwrite|(channelId: string, input: Perm
 operation|native|Client.connect|() => Effect<void, ConnectError, never>
 operation|native|Client.diagnostics|() => ClientDiagnostics
 operation|native|Client.observeState|() => Stream<ConnectionState, never, never>
-operation|native|Client.on|<E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(event: K, handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventMap<M>[K]> | undefined) => Effect<Subscription, never, R | R2 | Scope>
+operation|native|Client.on|<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(event: K, handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventMap<M>[K]> | undefined) => Effect<Subscription, never, R | R2 | Scope>
 operation|native|Client.onMany|<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(events: readonly [K, ...K[]], handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventEntry<K, M>> | undefined) => Effect<Subscription, never, R | R2 | Scope>
 operation|native|Client.run|() => Effect<void, ConnectError, never>
 operation|native|Client.schedule|<E = never, R = never>(task: Effect<unknown, E, R>, options?: ScheduleOptions | undefined) => Effect<ScheduledTask, never, Exclude<R, Scope>>
@@ -1362,17 +1362,18 @@ field|shared|EmbedAuthor.proxyIconUrl|string | undefined|optional=true|nullable=
 field|shared|EmbedAuthor.url|string | undefined|optional=true|nullable=false
 field|shared|EmbedAuthorInput.iconUrl|string | undefined|optional=true|nullable=false
 field|shared|EmbedAuthorInput.name|string|optional=false|nullable=false
+field|shared|EmbedAuthorInput.proxyIconUrl|undefined|optional=true|nullable=false
 field|shared|EmbedAuthorInput.url|string | undefined|optional=true|nullable=false
 field|shared|EmbedBuilder.addFields|(...values: readonly EmbedFieldInput[]) => EmbedBuilder|optional=false|nullable=false
-field|shared|EmbedBuilder.author|(value: EmbedAuthorInput) => EmbedBuilder|optional=false|nullable=false
+field|shared|EmbedBuilder.author|(value: EmbedAuthor | EmbedAuthorInput) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.build|() => EmbedInput|optional=false|nullable=false
 field|shared|EmbedBuilder.clone|() => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.color|(value: ColorInput) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.description|(value: string) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.field|(name: string, value: string, options?: EmbedFieldOptions | undefined) => EmbedBuilder|optional=false|nullable=false
-field|shared|EmbedBuilder.footer|(value: string | EmbedFooterInput) => EmbedBuilder|optional=false|nullable=false
-field|shared|EmbedBuilder.image|(value: string | EmbedMediaInput) => EmbedBuilder|optional=false|nullable=false
-field|shared|EmbedBuilder.thumbnail|(value: string | EmbedMediaInput) => EmbedBuilder|optional=false|nullable=false
+field|shared|EmbedBuilder.footer|(value: string | EmbedFooter | EmbedFooterInput) => EmbedBuilder|optional=false|nullable=false
+field|shared|EmbedBuilder.image|(value: string | EmbedMedia | EmbedMediaInput) => EmbedBuilder|optional=false|nullable=false
+field|shared|EmbedBuilder.thumbnail|(value: string | EmbedMedia | EmbedMediaInput) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.timestamp|(value: string | number | Date) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.title|(value: string) => EmbedBuilder|optional=false|nullable=false
 field|shared|EmbedBuilder.url|(value: string) => EmbedBuilder|optional=false|nullable=false
@@ -1405,17 +1406,27 @@ field|shared|EmbedFooter.iconUrl|string | undefined|optional=true|nullable=false
 field|shared|EmbedFooter.proxyIconUrl|string | undefined|optional=true|nullable=false
 field|shared|EmbedFooter.text|string|optional=false|nullable=false
 field|shared|EmbedFooterInput.iconUrl|string | undefined|optional=true|nullable=false
+field|shared|EmbedFooterInput.proxyIconUrl|undefined|optional=true|nullable=false
 field|shared|EmbedFooterInput.text|string|optional=false|nullable=false
+field|shared|EmbedInput.audio|undefined|optional=true|nullable=false
 field|shared|EmbedInput.author|EmbedAuthorInput | undefined|optional=true|nullable=false
+field|shared|EmbedInput.children|undefined|optional=true|nullable=false
 field|shared|EmbedInput.color|number | undefined|optional=true|nullable=false
 field|shared|EmbedInput.description|string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.fields|readonly EmbedFieldInput[] | undefined|optional=true|nullable=false
 field|shared|EmbedInput.footer|EmbedFooterInput | undefined|optional=true|nullable=false
+field|shared|EmbedInput.html|undefined|optional=true|nullable=false
+field|shared|EmbedInput.htmlHeight|undefined|optional=true|nullable=false
+field|shared|EmbedInput.htmlWidth|undefined|optional=true|nullable=false
 field|shared|EmbedInput.image|EmbedMediaInput | undefined|optional=true|nullable=false
+field|shared|EmbedInput.nsfw|undefined|optional=true|nullable=false
+field|shared|EmbedInput.provider|undefined|optional=true|nullable=false
 field|shared|EmbedInput.thumbnail|EmbedMediaInput | undefined|optional=true|nullable=false
 field|shared|EmbedInput.timestamp|string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.title|string | undefined|optional=true|nullable=false
+field|shared|EmbedInput.type|undefined|optional=true|nullable=false
 field|shared|EmbedInput.url|string | undefined|optional=true|nullable=false
+field|shared|EmbedInput.video|undefined|optional=true|nullable=false
 field|shared|EmbedMedia.contentHash|string | undefined|optional=true|nullable=false
 field|shared|EmbedMedia.contentType|string | undefined|optional=true|nullable=false
 field|shared|EmbedMedia.description|string | undefined|optional=true|nullable=false
@@ -1426,8 +1437,16 @@ field|shared|EmbedMedia.placeholder|string | undefined|optional=true|nullable=fa
 field|shared|EmbedMedia.proxyUrl|string | undefined|optional=true|nullable=false
 field|shared|EmbedMedia.url|string|optional=false|nullable=false
 field|shared|EmbedMedia.width|number | undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.contentHash|undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.contentType|undefined|optional=true|nullable=false
 field|shared|EmbedMediaInput.description|string | undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.duration|undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.flags|undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.height|undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.placeholder|undefined|optional=true|nullable=false
+field|shared|EmbedMediaInput.proxyUrl|undefined|optional=true|nullable=false
 field|shared|EmbedMediaInput.url|string|optional=false|nullable=false
+field|shared|EmbedMediaInput.width|undefined|optional=true|nullable=false
 field|shared|EmbedProvider.name|string|optional=false|nullable=false
 field|shared|EmbedProvider.url|string | undefined|optional=true|nullable=false
 field|shared|EmojiCreate.image|string|optional=false|nullable=false

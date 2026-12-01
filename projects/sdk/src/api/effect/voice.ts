@@ -48,6 +48,7 @@ export interface Voice {
      * export const joinVoiceChannel = (client: Client, guildId: string, channelId: string) =>
      *     Effect.scoped(
      *         Effect.gen(function* () {
+     *             const shardId = client.shardIdForGuild(guildId)
      *             const outcome = yield* Deferred.make<
      *                 | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
      *                 | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
@@ -57,9 +58,16 @@ export interface Voice {
      *                     ? Deferred.succeed(outcome, { kind: "grant", grant })
      *                     : Effect.void,
      *             )
-     *             yield* client.on("gatewayError", (refusal) => Deferred.succeed(outcome, { kind: "refusal", refusal }))
+     *             yield* client.on("gatewayError", (refusal) =>
+     *                 shardId === undefined || refusal.shardId === shardId
+     *                     ? Deferred.succeed(outcome, { kind: "refusal", refusal })
+     *                     : Effect.void,
+     *             )
      *             yield* client.voice.join({ guildId, channelId, selfDeaf: true })
-     *             return yield* Deferred.await(outcome).pipe(Effect.timeout(10_000))
+     *             return yield* Effect.raceFirst(
+     *                 Deferred.await(outcome),
+     *                 client.waitForClose().pipe(Effect.as({ kind: "closed" as const })),
+     *             ).pipe(Effect.timeout(10_000))
      *         }),
      *     )
      * ```
@@ -116,7 +124,8 @@ export interface Voice {
      *     channelId: string,
      *     connectionId: string,
      *     selfMute: boolean,
-     * ) => client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf: false })
+     *     selfDeaf = true,
+     * ) => client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf })
      * ```
      */
     updateState(input: VoiceStateUpdateInput): Effect.Effect<void, VoiceFailure>

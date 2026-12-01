@@ -360,11 +360,13 @@ export interface GatewayOptions {
      * mention exceptions, and each new session logs gateway.ignoredEventRegistered at Warn for such registrations
      *
      * The value "auto" computes the list at each new-session Identify from the events registered at that moment,
-     * through on, subscribe, waitFor, collectors and command routers: Every dispatch type that delivers no registered
-     * event is suppressed, except those enabled cache categories, presence member selection (GUILD_CREATE) and cache
-     * clearing (GUILD_DELETE) need, READY, RESUMED, request replies and types this SDK version does not decode.
-     * MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after Identify
-     * read clicks from them, so bots in busy guilds save less than the registrations alone suggest. A raw
+     * through on, onMany, subscribe, waitFor, collectors and command routers: Every dispatch type that delivers no registered
+     * event is suppressed, except those enabled cache categories, presence member selection (GUILD_CREATE), cache
+     * clearing (GUILD_DELETE) and voice signaling grants (VOICE_SERVER_UPDATE) need, READY, RESUMED, request replies
+     * and types this SDK version does not decode. VOICE_SERVER_UPDATE is sent only to a session that explicitly joins
+     * voice, so keeping it adds no idle traffic and lets post-connect voice joins receive grants without a pre-connect
+     * listener. MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after
+     * Identify read clicks from them, so bots in busy guilds save less than the registrations alone suggest. A raw
      * subscriber disables suppression entirely. The tradeoff: A handler registered after a session started does not
      * receive suppressed types until that shard's next new session, which a Resume does not start, so register handlers
      * before connecting. A messageReactionAddMany registration keeps MESSAGE_REACTION_ADD for Fluxer's batch generator.

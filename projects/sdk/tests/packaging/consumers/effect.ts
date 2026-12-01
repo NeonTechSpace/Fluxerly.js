@@ -22,6 +22,7 @@ import {
     ChannelType,
     Permissions,
     MessageFlags,
+    EmbedBuilder,
     builders,
     commands,
     supervisor,
@@ -622,6 +623,17 @@ export const useEmbeds = (client: Client, channelId: string) =>
         sent.embeds.push({ type: "rich" })
         // @ts-expect-error Received-only metadata is not a send field
         client.messages.send(channelId, { embeds: [{ type: "rich" }] })
+        const received = sent.embeds[0]
+        if (received) {
+            // @ts-expect-error Received Embed objects must be copied through EmbedBuilder.from before sending
+            client.messages.send(channelId, { embeds: [received] })
+            // @ts-expect-error Spreading a received Embed preserves server-only read fields
+            client.messages.send(channelId, { embeds: [{ ...received, title: "Updated" }] })
+            // @ts-expect-error Received EmbedMedia preserves server-only read fields
+            if (received.image) client.messages.send(channelId, { embeds: [{ image: received.image }] })
+            yield* client.messages.send(channelId, { embeds: [EmbedBuilder.from(received).title("Updated").build()] })
+            yield* client.messages.send(channelId, builders.message().embed(EmbedBuilder.from(received)))
+        }
     })
 
 export interface CacheReporter {
@@ -883,13 +895,19 @@ export function manageMessage(client: Client, target: MessageReference): Effect.
     })
 }
 
-/** Typechecked event registration in the caller's scope, including existing explicit generic arguments */
+/** Typechecked event registration in the caller's scope, including explicit event-first generic arguments */
 export function watchMessageChanges(client: Client) {
     return Effect.gen(function* () {
-        yield* client.on<never, never>("messageCreate", (message) =>
+        yield* client.on<"messageCreate", never, never>("messageCreate", (message) =>
             Effect.sync(() => {
                 const current: Message = message
                 void current
+            }),
+        )
+        yield* client.on<"typingStart", never, never>("typingStart", (typing) =>
+            Effect.sync(() => {
+                const channelId: string = typing.channelId
+                void channelId
             }),
         )
         yield* client.on("messageUpdate", (message) =>

@@ -43,7 +43,9 @@
  * limit, so the SDK does not check this locally. A message over the limit fails remotely with reason rejected and an
  * apiError with code invalidFormBody, so shorten long text, for example with `text.truncate`, or send fewer embeds
  *
- * Fluxer fetches remote media and may normalize text. Permissions and instance-specific limits remain server-owned
+ * Fluxer fetches remote media and may normalize text. Permissions and instance-specific limits remain server-owned.
+ * Received `Embed` objects include server-generated read-only fields that message operations reject locally, so copy
+ * and edit a received embed with `EmbedBuilder.from(embed)` rather than passing or spreading it directly as `EmbedInput`
  * @example
  * ```ts
  * import type { EmbedInput } from "@neontechspace/fluxerly"
@@ -88,6 +90,24 @@ export interface EmbedInput {
     readonly thumbnail?: EmbedMediaInput
     /** Up to 25 named sections, in display order. Entries are copied by index when the operation starts */
     readonly fields?: readonly EmbedFieldInput[]
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly type?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly provider?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly video?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly audio?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly html?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly htmlWidth?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly htmlHeight?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly nsfw?: never
+    /** Server-assigned on received embeds. Copy a received embed with EmbedBuilder.from before sending or editing */
+    readonly children?: never
 }
 
 /**
@@ -104,6 +124,8 @@ export interface EmbedAuthorInput {
     readonly url?: string
     /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. An empty string is omitted by Fluxer */
     readonly iconUrl?: string
+    /** Server-assigned on received authors. Copy with EmbedBuilder.from or EmbedBuilder.author before sending or editing */
+    readonly proxyIconUrl?: never
 }
 
 /**
@@ -118,6 +140,8 @@ export interface EmbedFooterInput {
     readonly text: string
     /** HTTP(S) icon URL without credentials, 1 through 2048 characters after normalization. Attachment URLs are not accepted here. An empty string is omitted by Fluxer */
     readonly iconUrl?: string
+    /** Server-assigned on received footers. Copy with EmbedBuilder.from or EmbedBuilder.footer before sending or editing */
+    readonly proxyIconUrl?: never
 }
 
 /** Media for an image or thumbnail field in a rich card. Use an HTTP(S) image URL or attachment://filename for a new image or video uploaded with the same message, where the filename is the name Fluxer stores the upload under.
@@ -132,6 +156,22 @@ export interface EmbedMediaInput {
     readonly url: string
     /** Optional description for readers who cannot see the media. An empty string is omitted by Fluxer. A nonempty value must contain 1–4,096 normalized UTF-16 code units */
     readonly description?: string
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly proxyUrl?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly contentType?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly contentHash?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly width?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly height?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly placeholder?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly duration?: never
+    /** Server-assigned on received media. Copy with EmbedBuilder.from, EmbedBuilder.image or EmbedBuilder.thumbnail before sending or editing */
+    readonly flags?: never
 }
 
 /**
@@ -238,7 +278,7 @@ export interface EmbedField {
 
 /** One received card or link preview, without its optional child previews.
  * This frozen object cannot be changed. Missing or null server fields are omitted.
- * Use `EmbedInput` to send a card. A received card can include server-generated fields, but unknown fields are omitted
+ * Use `EmbedInput` to send a new card, or pass a received embed to `EmbedBuilder.from(embed)` to copy and edit it without its server-generated read-only fields. A received card can include server-generated fields, but unknown fields are omitted
  *
  * @category Messages
  */
@@ -282,7 +322,9 @@ export interface EmbedChild {
 }
 
 /** A rich card or generated link preview received with a message, including any child preview.
- * This object is frozen, but later message observations may contain different media-processing results
+ * This object is frozen, but later message observations may contain different media-processing results.
+ * Copy and edit a received embed with `EmbedBuilder.from(embed)` before sending or editing a message, since direct
+ * `EmbedInput` fields reject server-generated read-only properties
  *
  * @category Messages
  */
