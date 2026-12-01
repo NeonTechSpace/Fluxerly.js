@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -7,16 +17,20 @@ import { fileURLToPath } from "node:url"
 import {
     buildTriageLaunchPrompt,
     buildWindowsCmdSpawnRequest,
+    detectSdkCodes,
     findCommandOnPath,
     matchTriageAgentAnswer,
     matchTriagePickerAnswer,
     parseTriageArguments,
+    parseTriageTimeout,
     quoteWindowsCmdArg,
     quoteWindowsCmdCommand,
     redactHomePath,
+    redactInlineText,
     resolveClipboardCandidates,
     runTriage,
     triageAgents,
+    type TriageJsonEnvelope,
     type TriageSpawnRequest,
 } from "../../src/internal/triage-command.js"
 import { pinnedFluxerCommit, pinnedFluxerRepository } from "../../src/internal/fluxer-pin.js"
@@ -95,6 +109,14 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
         expect(bundled).toContain("via-triage.yml")
         expect(bundled).toContain("createTestBot")
         expect(bundled).toContain("--run")
+        expect(bundled).toContain("Detected SDK codes")
+        expect(bundled).toContain("--log -")
+        expect(bundled).toContain("--timeout")
+        expect(bundled).toContain("--debug")
+        expect(bundled).toContain("--out")
+        expect(bundled).toContain("--json")
+        expect(bundled).toContain("retryable")
+        expect(bundled).toContain("requestId")
         const manifest = JSON.parse(
             readFileSync(join(repoRoot, "projects/release/upstream/manifest.json"), "utf8"),
         ) as { repository: string; commit: string }
@@ -115,6 +137,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 "bot.log",
                 "--run",
                 "node bot.js",
+                "--timeout",
+                "45s",
+                "--debug",
+                "rest, gateway",
                 "bot hangs on shutdown",
             ]),
         ).toEqual({
@@ -125,6 +151,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: "bot",
                 log: "bot.log",
                 run: "node bot.js",
+                timeoutMs: 45_000,
+                debug: "rest,gateway",
+                out: undefined,
+                json: false,
                 problem: "bot hangs on shutdown",
                 print: false,
             },
@@ -137,6 +167,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: "bot",
                 log: undefined,
                 run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: false,
                 problem: undefined,
                 print: true,
             },
@@ -149,6 +183,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: undefined,
                 log: undefined,
                 run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: false,
                 problem: undefined,
                 print: false,
             },
@@ -161,6 +199,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: undefined,
                 log: undefined,
                 run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: false,
                 problem: undefined,
                 print: false,
             },
@@ -173,6 +215,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: undefined,
                 log: undefined,
                 run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: false,
                 problem: undefined,
                 print: false,
             },
@@ -182,8 +228,10 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 "--agent=codex",
                 "--model=o4-mini",
                 "--dir=bot",
-                "--log=bot.log",
+                "--log=-",
                 "--run=NODE_ENV=test node bot.js",
+                "--timeout=1m",
+                "--debug=*",
             ]),
         ).toEqual({
             ok: true,
@@ -191,8 +239,44 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 agent: "codex",
                 model: "o4-mini",
                 dir: "bot",
-                log: "bot.log",
+                log: "-",
                 run: "NODE_ENV=test node bot.js",
+                timeoutMs: 60_000,
+                debug: "*",
+                out: undefined,
+                json: false,
+                problem: undefined,
+                print: false,
+            },
+        })
+        expect(parseTriageArguments(["--out", "brief.md", "--log", "-"])).toEqual({
+            ok: true,
+            options: {
+                agent: undefined,
+                model: undefined,
+                dir: undefined,
+                log: "-",
+                run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: "brief.md",
+                json: false,
+                problem: undefined,
+                print: false,
+            },
+        })
+        expect(parseTriageArguments(["--json"])).toEqual({
+            ok: true,
+            options: {
+                agent: undefined,
+                model: undefined,
+                dir: undefined,
+                log: undefined,
+                run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: true,
                 problem: undefined,
                 print: false,
             },
@@ -207,15 +291,42 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
                 dir: undefined,
                 log: undefined,
                 run: undefined,
+                timeoutMs: undefined,
+                debug: undefined,
+                out: undefined,
+                json: false,
                 problem: "--help",
                 print: false,
             },
         })
+        expect(parseTriageTimeout("500")).toBe(500)
+        expect(parseTriageTimeout("500ms")).toBe(500)
+        expect(parseTriageTimeout("45s")).toBe(45_000)
+        expect(parseTriageTimeout("1.5s")).toBe(1_500)
+        expect(parseTriageTimeout("2m")).toBe(120_000)
+        expect(parseTriageTimeout("0")).toBeUndefined()
+        expect(parseTriageTimeout("10ms")).toBeUndefined()
+        expect(parseTriageTimeout("11m")).toBeUndefined()
+        expect(parseTriageTimeout("bogus")).toBeUndefined()
         for (const bad of [
             ["--agent", "unknown"],
             ["--agent="],
             ["--print", "--agent", "codex"],
             ["--print=true"],
+            ["--json=true"],
+            ["--json", "--print"],
+            ["--json", "--agent", "codex"],
+            ["--out", "brief.md", "--print"],
+            ["--out", "brief.md", "--json"],
+            ["--out", "brief.md", "--agent", "codex"],
+            ["--out"],
+            ["--out="],
+            ["--timeout", "30s"],
+            ["--run", "node bot.js", "--timeout", "bogus"],
+            ["--run", "node bot.js", "--timeout", "0"],
+            ["--debug", "rest"],
+            ["--run", "node bot.js", "--debug", "nonexistent"],
+            ["--run", "node bot.js", "--debug="],
             ["--agent", "other", "--model", "x"],
             ["--model"],
             ["--model="],
@@ -229,7 +340,7 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
             ["--run", "a", "--run", "b"],
             ["--bogus"],
         ]) {
-            expect(parseTriageArguments(bad).ok).toBe(false)
+            expect(parseTriageArguments(bad).ok, JSON.stringify(bad)).toBe(false)
         }
         expect(redactHomePath("/home/alice/bots/my-bot", "/home/alice")).toBe("~/bots/my-bot")
         expect(redactHomePath("/home/alice2/bots", "/home/alice")).toBe("/home/alice2/bots")
@@ -333,7 +444,7 @@ describe("fluxerly triage execution modes", () => {
         expect(call!.shell).toBe(false)
         expect(call!.args.slice(0, 3)).toEqual(["--model", "gemini-4", "--prompt-interactive"])
         expect(call!.args[3]).not.toContain("\n")
-        const promptPath = call!.args[3]!.match(/(\S+triage-prompt\.md)/)?.[1]
+        const promptPath = call!.args[3]!.match(/`([^`]+triage-prompt\.md)`/)?.[1]
         expect(promptPath && existsSync(promptPath)).toBe(true)
         expect(readFileSync(promptPath!, "utf8")).toContain("triage-context.md")
         expect(buildTriageLaunchPrompt(promptPath!)).toBe(call!.args[3])
@@ -649,7 +760,7 @@ describe("fluxerly triage execution modes", () => {
             }),
         ).toBe(0)
         expect(calls).toHaveLength(1)
-        const promptPath = calls[0]!.args[0]!.match(/(\S+triage-prompt\.md)/)?.[1] ?? ""
+        const promptPath = calls[0]!.args[0]!.match(/`([^`]+triage-prompt\.md)`/)?.[1] ?? ""
         expect(promptPath).not.toBe("")
         const contextPath = promptPath.replace("triage-prompt.md", "triage-context.md")
         const tracePath = promptPath.replace("triage-prompt.md", "triage-trace.log")
@@ -851,8 +962,12 @@ describe("fluxerly triage execution modes", () => {
 
     test("auto-copies the launch prompt on agnostic handoff and falls back silently when clipboard is unavailable", async () => {
         expect(resolveClipboardCandidates("darwin", {}, "Read prompt")).toEqual([{ command: "pbcopy", args: [] }])
-        expect(resolveClipboardCandidates("win32", {}, "Read prompt")).toEqual([{ command: "clip", args: [] }])
-        expect(resolveClipboardCandidates("win32", {}, "Read C:\\café\\prompt.md")).toEqual([])
+        const winAscii = resolveClipboardCandidates("win32", {}, "Read prompt")
+        expect(winAscii.map((candidate) => candidate.command)).toEqual(["clip", "powershell.exe"])
+        expect(winAscii[1]!.args.join(" ")).toContain("Set-Clipboard")
+        const winNonAscii = resolveClipboardCandidates("win32", {}, "Read C:\\café\\prompt.md")
+        expect(winNonAscii.map((candidate) => candidate.command)).toEqual(["powershell.exe"])
+        expect(winNonAscii[0]!.args.join(" ")).toContain("Set-Clipboard")
         expect(resolveClipboardCandidates("linux", {}, "Read prompt")).toEqual([])
         expect(
             resolveClipboardCandidates("linux", { WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0" }, "Read prompt"),
@@ -861,9 +976,14 @@ describe("fluxerly triage execution modes", () => {
             { command: "xclip", args: ["-selection", "clipboard"] },
             { command: "xsel", args: ["--clipboard", "--input"] },
         ])
-        expect(resolveClipboardCandidates("linux", { WSL_DISTRO_NAME: "Ubuntu" }, "Read prompt")).toEqual([
-            { command: "clip.exe", args: [] },
-        ])
+        expect(
+            resolveClipboardCandidates("linux", { WSL_DISTRO_NAME: "Ubuntu" }, "Read prompt").map((c) => c.command),
+        ).toEqual(["clip.exe", "powershell.exe"])
+        expect(
+            resolveClipboardCandidates("linux", { WSL_DISTRO_NAME: "Ubuntu" }, "Read C:\\café\\prompt.md").map(
+                (c) => c.command,
+            ),
+        ).toEqual(["powershell.exe"])
 
         const project = makeTempDir("fluxerly-triage-clipboard-")
         writeFileSync(join(project, "package.json"), JSON.stringify({ name: "bot", type: "module" }), "utf8")
@@ -1147,5 +1267,575 @@ describe("fluxerly triage execution modes", () => {
         })
         expect(exeCalls[0]!.windowsVerbatimArguments).toBeUndefined()
         expect(exeCalls[0]!.args.slice(0, 2)).toEqual(["--model", trickyModel])
+    })
+
+    test("--log handles piped stdin (-), bounded large-file tails, ANSI stripping, non-regular files and symlink/secret-file blocks", async () => {
+        const secret = "PIPED_STDIN_BOT_SECRET_12345"
+        const project = makeBotProject({ envSecret: secret })
+
+        // --log - reads bounded tail from stdin, strips ANSI escapes BEFORE redacting secrets and detects SDK codes
+        const stdinStream = new PassThrough()
+        const earlyNoise = `${"early-line-before-window\n".repeat(12_000)}`
+        const ansiLine = `\x1b[31mAuthorization:\x1b[0m \x1b[32mBot ansi-split-secret-98765\x1b[0m\n`
+        const codeLine = `\x1b[1;31m[lifecycle.connectionEnded]\x1b[0m Shard 0 closed with 4004 at /home/alice/bot.ts\n`
+        stdinStream.end(earlyNoise + ansiLine + codeLine)
+
+        const stdinOut = captureStream()
+        const stdinErr = captureStream()
+        expect(
+            await runTriage(["--print", "--log", "-"], {
+                project,
+                packageRoot: sdkRoot,
+                input: stdinStream,
+                output: stdinOut.stream,
+                errorOutput: stdinErr.stream,
+                env: {},
+                platform: "linux",
+                homedir: "/home/alice",
+            }),
+        ).toBe(0)
+        expect(stdinErr.read()).toBe("")
+        const stdinPrinted = stdinOut.read()
+        // oxlint-disable-next-line no-control-regex -- Verifies ANSI escapes are stripped from --log -
+        expect(stdinPrinted).not.toMatch(/\x1b\[/)
+        expect(stdinPrinted).toContain("Redacted tail of stdin")
+        expect(stdinPrinted).toContain("Shard 0 closed with 4004 at ~/bot.ts")
+        expect(stdinPrinted).toContain("## Detected SDK codes")
+        expect(stdinPrinted).toContain("`lifecycle.connectionEnded`")
+        expect(stdinPrinted).not.toContain("ansi-split-secret-98765")
+
+        // Large file (>256 KiB) reads only the bounded tail window and drops the leading partial line cleanly
+        const hugeLog = join(project, "large.log")
+        const prefixLines = `EARLY_SECRET_BEFORE_WINDOW_999999\n${"normal-log-padding-line-0123456789\n".repeat(9_000)}`
+        const tailMarker =
+            '{"time":"2026-12-01T00:00:00.000Z","level":"error","category":"lifecycle","code":"lifecycle.connectionEnded","message":"Stopped","error":{"origin":"provider","name":"AuthenticationError","message":"Rejected","code":"auth.rejected"}}\n'
+        writeFileSync(hugeLog, `${prefixLines}Authorization: Bot tail-secret-55555\n${tailMarker}`)
+        const largeOut = captureStream()
+        expect(
+            await runTriage(["--print", "--log", hugeLog], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: largeOut.stream,
+                errorOutput: captureStream().stream,
+                env: {},
+                platform: "linux",
+                homedir: "/home/alice",
+            }),
+        ).toBe(0)
+        const largePrinted = largeOut.read()
+        expect(largePrinted).toContain("Redacted tail of")
+        expect(largePrinted).toContain("`auth.rejected`")
+        expect(largePrinted).not.toContain("EARLY_SECRET_BEFORE_WINDOW_999999")
+        expect(largePrinted).not.toContain("tail-secret-55555")
+
+        // Rejects directories passed to --log
+        const dirErr = captureStream()
+        expect(
+            await runTriage(["--print", "--log", project], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: dirErr.stream,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(1)
+        expect(dirErr.read()).toContain("not a regular file")
+
+        // Symlink pointing to .env cannot bypass the secret-file block
+        const linkPath = join(project, "app.log")
+        symlinkSync(join(project, ".env"), linkPath)
+        const symlinkErr = captureStream()
+        const symlinkOut = captureStream()
+        expect(
+            await runTriage(["--print", "--log", linkPath], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: symlinkOut.stream,
+                errorOutput: symlinkErr.stream,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(1)
+        expect(symlinkErr.read()).toContain("credential or secret file")
+        expect(symlinkOut.read()).not.toContain(secret)
+
+        // Expanded sensitive filenames and secret directories are refused
+        mkdirSync(join(project, ".ssh"), { recursive: true })
+        mkdirSync(join(project, ".aws"), { recursive: true })
+        mkdirSync(join(project, ".gnupg"), { recursive: true })
+        for (const rel of [
+            ".npmrc",
+            ".netrc",
+            "prod.env",
+            "auth.json",
+            "service-account-prod.json",
+            ".ssh/config",
+            ".aws/config",
+            ".gnupg/trustdb.gpg",
+        ]) {
+            const full = join(project, rel)
+            writeFileSync(full, "TOP_SECRET_FILE_VALUE\n")
+            const err = captureStream()
+            const out = captureStream()
+            expect(
+                await runTriage(["--print", "--log", rel], {
+                    project,
+                    packageRoot: sdkRoot,
+                    input: new PassThrough(),
+                    output: out.stream,
+                    errorOutput: err.stream,
+                    env: {},
+                    platform: "linux",
+                }),
+                rel,
+            ).toBe(1)
+            expect(err.read(), rel).toContain("credential or secret file")
+            expect(out.read(), rel).not.toContain("TOP_SECRET_FILE_VALUE")
+        }
+
+        // --run passes NO_COLOR=1 by default, respects explicit FLUXERLY_LOG_COLOR / NO_COLOR, and strips ANSI from trace output
+        const noColorOut = captureStream()
+        const noColorCmd = `${JSON.stringify(process.execPath)} -e "const s='run-ansi-'+'secret-42'; console.log('NO_COLOR=' + process.env.NO_COLOR); console.log('\\x1b[31mAuthorization:\\x1b[0m \\x1b[32mBot ' + s + '\\x1b[0m')"`
+        expect(
+            await runTriage(["--print", "--run", noColorCmd], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: noColorOut.stream,
+                errorOutput: captureStream().stream,
+                env: {},
+                platform: process.platform,
+                traceTimeoutMs: 10_000,
+            }),
+        ).toBe(0)
+        const noColorPrinted = noColorOut.read()
+        // oxlint-disable-next-line no-control-regex -- Verifies ANSI escapes are stripped from --run trace
+        expect(noColorPrinted).not.toMatch(/\x1b\[/)
+        expect(noColorPrinted).toContain("NO_COLOR=1")
+        expect(noColorPrinted).not.toContain("run-ansi-secret-42")
+
+        const explicitColorOut = captureStream()
+        const explicitColorCmd = `${JSON.stringify(process.execPath)} -e "console.log('NO_COLOR=' + String(process.env.NO_COLOR))"`
+        expect(
+            await runTriage(["--print", "--run", explicitColorCmd], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: explicitColorOut.stream,
+                errorOutput: captureStream().stream,
+                env: { FLUXERLY_LOG_COLOR: "1" },
+                platform: process.platform,
+                traceTimeoutMs: 10_000,
+            }),
+        ).toBe(0)
+        expect(explicitColorOut.read()).toContain("NO_COLOR=undefined")
+    })
+
+    test("redacts home paths with strict boundaries across POSIX, Windows, JSON and ESM URLs, and harvests broad secret env vars", async () => {
+        // Path boundary preservation on POSIX
+        expect(
+            redactInlineText(
+                "Self: /home/alice/bot.ts Sibling: /home/alice2/bot.ts Hyphen: /home/alice-dev/bot.ts Nested: /var/home/alice/bot.ts URL: file:///home/alice/bot.ts:10:2",
+                "/home/alice",
+            ),
+        ).toBe(
+            "Self: ~/bot.ts Sibling: /home/alice2/bot.ts Hyphen: /home/alice-dev/bot.ts Nested: /var/home/alice/bot.ts URL: file://~/bot.ts:10:2",
+        )
+
+        // Windows native, forward-slash, lowercase drive, JSON-escaped and ESM percent-encoded URLs
+        const winText = [
+            "Native: C:\\Users\\Alice Smith\\bot\\index.ts",
+            "Sibling: C:\\Users\\Alice Smith2\\bot\\index.ts",
+            "Forward: C:/Users/Alice Smith/bot/index.ts",
+            "Lowercase: c:/Users/Alice Smith/bot/index.ts",
+            "ESM: file:///C:/Users/Alice%20Smith/bot/index.ts:12:4",
+            "ESM sibling: file:///C:/Users/Alice%20Smith%20Jr/bot/index.ts:12:4",
+            'JSON: {"cwd":"C:\\\\Users\\\\Alice Smith\\\\bot","home":"C:\\\\Users\\\\Alice Smith"}',
+        ].join("\n")
+        const redactedWin = redactInlineText(winText, "C:\\Users\\Alice Smith")
+        expect(redactedWin).toContain("Native: ~\\bot\\index.ts")
+        expect(redactedWin).toContain("Sibling: C:\\Users\\Alice Smith2\\bot\\index.ts")
+        expect(redactedWin).toContain("Forward: ~/bot/index.ts")
+        expect(redactedWin).toContain("Lowercase: ~/bot/index.ts")
+        expect(redactedWin).toContain("ESM: file:///~/bot/index.ts:12:4")
+        expect(redactedWin).toContain("ESM sibling: file:///C:/Users/Alice%20Smith%20Jr/bot/index.ts:12:4")
+        expect(redactedWin).toContain('JSON: {"cwd":"~\\\\bot","home":"~"}')
+        expect(() => JSON.parse(redactedWin.split("JSON: ")[1]!)).not.toThrow()
+
+        // Broad envSecrets harvests matching env vars with length >= 8 while skipping short values
+        const project = makeBotProject()
+        writeFileSync(
+            join(project, "env-leak.log"),
+            [
+                "gh=ghp_super_secret_github_token_999",
+                "db=my_super_secret_db_password_42",
+                "api=sk_live_openai_key_value_7777",
+                "priv=private_key_material_value_888",
+                "short=abc1234",
+            ].join("\n"),
+        )
+        const out = captureStream()
+        expect(
+            await runTriage(["--print", "--log", "env-leak.log"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: out.stream,
+                errorOutput: captureStream().stream,
+                env: {
+                    GITHUB_TOKEN: "ghp_super_secret_github_token_999",
+                    DATABASE_PASSWORD: "my_super_secret_db_password_42",
+                    OPENAI_API_KEY: "sk_live_openai_key_value_7777",
+                    SIGNING_PRIVATE_KEY: "private_key_material_value_888",
+                    SHORT_SECRET: "abc1234",
+                },
+                platform: "linux",
+                homedir: "/home/alice",
+            }),
+        ).toBe(0)
+        const printed = out.read()
+        expect(printed).not.toContain("ghp_super_secret_github_token_999")
+        expect(printed).not.toContain("my_super_secret_db_password_42")
+        expect(printed).not.toContain("sk_live_openai_key_value_7777")
+        expect(printed).not.toContain("private_key_material_value_888")
+        expect(printed).toContain("short=abc1234")
+    })
+
+    test("avoids orphaned temp dirs on errors/cancel, validates --dir directory, orders TTY banner before --run and styles TTY blocks", async () => {
+        const project = makeBotProject()
+        const sessions = makeTempDir("fluxerly-triage-no-orphan-")
+
+        // --dir pointing to a regular file fails cleanly
+        const regularFile = join(project, "not-a-dir.txt")
+        writeFileSync(regularFile, "hello\n")
+        const fileDirErr = captureStream()
+        expect(
+            await runTriage(["--print", "--dir", regularFile], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: fileDirErr.stream,
+                env: {},
+                platform: "linux",
+                sessionRoot: sessions,
+            }),
+        ).toBe(1)
+        expect(fileDirErr.read()).toContain("not a directory")
+        expect(readdirSync(sessions)).toEqual([])
+
+        // Missing explicit --agent leaves zero orphaned temp dirs
+        const missingAgentErr = captureStream()
+        expect(
+            await runTriage(["--agent", "codex"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: missingAgentErr.stream,
+                env: {},
+                platform: "linux",
+                sessionRoot: sessions,
+                detectCommand: () => undefined,
+            }),
+        ).toBe(1)
+        expect(missingAgentErr.read()).toContain("codex")
+        expect(readdirSync(sessions)).toEqual([])
+
+        // Non-TTY multi-agent disambiguation failure leaves zero orphaned temp dirs
+        expect(
+            await runTriage([], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: captureStream().stream,
+                env: {},
+                platform: "linux",
+                sessionRoot: sessions,
+                detectCommand: (cmd) => (cmd === "claude" || cmd === "codex" ? `/bin/${cmd}` : undefined),
+            }),
+        ).toBe(1)
+        expect(readdirSync(sessions)).toEqual([])
+
+        // Cancelled interactive TTY picker (EOF) exits 0 and leaves zero orphaned temp dirs
+        const cancelIn = new PassThrough() as PassThrough & { isTTY?: boolean }
+        cancelIn.isTTY = true
+        cancelIn.end()
+        const cancelOut = captureStream({ isTTY: true, columns: 80, rows: 24, depth: 4 })
+        expect(
+            await runTriage([], {
+                project,
+                packageRoot: sdkRoot,
+                input: cancelIn,
+                output: cancelOut.stream,
+                errorOutput: captureStream().stream,
+                env: {},
+                platform: "linux",
+                sessionRoot: sessions,
+                detectCommand: (cmd) => (cmd === "codex" ? "/bin/codex" : undefined),
+            }),
+        ).toBe(0)
+        expect(cancelOut.read()).toContain("No agent started")
+        expect(readdirSync(sessions)).toEqual([])
+
+        // Banner prints BEFORE "Running trace command" when --run is passed on TTY, and TTY agnostic/recovery blocks carry ANSI styling
+        const ttyRunOut = captureStream({ isTTY: true, columns: 80, rows: 24, depth: 24 })
+        expect(
+            await runTriage(["--agent", "other", "--run", "node bot.js"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: ttyRunOut.stream,
+                errorOutput: captureStream().stream,
+                env: { COLORTERM: "truecolor" },
+                platform: "linux",
+                sessionRoot: sessions,
+                copyToClipboard: async () => true,
+                runTraceCommand: async (command) => ({
+                    command,
+                    exitCode: 0,
+                    signal: null,
+                    timedOut: false,
+                    durationMs: 12,
+                    output: "ok\n",
+                    truncated: false,
+                }),
+            }),
+        ).toBe(0)
+        const ttyRunText = ttyRunOut.read()
+        expect(ttyRunText).toContain("\x1b[")
+        expect(ttyRunText.indexOf("Fluxerly")).toBeLessThan(ttyRunText.indexOf("Running trace command"))
+        expect(ttyRunText).toContain("Prompt copied to the clipboard")
+
+        // TTY non-zero exit recovery block uses cli-theme ANSI styling
+        const ttyFailOut = captureStream({ isTTY: true, columns: 80, rows: 24, depth: 24 })
+        expect(
+            await runTriage(["--agent", "codex"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: ttyFailOut.stream,
+                errorOutput: captureStream().stream,
+                env: { COLORTERM: "truecolor", CODEX_HOME: "/home/alice/.codex" },
+                platform: "linux",
+                homedir: "/home/alice",
+                sessionRoot: sessions,
+                detectCommand: (cmd) => (cmd === "codex" ? "/usr/bin/codex" : undefined),
+                spawnSession: async () => 3,
+            }),
+        ).toBe(1)
+        const ttyFailText = ttyFailOut.read()
+        expect(ttyFailText).toContain("\x1b[")
+        expect(ttyFailText).toContain("Codex exited with code 3")
+        expect(ttyFailText).toContain("~/.codex")
+
+        // Backtick-quoted path in buildTriageLaunchPrompt keeps Windows spaces unambiguous
+        const spacePrompt = buildTriageLaunchPrompt(
+            "C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\fluxerly-triage-1\\triage-prompt.md",
+            true,
+        )
+        expect(spacePrompt).toContain(
+            "`C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\fluxerly-triage-1\\triage-prompt.md`",
+        )
+    })
+
+    test("detects catalogued SDK codes, enriches context facts, and supports --timeout, --debug, --out and --json", async () => {
+        // Direct detectSdkCodes coverage across NDJSON, pretty logs, errors, families and priority sorting
+        const detected = detectSdkCodes([
+            [
+                '{"time":"2026-12-01T00:00:00.000Z","level":"debug","category":"rest","code":"rest.request","message":"GET /guilds"}',
+                '{"time":"2026-12-01T00:00:01.000Z","level":"error","category":"lifecycle","code":"lifecycle.connectionEnded","message":"Stopped","error":{"origin":"provider","name":"AuthenticationError","message":"Bad token","code":"auth.rejected"}}',
+                "2026-12-01 00:00:02.000 WARN  events     [events.overflow] Queue full",
+                "    EventOverflowError [events.overflow]: Queue full",
+                "    GuildOperationError [guild.rejected]: Missing permission",
+                "    ConnectionError [connection.gateway.closed]: Closed 4004",
+                "    [not.a.real.sdk.code] Ignored noise",
+            ].join("\n"),
+        ])
+        expect(detected.some((item) => item.code === "not.a.real.sdk.code")).toBe(false)
+        expect(detected.find((item) => item.code === "auth.rejected")?.kind).toBe("error")
+        expect(detected.find((item) => item.code === "guild.rejected")?.summary).toContain("Fluxer refused the request")
+        expect(detected.find((item) => item.code === "connection.gateway.closed")?.errorClass).toBe("ConnectionError")
+        expect(detected.find((item) => item.code === "events.overflow" && item.kind === "log")?.count).toBe(1)
+        expect(detected.find((item) => item.code === "events.overflow" && item.kind === "error")?.count).toBe(1)
+        // Errors and error logs sort ahead of debug logs such as rest.request
+        expect(detected.findIndex((item) => item.code === "auth.rejected")).toBeLessThan(
+            detected.findIndex((item) => item.code === "rest.request"),
+        )
+
+        // Enriched project with tsconfig.json (including private paths that MUST NOT leak), proxy with credentials, NODE_OPTIONS and CLI/SDK version mismatch
+        const project = makeBotProject()
+        writeFileSync(
+            join(project, "tsconfig.json"),
+            `{
+                // JSONC comment
+                "extends": "/home/alice/configs/tsconfig.base.json",
+                "compilerOptions": {
+                    "module": "NodeNext",
+                    "moduleResolution": "NodeNext",
+                    "target": "ES2024",
+                    "strict": true,
+                    "noEmit": true,
+                    "erasableSyntaxOnly": true,
+                    "verbatimModuleSyntax": true,
+                    "types": ["node"],
+                    "rootDir": "/home/alice/private-root-dir",
+                    "paths": { "@private/*": ["/home/alice/secret-workspace/*"] },
+                }
+            }`,
+        )
+        const traceCalls: { readonly timeoutMs: number; readonly debug?: string | undefined }[] = []
+        const briefPath = join(project, "reports", "triage-brief.md")
+        const sessions = makeTempDir("fluxerly-triage-out-sessions-")
+        const outStream = captureStream()
+
+        expect(
+            await runTriage(
+                [
+                    "--out",
+                    briefPath,
+                    "--run",
+                    "node bot.js",
+                    "--timeout",
+                    "45s",
+                    "--debug",
+                    "rest,gateway,ratelimit",
+                    "403 when editing role",
+                ],
+                {
+                    project,
+                    packageRoot: sdkRoot,
+                    input: new PassThrough(),
+                    output: outStream.stream,
+                    errorOutput: captureStream().stream,
+                    env: {
+                        HTTPS_PROXY: "http://proxy-user:proxy-secret-pass@proxy.example.com:8080/internal?key=abc",
+                        NO_PROXY: "localhost,internal.corp",
+                        NODE_OPTIONS: "--max-old-space-size=4096 --import /home/alice/preload.js",
+                    },
+                    platform: process.platform,
+                    nodeVersion: "26.13.1",
+                    homedir: "/home/alice",
+                    sessionRoot: sessions,
+                    runTraceCommand: async (command, opts) => {
+                        traceCalls.push({ timeoutMs: opts.timeoutMs, debug: opts.env.FLUXERLY_DEBUG })
+                        return {
+                            command,
+                            exitCode: 1,
+                            signal: null,
+                            timedOut: false,
+                            durationMs: 142,
+                            output: "[rest.rejected] HTTP 403\n    GuildOperationError [guild.rejected]: Missing permission\n",
+                            truncated: false,
+                        }
+                    },
+                },
+            ),
+        ).toBe(0)
+
+        expect(traceCalls).toEqual([{ timeoutMs: 45_000, debug: "rest,gateway,ratelimit" }])
+        expect(readdirSync(sessions)).toEqual([])
+        expect(outStream.read()).toContain("Wrote redacted triage brief")
+        expect(existsSync(briefPath)).toBe(true)
+        if (process.platform !== "win32") {
+            expect(statSync(briefPath).mode & 0o777).toBe(0o600)
+        }
+        const brief = readFileSync(briefPath, "utf8")
+        // oxlint-disable-next-line no-control-regex -- Verifies --out brief has zero ANSI escapes
+        expect(brief).not.toMatch(/\x1b\[/)
+        expect(brief).toContain("# Fluxerly triage playbook")
+        expect(brief).toContain("Version mismatch warning:")
+        expect(brief).toContain("Installed @neontechspace/fluxerly version: 1003.0.0 (declared ^1003.0.0)")
+        expect(brief).toContain("Installed effect version: 4.1.5 (declared ^4.1.5)")
+        expect(brief).toContain("tsconfig.json extends: ~/configs/tsconfig.base.json")
+        expect(brief).toContain("module=NodeNext")
+        expect(brief).toContain("erasableSyntaxOnly=true")
+        expect(brief).not.toContain("private-root-dir")
+        expect(brief).not.toContain("secret-workspace")
+        expect(brief).toContain("Proxy environment: HTTPS_PROXY=http://proxy.example.com:8080, NO_PROXY=set")
+        expect(brief).not.toContain("proxy-user")
+        expect(brief).not.toContain("proxy-secret-pass")
+        expect(brief).toContain("NODE_OPTIONS: set (--max-old-space-size=4096 --import ~/preload.js)")
+        expect(brief).toContain("## Detected SDK codes")
+        expect(brief).toContain("`guild.rejected`")
+        expect(brief).toContain("`rest.rejected`")
+        expect(brief).toContain("FLUXERLY_DEBUG: rest,gateway,ratelimit")
+        expect(brief).toContain("Duration: 142 ms")
+
+        // --out refuses sensitive filenames
+        for (const sensitiveTarget of [".env", ".npmrc", "auth.json", ".ssh/brief.md"]) {
+            const badOutErr = captureStream()
+            expect(
+                await runTriage(["--out", sensitiveTarget], {
+                    project,
+                    packageRoot: sdkRoot,
+                    input: new PassThrough(),
+                    output: captureStream().stream,
+                    errorOutput: badOutErr.stream,
+                    env: {},
+                    platform: "linux",
+                }),
+                sensitiveTarget,
+            ).toBe(1)
+            expect(badOutErr.read(), sensitiveTarget).toContain("credential or secret file")
+        }
+
+        // --json emits pure ANSI-free schemaVersion: 1 JSON envelope even on a truecolor TTY
+        const jsonOut = captureStream({ isTTY: true, columns: 80, rows: 24, depth: 24 })
+        const jsonErr = captureStream()
+        expect(
+            await runTriage(["--json", "--run", "node bot.js", "--debug", "gateway", "gateway drops"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: jsonOut.stream,
+                errorOutput: jsonErr.stream,
+                env: {
+                    COLORTERM: "truecolor",
+                    HTTPS_PROXY: "http://alice:pass@proxy.example.com:8080",
+                },
+                platform: "linux",
+                nodeVersion: "26.13.1",
+                homedir: "/home/alice",
+                sessionRoot: sessions,
+                runTraceCommand: async (command) => ({
+                    command,
+                    exitCode: 0,
+                    signal: null,
+                    timedOut: false,
+                    durationMs: 37,
+                    output: "[gateway.dispatchRejected] invalid field\n",
+                    truncated: false,
+                }),
+            }),
+        ).toBe(0)
+        expect(jsonErr.read()).toBe("")
+        expect(readdirSync(sessions)).toEqual([])
+        const rawJson = jsonOut.read()
+        // oxlint-disable-next-line no-control-regex -- Verifies --json output has zero ANSI escapes
+        expect(rawJson).not.toMatch(/\x1b\[/)
+        const envelope = JSON.parse(rawJson) as TriageJsonEnvelope
+        expect(envelope.schemaVersion).toBe(1)
+        expect(envelope.facts.sdkVersionMismatch).toBe(true)
+        expect(envelope.facts.declaredDependencies.fluxerly).toBe("^1003.0.0")
+        expect(envelope.facts.tsConfig?.compilerOptions?.module).toBe("NodeNext")
+        expect(envelope.facts.runtimeHints.proxies).toEqual([
+            { variable: "HTTPS_PROXY", value: "http://proxy.example.com:8080" },
+        ])
+        expect(envelope.doctor.ok).toBe(true)
+        expect(envelope.detectedCodes.map((entry) => entry.code)).toEqual(["gateway.dispatchRejected"])
+        expect(envelope.reportedProblem).toBe("gateway drops")
+        expect(envelope.trace).toMatchObject({
+            command: "node bot.js",
+            debug: "gateway",
+            exitCode: 0,
+            durationMs: 37,
+        })
+        expect(envelope.log).toBeNull()
     })
 })
