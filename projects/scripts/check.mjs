@@ -207,12 +207,13 @@ const steps = [
         weight: 3,
         priority: 95,
     },
+    // Public builds run Astro inside isolated temporary roots, so public types syncs .astro/types.d.ts itself and overlaps public build
     {
         name: "public types",
         group: "public",
         folder: "web",
-        script: "check:types:nosync",
-        after: ["public build"],
+        script: "check:types",
+        after: ["public generate"],
         weight: 2,
         priority: 85,
     },

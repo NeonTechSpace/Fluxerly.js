@@ -445,17 +445,19 @@ test("stepResources scales FLUXERLY_PACKAGE_CONCURRENCY politely within the host
     )
 })
 
-test("web types and public types skip redundant astro sync after their preceding builds", () => {
-    for (const [group, name, buildStep] of [
-        ["web", "web types", "web build"],
-        ["public", "public types", "public build"],
-    ]) {
-        const step = selectedSteps([group]).find((candidate) => candidate.name === name)
-        assert.ok(step, `Expected ${name} in ${group} steps`)
-        assert.deepEqual(step.after, [buildStep], `${name} must wait for ${buildStep}`)
-        assert.equal(step.script, "check:types:nosync", `${name} must use check:types:nosync after ${buildStep}`)
-        assert.equal(commandOf(step), "pnpm --dir web run check:types:nosync")
-    }
+test("web types skips redundant astro sync after web build while public types syncs its own root", () => {
+    const webTypes = selectedSteps(["web"]).find((candidate) => candidate.name === "web types")
+    assert.ok(webTypes, "Expected web types in web steps")
+    assert.deepEqual(webTypes.after, ["web build"], "web types must wait for web build")
+    assert.equal(webTypes.script, "check:types:nosync", "web types must use check:types:nosync after web build")
+    assert.equal(commandOf(webTypes), "pnpm --dir web run check:types:nosync")
+
+    // Public builds run inside isolated temporary roots and never populate projects/web/.astro/types.d.ts
+    const publicTypes = selectedSteps(["public"]).find((candidate) => candidate.name === "public types")
+    assert.ok(publicTypes, "Expected public types in public steps")
+    assert.deepEqual(publicTypes.after, ["public generate"], "public types must wait for public generate")
+    assert.equal(publicTypes.script, "check:types", "public types must run astro sync via check:types")
+    assert.equal(commandOf(publicTypes), "pnpm --dir web run check:types")
 })
 
 test("packageTscEnv divides incoming GOMAXPROCS across parallel lanes and stays bounded without one", () => {
