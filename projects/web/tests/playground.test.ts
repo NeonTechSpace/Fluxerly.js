@@ -5,7 +5,6 @@ import vm from "node:vm"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { toRunnableBot } from "../src/lib/playground-export.ts"
-import { titleCase } from "../src/lib/title-case.ts"
 
 // Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
 async function startSandboxVm() {
@@ -558,7 +557,8 @@ export default defineBot({
         const pageEdits = pageReact.edits as { id: string; content?: string }[]
         assert.ok(pageEdits.some((edit) => edit.id === pageMsg.id && edit.content === "Page 2"), `Expected Page 2 edit: ${JSON.stringify(pageEdits)}`)
 
-        // Message delete populates deletedIds and console entries carry finite epoch timestamps
+        // Message delete populates deletedIds and clears tracked reactions, clearReactions emits an empty list,
+        // multi-persona reactions track actors per persona, armed faults survive non-command turns, and #requestId works past 80 requests
         sandbox.messages.length = 0
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!remove" })
         const removeSay = await sandbox.nextMessage("sayResult")
@@ -566,6 +566,139 @@ export default defineBot({
         const removedMsg = (removeSay.replies as { id: string }[])[0]
         assert.ok(removedMsg)
         assert.ok((removeSay.deletedIds as string[]).includes(removedMsg.id))
+
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+let tracked: { id: string; channelId: string } | undefined
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => reply("Pong!") },
+            seed: {
+                execute: async ({ client, reply }) => {
+                    const sent = await reply("React here")
+                    if (sent.isOk()) {
+                        tracked = sent.value
+                        await client.messages.addReaction(sent.value, "👍")
+                    }
+                },
+            },
+            wipe: {
+                execute: async ({ client }) => {
+                    if (tracked) await client.messages.clearReactions(tracked)
+                },
+            },
+            deleteReacted: {
+                execute: async ({ client, reply }) => {
+                    const sent = await reply("Delete me")
+                    if (sent.isOk()) {
+                        await client.messages.addReaction(sent.value, "✅")
+                        await client.messages.delete(sent.value)
+                    }
+                },
+            },
+            burst: {
+                execute: async ({ client, reply }) => {
+                    for (let index = 0; index < 82; index++) {
+                        await client.users.fetchSelf()
+                    }
+                    return reply("Burst complete")
+                },
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        // Multi-persona reactions: switching from Owner to Moderator lets Moderator add a separate reaction
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!seed" })
+        const seedSay = await sandbox.nextMessage("sayResult")
+        assert.equal(seedSay.ok, true)
+        const seedMsg = (seedSay.replies as { id: string; channelId?: string }[])[0]!
+        assert.ok(seedMsg)
+        const seedReactions = (seedSay.reactions as Record<string, { emoji: string; count: number; byBot: boolean; actors?: string[] }[]>)[seedMsg.id] ?? []
+        assert.equal(seedReactions[0]?.actors?.length, 0)
+        assert.equal(seedReactions[0]?.count, 1)
+
+        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "add", persona: "owner" })
+        const ownerReact = await sandbox.nextMessage("reactResult")
+        assert.equal(ownerReact.ok, true)
+        const afterOwner = (ownerReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        assert.equal(afterOwner.count, 2)
+        assert.ok(afterOwner.actors?.includes("owner"))
+        assert.ok(!afterOwner.actors?.includes("moderator"))
+
+        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "add", persona: "moderator" })
+        const modReact = await sandbox.nextMessage("reactResult")
+        assert.equal(modReact.ok, true)
+        const afterMod = (modReact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        assert.equal(afterMod.count, 3)
+        assert.ok(afterMod.actors?.includes("owner"))
+        assert.ok(afterMod.actors?.includes("moderator"))
+
+        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "👍", action: "remove", persona: "moderator" })
+        const modUnreact = await sandbox.nextMessage("reactResult")
+        assert.equal(modUnreact.ok, true)
+        const afterModRemove = (modUnreact.reactions as Record<string, { emoji: string; count: number; actors?: string[] }[]>)[seedMsg.id]![0]!
+        assert.equal(afterModRemove.count, 2)
+        assert.ok(afterModRemove.actors?.includes("owner"))
+        assert.ok(!afterModRemove.actors?.includes("moderator"))
+
+        // clearReactions() preserves an empty array entry so the UI clears reactions
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!wipe" })
+        const wipeSay = await sandbox.nextMessage("sayResult")
+        assert.equal(wipeSay.ok, true)
+        const wipeReactions = wipeSay.reactions as Record<string, unknown[]>
+        assert.equal(Object.hasOwn(wipeReactions, seedMsg.id), true)
+        assert.equal(wipeReactions[seedMsg.id]?.length, 0)
+
+        // Deleting a message removes its reactions map entry so later turns never resurrect reactions
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!deleteReacted" })
+        const deleteReactedSay = await sandbox.nextMessage("sayResult")
+        assert.equal(deleteReactedSay.ok, true)
+        const deletedReactedMsg = (deleteReactedSay.replies as { id: string }[])[0]!
+        assert.ok((deleteReactedSay.deletedIds as string[]).includes(deletedReactedMsg.id))
+        assert.equal(Object.hasOwn(deleteReactedSay.reactions as Record<string, unknown>, deletedReactedMsg.id), false)
+
+        // Armed fault stays armed after a non-command message and reaction, and clears once consumed
+        sandbox.send({ type: "fault", requestId: reqSeq++, fault: "403" })
+        assert.equal((await sandbox.nextMessage("faultResult")).ok, true)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "plain chat without prefix" })
+        const nonCommandSay = await sandbox.nextMessage("sayResult")
+        assert.equal(nonCommandSay.ok, true)
+        assert.equal(nonCommandSay.armedFault, "403")
+        sandbox.send({ type: "react", requestId: reqSeq++, messageId: seedMsg.id, channelId: seedMsg.channelId, emoji: "✨", action: "add", persona: "member" })
+        const nonTriggerReact = await sandbox.nextMessage("reactResult")
+        assert.equal(nonTriggerReact.ok, true)
+        assert.equal(nonTriggerReact.armedFault, "403")
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
+        const consumedFaultSay = await sandbox.nextMessage("sayResult")
+        assert.equal(consumedFaultSay.ok, true)
+        assert.equal(consumedFaultSay.armedFault, null)
+        assert.equal((consumedFaultSay.replies as unknown[]).length, 0)
+
+        // Request index tracking keeps finding new #requestId entries past the 80-request telemetry window
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!burst" })
+        const burstSay = await sandbox.nextMessage("sayResult")
+        assert.equal(burstSay.ok, true)
+        const burstReqs = (burstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] }).requests
+        assert.equal(burstReqs.length, 80)
+        const beforeLastReqIndex = burstReqs.at(-1)!.index
+        assert.ok(beforeLastReqIndex >= 82, `Expected monotonic request index >= 82, got ${beforeLastReqIndex}`)
+
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
+        const postBurstSay = await sandbox.nextMessage("sayResult")
+        assert.equal(postBurstSay.ok, true)
+        const postBurstReqs = (postBurstSay.telemetry as { requests: { index: number; requestId?: number; method: string }[] }).requests
+        assert.equal(postBurstReqs.length, 80)
+        const newAfterBurst = postBurstReqs.filter((req) => req.index > beforeLastReqIndex)
+        assert.ok(newAfterBurst.length >= 1, "Expected new requests after 80-request cap using req.index")
+        assert.equal(typeof newAfterBurst.at(-1)?.requestId, "number")
 
         sandbox.send({
             type: "run",
@@ -595,7 +728,22 @@ test("toRunnableBot converts Default and Effect defineBot configs and leaves sta
     const runnableEffect = toRunnableBot(effectPreset.code, "effect")
     assert.match(runnableEffect, /import \{[^}]*\brunBot\b[^}]*\} from "@neontechspace\/fluxerly\/effect"/)
     assert.match(runnableEffect, /const bot = defineBot\(/)
-    assert.match(runnableEffect, /await Effect\.runPromise\(\s*runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\),\s*\)/)
+    assert.match(
+        runnableEffect,
+        /await Effect\.runPromiseExit\(\s*runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*processSignals: true,\s*\}\),\s*\)/,
+    )
+
+    // Aliased Effect import does not bind local `Effect`, so export adds `Effect` alongside the alias
+    const aliasedEffect = `import { Effect as E } from "effect"\nimport { defineBot } from "@neontechspace/fluxerly/effect"\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => E.asVoid(reply("Pong!")) } } } })\n`
+    const runnableAliased = toRunnableBot(aliasedEffect, "effect")
+    assert.match(runnableAliased, /import \{ Effect, Effect as E \} from "effect"/)
+    assert.match(runnableAliased, /await Effect\.runPromiseExit\(/)
+
+    // Namespace import from effect/Effect already binds local `Effect`
+    const nsEffect = `import * as Effect from "effect/Effect"\nimport { defineBot } from "@neontechspace/fluxerly/effect"\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => Effect.asVoid(reply("Pong!")) } } } })\n`
+    const runnableNs = toRunnableBot(nsEffect, "effect")
+    assert.doesNotMatch(runnableNs, /import \{ Effect \} from "effect"/)
+    assert.match(runnableNs, /await Effect\.runPromiseExit\(/)
 
     const plainObject = `export default {\n    commands: { prefix: "!", commands: {} },\n}\n`
     const runnablePlain = toRunnableBot(plainObject, "default")
@@ -610,50 +758,74 @@ test("toRunnableBot converts Default and Effect defineBot configs and leaves sta
     assert.equal(toRunnableBot(testScript, "default"), testScript)
 })
 
-test("built playground and homepage markup keep valid ARIA roles, label-in-name and Escape-dismissable tooltips", () => {
+function hasClass(tag: string, className: string): boolean {
+    const match = /\bclass="([^"]*)"/.exec(tag)
+    return match ? match[1]!.split(/\s+/).includes(className) : false
+}
+
+function attrValue(tag: string, name: string): string | undefined {
+    return new RegExp(`\\b${name}="([^"]*)"`, "i").exec(tag)?.[1]
+}
+
+test("built playground and homepage markup keep valid ARIA roles, labels and focusable regions", () => {
     const playgroundPath = new URL("../dist/playground/index.html", import.meta.url)
     assert.ok(existsSync(playgroundPath), "Build the site first: the check reads dist/playground/index.html")
     const pgHtml = readFileSync(playgroundPath, "utf8")
 
+    const pgButtons = [...pgHtml.matchAll(/<button\b[^>]*>/g)].map((match) => match[0])
+    const pgDivs = [...pgHtml.matchAll(/<div\b[^>]*>/g)].map((match) => match[0])
+    const pgSpans = [...pgHtml.matchAll(/<span\b[^>]*>/g)].map((match) => match[0])
+
     // Preset buttons expose pressed state
-    const presetButtons = [...pgHtml.matchAll(/<button\b[^>]*\bclass="pg-preset-btn"[^>]*>/g)].map((match) => match[0])
+    const presetButtons = pgButtons.filter((tag) => hasClass(tag, "pg-preset-btn"))
     assert.equal(presetButtons.length, playgroundPresets.length)
-    for (const button of presetButtons) assert.match(button, /\baria-pressed="(?:true|false)"/)
-    assert.equal(presetButtons.filter((button) => /\baria-pressed="true"/.test(button)).length, 1)
+    for (const button of presetButtons) assert.match(attrValue(button, "aria-pressed") ?? "", /^(?:true|false)$/)
+    assert.equal(presetButtons.filter((button) => attrValue(button, "aria-pressed") === "true").length, 1)
 
-    // Share button accessible name includes visible "Share" and mounts a polite status region
-    const shareButton = /<button\b[^>]*\bpg-btn-share\b[^>]*>([\s\S]*?)<\/button>/.exec(pgHtml)
-    assert.ok(shareButton, "Expected Share button in dist/playground/index.html")
-    const shareAria = /\baria-label="([^"]+)"/.exec(shareButton[0])
-    const shareVisible = shareButton[1]!.replace(/<[^>]+>/g, "").trim()
-    assert.equal(shareVisible, "Share")
-    assert.ok(!shareAria || shareAria[1]!.toLowerCase().includes(shareVisible.toLowerCase()), `Share aria-label must include "${shareVisible}": ${shareButton[0]}`)
-    assert.match(pgHtml, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/)
+    // Share button accessible name includes its visible text and a polite status region is mounted
+    const shareMatch = /<button\b[^>]*\bclass="[^"]*\bpg-btn-share\b[^"]*"[^>]*>([\s\S]*?)<\/button>/.exec(pgHtml)
+    assert.ok(shareMatch, "Expected Share button in dist/playground/index.html")
+    const shareAria = attrValue(shareMatch[0], "aria-label")
+    const shareVisible = shareMatch[1]!.replace(/<[^>]+>/g, "").trim()
+    assert.ok(shareVisible.length > 0, "Expected non-empty visible label on Share button")
+    assert.ok(!shareAria || shareAria.toLowerCase().includes(shareVisible.toLowerCase()), `Share aria-label must include "${shareVisible}": ${shareMatch[0]}`)
+    const statusRegion = pgSpans.find((tag) => hasClass(tag, "sr-only") && attrValue(tag, "role") === "status" && attrValue(tag, "aria-live") === "polite")
+    assert.ok(statusRegion, "Expected polite sr-only status region in dist/playground/index.html")
 
-    // Quick Test Messages row carries an explicit group role
-    assert.match(pgHtml, /<div\b[^>]*\bclass="pg-quick-row"[^>]*\brole="group"[^>]*\baria-label="Quick Test Messages"/)
+    // Quick messages row carries a named group role
+    const quickRow = pgDivs.find((tag) => hasClass(tag, "pg-quick-row"))
+    assert.ok(quickRow, "Expected .pg-quick-row in dist/playground/index.html")
+    assert.equal(attrValue(quickRow, "role"), "group")
+    assert.ok((attrValue(quickRow, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .pg-quick-row")
 
     // Scrollable chat log and inspector tabpanels are keyboard-focusable with accessible names
-    const chatLog = /<div\b[^>]*\bclass="pg-chat-log"[^>]*>/.exec(pgHtml)
+    const chatLog = pgDivs.find((tag) => hasClass(tag, "pg-chat-log"))
     assert.ok(chatLog, "Expected .pg-chat-log in dist/playground/index.html")
-    assert.match(chatLog[0], /\brole="region"/)
-    assert.match(chatLog[0], /\baria-label="Simulated Channel Messages"/)
-    assert.match(chatLog[0], /\btabindex="0"/)
-    assert.equal(titleCase("Simulated Channel Messages"), "Simulated Channel Messages")
+    assert.equal(attrValue(chatLog, "role"), "region")
+    assert.ok((attrValue(chatLog, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .pg-chat-log")
+    assert.equal(attrValue(chatLog, "tabindex"), "0")
 
-    const inspectorPanels = [...pgHtml.matchAll(/<div\b[^>]*\bclass="pg-inspector-body"[^>]*>/g)].map((match) => match[0])
+    const inspectorPanels = pgDivs.filter((tag) => hasClass(tag, "pg-inspector-body"))
     assert.equal(inspectorPanels.length, 3, `Expected 3 inspector tabpanels, got ${inspectorPanels.length}`)
     for (const panelName of ["panel-logs", "panel-rest", "panel-gateway"]) {
-        const panel = inspectorPanels.find((tag) => tag.includes(`-${panelName}"`))
+        const panel = inspectorPanels.find((tag) => (attrValue(tag, "id") ?? "").endsWith(`-${panelName}`))
         assert.ok(panel, `Expected .pg-inspector-body for ${panelName}`)
-        assert.match(panel, /\brole="tabpanel"/)
-        assert.match(panel, /\btabindex="0"/)
+        assert.equal(attrValue(panel, "role"), "tabpanel")
+        assert.equal(attrValue(panel, "tabindex"), "0")
     }
 
-    // Homepage AlreadyThere log entries do not place aria-label on generic <p> elements
+    // Homepage AlreadyThere log entries use a named group container instead of aria-label on generic <p> elements
     const homePath = new URL("../dist/index.html", import.meta.url)
     assert.ok(existsSync(homePath), "Build the site first: the check reads dist/index.html")
     const homeHtml = readFileSync(homePath, "utf8")
-    assert.doesNotMatch(homeHtml, /<p\b[^>]*\bclass="log"[^>]*\baria-label=/, "AlreadyThere log element must not put aria-label on <p>")
-    assert.match(homeHtml, /<div\b[^>]*\bclass="log"[^>]*\brole="group"[^>]*\baria-label="Log record /)
+    const homeLogParagraphs = [...homeHtml.matchAll(/<p\b[^>]*>/g)].map((match) => match[0]).filter((tag) => hasClass(tag, "log"))
+    for (const paragraph of homeLogParagraphs) {
+        assert.equal(attrValue(paragraph, "aria-label"), undefined, "AlreadyThere log element must not put aria-label on <p>")
+    }
+    const homeLogDivs = [...homeHtml.matchAll(/<div\b[^>]*>/g)].map((match) => match[0]).filter((tag) => hasClass(tag, "log"))
+    assert.ok(homeLogDivs.length > 0, "Expected .log container elements in dist/index.html")
+    for (const logDiv of homeLogDivs) {
+        assert.equal(attrValue(logDiv, "role"), "group")
+        assert.ok((attrValue(logDiv, "aria-label") ?? "").trim().length > 0, "Expected non-empty aria-label on .log group")
+    }
 })

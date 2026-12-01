@@ -9,7 +9,22 @@ function escapeRegExp(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+function hasNamedBinding(source: string, specifier: string, symbol: string): boolean {
+    const pkg = escapeRegExp(specifier)
+    const existingImports = new RegExp(`(?:^|[\\r\\n])import\\s*\\{([^}]*)\\}\\s*from\\s*["']${pkg}["']`, "g")
+    const bindingPattern = new RegExp(`(?:^|\\bas\\s+)${escapeRegExp(symbol)}$`)
+    for (const match of source.matchAll(existingImports)) {
+        const names = match[1]!
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean)
+        if (names.some((part) => bindingPattern.test(part))) return true
+    }
+    return false
+}
+
 function ensureNamedImport(source: string, specifier: string, symbol: string): string {
+    if (hasNamedBinding(source, specifier, symbol)) return source
     const pkg = escapeRegExp(specifier)
     const existingImport = new RegExp(`(^|[\\r\\n])(import\\s*\\{)([^}]*)(\\}\\s*from\\s*["']${pkg}["'])`)
     const match = existingImport.exec(source)
@@ -18,8 +33,6 @@ function ensureNamedImport(source: string, specifier: string, symbol: string): s
             .split(",")
             .map((part) => part.trim())
             .filter(Boolean)
-        const hasSymbol = names.some((part) => new RegExp(`(?:^|\\bas\\s+)${escapeRegExp(symbol)}$`).test(part))
-        if (hasSymbol) return source
         const nextNames = [...names, symbol].sort((a, b) => a.localeCompare(b))
         return source.replace(existingImport, `$1$2 ${nextNames.join(", ")} $4`)
     }
@@ -50,7 +63,7 @@ export function toRunnableBot(code: string, mode: SandboxMode): string {
 
     if (useEffect) {
         const hasEffectBinding =
-            /\bimport\s*\{[^}]*\bEffect\b[^}]*\}\s*from\s*["']effect["']/.test(transformed) ||
+            hasNamedBinding(transformed, "effect", "Effect") ||
             /\bimport\s+\*\s+as\s+Effect\s+from\s*["']effect\/Effect["']/.test(transformed)
         if (!hasEffectBinding) {
             transformed = ensureNamedImport(transformed, "effect", "Effect")
@@ -59,7 +72,7 @@ export function toRunnableBot(code: string, mode: SandboxMode): string {
 
     const trimmed = transformed.trimEnd()
     const runner = useEffect
-        ? `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait Effect.runPromise(\n    runBot({\n        ...bot,\n        token: process.env.FLUXER_BOT_TOKEN,\n    }),\n)\n`
+        ? `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait Effect.runPromiseExit(\n    runBot({\n        ...bot,\n        token: process.env.FLUXER_BOT_TOKEN,\n        processSignals: true,\n    }),\n)\n`
         : `// Set FLUXER_BOT_TOKEN in your environment before running this file\nawait runBot({\n    ...bot,\n    token: process.env.FLUXER_BOT_TOKEN,\n})\n`
 
     return `${trimmed}\n\n${runner}`

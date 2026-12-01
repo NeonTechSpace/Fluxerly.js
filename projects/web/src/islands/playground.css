@@ -464,14 +464,6 @@
     border-bottom: 1px solid rgb(160 190 255 / 0.14);
 }
 
-.pg-pane-head h2 {
-    margin: 0;
-    font-size: var(--type-body);
-    font-weight: var(--weight-semibold);
-    line-height: 1.25;
-    color: var(--color-ink);
-}
-
 /* Shared desktop pane height: fills the viewport cleanly without the old 540px hard cap on 1440x900 */
 .pg-editor-pane,
 .pg-right-pane {
@@ -559,6 +551,13 @@
     color: var(--color-cyan-pale);
     background: rgb(70 227 239 / 0.14);
     border-color: rgb(70 227 239 / 0.42);
+}
+
+.pg-head-btn[data-error="true"],
+.pg-copy-json-btn[data-error="true"] {
+    color: #ff8f9c;
+    background: rgb(226 80 95 / 0.16);
+    border-color: rgb(226 80 95 / 0.45);
 }
 
 .pg-sdk-tag {
@@ -989,10 +988,6 @@
 }
 
 /* Right Pane: full editor height always, segmented tabs switch between Channel, Logs, REST and WS without shrinking chat */
-.pg-right-head {
-    gap: 6px 8px;
-}
-
 .pg-view-tabs {
     display: inline-flex;
     flex-wrap: nowrap;
@@ -1223,50 +1218,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
 
 .pg-fault-pop-item::after {
     content: none;
-}
-
-/* Container query polish: keeps both pane headers strictly single-line even when user drags divider narrow */
-@container (max-width: 720px) {
-    .pg-fault-strip {
-        display: none;
-    }
-
-    .pg-fault-menu-wrap {
-        display: block;
-    }
-}
-
-@container (max-width: 680px) {
-    .pg-shortcut {
-        display: none;
-    }
-}
-
-@container (max-width: 620px) {
-    .pg-counter-boot {
-        display: none;
-    }
-}
-
-@container (max-width: 560px) {
-    .pg-head-btn-label {
-        display: none;
-    }
-
-    .pg-head-btn {
-        min-width: 36px;
-        padding: 0 8px;
-    }
-
-    .pg-clear-btn .pg-head-btn-label {
-        display: none;
-    }
-}
-
-@container (max-width: 470px) {
-    .pg-counters {
-        display: none;
-    }
 }
 
 .pg-chat-log {
@@ -2243,7 +2194,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
 
 /* Still mode disables all transitions, animations and hover lifts */
 .pg[data-still] *,
-html[data-still] .pg * {
+.pg[data-still] *::before,
+.pg[data-still] *::after,
+html[data-still] .pg *,
+html[data-still] .pg *::before,
+html[data-still] .pg *::after {
     transition: none;
     animation: none;
 }
@@ -2253,8 +2208,8 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
     transform: none;
 }
 
-/* Collapse inline faults behind the Faults popover below 1240px so .pg-right-head never wraps to two rows */
-@media (max-width: 1240px) {
+/* Container query polish: placed after base rules so overrides take effect as panes narrow */
+@container (max-width: 720px) {
     .pg-fault-strip {
         display: none;
     }
@@ -2262,8 +2217,80 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
     .pg-fault-menu-wrap {
         display: block;
     }
+}
 
+@container (max-width: 680px) {
     .pg-shortcut {
+        display: none;
+    }
+}
+
+@container (max-width: 620px) {
+    .pg-counter-boot {
+        display: none;
+    }
+}
+
+@container (max-width: 560px) {
+    .pg-head-btn-label {
+        display: none;
+    }
+
+    .pg-head-btn {
+        min-width: 36px;
+        padding: 0 8px;
+    }
+}
+
+@container (max-width: 500px) {
+    .pg-right-head {
+        gap: 4px;
+        padding: 6px 8px;
+    }
+
+    .pg-view-tabs {
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .pg-view-tabs::-webkit-scrollbar {
+        display: none;
+    }
+
+    .pg-vtab {
+        gap: 3px;
+        padding: 0 6px;
+    }
+
+    .pg-vtab-count {
+        min-width: 20px;
+        padding: 0 4px;
+    }
+
+    .pg-right-actions {
+        flex: none;
+        gap: 4px;
+    }
+
+    .pg-fault-trigger {
+        min-width: 36px;
+        padding: 0 8px;
+    }
+
+    .pg-fault-trigger-label {
+        display: none;
+    }
+}
+
+@container (max-width: 470px) {
+    .pg-counters {
+        display: none;
+    }
+}
+
+@container (max-width: 420px) {
+    .pg-hash {
         display: none;
     }
 }
@@ -2291,8 +2318,13 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
     }
 
     .pg-split-handle,
-    .pg-wrap-btn {
+    .pg-wrap-btn,
+    .pg-fault-strip {
         display: none;
+    }
+
+    .pg-fault-menu-wrap {
+        display: block;
     }
 
     .pg-split[data-mobile-pane="code"] > .pg-right-pane {
@@ -2476,18 +2508,8 @@ html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
         padding: 0 4px;
     }
 
-    .pg-head-btn-label {
-        display: none;
-    }
-
     .pg-persona-select {
         max-width: 114px;
-    }
-}
-
-@media (max-width: 374px) {
-    .pg-hash {
-        display: none;
     }
 }
 

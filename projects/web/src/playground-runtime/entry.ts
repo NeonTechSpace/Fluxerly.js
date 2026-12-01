@@ -72,6 +72,16 @@ const maxPrettyJsonChars = 16_384
 type DefaultTestBot = ReturnType<typeof fluxerlyTesting.createTestBot>
 type DefaultTestClient = ReturnType<typeof fluxerlyTesting.createTestClient>
 type EchoedWireMessage = Omit<fluxerlyTesting.WireMessage, "guild_id">
+type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
+
+interface SandboxTestRest {
+    respond(
+        matcher: fluxerlyTesting.TestRequestMatcher,
+        response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
+    ): { remove(): void }
+}
+
+const personaKeys: readonly SandboxPersona[] = ["owner", "moderator", "member", "dm"]
 
 interface RequestMeta {
     readonly status: number
@@ -113,7 +123,7 @@ interface ActiveBotHandle {
     readonly kind: "default" | "effect"
     readonly botName: string
     readonly canSay: boolean
-    readonly rest: DefaultTestBot["rest"]
+    readonly rest: SandboxTestRest
     readonly state: SandboxBotState
     totalSendCount(): number
     say(content: string, persona: SandboxPersona): Promise<BotTurnDelta>
@@ -124,8 +134,12 @@ interface ActiveBotHandle {
 }
 
 let activeHandle: ActiveBotHandle | undefined
-let activeFaultRoute: { remove(): void } | undefined
+let activeFault: { readonly fault: ArmedFaultKind; readonly route: { remove(): void } } | undefined
 let latestRunId = 0
+
+function currentArmedFault(): SandboxFaultKind | null {
+    return activeFault?.fault ?? null
+}
 let runConsoleCount = 0
 let consoleSeq = 1
 let runStartMs = performance.now()
@@ -286,11 +300,13 @@ function snapshotMessageReactions(state: SandboxBotState, messageId: string): re
     for (const [emoji, bucket] of map) {
         const count = (bucket.bot ? 1 : 0) + bucket.users.size
         if (count <= 0) continue
+        const actors = personaKeys.filter((personaName) => bucket.users.has(state.personas[personaName].user.id))
         list.push({
             emoji,
             count,
             byBot: bucket.bot,
             byUser: bucket.users.size > 0,
+            actors,
         })
     }
     return list
@@ -548,8 +564,8 @@ function serializeError(error: unknown): SandboxErrorPayload {
 }
 
 async function disposeActive(): Promise<void> {
-    activeFaultRoute?.remove()
-    activeFaultRoute = undefined
+    activeFault?.route.remove()
+    activeFault = undefined
     const current = activeHandle
     activeHandle = undefined
     if (!current) return
@@ -708,7 +724,7 @@ function buildPersonas(fixtures: DefaultTestBot["fixtures"]): {
 function installDefaultSandboxFixtures(
     target: {
         readonly fixtures: DefaultTestBot["fixtures"]
-        readonly rest: DefaultTestBot["rest"]
+        readonly rest: SandboxTestRest
     },
     options: { readonly installEchoResponders?: boolean } = {},
 ): SandboxBotState {
@@ -778,13 +794,16 @@ function installDefaultSandboxFixtures(
     })
     target.rest.respond("DELETE /channels/:channelId/messages/:messageId/reactions", (request) => {
         const [, , , , messageId] = request.path.split("/")
-        if (messageId) state.reactionsByMessage.delete(messageId)
+        if (messageId) state.reactionsByMessage.get(messageId)?.clear()
         requestMeta.set(request, { status: 204, faultInjected: false })
         return { status: 204 }
     })
     target.rest.respond("DELETE /channels/:channelId/messages/:messageId", (request) => {
         const [, , , , messageId] = request.path.split("/")
-        if (messageId) state.sentMessagesById.delete(messageId)
+        if (messageId) {
+            state.sentMessagesById.delete(messageId)
+            state.reactionsByMessage.delete(messageId)
+        }
         requestMeta.set(request, { status: 204, faultInjected: false, ...(messageId ? { deletedId: messageId } : {}) })
         return { status: 204 }
     })
@@ -942,32 +961,70 @@ function snapshotBotDiagnostics(bot: {
     }
 }
 
-function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState): ActiveBotHandle {
-    const state = existingState ?? installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+interface SandboxTestBotLike {
+    readonly client: {
+        diagnostics(): {
+            readonly rest: { readonly activeRequests: number; readonly queuedRequests: number; readonly rateLimitHold: unknown }
+            readonly gatewayRequests: { readonly activeRequests: number }
+            readonly events: { readonly reactionCollectors: number; readonly messageCollectors: number }
+        }
+    }
+    readonly fixtures: DefaultTestBot["fixtures"]
+    readonly rest: SandboxTestRest
+    requests(): readonly { readonly method: string; readonly path: string }[]
+    logs(): readonly unknown[]
+    commands(): readonly unknown[]
+    counters(): { readonly resumes: number; readonly reconnects: number }
+    failures(): readonly unknown[]
+}
+
+function withDebugLogging<T extends Record<string, unknown>>(options: T): T {
+    const existing = options.logging
+    return {
+        ...options,
+        logging: {
+            level: "debug",
+            ...(typeof existing === "object" && existing !== null ? (existing as Record<string, unknown>) : {}),
+        },
+    }
+}
+
+function createBotHandle(adapter: {
+    readonly kind: "default" | "effect"
+    readonly bot: SandboxTestBotLike
+    readonly state: SandboxBotState
+    readonly canSay: boolean
+    emit(type: string, payload: unknown): Promise<void> | void
+    idle(timeoutMs: number): Promise<void>
+    disconnect(code: number): Promise<void> | void
+    dispose(): Promise<void>
+    sayFallback?(content: string, overrides: Record<string, unknown>): Promise<readonly unknown[]>
+}): ActiveBotHandle {
+    const { bot, state } = adapter
     const botName = bot.fixtures.botUser().username ?? "fluxerly-bot"
-    const countSends = () => bot.requests().filter((req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path)).length
+    const countSends = () => bot.requests().filter((req) => isMessageSendPath(req.method, req.path)).length
 
     return {
-        kind: "default",
+        kind: adapter.kind,
         botName,
-        canSay: typeof bot.say === "function",
+        canSay: adapter.canSay,
         rest: bot.rest,
         state,
         totalSendCount: countSends,
         async say(content: string, persona: SandboxPersona) {
             const beforeReqs = bot.requests().length
             const overrides = buildPersonaMessageOverrides(state, persona)
-            if (state.usesEchoResponders) {
+            if (state.usesEchoResponders || !adapter.sayFallback) {
                 const wireMsg = bot.fixtures.message({ ...overrides, content: normalizeMessageText(content) })
-                bot.emit("MESSAGE_CREATE", wireMsg)
+                await adapter.emit("MESSAGE_CREATE", wireMsg)
                 await waitForBotSettle(
-                    () => bot.idle({ timeoutMs: 8_000 }),
+                    () => adapter.idle(8_000),
                     () => snapshotBotDiagnostics(bot),
                 )
                 return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
             }
             const beforeSendCount = countSends()
-            const rawReplies = await bot.say(content, { message: overrides, timeoutMs: 8_000 })
+            const rawReplies = await adapter.sayFallback(content, overrides)
             const fallbackReplies = rawReplies
                 .filter((_message, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
                 .map((message) => serializeReply(message, botName, state))
@@ -980,7 +1037,7 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
             const inDm = resolvedChannelId === state.personas.dm.channelId || target.guildId === undefined
             mutateReaction(state, messageId, emoji, target.user.id, action)
             const eventType = action === "add" ? "MESSAGE_REACTION_ADD" : "MESSAGE_REACTION_REMOVE"
-            bot.emit(eventType, {
+            await adapter.emit(eventType, {
                 user_id: target.user.id,
                 channel_id: resolvedChannelId,
                 message_id: messageId,
@@ -988,16 +1045,16 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
                 ...(!inDm && target.guildId ? { guild_id: target.guildId, ...(target.member ? { member: target.member } : {}) } : {}),
             })
             await waitForBotSettle(
-                () => bot.idle({ timeoutMs: 8_000 }),
+                () => adapter.idle(8_000),
                 () => snapshotBotDiagnostics(bot),
             )
             return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
         },
         async disconnect() {
             const before = bot.counters()
-            bot.disconnect({ code: 4000 })
+            await adapter.disconnect(4000)
             await waitForGatewayRecovery(() => bot.counters(), before.resumes, before.reconnects)
-            await bot.idle({ timeoutMs: 5_000 })
+            await adapter.idle(5_000)
         },
         telemetry() {
             return collectTelemetry(
@@ -1014,116 +1071,60 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
         async dispose() {
             // Read failures so UnhandledTestFailuresError does not disrupt sandbox teardown
             bot.failures()
-            await bot.shutdown()
+            await adapter.dispose()
         },
     }
 }
 
+function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState): ActiveBotHandle {
+    const state = existingState ?? installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+    return createBotHandle({
+        kind: "default",
+        bot,
+        state,
+        canSay: typeof bot.say === "function",
+        emit: (type, payload) => {
+            bot.emit(type, payload)
+        },
+        idle: (timeoutMs) => bot.idle({ timeoutMs }),
+        disconnect: (code) => {
+            bot.disconnect({ code })
+        },
+        dispose: () => bot.shutdown(),
+        sayFallback: (content, overrides) => bot.say(content, { message: overrides, timeoutMs: 8_000 }),
+    })
+}
+
+async function bootDefaultBot(options: Record<string, unknown>, trackedBots: DefaultTestBot[]): Promise<ActiveBotHandle> {
+    const bot = fluxerlyTesting.createTestBot(
+        withDebugLogging(options) as Parameters<typeof fluxerlyTesting.createTestBot>[0],
+    )
+    const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
+    trackedBots.push(bot)
+    await bot.ready()
+    return wrapDefaultTestBot(bot, botState)
+}
+
 async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBotHandle> {
     const scope = Scope.makeUnsafe()
-    const mergedOptions = {
-        ...options,
-        logging: {
-            level: "debug",
-            ...(typeof options.logging === "object" && options.logging !== null ? (options.logging as Record<string, unknown>) : {}),
-        },
-    }
     try {
-        const bot = await Effect.runPromise(
-            fluxerlyEffectTesting.createTestBot(mergedOptions as never).pipe(Scope.provide(scope)) as unknown as Effect.Effect<
-                {
-                    readonly client: {
-                        diagnostics(): {
-                            readonly rest: { readonly activeRequests: number; readonly queuedRequests: number; readonly rateLimitHold: unknown }
-                            readonly gatewayRequests: { readonly activeRequests: number }
-                            readonly events: { readonly reactionCollectors: number; readonly messageCollectors: number }
-                        }
-                    }
-                    readonly fixtures: DefaultTestBot["fixtures"]
-                    readonly rest: DefaultTestBot["rest"]
-                    ready(): Effect.Effect<void, unknown>
-                    emit(type: string, payload: unknown): Effect.Effect<void, unknown>
-                    say(content: string, options?: { timeoutMs?: number; message?: Record<string, unknown> }): Effect.Effect<readonly unknown[], unknown>
-                    disconnect(options?: { code?: number }): Effect.Effect<void, unknown>
-                    idle(options?: { timeoutMs?: number }): Effect.Effect<void, unknown>
-                    logs(): readonly unknown[]
-                    requests(): readonly { readonly method: string; readonly path: string }[]
-                    commands(): readonly unknown[]
-                    counters(): { readonly resumes: number; readonly reconnects: number } & Record<string, unknown>
-                    failures(): readonly unknown[]
-                },
-                unknown
-            >,
+        const bot: fluxerlyEffectTesting.TestBot = await Effect.runPromise(
+            fluxerlyEffectTesting
+                .createTestBot(withDebugLogging(options) as never)
+                .pipe(Scope.provide(scope)) as Effect.Effect<fluxerlyEffectTesting.TestBot, unknown>,
         )
         const state = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
         await Effect.runPromise(bot.ready())
-        const botName = bot.fixtures.botUser().username ?? "fluxerly-bot"
-        const countSends = () =>
-            bot.requests().filter((req: { readonly method: string; readonly path: string }) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path))
-                .length
-        return {
+        return createBotHandle({
             kind: "effect",
-            botName,
-            canSay: true,
-            rest: bot.rest,
+            bot,
             state,
-            totalSendCount: countSends,
-            async say(content: string, persona: SandboxPersona) {
-                const beforeReqs = bot.requests().length
-                const overrides = buildPersonaMessageOverrides(state, persona)
-                const wireMsg = bot.fixtures.message({ ...overrides, content: normalizeMessageText(content) })
-                await Effect.runPromise(bot.emit("MESSAGE_CREATE", wireMsg))
-                await waitForBotSettle(
-                    () => Effect.runPromise(bot.idle({ timeoutMs: 8_000 })),
-                    () => snapshotBotDiagnostics(bot),
-                )
-                return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
-            },
-            async react(messageId: string, channelId: string | undefined, emoji: string, action: "add" | "remove", persona: SandboxPersona) {
-                const beforeReqs = bot.requests().length
-                const target = state.personas[persona] ?? state.personas.owner
-                const resolvedChannelId = channelId ?? target.channelId
-                const inDm = resolvedChannelId === state.personas.dm.channelId || target.guildId === undefined
-                mutateReaction(state, messageId, emoji, target.user.id, action)
-                const eventType = action === "add" ? "MESSAGE_REACTION_ADD" : "MESSAGE_REACTION_REMOVE"
-                await Effect.runPromise(
-                    bot.emit(eventType, {
-                        user_id: target.user.id,
-                        channel_id: resolvedChannelId,
-                        message_id: messageId,
-                        emoji: buildReactionEmojiWire(emoji),
-                        ...(!inDm && target.guildId ? { guild_id: target.guildId, ...(target.member ? { member: target.member } : {}) } : {}),
-                    }),
-                )
-                await waitForBotSettle(
-                    () => Effect.runPromise(bot.idle({ timeoutMs: 8_000 })),
-                    () => snapshotBotDiagnostics(bot),
-                )
-                return collectTurnDelta(bot.requests().slice(beforeReqs), botName, state)
-            },
-            async disconnect() {
-                const before = bot.counters()
-                await Effect.runPromise(bot.disconnect({ code: 4000 }))
-                await waitForGatewayRecovery(() => bot.counters(), before.resumes, before.reconnects)
-                await Effect.runPromise(bot.idle({ timeoutMs: 5_000 }))
-            },
-            telemetry() {
-                return collectTelemetry(
-                    {
-                        logs: () => bot.logs(),
-                        requests: () => bot.requests(),
-                        commands: () => bot.commands(),
-                        counters: () => bot.counters(),
-                        failures: () => bot.failures(),
-                    },
-                    state,
-                )
-            },
-            async dispose() {
-                bot.failures()
-                await Effect.runPromise(Scope.close(scope, Exit.void))
-            },
-        }
+            canSay: true,
+            emit: (type, payload) => Effect.runPromise(bot.emit(type, payload)),
+            idle: (timeoutMs) => Effect.runPromise(bot.idle({ timeoutMs })),
+            disconnect: (code) => Effect.runPromise(bot.disconnect({ code })),
+            dispose: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+        })
     } catch (error) {
         await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => {})
         throw error
@@ -1242,13 +1243,9 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     const sandboxTesting = Object.freeze({
         ...fluxerlyTesting,
         createTestBot: ((options: Parameters<typeof fluxerlyTesting.createTestBot>[0]) => {
-            const bot = fluxerlyTesting.createTestBot({
-                ...options,
-                logging: {
-                    level: "debug",
-                    ...options?.logging,
-                },
-            })
+            const bot = fluxerlyTesting.createTestBot(
+                withDebugLogging((options ?? {}) as Record<string, unknown>) as Parameters<typeof fluxerlyTesting.createTestBot>[0],
+            )
             trackedStates.set(bot, installDefaultSandboxFixtures(bot, { installEchoResponders: false }))
             trackedBots.push(bot)
             return bot
@@ -1328,36 +1325,12 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
             if (shouldBootEffect) {
                 nextHandle = await bootEffectBot(candidate)
             } else {
-                const bot = fluxerlyTesting.createTestBot({
-                    ...candidate,
-                    logging: {
-                        level: "debug",
-                        ...(typeof candidate.logging === "object" && candidate.logging !== null
-                            ? (candidate.logging as Record<string, unknown>)
-                            : {}),
-                    },
-                } as Parameters<typeof fluxerlyTesting.createTestBot>[0])
-                const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
-                trackedBots.push(bot)
-                await bot.ready()
-                nextHandle = wrapDefaultTestBot(bot, botState)
+                nextHandle = await bootDefaultBot(candidate, trackedBots)
             }
         } else if (capturedEffectRunBotOptions !== undefined) {
             nextHandle = await bootEffectBot(capturedEffectRunBotOptions)
         } else if (capturedRunBotOptions !== undefined) {
-            const bot = fluxerlyTesting.createTestBot({
-                ...capturedRunBotOptions,
-                logging: {
-                    level: "debug",
-                    ...(typeof capturedRunBotOptions.logging === "object" && capturedRunBotOptions.logging !== null
-                        ? (capturedRunBotOptions.logging as Record<string, unknown>)
-                        : {}),
-                },
-            } as Parameters<typeof fluxerlyTesting.createTestBot>[0])
-            const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
-            trackedBots.push(bot)
-            await bot.ready()
-            nextHandle = wrapDefaultTestBot(bot, botState)
+            nextHandle = await bootDefaultBot(capturedRunBotOptions, trackedBots)
         } else if (testsPassed === 0 && trackedBots.length > 0) {
             const lastBot = trackedBots[trackedBots.length - 1]!
             try {
@@ -1418,6 +1391,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             ok: false,
             durationMs: 0,
             replies: [],
+            armedFault: null,
             telemetry: emptyTelemetry(),
             error: { name: "SandboxError", message: "No active bot is running. Export a defineBot config or click Run first" },
         })
@@ -1437,6 +1411,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             edits: delta.edits,
             deletedIds: delta.deletedIds,
             reactions: delta.reactions,
+            armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
         })
     } catch (error) {
@@ -1448,6 +1423,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             ok: false,
             durationMs,
             replies: [],
+            armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
             error: serializeError(error),
         })
@@ -1473,6 +1449,7 @@ async function handleReact(
             edits: [],
             deletedIds: [],
             reactions: {},
+            armedFault: null,
             telemetry: emptyTelemetry(),
             error: { name: "SandboxError", message: "No active bot is running" },
         })
@@ -1492,6 +1469,7 @@ async function handleReact(
             edits: delta.edits,
             deletedIds: delta.deletedIds,
             reactions: delta.reactions,
+            armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
         })
     } catch (error) {
@@ -1506,6 +1484,7 @@ async function handleReact(
             edits: [],
             deletedIds: [],
             reactions: snapshotAllReactions(handle.state),
+            armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
             error: serializeError(error),
         })
@@ -1540,10 +1519,10 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
             return
         }
 
-        activeFaultRoute?.remove()
+        activeFault?.route.remove()
         const route = handle.rest.respond("POST /channels/:id/messages", (request) => {
             route.remove()
-            if (activeFaultRoute === route) activeFaultRoute = undefined
+            if (activeFault?.route === route) activeFault = undefined
             // Use the unsliced REST count so rejected indexes stay aligned with say() after 80+ requests
             const sendCount = handle.totalSendCount()
             if (sendCount > 0) rejectedSendIndexes.add(sendCount - 1)
@@ -1571,7 +1550,7 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
                 body,
             }
         })
-        activeFaultRoute = route
+        activeFault = { fault, route }
 
         const note =
             fault === "429"
@@ -1603,8 +1582,8 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
 }
 
 function handleClearFault(requestId: number): void {
-    activeFaultRoute?.remove()
-    activeFaultRoute = undefined
+    activeFault?.route.remove()
+    activeFault = undefined
     post({
         type: "faultCleared",
         requestId,

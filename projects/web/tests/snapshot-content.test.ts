@@ -80,3 +80,105 @@ test("The compatibility repair does not hide current or unrelated fixed-length r
         assert.equal(referenceTextProblems(model.entries).length, 3)
     }
 })
+
+const nightly124 = { version: "1004.0.0-nightly.20261130.124", sourceCommit: "0529a482a721392f4ea6bd17f0b8da44e590e86c" }
+
+function onManyFixture(): { entries: Entry[] } {
+    const makeEntry = (key: "js-ts" | "effect", title: string, importPath: string): Entry => ({
+        key,
+        title,
+        importPath,
+        url: `/docs/api/${key}/`,
+        doc: {},
+        uncategorized: [],
+        categories: [{
+            title: "Client",
+            slug: "client-and-lifecycle",
+            url: `/docs/api/${key}/client-and-lifecycle/`,
+            top: [],
+            items: [{
+                kind: "interface",
+                name: "Client",
+                anchor: "client",
+                url: `/docs/api/${key}/client/`,
+                members: [{
+                    kind: "method",
+                    name: "onMany",
+                    signatures: [{
+                        tp: [{ n: "K" }],
+                        p: [
+                            { n: "events", t: { k: "op", op: "readonly", t: { k: "tuple", t: [{ r: "K" }, { r: "K" }] } } },
+                            { n: "handler", t: "unknown" },
+                        ],
+                        r: "unknown",
+                    }],
+                }],
+            }],
+        }],
+    })
+    return {
+        entries: [
+            makeEntry("js-ts", "JavaScript and TypeScript", "@neontechspace/fluxerly"),
+            makeEntry("effect", "Effect", "@neontechspace/fluxerly/effect"),
+        ],
+    }
+}
+
+test("Nightly .124 Client.onMany signatures repair cleanly for js-ts and effect while other snapshots stay untouched", () => {
+    const original = onManyFixture()
+    const file = fileOf(original)
+    assert.equal(referenceTextProblems(original.entries).length, 2)
+
+    const repaired = JSON.parse(snapshotContent(nightly124, file)) as { entries: Entry[] }
+    assert.deepEqual(referenceTextProblems(repaired.entries), [])
+    const text = checkedText(referenceText(repaired.entries, context), referenceTextProblems(repaired.entries))
+    for (const entry of repaired.entries) {
+        const item = entry.categories[0]!.items[0]!
+        assert.equal(item.kind, "interface")
+        const parameter = item.members![0]!.signatures![0]!.p[0]!
+        assert.deepEqual(parameter.t, {
+            k: "op",
+            op: "readonly",
+            t: { k: "tuple", t: [{ r: "K" }, { k: "rest", t: { k: "arr", t: { r: "K" } } }] },
+        })
+        assert.match(typeHtml(parameter.t), /\.\.\./)
+    }
+    assert.match(text, /onMany<K>\(events: readonly \[K, \.\.\.K\[\]\], handler: unknown\)/)
+    assert.equal(file.content, JSON.stringify(original), "The snapshot asset stays unchanged")
+    assert.equal(snapshotContent(nightly124, { ...file, path: "guides/index.md" }), file.content)
+    assert.equal(snapshotContent(nightly124, { ...file, content: JSON.stringify(repaired) }), JSON.stringify(repaired))
+
+    // Other versions, commits and non-matching shapes are never silently repaired
+    for (const other of [
+        { ...nightly124, version: "1004.0.0-nightly.20261201.125" },
+        { ...nightly124, sourceCommit: "1111111111111111111111111111111111111111" },
+        stable,
+    ]) {
+        assert.equal(snapshotContent(other, file), file.content)
+        const unchanged = JSON.parse(snapshotContent(other, file)) as { entries: Entry[] }
+        assert.equal(referenceTextProblems(unchanged.entries).length, 2)
+    }
+
+    for (const change of [
+        (model: { entries: Entry[] }) => { model.entries[0]!.key = "testing" },
+        (model: { entries: Entry[] }) => { model.entries[0]!.categories[0]!.items[0]!.name = "OtherClient" },
+        (model: { entries: Entry[] }) => {
+            const item = model.entries[0]!.categories[0]!.items[0]!
+            if (item.kind === "interface") item.members![0]!.name = "on"
+        },
+        (model: { entries: Entry[] }) => {
+            const item = model.entries[0]!.categories[0]!.items[0]!
+            if (item.kind === "interface") item.members![0]!.signatures![0]!.p[0]!.n = "names"
+        },
+        (model: { entries: Entry[] }) => {
+            const item = model.entries[0]!.categories[0]!.items[0]!
+            if (item.kind === "interface") item.members![0]!.signatures![0]!.p[0]!.t = { k: "op", op: "readonly", t: { k: "tuple", t: ["string", "string"] } }
+        },
+    ]) {
+        const mutated = onManyFixture()
+        change(mutated)
+        const result = JSON.parse(snapshotContent(nightly124, fileOf(mutated))) as { entries: Entry[] }
+        assert.deepEqual(result.entries[0], mutated.entries[0])
+        assert.equal(referenceTextProblems([result.entries[0]!]).length, 1)
+    }
+})

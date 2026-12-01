@@ -1,10 +1,18 @@
 // Zero-backend, isolated browser SDK sandbox running the real @neontechspace/fluxerly SDK + createTestBot
 // inside a sandbox="allow-scripts" iframe (opaque origin, connect-src 'none') communicating strictly via postMessage
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
+import {
+    useCallback,
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+    type CSSProperties,
+    type KeyboardEvent as ReactKeyboardEvent,
+    type PointerEvent as ReactPointerEvent,
+} from "react"
 import {
     ArrowClockwiseIcon,
-    CaretDownIcon,
-    CaretRightIcon,
     CheckIcon,
     CopyIcon,
     DownloadSimpleIcon,
@@ -28,15 +36,12 @@ import type {
     ParentToSandboxMessage,
     SandboxBotReply,
     SandboxConsoleEntry,
-    SandboxEmbed,
     SandboxErrorPayload,
     SandboxFaultKind,
-    SandboxLogEntry,
     SandboxMessageEdit,
     SandboxMode,
     SandboxPersona,
     SandboxReaction,
-    SandboxRestEntry,
     SandboxTelemetry,
     SandboxToParentMessage,
 } from "../playground-runtime/protocol"
@@ -44,38 +49,28 @@ import CodeEditor, { type CodeEditorJumpTarget } from "./CodeEditor"
 import type { TsChannel, TsDiagnostic } from "../playground-ts/protocol"
 import { playgroundTsClient, type TsClientStatus } from "./ts-client"
 import { getPreset, playgroundPresets, type PlaygroundPreset } from "./playground-presets"
+import { PlaygroundInspector, type InspectorFocusRequest } from "./PlaygroundInspector"
+import {
+    copyText,
+    hasPersonaReacted,
+    isErrorLogLevel,
+    PlaygroundChatList,
+    type ChatItem,
+    type RightTab,
+} from "./PlaygroundRenderers"
 import "./playground.css"
 
-type RightTab = "channel" | "logs" | "rest" | "gateway"
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
-type LogFilter = "info" | "all" | "warn" | "console"
+type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
+const inspectorTabs: readonly RightTab[] = ["logs", "rest", "gateway"]
+const channelOnlyTabs: readonly RightTab[] = ["channel"]
 const splitStorageKey = "fluxerly.playground.split.v1"
 const defaultSplitPct = 54
 const minSplitPct = 34
 const maxSplitPct = 66
-
-interface ChatItem {
-    readonly id: number
-    readonly messageId?: string
-    readonly channelId?: string
-    readonly kind: "user" | "bot" | "system" | "error" | "console-link"
-    readonly author?: string
-    readonly text: string
-    readonly embeds?: readonly SandboxEmbed[]
-    readonly badge?: string
-    readonly requestId?: number
-    readonly edited?: boolean
-    readonly deleted?: boolean
-    readonly reactions?: readonly SandboxReaction[]
-    readonly consoleCount?: number
-}
-
-type MergedLogItem =
-    | { readonly kind: "console"; readonly time: number; readonly order: number; readonly entry: SandboxConsoleEntry }
-    | { readonly kind: "sdk"; readonly time: number; readonly order: number; readonly index: number; readonly record: SandboxLogEntry }
 
 const emptyTelemetry: SandboxTelemetry = {
     logs: [],
@@ -102,6 +97,10 @@ const personaLabels: Readonly<Record<SandboxPersona, string>> = {
     moderator: "Moderator",
     member: "Member",
     dm: "DM",
+}
+
+function toArmedFault(fault: SandboxFaultKind | null | undefined): ArmedFaultKind | null {
+    return fault && fault !== "disconnect" ? fault : null
 }
 
 function runtimeUrlForChannel(channel: TsChannel): string {
@@ -169,31 +168,6 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
     ].join("")
 }
 
-async function copyText(text: string): Promise<boolean> {
-    try {
-        if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(text)
-            return true
-        }
-    } catch {
-        // Fall through to legacy textarea copy when served over non-localhost HTTP
-    }
-    try {
-        const area = document.createElement("textarea")
-        area.value = text
-        area.setAttribute("readonly", "")
-        area.style.position = "fixed"
-        area.style.opacity = "0"
-        document.body.append(area)
-        area.select()
-        const ok = document.execCommand("copy")
-        area.remove()
-        return ok
-    } catch {
-        return false
-    }
-}
-
 function clampSplit(value: number): number {
     return Math.round(Math.max(minSplitPct, Math.min(maxSplitPct, value)) * 10) / 10
 }
@@ -209,172 +183,6 @@ function offsetToLineCol(source: string, offset: number): { readonly line: numbe
         }
     }
     return { line, column: clamped - lastBreak }
-}
-
-function colorHex(color: number | undefined): string {
-    if (typeof color !== "number" || !Number.isFinite(color)) return "#46e3ef"
-    return `#${Math.max(0, Math.min(0xffffff, Math.round(color))).toString(16).padStart(6, "0")}`
-}
-
-function safeExternalUrl(raw: string | undefined): string | undefined {
-    if (!raw) return undefined
-    return /^https?:\/\//i.test(raw) ? raw : undefined
-}
-
-function formatFluxerTimestamp(unixSeconds: number, style?: string): { readonly label: string; readonly iso: string } {
-    const date = new Date(unixSeconds * 1000)
-    if (!Number.isFinite(date.getTime())) {
-        return { label: `<t:${unixSeconds}${style ? `:${style}` : ""}>`, iso: "" }
-    }
-    const iso = date.toISOString()
-    try {
-        if (style === "R") {
-            const diffSec = Math.round((date.getTime() - Date.now()) / 1000)
-            const abs = Math.abs(diffSec)
-            if (abs < 5) return { label: "just now", iso }
-            const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
-            if (abs < 60) return { label: rtf.format(diffSec, "second"), iso }
-            if (abs < 3600) return { label: rtf.format(Math.round(diffSec / 60), "minute"), iso }
-            if (abs < 86400) return { label: rtf.format(Math.round(diffSec / 3600), "hour"), iso }
-            return { label: rtf.format(Math.round(diffSec / 86400), "day"), iso }
-        }
-        const options: Intl.DateTimeFormatOptions =
-            style === "t"
-                ? { timeStyle: "short" }
-                : style === "T"
-                  ? { timeStyle: "medium" }
-                  : style === "d"
-                    ? { dateStyle: "short" }
-                    : style === "D"
-                      ? { dateStyle: "long" }
-                      : style === "F"
-                        ? { dateStyle: "full", timeStyle: "short" }
-                        : { dateStyle: "medium", timeStyle: "short" }
-        return { label: new Intl.DateTimeFormat("en", options).format(date), iso }
-    } catch {
-        return { label: iso, iso }
-    }
-}
-
-function formatIsoTimestamp(iso: string): string {
-    const parsed = Date.parse(iso)
-    if (!Number.isFinite(parsed)) return iso
-    try {
-        return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(parsed))
-    } catch {
-        return iso
-    }
-}
-
-// Safely tokenizes Fluxer timestamps, user mentions, inline code and bold text without HTML injection
-const fluxerInlineRegex = /<t:(-?\d+)(?::([tTdDfFR]))?>|<@!?(\d+)>|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g
-
-function renderFluxerInline(text: string): ReactNode {
-    if (!text) return null
-    const parts: ReactNode[] = []
-    let cursor = 0
-    let keySeq = 0
-    fluxerInlineRegex.lastIndex = 0
-    for (const match of text.matchAll(fluxerInlineRegex)) {
-        const index = match.index ?? 0
-        if (index > cursor) parts.push(text.slice(cursor, index))
-        if (match[1] !== undefined) {
-            const { label, iso } = formatFluxerTimestamp(Number(match[1]), match[2])
-            parts.push(
-                <time key={`t-${keySeq++}`} className="pg-fx-time" dateTime={iso || undefined}>
-                    {label}
-                </time>,
-            )
-        } else if (match[3] !== undefined) {
-            parts.push(
-                <span key={`m-${keySeq++}`} className="pg-fx-mention">
-                    @{match[3]}
-                </span>,
-            )
-        } else if (match[4] !== undefined) {
-            parts.push(
-                <code key={`c-${keySeq++}`} className="pg-fx-code">
-                    {match[4]}
-                </code>,
-            )
-        } else if (match[5] !== undefined) {
-            parts.push(<strong key={`b-${keySeq++}`}>{match[5]}</strong>)
-        }
-        cursor = index + match[0].length
-    }
-    if (cursor === 0) return text
-    if (cursor < text.length) parts.push(text.slice(cursor))
-    return parts
-}
-
-function formatLogMessage(record: SandboxLogEntry): string {
-    const raw = record.message
-    const errMsg = record.errorMessage
-    if (!errMsg) return raw
-    const suffix = `: ${errMsg}`
-    if (raw.length > suffix.length && raw.endsWith(suffix)) return raw.slice(0, -suffix.length)
-    const index = raw.indexOf(`${suffix} (`)
-    if (index > 0) return `${raw.slice(0, index)}${raw.slice(index + suffix.length)}`
-    return raw
-}
-
-function formatRetrySummary(record: SandboxLogEntry): string | null {
-    if (record.errorRetryable === undefined) return null
-    if (record.errorRetryable) {
-        return record.errorRetryAfterMs !== undefined ? `Safe to retry after ${record.errorRetryAfterMs} ms` : "Safe to retry"
-    }
-    return "Do not retry unchanged"
-}
-
-function statusToneForCode(status: number | undefined): "ok" | "warn" | "err" | "neutral" {
-    if (status === undefined) return "neutral"
-    if (status >= 200 && status < 300) return "ok"
-    if (status === 429) return "warn"
-    if (status >= 400) return "err"
-    return "neutral"
-}
-
-function isErrorLogLevel(level: string): boolean {
-    return level === "error" || level === "fatal"
-}
-
-function EmbedPreview({ embed }: { readonly embed: SandboxEmbed }) {
-    const titleUrl = safeExternalUrl(embed.url)
-    const timestampLabel = embed.timestamp ? formatIsoTimestamp(embed.timestamp) : undefined
-    return (
-        <div className="pg-embed-card" style={{ borderLeftColor: colorHex(embed.color) }}>
-            {embed.authorName && <div className="pg-embed-author">{embed.authorName}</div>}
-            {embed.title && (
-                <div className="pg-embed-title">
-                    {titleUrl ? (
-                        <a className="pg-embed-title-link" href={titleUrl} target="_blank" rel="noopener noreferrer">
-                            {embed.title}
-                        </a>
-                    ) : (
-                        embed.title
-                    )}
-                </div>
-            )}
-            {embed.description && <div className="pg-embed-desc">{renderFluxerInline(embed.description)}</div>}
-            {embed.fields.length > 0 && (
-                <div className="pg-embed-fields">
-                    {embed.fields.map((field, index) => (
-                        <div key={index} className="pg-embed-field" data-inline={field.inline || undefined}>
-                            <span className="pg-embed-fname">{field.name}</span>
-                            <span className="pg-embed-fval">{renderFluxerInline(field.value)}</span>
-                        </div>
-                    ))}
-                </div>
-            )}
-            {(embed.footerText || timestampLabel) && (
-                <div className="pg-embed-footer">
-                    {embed.footerText}
-                    {embed.footerText && timestampLabel ? " · " : ""}
-                    {timestampLabel}
-                </div>
-            )}
-        </div>
-    )
 }
 
 export interface PlaygroundProps {
@@ -426,21 +234,21 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [draft, setDraft] = useState("")
     const [persona, setPersona] = useState<SandboxPersona>("owner")
     const [sending, setSending] = useState(false)
-    const [armedFault, setArmedFault] = useState<Exclude<SandboxFaultKind, "disconnect"> | null>(null)
+    const [armedFault, setArmedFault] = useState<ArmedFaultKind | null>(null)
     const [faultMenuOpen, setFaultMenuOpen] = useState(false)
     const [guideExpanded, setGuideExpanded] = useState(true)
     const faultMenuRef = useRef<HTMLDivElement>(null)
+    const faultTriggerRef = useRef<HTMLButtonElement>(null)
 
     const [rightTab, setRightTab] = useState<RightTab>("channel")
-    const [logFilter, setLogFilter] = useState<LogFilter>("info")
     const [consoleEntries, setConsoleEntries] = useState<SandboxConsoleEntry[]>([])
     const [telemetry, setTelemetry] = useState<SandboxTelemetry>(emptyTelemetry)
     const [tabPulse, setTabPulse] = useState<{ logs: number; rest: number; gateway: number }>({ logs: 0, rest: 0, gateway: 0 })
     const [unseenLogErrors, setUnseenLogErrors] = useState(0)
-    const [focusedRequestId, setFocusedRequestId] = useState<number | null>(null)
-    const [expandedRest, setExpandedRest] = useState<Record<number, boolean>>({})
-    const [expandedGateway, setExpandedGateway] = useState<Record<number, boolean>>({})
-    const [copiedCardKey, setCopiedCardKey] = useState<string | null>(null)
+    const [runResetSeq, setRunResetSeq] = useState(0)
+    const [focusRequest, setFocusRequest] = useState<InspectorFocusRequest | null>(null)
+    const [consoleFocusSeq, setConsoleFocusSeq] = useState(0)
+    const focusSeqRef = useRef(0)
 
     const prevCountsRef = useRef<{ logs: number; rest: number; gateway: number; logErrors: number }>({
         logs: 0,
@@ -452,12 +260,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const lastInspectorTabRef = useRef<InspectorTab>("logs")
 
     const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "ready" | "too-large">("idle")
-    const [codeCopied, setCodeCopied] = useState(false)
+    const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
+    const [downloadStatus, setDownloadStatus] = useState<"idle" | "downloaded" | "failed">("idle")
+    const [statusAnnouncement, setStatusAnnouncement] = useState("")
     const [confirmReset, setConfirmReset] = useState(false)
     const shareTimerRef = useRef<number | undefined>(undefined)
     const copyCodeTimerRef = useRef<number | undefined>(undefined)
+    const downloadTimerRef = useRef<number | undefined>(undefined)
+    const announceTimerRef = useRef<number | undefined>(undefined)
     const confirmResetTimerRef = useRef<number | undefined>(undefined)
-    const copiedCardTimerRef = useRef<number | undefined>(undefined)
 
     const [tsDiagnostics, setTsDiagnostics] = useState<readonly TsDiagnostic[]>([])
     const [problemsOpen, setProblemsOpen] = useState(false)
@@ -480,8 +291,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const chatInputRef = useRef<HTMLInputElement>(null)
     const lastScrolledChatIdRef = useRef(0)
     const tabRefs = useRef<Partial<Record<RightTab, HTMLButtonElement | null>>>({})
-    const restRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
-    const logRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
     const sentHistoryRef = useRef<string[]>([])
     const historyIndexRef = useRef(-1)
     const savedDraftRef = useRef("")
@@ -492,10 +301,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const hashSettledRef = useRef(hashSettled)
     const rightTabRef = useRef(rightTab)
     const mobilePaneRef = useRef(mobilePane)
-    const pendingSayRef = useRef<{ readonly beforeWaits: number; readonly beforeReqCount: number; readonly faultWas: string | null }>({
+    const narrowViewportRef = useRef(narrowViewport)
+    const lastReqIndexRef = useRef(0)
+    const pendingSayRef = useRef<{ readonly beforeWaits: number; readonly beforeLastReqIndex: number; readonly faultWas: ArmedFaultKind | null }>({
         beforeWaits: 0,
-        beforeReqCount: 0,
+        beforeLastReqIndex: 0,
         faultWas: null,
+    })
+    const pendingReactRef = useRef<{ readonly beforeLastReqIndex: number }>({
+        beforeLastReqIndex: 0,
     })
 
     latestCodeRef.current = code
@@ -504,6 +318,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     hashSettledRef.current = hashSettled
     rightTabRef.current = rightTab
     mobilePaneRef.current = mobilePane
+    narrowViewportRef.current = narrowViewport
+    lastReqIndexRef.current = telemetry.requests.at(-1)?.index ?? 0
 
     const clearRunWatchdog = useCallback(() => {
         if (runTimeoutRef.current !== undefined) {
@@ -512,14 +328,29 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         }
     }, [])
 
+    const announceStatus = useCallback((message: string) => {
+        if (announceTimerRef.current !== undefined) window.clearTimeout(announceTimerRef.current)
+        setStatusAnnouncement(message)
+        announceTimerRef.current = window.setTimeout(() => setStatusAnnouncement(""), 2500)
+    }, [])
+
     const appendChat = useCallback((items: readonly ChatItem[]) => {
         setChat((previous) => [...previous, ...items].slice(-maxChatItems))
+    }, [])
+
+    const closeFaultMenu = useCallback((restoreFocus = false) => {
+        const focusInside = Boolean(faultMenuRef.current?.contains(document.activeElement))
+        setFaultMenuOpen(false)
+        if (restoreFocus && focusInside) {
+            faultTriggerRef.current?.focus()
+        }
     }, [])
 
     const activePreset: PlaygroundPreset = getPreset(presetId)
     const hasEditsFromPreset = code !== activePreset.code
     const isDirty = lastRan !== null && (lastRan.code !== code || lastRan.mode !== mode)
-    const hasUserMessage = chat.some((item) => item.kind === "user")
+    const hasUserMessage = useMemo(() => chat.some((item) => item.kind === "user"), [chat])
+    const logsVisible = rightTab === "logs" && (!narrowViewport || mobilePane === "inspector")
 
     useEffect(() => {
         const update = () => setStill(getExperience() === "still")
@@ -567,7 +398,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             if (!faultMenuRef.current?.contains(event.target as Node)) setFaultMenuOpen(false)
         }
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setFaultMenuOpen(false)
+            if (event.key === "Escape") closeFaultMenu(true)
         }
         document.addEventListener("pointerdown", onPointerDown)
         document.addEventListener("keydown", onKeyDown)
@@ -575,7 +406,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             document.removeEventListener("pointerdown", onPointerDown)
             document.removeEventListener("keydown", onKeyDown)
         }
-    }, [faultMenuOpen])
+    }, [closeFaultMenu, faultMenuOpen])
 
     const logsCount = consoleEntries.length + telemetry.logs.length
     const restCount = telemetry.requests.length
@@ -594,9 +425,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
             return
         }
-        const bumpLogs = rightTab !== "logs" && next.logs > prev.logs
-        const bumpRest = rightTab !== "rest" && next.rest > prev.rest
-        const bumpGateway = rightTab !== "gateway" && next.gateway > prev.gateway
+        const inspectorShowing = !narrowViewport || mobilePane === "inspector"
+        const isLogsVisible = rightTab === "logs" && inspectorShowing
+        const isRestVisible = rightTab === "rest" && inspectorShowing
+        const isGatewayVisible = rightTab === "gateway" && inspectorShowing
+        const bumpLogs = !isLogsVisible && next.logs > prev.logs
+        const bumpRest = !isRestVisible && next.rest > prev.rest
+        const bumpGateway = !isGatewayVisible && next.gateway > prev.gateway
         if (bumpLogs || bumpRest || bumpGateway) {
             setTabPulse((current) => ({
                 logs: bumpLogs ? current.logs + 1 : current.logs,
@@ -604,13 +439,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 gateway: bumpGateway ? current.gateway + 1 : current.gateway,
             }))
         }
-        if (rightTab !== "logs" && next.logErrors > prev.logErrors) {
+        if (!isLogsVisible && next.logErrors > prev.logErrors) {
             setUnseenLogErrors((count) => count + (next.logErrors - prev.logErrors))
         }
-        if (mobilePane === "code" && (next.logs > prev.logs || next.rest > prev.rest || next.gateway > prev.gateway)) {
-            setMobileUnread((current) => ({ ...current, inspector: true }))
+        if (narrowViewport && mobilePane !== "inspector" && (next.logs > prev.logs || next.rest > prev.rest || next.gateway > prev.gateway)) {
+            setMobileUnread((current) => (current.inspector ? current : { ...current, inspector: true }))
         }
-    }, [logsCount, restCount, gatewayCount, totalLogErrors, rightTab, mobilePane, bootState, running, hashSettled, sharedPendingRun])
+    }, [logsCount, restCount, gatewayCount, totalLogErrors, rightTab, mobilePane, narrowViewport, bootState, running, hashSettled, sharedPendingRun])
 
     // Restore shared code from URL hash (#s=...) or preset hash (#results, #effect, etc.) on mount.
     // Shared snippets (#s=...) never execute automatically on arrival; the visitor reviews and clicks Run explicitly
@@ -747,8 +582,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             clearRunWatchdog()
             if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
             if (copyCodeTimerRef.current !== undefined) window.clearTimeout(copyCodeTimerRef.current)
+            if (downloadTimerRef.current !== undefined) window.clearTimeout(downloadTimerRef.current)
+            if (announceTimerRef.current !== undefined) window.clearTimeout(announceTimerRef.current)
             if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
-            if (copiedCardTimerRef.current !== undefined) window.clearTimeout(copiedCardTimerRef.current)
         },
         [clearRunWatchdog],
     )
@@ -761,9 +597,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setRightTab(next)
         if (next !== "channel") {
             lastInspectorTabRef.current = next
-            setMobileUnread((current) => ({ ...current, inspector: false }))
+            setMobileUnread((current) => (current.inspector ? { ...current, inspector: false } : current))
         } else {
-            setMobileUnread((current) => ({ ...current, channel: false }))
+            setMobileUnread((current) => (current.channel ? { ...current, channel: false } : current))
         }
         if (next === "logs") {
             setUnseenLogErrors(0)
@@ -818,7 +654,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             deleted: true,
                         }
                     }
-                    if (reactions && Object.hasOwn(reactions, item.messageId)) {
+                    if (!nextItem.deleted && reactions && Object.hasOwn(reactions, item.messageId)) {
                         nextItem = {
                             ...nextItem,
                             reactions: reactions[item.messageId],
@@ -873,9 +709,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             setFaultMenuOpen(false)
             setConsoleEntries([])
             setChat([])
-            setExpandedRest({})
-            setExpandedGateway({})
-            setFocusedRequestId(null)
+            setRunResetSeq((seq) => seq + 1)
+            setFocusRequest(null)
             setUnseenLogErrors(0)
             setGuideExpanded(true)
             postToSandbox({ type: "run", runId, code: targetCode, mode: targetMode })
@@ -1013,9 +848,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 setTelemetry(data.telemetry)
                 const pending = pendingSayRef.current
                 const retried = data.telemetry.counters.rateLimitWaits > pending.beforeWaits
-                setArmedFault(null)
+                const nextArmedFault = toArmedFault(data.armedFault)
+                setArmedFault(nextArmedFault)
 
-                const newRequests = data.telemetry.requests.slice(pending.beforeReqCount)
+                const newRequests = data.telemetry.requests.filter((req) => req.index > pending.beforeLastReqIndex)
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
 
                 if (!data.ok && data.error) {
@@ -1033,7 +869,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         retried,
                         requestId: latestRequestId,
                     })
-                } else if (pending.faultWas === "403" || pending.faultWas === "404") {
+                } else if ((pending.faultWas === "403" || pending.faultWas === "404") && nextArmedFault !== pending.faultWas) {
                     appendChat([
                         {
                             id: chatSeqRef.current++,
@@ -1052,8 +888,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         },
                     ])
                 }
-                if (mobilePaneRef.current === "code") {
-                    setMobileUnread((current) => ({ ...current, channel: true }))
+                if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                    setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
                 return
             }
@@ -1062,7 +898,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 if (data.requestId !== activeReactIdRef.current) return
                 setSending(false)
                 setTelemetry(data.telemetry)
-                const latestRequestId = [...data.telemetry.requests].reverse().find((req) => req.requestId !== undefined)?.requestId
+                setArmedFault(toArmedFault(data.armedFault))
+                const newRequests = data.telemetry.requests.filter((req) => req.index > pendingReactRef.current.beforeLastReqIndex)
+                const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 if (!data.ok && data.error) {
                     appendChat([
                         {
@@ -1077,6 +915,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     durationMs: data.durationMs,
                     requestId: latestRequestId,
                 })
+                if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                    setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
+                }
                 return
             }
 
@@ -1143,45 +984,39 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         if (log) log.scrollTop = log.scrollHeight
     }, [chat, rightTab, sending])
 
-    // Scroll highlighted #requestId row into view when cross-linking between Chat, Logs and REST
-    useEffect(() => {
-        if (focusedRequestId === null) return
-        const targetMap = rightTab === "rest" ? restRowRefs.current : rightTab === "logs" ? logRowRefs.current : null
-        const node = targetMap?.get(focusedRequestId)
-        if (node) {
-            node.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "nearest" })
-        }
-    }, [focusedRequestId, rightTab, still, logFilter])
-
     const jumpToRequest = useCallback(
         (requestId: number, destination: "rest" | "logs") => {
-            setFocusedRequestId(requestId)
-            if (destination === "logs") {
-                const matchingLog = telemetry.logs.find((entry) => entry.requestId === requestId)
-                if (matchingLog && matchingLog.level === "debug") {
-                    setLogFilter("all")
-                } else if (logFilter === "console") {
-                    setLogFilter("info")
-                } else if (logFilter === "warn" && matchingLog && matchingLog.level === "info") {
-                    setLogFilter("info")
-                }
-            }
-            if (narrowViewport) setMobilePane("inspector")
+            setFocusRequest({ requestId, destination, seq: ++focusSeqRef.current })
+            if (narrowViewportRef.current) setMobilePane("inspector")
             selectRightTab(destination)
         },
-        [logFilter, narrowViewport, selectRightTab, telemetry.logs],
+        [selectRightTab],
     )
 
+    const openConsoleLogs = useCallback(() => {
+        setConsoleFocusSeq((seq) => seq + 1)
+        if (narrowViewportRef.current) setMobilePane("inspector")
+        selectRightTab("logs")
+    }, [selectRightTab])
+
+    const clearChat = useCallback(() => {
+        setChat([])
+        chatInputRef.current?.focus()
+    }, [])
+
     const onTabKeyDown = (event: { key: string; preventDefault(): void }, current: RightTab) => {
-        const index = rightTabs.indexOf(current)
+        const visibleTabs = narrowViewport ? (mobilePane === "inspector" ? inspectorTabs : channelOnlyTabs) : rightTabs
+        if (visibleTabs.length <= 1) return
+        const index = visibleTabs.indexOf(current)
+        if (index < 0) return
         let nextIndex = -1
-        if (event.key === "ArrowRight") nextIndex = (index + 1) % rightTabs.length
-        else if (event.key === "ArrowLeft") nextIndex = (index - 1 + rightTabs.length) % rightTabs.length
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % visibleTabs.length
+        else if (event.key === "ArrowLeft") nextIndex = (index - 1 + visibleTabs.length) % visibleTabs.length
         else if (event.key === "Home") nextIndex = 0
-        else if (event.key === "End") nextIndex = rightTabs.length - 1
+        else if (event.key === "End") nextIndex = visibleTabs.length - 1
         if (nextIndex < 0) return
         event.preventDefault()
-        const next = rightTabs[nextIndex]!
+        const next = visibleTabs[nextIndex]!
         selectRightTab(next)
         tabRefs.current[next]?.focus()
     }
@@ -1272,7 +1107,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setFaultMenuOpen(false)
         setGuideExpanded(true)
         setUnseenLogErrors(0)
-        setFocusedRequestId(null)
+        setFocusRequest(null)
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
@@ -1302,15 +1137,18 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const copyCurrentCode = async () => {
         if (copyCodeTimerRef.current !== undefined) window.clearTimeout(copyCodeTimerRef.current)
         const ok = await copyText(code)
-        if (ok) {
-            setCodeCopied(true)
-            copyCodeTimerRef.current = window.setTimeout(() => setCodeCopied(false), 1800)
-        }
+        setCopyStatus(ok ? "copied" : "failed")
+        announceStatus(ok ? "Code copied to clipboard" : "Could not copy code to clipboard")
+        copyCodeTimerRef.current = window.setTimeout(() => setCopyStatus("idle"), 2000)
     }
 
     const downloadCurrentBot = () => {
+        if (downloadTimerRef.current !== undefined) window.clearTimeout(downloadTimerRef.current)
         const runnable = toRunnableBot(code, mode)
-        downloadStarterFile(activePreset.filename, runnable)
+        const ok = downloadStarterFile(activePreset.filename, runnable)
+        setDownloadStatus(ok ? "downloaded" : "failed")
+        announceStatus(ok ? `Downloaded ${activePreset.filename}` : `Could not download ${activePreset.filename}`)
+        downloadTimerRef.current = window.setTimeout(() => setDownloadStatus("idle"), 2000)
     }
 
     const sendChat = (text: string) => {
@@ -1329,7 +1167,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         activeSayIdRef.current = requestId
         pendingSayRef.current = {
             beforeWaits: telemetry.counters.rateLimitWaits,
-            beforeReqCount: telemetry.requests.length,
+            beforeLastReqIndex: lastReqIndexRef.current,
             faultWas: armedFault,
         }
         const authorLabel = persona === "owner" ? "you" : `you · ${personaLabels[persona]}`
@@ -1337,21 +1175,25 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         postToSandbox({ type: "say", requestId, content: trimmed, persona })
     }
 
-    const toggleReaction = (item: ChatItem, reaction: SandboxReaction) => {
-        if (!item.messageId || !interactive || sending || running) return
-        setSending(true)
-        const requestId = ++reqSeqRef.current
-        activeReactIdRef.current = requestId
-        postToSandbox({
-            type: "react",
-            requestId,
-            messageId: item.messageId,
-            ...(item.channelId ? { channelId: item.channelId } : {}),
-            emoji: reaction.emoji,
-            action: reaction.byUser ? "remove" : "add",
-            persona,
-        })
-    }
+    const toggleReaction = useCallback(
+        (item: ChatItem, reaction: SandboxReaction) => {
+            if (!item.messageId || !interactive || sending || running) return
+            setSending(true)
+            const requestId = ++reqSeqRef.current
+            activeReactIdRef.current = requestId
+            pendingReactRef.current = { beforeLastReqIndex: lastReqIndexRef.current }
+            postToSandbox({
+                type: "react",
+                requestId,
+                messageId: item.messageId,
+                ...(item.channelId ? { channelId: item.channelId } : {}),
+                emoji: reaction.emoji,
+                action: hasPersonaReacted(reaction, persona) ? "remove" : "add",
+                persona,
+            })
+        },
+        [interactive, persona, postToSandbox, running, sending],
+    )
 
     const onChatSubmit = (event: { preventDefault(): void }) => {
         event.preventDefault()
@@ -1386,9 +1228,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         }
     }
 
-    const triggerFault = (fault: SandboxFaultKind) => {
+    const triggerFault = (fault: SandboxFaultKind, fromPopover = false) => {
         if (!interactive || running) return
-        setFaultMenuOpen(false)
+        if (fromPopover) {
+            setFaultMenuOpen(false)
+            faultTriggerRef.current?.focus()
+        } else {
+            closeFaultMenu(true)
+        }
         const requestId = ++reqSeqRef.current
         activeFaultIdRef.current = requestId
         if (fault !== "disconnect" && armedFault === fault) {
@@ -1407,20 +1254,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         postToSandbox({ type: "clearFault", requestId })
     }
 
-    const copyCardJson = async (key: string, payload: string) => {
-        if (copiedCardTimerRef.current !== undefined) window.clearTimeout(copiedCardTimerRef.current)
-        const ok = await copyText(payload)
-        if (ok) {
-            setCopiedCardKey(key)
-            copiedCardTimerRef.current = window.setTimeout(() => setCopiedCardKey(null), 1600)
-        }
-    }
-
     const shareLink = async () => {
         if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
         const token = await encodeShareState({ preset: presetId, mode, sdkChannel, code })
         if (token === null) {
             setShareStatus("too-large")
+            announceStatus("Snippet exceeds the 64 KiB share link limit")
             appendChat([
                 {
                     id: chatSeqRef.current++,
@@ -1435,36 +1274,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         window.history.replaceState(null, "", `#s=${token}`)
         const copied = await copyText(url)
         setShareStatus(copied ? "copied" : "ready")
+        announceStatus(copied ? "Share link copied to clipboard" : "Share link updated in the address bar")
         shareTimerRef.current = window.setTimeout(() => setShareStatus("idle"), 2000)
     }
-
-    const mergedLogs = useMemo<readonly MergedLogItem[]>(() => {
-        const items: MergedLogItem[] = []
-        let seq = 0
-        for (const entry of consoleEntries) {
-            items.push({ kind: "console", time: entry.at, order: seq++, entry })
-        }
-        for (let index = 0; index < telemetry.logs.length; index += 1) {
-            const record = telemetry.logs[index]!
-            items.push({ kind: "sdk", time: record.time, order: seq++, index, record })
-        }
-        items.sort((a, b) => a.time - b.time || a.order - b.order)
-        return items
-    }, [consoleEntries, telemetry.logs])
-
-    const visibleLogs = useMemo(() => {
-        return mergedLogs.filter((item) => {
-            if (logFilter === "all") return true
-            if (logFilter === "console") return item.kind === "console"
-            if (logFilter === "warn") {
-                if (item.kind === "console") return item.entry.level === "warn" || item.entry.level === "error"
-                return item.record.level === "warn" || item.record.level === "error" || item.record.level === "fatal"
-            }
-            // "info" default hides noisy SDK debug frames while keeping info, warn, error, fatal and console.*
-            if (item.kind === "console") return true
-            return item.record.level !== "debug"
-        })
-    }, [mergedLogs, logFilter])
 
     const diagnosticRows = useMemo(() => {
         return tsDiagnostics.map((diag, index) => {
@@ -1516,14 +1328,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
               : shareStatus === "too-large"
                 ? "Too Large to share in URL"
                 : "Share playground URL"
-    const shareLiveMessage =
-        shareStatus === "copied"
-            ? "Share link copied to clipboard"
-            : shareStatus === "ready"
-              ? "Share link updated in the address bar"
-              : shareStatus === "too-large"
-                ? "Snippet exceeds the 64 KiB share link limit"
-                : ""
 
     const splitStyle = { "--pg-split-left": `${splitPct}%` } as CSSProperties
 
@@ -1675,7 +1479,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         {shareButtonText}
                     </button>
                     <span className="sr-only" role="status" aria-live="polite">
-                        {shareLiveMessage}
+                        {statusAnnouncement}
                     </span>
                 </div>
             </div>
@@ -1733,11 +1537,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                     aria-expanded={problemsOpen}
                                     aria-controls={`${baseId}-problems`}
                                     onClick={() => setProblemsOpen((open) => !open)}
-                                    aria-label={`${tsDiagnostics.length} ${tsDiagnostics.length === 1 ? "issue" : "issues"}: Toggle Problems Drawer`}
+                                    aria-label={`${tsDiagnostics.length} ${tsDiagnostics.length === 1 ? "Issue" : "Issues"}: Toggle Problems Drawer`}
                                 >
                                     <WarningCircleIcon size={14} weight="fill" aria-hidden="true" />
                                     <span>
-                                        {tsDiagnostics.length} {tsDiagnostics.length === 1 ? "issue" : "issues"}
+                                        {tsDiagnostics.length} {tsDiagnostics.length === 1 ? "Issue" : "Issues"}
                                     </span>
                                 </button>
                             )}
@@ -1746,20 +1550,44 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             <button
                                 type="button"
                                 className="pg-head-btn"
+                                data-error={copyStatus === "failed" ? "true" : undefined}
                                 onClick={() => void copyCurrentCode()}
-                                aria-label={codeCopied ? "Copied Code" : "Copy Code"}
+                                aria-label={copyStatus === "copied" ? "Copied Code" : copyStatus === "failed" ? "Copy Failed" : "Copy Code"}
                             >
-                                {codeCopied ? <CheckIcon size={15} weight="bold" aria-hidden="true" /> : <CopyIcon size={15} weight="bold" aria-hidden="true" />}
-                                <span className="pg-head-btn-label">{codeCopied ? "Copied" : "Copy"}</span>
+                                {copyStatus === "copied" ? (
+                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : copyStatus === "failed" ? (
+                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : (
+                                    <CopyIcon size={15} weight="bold" aria-hidden="true" />
+                                )}
+                                <span className="pg-head-btn-label">
+                                    {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy Failed" : "Copy"}
+                                </span>
                             </button>
                             <button
                                 type="button"
                                 className="pg-head-btn"
+                                data-error={downloadStatus === "failed" ? "true" : undefined}
                                 onClick={downloadCurrentBot}
-                                aria-label="Download Bot"
+                                aria-label={
+                                    downloadStatus === "downloaded"
+                                        ? `Saved ${activePreset.filename}`
+                                        : downloadStatus === "failed"
+                                          ? "Download Failed"
+                                          : "Download Bot"
+                                }
                             >
-                                <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
-                                <span className="pg-head-btn-label">Download</span>
+                                {downloadStatus === "downloaded" ? (
+                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : downloadStatus === "failed" ? (
+                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : (
+                                    <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
+                                )}
+                                <span className="pg-head-btn-label">
+                                    {downloadStatus === "downloaded" ? "Saved" : downloadStatus === "failed" ? "Download Failed" : "Download"}
+                                </span>
                             </button>
                             <button
                                 type="button"
@@ -1903,8 +1731,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 <span key={`logs-${tabPulse.logs}`} className="pg-vtab-count" data-pulse={tabPulse.logs > 0 || undefined}>
                                     {logsCount}
                                 </span>
-                                {unseenLogErrors > 0 && rightTab !== "logs" && (
-                                    <span className="pg-tab-err-dot" aria-label={`${unseenLogErrors} unseen errors`} />
+                                {unseenLogErrors > 0 && !logsVisible && (
+                                    <>
+                                        <span className="pg-tab-err-dot" aria-hidden="true" />
+                                        <span className="sr-only">
+                                            , {unseenLogErrors} unseen {unseenLogErrors === 1 ? "error" : "errors"}
+                                        </span>
+                                    </>
                                 )}
                             </button>
                             <button
@@ -1950,12 +1783,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         {rightTab === "channel" ? (
                             <div className="pg-right-actions">
                                 {chat.length > 0 && (
-                                    <button
-                                        type="button"
-                                        className="pg-head-btn pg-clear-btn"
-                                        onClick={() => setChat([])}
-                                        aria-label="Clear Chat"
-                                    >
+                                    <button type="button" className="pg-head-btn" onClick={clearChat} aria-label="Clear Chat">
                                         <EraserIcon size={15} weight="bold" aria-hidden="true" />
                                         <span className="pg-head-btn-label">Clear Chat</span>
                                     </button>
@@ -1995,16 +1823,18 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
                                 <div ref={faultMenuRef} className="pg-fault-menu-wrap">
                                     <button
+                                        ref={faultTriggerRef}
                                         type="button"
                                         className="pg-fault-btn pg-fault-trigger"
                                         data-armed={armedFault ? "true" : undefined}
                                         aria-expanded={faultMenuOpen}
                                         aria-controls={`${baseId}-fault-popover`}
+                                        aria-label={armedFault ? `Faults (${armedFault})` : "Faults"}
                                         disabled={!interactive || running}
                                         onClick={() => setFaultMenuOpen((open) => !open)}
                                     >
                                         <SlidersHorizontalIcon size={15} weight="bold" aria-hidden="true" />
-                                        <span>Faults</span>
+                                        <span className="pg-fault-trigger-label">Faults</span>
                                         {armedFault && <span className="pg-fault-badge">{armedFault}</span>}
                                     </button>
                                     <div
@@ -2020,7 +1850,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                             data-armed={armedFault === "429" ? "true" : undefined}
                                             aria-pressed={armedFault === "429"}
                                             disabled={!interactive || running}
-                                            onClick={() => triggerFault("429")}
+                                            onClick={() => triggerFault("429", true)}
                                         >
                                             <LightningIcon size={15} weight="fill" aria-hidden="true" />
                                             <span>Arm HTTP 429</span>
@@ -2031,7 +1861,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                             data-armed={armedFault === "403" ? "true" : undefined}
                                             aria-pressed={armedFault === "403"}
                                             disabled={!interactive || running}
-                                            onClick={() => triggerFault("403")}
+                                            onClick={() => triggerFault("403", true)}
                                         >
                                             <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
                                             <span>Arm HTTP 403</span>
@@ -2040,7 +1870,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                             type="button"
                                             className="pg-fault-btn pg-fault-pop-item"
                                             disabled={!interactive || running}
-                                            onClick={() => triggerFault("disconnect")}
+                                            onClick={() => triggerFault("disconnect", true)}
                                         >
                                             <PlugsIcon size={15} weight="bold" aria-hidden="true" />
                                             <span>Drop WS</span>
@@ -2092,126 +1922,24 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             tabIndex={0}
                             aria-live="polite"
                         >
-                            {guideExpanded || !hasUserMessage ? (
-                                <div className="pg-guide-bar">
-                                    <span className="pg-guide-label">Try</span>
-                                    <span className="pg-guide-text">{activePreset.guide}</span>
-                                    {hasUserMessage && (
-                                        <button
-                                            type="button"
-                                            className="pg-guide-toggle"
-                                            onClick={() => setGuideExpanded(false)}
-                                        >
-                                            Hide Tip
-                                        </button>
-                                    )}
-                                </div>
-                            ) : (
-                                <button
-                                    type="button"
-                                    className="pg-guide-collapsed"
-                                    onClick={() => setGuideExpanded(true)}
-                                >
-                                    <span className="pg-guide-label">Try</span>
-                                    <span>Show Tip</span>
-                                </button>
-                            )}
-
-                            {chat.length === 0 ? (
-                                bootError || runError ? (
-                                    <p className="pg-empty pg-empty-error">
-                                        Bot stopped on a code error. Inspect the error panel under the editor and click Run again
-                                    </p>
-                                ) : sharedPendingRun ? (
-                                    <p className="pg-empty">Shared snippet paused for review. Click Run when you are ready to connect</p>
-                                ) : (
-                                    <p className="pg-empty">Waiting for the in-memory Fluxer gateway to connect</p>
-                                )
-                            ) : (
-                                chat.map((item) => (
-                                    <div key={item.id} className={`pg-msg pg-msg-${item.kind}`} data-deleted={item.deleted || undefined}>
-                                        {item.kind === "console-link" ? (
-                                            <button
-                                                type="button"
-                                                className="pg-console-link"
-                                                onClick={() => {
-                                                    setLogFilter("console")
-                                                    if (narrowViewport) setMobilePane("inspector")
-                                                    selectRightTab("logs")
-                                                }}
-                                            >
-                                                <TerminalWindowIcon size={15} weight="bold" aria-hidden="true" />
-                                                <span>{item.text}</span>
-                                            </button>
-                                        ) : item.kind === "system" || item.kind === "error" ? (
-                                            <div className="pg-sys-line">
-                                                <span>{item.text}</span>
-                                                {item.requestId !== undefined && (
-                                                    <button
-                                                        type="button"
-                                                        className="pg-req-link"
-                                                        onClick={() => jumpToRequest(item.requestId!, item.kind === "error" ? "logs" : "rest")}
-                                                    >
-                                                        #{item.requestId}
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ) : (
-                                            <>
-                                                <div className="pg-msg-meta">
-                                                    <span className="pg-msg-author">{item.author}</span>
-                                                    {item.kind === "bot" && <span className="pg-bot-badge">BOT</span>}
-                                                    {item.edited && <span className="pg-msg-edited">(edited)</span>}
-                                                    {item.badge && <span className="pg-msg-ms">{item.badge}</span>}
-                                                    {item.requestId !== undefined && (
-                                                        <button
-                                                            type="button"
-                                                            className="pg-req-link"
-                                                            onClick={() => jumpToRequest(item.requestId!, "rest")}
-                                                        >
-                                                            #{item.requestId}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                                {item.text && (
-                                                    <p className="pg-msg-text">
-                                                        {item.kind === "bot" && !item.deleted ? renderFluxerInline(item.text) : item.text}
-                                                    </p>
-                                                )}
-                                                {item.embeds?.map((embed, index) => <EmbedPreview key={index} embed={embed} />)}
-                                                {item.reactions && item.reactions.length > 0 && (
-                                                    <div className="pg-reactions" role="group" aria-label="Message Reactions">
-                                                        {item.reactions.map((reaction) => (
-                                                            <button
-                                                                key={reaction.emoji}
-                                                                type="button"
-                                                                className="pg-reaction-pill"
-                                                                data-active={reaction.byUser ? "true" : undefined}
-                                                                aria-pressed={reaction.byUser}
-                                                                disabled={!interactive || sending || running}
-                                                                onClick={() => toggleReaction(item, reaction)}
-                                                            >
-                                                                <span>{reaction.emoji}</span>
-                                                                <span className="pg-reaction-count">{reaction.count}</span>
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                )}
-                                            </>
-                                        )}
-                                    </div>
-                                ))
-                            )}
-                            {sending && (
-                                <div className="pg-msg pg-msg-bot pg-msg-typing" role="status">
-                                    <span className="sr-only">Bot is replying</span>
-                                    <span className="pg-msg-text pg-dots" aria-hidden="true">
-                                        <i />
-                                        <i />
-                                        <i />
-                                    </span>
-                                </div>
-                            )}
+                            <PlaygroundChatList
+                                chat={chat}
+                                sending={sending}
+                                interactive={interactive}
+                                running={running}
+                                bootState={bootState}
+                                bootError={bootError}
+                                runError={runError}
+                                sharedPendingRun={sharedPendingRun}
+                                guideExpanded={guideExpanded}
+                                guideText={activePreset.guide}
+                                hasUserMessage={hasUserMessage}
+                                persona={persona}
+                                onSetGuideExpanded={setGuideExpanded}
+                                onOpenConsoleLogs={openConsoleLogs}
+                                onJumpToRequest={jumpToRequest}
+                                onToggleReaction={toggleReaction}
+                            />
                         </div>
 
                         <div className="pg-quick-bar">
@@ -2304,296 +2032,18 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         </form>
                     </div>
 
-                    <div
-                        className="pg-inspector-body"
-                        role="tabpanel"
-                        id={`${baseId}-panel-logs`}
-                        aria-labelledby={`${baseId}-tab-logs`}
-                        tabIndex={0}
-                        hidden={rightTab !== "logs"}
-                    >
-                        <div className="pg-logs-filter-bar" role="group" aria-label="Log Level Filters">
-                            {(
-                                [
-                                    ["info", "Info+"],
-                                    ["all", "All"],
-                                    ["warn", "Warn & Error"],
-                                    ["console", "Console"],
-                                ] as const
-                            ).map(([value, label]) => (
-                                <button
-                                    key={value}
-                                    type="button"
-                                    className="pg-filter-btn"
-                                    aria-pressed={logFilter === value}
-                                    data-active={logFilter === value ? "true" : undefined}
-                                    onClick={() => setLogFilter(value)}
-                                >
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-                        <div className="pg-log-list">
-                            {visibleLogs.map((item) => {
-                                if (item.kind === "console") {
-                                    const entry = item.entry
-                                    return (
-                                        <div key={`c-${entry.id}`} className="pg-log-row" data-level={entry.level}>
-                                            <span className="pg-log-tag">console.{entry.level}</span>
-                                            <pre className="pg-log-text">{entry.text}</pre>
-                                        </div>
-                                    )
-                                }
-                                const { record, index } = item
-                                const retrySummary = formatRetrySummary(record)
-                                const isFocused = focusedRequestId !== null && record.requestId === focusedRequestId
-                                return (
-                                    <div
-                                        key={`l-${index}`}
-                                        ref={(node) => {
-                                            if (record.requestId !== undefined) {
-                                                if (node) logRowRefs.current.set(record.requestId, node)
-                                                else logRowRefs.current.delete(record.requestId)
-                                            }
-                                        }}
-                                        className="pg-log-row"
-                                        data-level={record.level}
-                                        data-focused={isFocused ? "true" : undefined}
-                                    >
-                                        <span className="pg-log-tag">
-                                            {record.level} · {record.category}
-                                        </span>
-                                        <div className="pg-log-detail">
-                                            <span className="pg-log-code">[{record.code}]</span> {formatLogMessage(record)}
-                                            {record.requestId !== undefined && (
-                                                <button
-                                                    type="button"
-                                                    className="pg-req-link"
-                                                    onClick={() => jumpToRequest(record.requestId!, "rest")}
-                                                >
-                                                    #{record.requestId}
-                                                </button>
-                                            )}
-                                            {record.status !== undefined && <span className="pg-log-kv"> status={record.status}</span>}
-                                            {record.delayMs !== undefined && <span className="pg-log-kv"> delay={record.delayMs}ms</span>}
-                                            {record.hint && record.hint !== record.errorHint && (
-                                                <div className="pg-log-hint">Hint: {record.hint}</div>
-                                            )}
-                                            {record.errorMessage && (
-                                                <div className="pg-log-err">
-                                                    {record.errorName}
-                                                    {record.errorCode ? ` [${record.errorCode}]` : ""}: {record.errorMessage}
-                                                </div>
-                                            )}
-                                            {record.errorHint && <div className="pg-log-hint">Hint: {record.errorHint}</div>}
-                                            {retrySummary && (
-                                                <div className="pg-log-retry" data-retryable={record.errorRetryable || undefined}>
-                                                    Retry: {retrySummary}
-                                                </div>
-                                            )}
-                                            {record.errorValidationErrors && record.errorValidationErrors.length > 0 && (
-                                                <div className="pg-log-validation">
-                                                    <div className="pg-log-validation-label">Validation:</div>
-                                                    {record.errorValidationErrors.map((issue, issueIndex) => (
-                                                        <div key={issueIndex} className="pg-log-validation-item">
-                                                            {issue.path ?? ""}
-                                                            {issue.providerCode ? `${issue.path ? " " : ""}[${issue.providerCode}]` : ""}
-                                                            {issue.path || issue.providerCode ? ": " : ""}
-                                                            {issue.explanation}
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                )
-                            })}
-                            {visibleLogs.length === 0 && (
-                                <p className="pg-empty">
-                                    {mergedLogs.length === 0 ? "No console output or SDK logs yet" : "No log entries match this filter"}
-                                </p>
-                            )}
-                        </div>
-                    </div>
-
-                    <div
-                        className="pg-inspector-body"
-                        role="tabpanel"
-                        id={`${baseId}-panel-rest`}
-                        aria-labelledby={`${baseId}-tab-rest`}
-                        tabIndex={0}
-                        hidden={rightTab !== "rest"}
-                    >
-                        <div className="pg-log-list">
-                            {telemetry.requests.length === 0 ? (
-                                <p className="pg-empty">No REST requests sent yet. Send a command in the Channel tab</p>
-                            ) : (
-                                telemetry.requests.map((req: SandboxRestEntry) => {
-                                    const tone = statusToneForCode(req.status)
-                                    const isOpen = Boolean(expandedRest[req.index])
-                                    const hasDetails = Boolean(req.body || req.responseBody)
-                                    const isFocused = focusedRequestId !== null && req.requestId === focusedRequestId
-                                    const cardKey = `rest-${req.index}`
-                                    const copyPayload = req.responseBody && req.body
-                                        ? `// Request\n${req.body}\n\n// Response\n${req.responseBody}`
-                                        : (req.body ?? req.responseBody ?? "")
-                                    return (
-                                        <div
-                                            key={req.index}
-                                            ref={(node) => {
-                                                if (req.requestId !== undefined) {
-                                                    if (node) restRowRefs.current.set(req.requestId, node)
-                                                    else restRowRefs.current.delete(req.requestId)
-                                                }
-                                            }}
-                                            className="pg-log-row"
-                                            data-level={req.faultInjected || tone === "warn" ? "warn" : tone === "err" ? "error" : "info"}
-                                            data-focused={isFocused ? "true" : undefined}
-                                        >
-                                            <div className="pg-wire-head">
-                                                {req.requestId !== undefined ? (
-                                                    <button
-                                                        type="button"
-                                                        className="pg-req-link"
-                                                        aria-label={`Inspect Logs for Request #${req.requestId}`}
-                                                        onClick={() => jumpToRequest(req.requestId!, "logs")}
-                                                    >
-                                                        #{req.requestId}
-                                                    </button>
-                                                ) : (
-                                                    <span className="pg-log-tag">#{req.index}</span>
-                                                )}
-                                                <span className="pg-log-tag">{req.method}</span>
-                                                {req.status !== undefined && (
-                                                    <span className="pg-http-badge" data-status-tone={tone}>
-                                                        {req.status}
-                                                    </span>
-                                                )}
-                                                <span className="pg-log-code">{req.path}</span>
-                                                {req.faultInjected && <span className="pg-log-kv">(fault responder)</span>}
-                                                {hasDetails && (
-                                                    <button
-                                                        type="button"
-                                                        className="pg-disclosure-btn"
-                                                        aria-expanded={isOpen}
-                                                        onClick={() =>
-                                                            setExpandedRest((prev) => ({ ...prev, [req.index]: !prev[req.index] }))
-                                                        }
-                                                    >
-                                                        {isOpen ? (
-                                                            <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
-                                                        ) : (
-                                                            <CaretRightIcon size={14} weight="bold" aria-hidden="true" />
-                                                        )}
-                                                        <span>{isOpen ? "Collapse" : "Expand"}</span>
-                                                    </button>
-                                                )}
-                                            </div>
-                                            {!isOpen && req.bodyPreview && <pre className="pg-log-text pg-wire-preview">{req.bodyPreview}</pre>}
-                                            {isOpen && hasDetails && (
-                                                <div className="pg-wire-expanded">
-                                                    <div className="pg-wire-toolbar">
-                                                        <button
-                                                            type="button"
-                                                            className="pg-copy-json-btn"
-                                                            onClick={() => void copyCardJson(cardKey, copyPayload)}
-                                                        >
-                                                            {copiedCardKey === cardKey ? (
-                                                                <CheckIcon size={14} weight="bold" aria-hidden="true" />
-                                                            ) : (
-                                                                <CopyIcon size={14} weight="bold" aria-hidden="true" />
-                                                            )}
-                                                            <span>{copiedCardKey === cardKey ? "Copied" : "Copy JSON"}</span>
-                                                        </button>
-                                                    </div>
-                                                    {req.body && (
-                                                        <Fragment>
-                                                            <span className="pg-wire-label">Request Body</span>
-                                                            <pre className="pg-log-text pg-wire-json">{req.body}</pre>
-                                                        </Fragment>
-                                                    )}
-                                                    {req.responseBody && (
-                                                        <Fragment>
-                                                            <span className="pg-wire-label">Response Body</span>
-                                                            <pre className="pg-log-text pg-wire-json">{req.responseBody}</pre>
-                                                        </Fragment>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
-                                    )
-                                })
-                            )}
-                        </div>
-                    </div>
-
-                    <div
-                        className="pg-inspector-body"
-                        role="tabpanel"
-                        id={`${baseId}-panel-gateway`}
-                        aria-labelledby={`${baseId}-tab-gateway`}
-                        tabIndex={0}
-                        hidden={rightTab !== "gateway"}
-                    >
-                        <div className="pg-log-list">
-                            {telemetry.gateway.length === 0 ? (
-                                <p className="pg-empty">No gateway frames recorded yet</p>
-                            ) : (
-                                telemetry.gateway.map((frame) => {
-                                    const isOpen = Boolean(expandedGateway[frame.index])
-                                    const hasPayload = Boolean(frame.payload)
-                                    const cardKey = `gw-${frame.index}`
-                                    return (
-                                        <div key={frame.index} className="pg-log-row" data-level="info">
-                                            <div className="pg-wire-head">
-                                                <span className="pg-log-tag">
-                                                    OP {frame.op} · {frame.opName}
-                                                </span>
-                                                {frame.shardId !== null && <span className="pg-log-kv">shard={frame.shardId}</span>}
-                                                {hasPayload && (
-                                                    <button
-                                                        type="button"
-                                                        className="pg-disclosure-btn"
-                                                        aria-expanded={isOpen}
-                                                        onClick={() =>
-                                                            setExpandedGateway((prev) => ({ ...prev, [frame.index]: !prev[frame.index] }))
-                                                        }
-                                                    >
-                                                        {isOpen ? (
-                                                            <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
-                                                        ) : (
-                                                            <CaretRightIcon size={14} weight="bold" aria-hidden="true" />
-                                                        )}
-                                                        <span>{isOpen ? "Collapse" : "Expand"}</span>
-                                                    </button>
-                                                )}
-                                            </div>
-                                            {!isOpen && <pre className="pg-log-text pg-wire-preview">{frame.summary}</pre>}
-                                            {isOpen && frame.payload && (
-                                                <div className="pg-wire-expanded">
-                                                    <div className="pg-wire-toolbar">
-                                                        <button
-                                                            type="button"
-                                                            className="pg-copy-json-btn"
-                                                            onClick={() => void copyCardJson(cardKey, frame.payload!)}
-                                                        >
-                                                            {copiedCardKey === cardKey ? (
-                                                                <CheckIcon size={14} weight="bold" aria-hidden="true" />
-                                                            ) : (
-                                                                <CopyIcon size={14} weight="bold" aria-hidden="true" />
-                                                            )}
-                                                            <span>{copiedCardKey === cardKey ? "Copied" : "Copy JSON"}</span>
-                                                        </button>
-                                                    </div>
-                                                    <pre className="pg-log-text pg-wire-json">{frame.payload}</pre>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )
-                                })
-                            )}
-                        </div>
-                    </div>
+                    <PlaygroundInspector
+                        baseId={baseId}
+                        rightTab={rightTab}
+                        still={still}
+                        consoleEntries={consoleEntries}
+                        telemetry={telemetry}
+                        runResetSeq={runResetSeq}
+                        focusRequest={focusRequest}
+                        consoleFocusSeq={consoleFocusSeq}
+                        onJumpToRequest={jumpToRequest}
+                        onStatusAnnounce={announceStatus}
+                    />
                 </section>
             </div>
         </div>

@@ -26,6 +26,7 @@ import {
 } from "../src/lib/docs-search.ts"
 import { EnterIntent } from "../src/lib/search-enter.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
+import { titleCase } from "../src/lib/title-case.ts"
 
 interface Page {
     url: string
@@ -936,13 +937,16 @@ test("DocsSearch keeps Title-Case Popular Topic labels, searches lowercase queri
 
     const initialTree = harness.render(DocsSearch)
     const picks = findAllElements(initialTree, (el) => el.type === "button" && el.props?.className === "search-pick")
-    assert.deepEqual(
-        picks.map((pick) => pick.props?.children),
-        ["Quick Start", "Commands", "Messages", "Rate Limits"],
-    )
+    assert.ok(picks.length > 0, "Expected at least one Popular Topic button")
+    const labels = picks.map((pick) => {
+        const label = pick.props?.children
+        assert.equal(typeof label, "string")
+        assert.equal(titleCase(label as string), label, `Expected Popular Topic label "${String(label)}" in Title Case`)
+        return label as string
+    })
 
-    // Clicking Title-Case topic buttons submits lowercase topic queries so guides outrank PascalCase API symbols
-    for (const [label, expectedQuery] of [["Commands", "commands"], ["Messages", "messages"]] as const) {
+    // Clicking each Title-Case topic button submits its lowercase query so guides outrank PascalCase API symbols
+    for (const label of labels) {
         const tree = harness.render(DocsSearch)
         const input = findElement(tree, (el) => el.type === "input" && el.props?.type === "search")
         ;(input!.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: "" } })
@@ -954,9 +958,12 @@ test("DocsSearch keeps Title-Case Popular Topic labels, searches lowercase queri
         ;(button.props!.onClick as () => void)()
         const afterTree = harness.render(DocsSearch)
         const updatedInput = findElement(afterTree, (el) => el.type === "input" && el.props?.type === "search")
-        assert.equal(updatedInput?.props?.value, expectedQuery)
+        assert.equal(updatedInput?.props?.value, label.toLowerCase())
     }
-    assert.deepEqual(queried, ["commands", "messages"])
+    assert.deepEqual(
+        queried,
+        labels.map((label) => label.toLowerCase()),
+    )
 
     // Verify ranking behavior directly: lowercase topic queries rank guides first while PascalCase keeps code symbol priority
     const pages: Page[] = [

@@ -5,13 +5,9 @@ const attachment = { r: "AttachmentInput", h: "/docs/api/js-ts/messages/#attachm
 const embed = { k: "union", t: [{ r: "EmbedInput", h: "/docs/api/js-ts/messages/#embedinput" }, { r: "EmbedBuilder", h: "/docs/api/js-ts/embedbuilder/" }] }
 const builderElements = new Map([["addAttachments", attachment], ["addEmbeds", embed], ["addStickers", "string"]])
 
-export function snapshotContent(snapshot, file) {
-    // TypeDoc lost the labels, rest marker and array wrapper inside these readonly tuples. The release's source
-    // declares one required value followed by any number of that same type, not exactly two values:
-    // https://github.com/NeonTechSpace/Fluxerly.js/blob/eba7baef00bf5caa6228777ed7732880b0daebfd/projects/sdk/src/builders.ts#L196-L231
-    // Restrict the repair to this immutable release and its exact broken shapes. New extraction errors must still fail
-    if (snapshot.version !== "1000.0.0" || snapshot.sourceCommit !== "eba7baef00bf5caa6228777ed7732880b0daebfd" || file.path !== "reference/model.json") return file.content
-    const model = JSON.parse(file.content)
+const brokenOnMany = { k: "op", op: "readonly", t: { k: "tuple", t: [{ r: "K" }, { r: "K" }] } }
+
+function repairV1000MessageBuilder(model) {
     let changed = false
     for (const entry of model.entries.filter((entry) => entry.key === "js-ts"))
         for (const category of entry.categories)
@@ -30,5 +26,42 @@ export function snapshotContent(snapshot, file) {
                     ] } }
                     changed = true
                 }
-    return changed ? JSON.stringify(model) : file.content
+    return changed
+}
+
+function repairNightly124ClientOnMany(model) {
+    let changed = false
+    for (const entry of model.entries.filter((entry) => entry.key === "js-ts" || entry.key === "effect"))
+        for (const category of entry.categories)
+            for (const item of category.items.filter((item) => item.kind === "interface" && item.name === "Client"))
+                for (const member of item.members ?? []) {
+                    if (member.kind !== "method" || member.name !== "onMany" || member.signatures?.length !== 1) continue
+                    const parameters = member.signatures[0].p
+                    if (!Array.isArray(parameters) || parameters.length === 0) continue
+                    const parameter = parameters[0]
+                    if (parameter.n !== "events" || parameter.r || !isDeepStrictEqual(parameter.t, brokenOnMany)) continue
+                    parameter.t = { k: "op", op: "readonly", t: { k: "tuple", t: [
+                        { r: "K" },
+                        { k: "rest", t: { k: "arr", t: { r: "K" } } },
+                    ] } }
+                    changed = true
+                }
+    return changed
+}
+
+export function snapshotContent(snapshot, file) {
+    if (file.path !== "reference/model.json") return file.content
+    // TypeDoc lost the labels, rest marker and array wrapper inside these readonly tuples. Restrict each repair to its
+    // exact immutable release, commit and broken shape so new extraction errors still fail
+    if (snapshot.version === "1000.0.0" && snapshot.sourceCommit === "eba7baef00bf5caa6228777ed7732880b0daebfd") {
+        // https://github.com/NeonTechSpace/Fluxerly.js/blob/eba7baef00bf5caa6228777ed7732880b0daebfd/projects/sdk/src/builders.ts#L196-L231
+        const model = JSON.parse(file.content)
+        return repairV1000MessageBuilder(model) ? JSON.stringify(model) : file.content
+    }
+    if (snapshot.version === "1004.0.0-nightly.20261130.124" && snapshot.sourceCommit === "0529a482a721392f4ea6bd17f0b8da44e590e86c") {
+        // Client.onMany accepts readonly [K, ...K[]], not exactly two event names [K, K]
+        const model = JSON.parse(file.content)
+        return repairNightly124ClientOnMany(model) ? JSON.stringify(model) : file.content
+    }
+    return file.content
 }

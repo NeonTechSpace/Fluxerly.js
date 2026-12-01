@@ -89,6 +89,7 @@ export interface SandboxReaction {
     readonly count: number
     readonly byBot: boolean
     readonly byUser: boolean
+    readonly actors?: readonly SandboxPersona[]
 }
 
 export interface SandboxBotReply {
@@ -143,7 +144,6 @@ export type ParentToSandboxMessage =
           readonly type: "say"
           readonly requestId: number
           readonly content: string
-          readonly authorName?: string
           readonly persona?: SandboxPersona
       }
     | {
@@ -205,6 +205,7 @@ export type SandboxToParentMessage =
           readonly edits?: readonly SandboxMessageEdit[]
           readonly deletedIds?: readonly string[]
           readonly reactions?: Readonly<Record<string, readonly SandboxReaction[]>>
+          readonly armedFault: SandboxFaultKind | null
           readonly telemetry: SandboxTelemetry
           readonly error?: SandboxErrorPayload
       }
@@ -217,6 +218,7 @@ export type SandboxToParentMessage =
           readonly edits: readonly SandboxMessageEdit[]
           readonly deletedIds: readonly string[]
           readonly reactions: Readonly<Record<string, readonly SandboxReaction[]>>
+          readonly armedFault: SandboxFaultKind | null
           readonly telemetry: SandboxTelemetry
           readonly error?: SandboxErrorPayload
       }

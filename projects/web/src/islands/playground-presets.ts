@@ -4,7 +4,6 @@ import type { SandboxMode } from "../playground-runtime/protocol"
 export interface PlaygroundPreset {
     readonly id: string
     readonly label: string
-    readonly tagline: string
     readonly guide: string
     readonly mode: SandboxMode
     readonly filename: string
@@ -16,7 +15,6 @@ export const playgroundPresets: readonly PlaygroundPreset[] = [
     {
         id: "commands",
         label: "Commands",
-        tagline: "Typed arguments, quoted parsing and instant validation replies",
         guide: 'Send !ping or !ban oops below, then edit "Pong!" in bot.ts to watch it update live',
         mode: "default",
         filename: "bot.ts",
@@ -72,7 +70,6 @@ export default defineBot({
     {
         id: "results",
         label: "Results",
-        tagline: "Inspect typed Result failures and describeError hints without crashes",
         guide: "Click 403, send !announce, then open Logs to see Fluxerly return a typed Result with a hint instead of crashing",
         mode: "default",
         filename: "results.ts",
@@ -121,7 +118,6 @@ export default defineBot({
     {
         id: "resilience",
         label: "429 & Resume",
-        tagline: "Arm a real 429 or drop the gateway socket and watch automatic recovery",
         guide: "Click 429, send !ping to watch auto-retry, then send !status to see the counter increase",
         mode: "default",
         filename: "resilience.ts",
@@ -162,7 +158,6 @@ export default defineBot({
     {
         id: "embeds",
         label: "Builders",
-        tagline: "Compose validated embeds, colors, mentions and relative timestamps",
         guide: "Send !release below, then tweak the color hex or fields in embeds.ts to preview live",
         mode: "default",
         filename: "embeds.ts",
@@ -208,7 +203,6 @@ export default defineBot({
     {
         id: "effect",
         label: "Effect 4",
-        tagline: "Run the native Effect 4 API with Effect.gen and typed failure handling",
         guide: "Send !ping, or click 403, send !ping, and open Logs to watch Effect.catch handle the typed error",
         mode: "effect",
         filename: "bot-effect.ts",
