@@ -10,7 +10,7 @@ Use [the repository guide](/docs/REPOSITORY.md) for setup and file locations
 | Package | `@neontechspace/fluxerly`, initially one published package with internal module boundaries |
 | Language | TypeScript 7 |
 | Module format | ECMAScript modules (ESM) |
-| Runtime | Tested against Node.js 26.13 or newer |
+| Runtime | Minimum Node.js 26.13.0 (`>=26.13.0`), with repository checks also running on the development pin in [projects/.node-version](/projects/.node-version) |
 | Internal implementation | Effect 4 |
 | WebSocket transport | `ws`, kept behind internal SDK boundaries |
 | Public entry points | Default JavaScript/TypeScript and Effect, sharing one implementation |
@@ -25,12 +25,14 @@ The SDK supports JavaScript and TypeScript 7.
 TypeScript 6 and earlier are outside the SDK's support policy.
 JavaScript consumers do not need a TypeScript installation
 
-Fluxerly is tested against Node.js 26.13 or newer, the first Node.js 26 Active LTS release.
-Use current security updates within a supported Node.js release line. The development pin is maintained separately from this compatibility floor
+Bots require Node.js 26.13.0 or newer, the first Node.js 26 Active LTS release.
+The repository's tested development version in [projects/.node-version](/projects/.node-version) can move ahead to newer LTS releases without raising the minimum Node.js version required to build or run a bot.
+That minimum rises only when Fluxerly requires a feature from a newer Node.js release.
+Use current security updates within a supported Node.js release line
 
 ### Support policy
 
-- Raising the minimum Node.js version is a breaking change that increases MAJOR
+- Raising the minimum Node.js version happens only when Fluxerly requires a feature from a newer Node.js release and is a breaking change that increases MAJOR
 - A Node.js release line is dropped no sooner than six months after its end of life
 - The Effect peer accepts releases of one Effect major starting at the supported minimum, independently of the development dependency. Raising that minimum or changing the Effect major is a breaking change that increases MAJOR
 
@@ -190,7 +192,7 @@ Documentation placement and the public API documentation completion gate are in 
 | Git line endings | [Git attributes](/.gitattributes) |
 | License | [Apache-2.0](/LICENSE) for the SDK, website code and authored documentation |
 
-The development Node version is pinned in `.node-version`, separately from the SDK's consumer minimum
+The development Node version is pinned in `.node-version` for contributor and CI runs and does not define the minimum Node.js version required to build a bot. Updating `.node-version` to a newer LTS release keeps the SDK's consumer floor unchanged unless Fluxerly requires a Node.js feature from that release
 
 The workspace declares the pnpm range `>=12 <13` through `devEngines.packageManager` in [projects/package.json](/projects/package.json).
 The shared lockfile records the resolved pnpm version, which is reused while it satisfies that range.
@@ -240,7 +242,7 @@ Tests turn both rules off.
 Type tests build Effect values without running them, so they also skip `floatingEffect` and `missingEffectContext`
 
 The SDK build and test tools are installed and configured.
-The workspace's `allowBuilds` policy enables the `esbuild` and `workerd` install scripts and explicitly disables the optional transitive `msgpackr-extract` script.
+The workspace's `allowBuilds` policy enables the `esbuild`, `sharp` and `workerd` install scripts and explicitly disables the optional transitive `msgpackr-extract` script.
 Unreviewed dependency builds still fail installation rather than being enabled globally
 
 Check, version PR, candidate preparation, publication, Website, upstream drift three times a week and daily Effect drift workflows are configured under [.github/workflows](/.github/workflows/).

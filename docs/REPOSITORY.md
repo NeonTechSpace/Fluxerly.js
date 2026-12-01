@@ -66,7 +66,7 @@ Run shared pnpm commands from that directory
 | [projects/package.json](/projects/package.json) | Private workspace root and accepted pnpm major |
 | [projects/pnpm-workspace.yaml](/projects/pnpm-workspace.yaml) | Includes the SDK, release tooling and website in one workspace, and holds the security overrides for parents that pin a vulnerable dependency, each with its reason, and the dependency patches in [projects/patches](/projects/patches/) that an override needs |
 | [projects/pnpm-lock.yaml](/projects/pnpm-lock.yaml) | Shared, generated dependency lockfile for the workspace |
-| [projects/.node-version](/projects/.node-version) | One development Node.js version source |
+| [projects/.node-version](/projects/.node-version) | Development and CI Node.js version pin, separate from the minimum Node.js floor required to build a bot |
 | [.gitattributes](/.gitattributes) | Shared Git text and line-ending rules |
 | [.github/CODEOWNERS](/.github/CODEOWNERS) | Review ownership for the repository, workflows and release tooling |
 | [SECURITY.md](/docs/SECURITY.md) | Supported versions and private vulnerability reporting |

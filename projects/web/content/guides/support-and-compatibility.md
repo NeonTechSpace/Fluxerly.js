@@ -10,7 +10,7 @@ Before production use, check how the application handles failures, restarts and 
 
 | Area              | Current policy                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------ |
-| Runtime           | Tested against Node.js 26.13 or newer                                                            |
+| Runtime           | Node.js 26.13.0 or newer (`>=26.13.0` minimum required to build and run a bot)                   |
 | Modules           | ESM only, with `"type": "module"` in `package.json` or `.mjs` files                              |
 | Package managers  | npm, pnpm or Bun installs the package, and Node.js runs the bot                                  |
 | JavaScript        | No TypeScript compiler requirement                                                               |
@@ -20,7 +20,7 @@ Before production use, check how the application handles failures, restarts and 
 | Operating systems | Hosted CI uses Ubuntu. A passing Ubuntu run does not qualify every operating system or container |
 | License           | Free and open source under the Apache License 2.0                                                |
 
-Check the installed package's manifest for its Node.js and Effect requirements. The default API needs Effect internally, and npm, pnpm or Bun normally installs that dependency automatically. Native Effect code must use a version within the Effect peer range listed there (`^4.1.2`), not Effect 3 or an Effect 4 prerelease. Since SDK 1001.0.0 the range starts at Effect 4.1.2, because Effect 4.1.0 fails to type-check in a TypeScript project that has the Node.js types but no `DOM` library
+Check the installed package's manifest for its Node.js and Effect requirements. CI also tests newer Node.js LTS releases, and a newer tested Node.js version does not raise the minimum required to build a bot unless Fluxerly requires a feature from that release. The default API needs Effect internally, and npm, pnpm or Bun normally installs that dependency automatically. Native Effect code must use a version within the Effect peer range listed there (`^4.1.2`), not Effect 3 or an Effect 4 prerelease. Since SDK 1001.0.0 the range starts at Effect 4.1.2, because Effect 4.1.0 fails to type-check in a TypeScript project that has the Node.js types but no `DOM` library
 
 Stable releases follow Epoch Semantic Versioning, so only a new major version or epoch can break existing code, and minor and patch releases are safe to take. Nightly builds can include breaking changes at any time
 

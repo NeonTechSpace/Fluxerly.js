@@ -56,7 +56,7 @@ Fluxer moves fast, and Fluxerly keeps pace. Two channels fit different bots:
 - **Stable:** Releases that passed every check, for bots that value calm
 - **Nightly:** The newest changes as they land, for bots that want them first
 
-Fluxerly is tested against Node.js 26.13 or newer. JavaScript needs no compiler. Use TypeScript 7 to check types or compile TypeScript code, with `@types/node` as a development dependency
+Building and running a bot requires Node.js 26.13.0 or newer (`>=26.13.0`). Repository CI also tests newer Node.js LTS releases without raising that minimum unless Fluxerly requires a newer Node.js feature. JavaScript needs no compiler. Use TypeScript 7 to check types or compile TypeScript code, with `@types/node` as a development dependency
 
 Install the Stable channel with npm, pnpm or Bun:
 
