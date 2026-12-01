@@ -19,7 +19,7 @@
         "test": "node --import ../scripts/no-fluxer-network.mjs --test \"tests/*.test.ts\" \"tests/*.test.js\"",
         "test:search": "node --import ../scripts/no-fluxer-network.mjs scripts/checks/search.mjs",
         "test:browser": "node scripts/checks/sweep.mjs",
-        "test:versions": "node scripts/checks/versions.mjs",
+        "test:versions": "node scripts/checks/versions.mjs && node --import ../scripts/no-fluxer-network.mjs --test \"tests/browser/*.test.js\"",
         "prepare:art": "node scripts/prepare-art.mjs",
         "downloads:fetch": "node scripts/fetch-downloads.mjs"
     },
