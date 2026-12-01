@@ -11,12 +11,20 @@ export interface SandboxConsoleEntry {
     readonly timeMs: number
 }
 
+export interface SandboxValidationError {
+    readonly path?: string
+    readonly providerCode?: string
+    readonly explanation: string
+}
+
 export interface SandboxLogEntry {
     readonly time: number
     readonly level: string
     readonly category: string
     readonly code: string
     readonly message: string
+    readonly hint?: string
+    readonly requestId?: number
     readonly route?: string
     readonly status?: number
     readonly delayMs?: number
@@ -27,6 +35,9 @@ export interface SandboxLogEntry {
     readonly errorCode?: string
     readonly errorMessage?: string
     readonly errorHint?: string
+    readonly errorRetryable?: boolean
+    readonly errorRetryAfterMs?: number
+    readonly errorValidationErrors?: readonly SandboxValidationError[]
 }
 
 export interface SandboxRestEntry {

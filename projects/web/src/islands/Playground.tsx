@@ -22,6 +22,7 @@ import type {
     SandboxEmbed,
     SandboxErrorPayload,
     SandboxFaultKind,
+    SandboxLogEntry,
     SandboxMode,
     SandboxTelemetry,
     SandboxToParentMessage,
@@ -157,6 +158,25 @@ async function copyText(text: string): Promise<boolean> {
 function colorHex(color: number | undefined): string {
     if (typeof color !== "number" || !Number.isFinite(color)) return "#46e3ef"
     return `#${Math.max(0, Math.min(0xffffff, Math.round(color))).toString(16).padStart(6, "0")}`
+}
+
+function formatLogMessage(record: SandboxLogEntry): string {
+    const raw = record.message
+    const errMsg = record.errorMessage
+    if (!errMsg) return raw
+    const suffix = `: ${errMsg}`
+    if (raw.length > suffix.length && raw.endsWith(suffix)) return raw.slice(0, -suffix.length)
+    const index = raw.indexOf(`${suffix} (`)
+    if (index > 0) return `${raw.slice(0, index)}${raw.slice(index + suffix.length)}`
+    return raw
+}
+
+function formatRetrySummary(record: SandboxLogEntry): string | null {
+    if (record.errorRetryable === undefined) return null
+    if (record.errorRetryable) {
+        return record.errorRetryAfterMs !== undefined ? `Safe to retry after ${record.errorRetryAfterMs} ms` : "Safe to retry"
+    }
+    return "Do not retry unchanged"
 }
 
 function EmbedPreview({ embed }: { readonly embed: SandboxEmbed }) {
@@ -1297,20 +1317,50 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                     <pre className="pg-log-text">{entry.text}</pre>
                                 </div>
                             ))}
-                            {telemetry.logs.map((record, index) => (
-                                <div key={`l-${index}`} className="pg-log-row" data-level={record.level}>
-                                    <span className="pg-log-tag">
-                                        {record.level} · {record.category}
-                                    </span>
-                                    <div className="pg-log-detail">
-                                        <span className="pg-log-code">[{record.code}]</span> {record.message}
-                                        {record.status !== undefined && <span className="pg-log-kv"> status={record.status}</span>}
-                                        {record.delayMs !== undefined && <span className="pg-log-kv"> delay={record.delayMs}ms</span>}
-                                        {record.errorMessage && <div className="pg-log-err">{record.errorName}: {record.errorMessage}</div>}
-                                        {record.errorHint && <div className="pg-log-hint">Hint: {record.errorHint}</div>}
+                            {telemetry.logs.map((record, index) => {
+                                const retrySummary = formatRetrySummary(record)
+                                return (
+                                    <div key={`l-${index}`} className="pg-log-row" data-level={record.level}>
+                                        <span className="pg-log-tag">
+                                            {record.level} · {record.category}
+                                        </span>
+                                        <div className="pg-log-detail">
+                                            <span className="pg-log-code">[{record.code}]</span> {formatLogMessage(record)}
+                                            {record.requestId !== undefined && <span className="pg-log-req"> #{record.requestId}</span>}
+                                            {record.status !== undefined && <span className="pg-log-kv"> status={record.status}</span>}
+                                            {record.delayMs !== undefined && <span className="pg-log-kv"> delay={record.delayMs}ms</span>}
+                                            {record.hint && record.hint !== record.errorHint && (
+                                                <div className="pg-log-hint">Hint: {record.hint}</div>
+                                            )}
+                                            {record.errorMessage && (
+                                                <div className="pg-log-err">
+                                                    {record.errorName}
+                                                    {record.errorCode ? ` [${record.errorCode}]` : ""}: {record.errorMessage}
+                                                </div>
+                                            )}
+                                            {record.errorHint && <div className="pg-log-hint">Hint: {record.errorHint}</div>}
+                                            {retrySummary && (
+                                                <div className="pg-log-retry" data-retryable={record.errorRetryable || undefined}>
+                                                    Retry: {retrySummary}
+                                                </div>
+                                            )}
+                                            {record.errorValidationErrors && record.errorValidationErrors.length > 0 && (
+                                                <div className="pg-log-validation">
+                                                    <div className="pg-log-validation-label">Validation:</div>
+                                                    {record.errorValidationErrors.map((issue, issueIndex) => (
+                                                        <div key={issueIndex} className="pg-log-validation-item">
+                                                            {issue.path ?? ""}
+                                                            {issue.providerCode ? `${issue.path ? " " : ""}[${issue.providerCode}]` : ""}
+                                                            {issue.path || issue.providerCode ? ": " : ""}
+                                                            {issue.explanation}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
+                                )
+                            })}
                             {consoleEntries.length === 0 && telemetry.logs.length === 0 && (
                                 <p className="pg-empty">No console output or SDK logs yet</p>
                             )}

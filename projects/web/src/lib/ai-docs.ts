@@ -69,7 +69,7 @@ export function indexText(): string {
     const startHere =
         base === "/docs/"
             ? [
-                  `## Quick skill for AI tools\n\n- [Single-file agent cheatsheet (SKILL.md)](${site}/SKILL.md): Install, starter bot, commands, events, Results, testing, Effect summary and patterns that do not exist`,
+                  `## Quick skill for AI tools\n\n- [Single-file agent cheatsheet (SKILL.md)](${site}/SKILL.md): Install, starter bot, commands, events, Results, structured logging, CLI diagnostics, testing, Effect summary and patterns that do not exist`,
               ]
             : []
     const features = base === "/docs/" ? [`## What Fluxerly includes\n\n${featurePages.map((page) => `- [${page.title}](${site}/${page.slug}/): ${page.summary}`).join("\n")}`] : []

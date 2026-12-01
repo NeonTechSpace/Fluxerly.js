@@ -16,7 +16,7 @@ For gateway signaling and member controls, yes. Today `client.voice` handles joi
 
 ## Which Node.js version is required?
 
-Fluxerly needs Node.js 26.13 or newer and checks the version when it loads. A bot runs as a Node.js program on a computer or server, not inside a web page. See [support and compatibility](/docs/support-and-compatibility/)
+Fluxerly needs Node.js 26.13 or newer and checks the version when runtime entry points load, while `fluxerly doctor` and `fluxerly triage` still run on older releases so they can report the version check cleanly. A bot runs as a Node.js program on a computer or server, not inside a web page. See [support and compatibility](/docs/support-and-compatibility/)
 
 ## Does TypeScript need extra setup?
 

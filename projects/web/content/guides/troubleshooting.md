@@ -7,9 +7,9 @@ search:
     - not answering
 ---
 
-Start with what the bot printed. The client logs startup, readiness, lost connections, rate-limit waits, shutdown and every application error by default. Each readable log line shows its record code in brackets after the category, such as `[lifecycle.connectionLost]`. Then check the operation's [Result](/docs/glossary/#result) or native Effect error. The `describeError(error)` function prints any SDK error with its code, suggested fix and cause chain
+Start with what the bot printed. The client logs startup, readiness, lost connections, rate-limit waits, shutdown and every application error by default. Each readable log line shows its record code in brackets after the category, such as `[lifecycle.connectionLost]`. Then check the operation's [Result](/docs/glossary/#result) or native Effect error. The `describeError(error)` function (or `describeError(error, { color: "auto" })` for terminal styling) prints any SDK error with its code, suggested fix, retry guidance, validation errors and cause chain
 
-The [error and log codes](/docs/codes/) page lists every code with its meaning and fix. Run `fluxerly doctor` in a bot project for an offline static check of Node.js, ESM, `tsconfig.json`, TypeScript 7, Effect and installed package drift, or `fluxerly triage` to investigate a bot or SDK bug with a coding agent (or `fluxerly triage --print` to print the redacted brief). The table below covers the most common log codes
+The [error and log codes](/docs/codes/) page lists every code with its meaning and fix. Run [`fluxerly doctor`](/docs/cli/#check-setup-offline-with-doctor) (adding `--strict` for CI or `--json` for structured output) for an offline static check of Node.js, ESM, `tsconfig.json` `moduleResolution`, TypeScript 7, Effect, local or hoisted `node_modules` drift and POSIX `.env` permissions, or [`fluxerly triage`](/docs/cli/#investigate-failures-with-triage) to investigate a bot or SDK bug with a coding agent, pipe logs through `--log -`, capture a bounded trace with `--run`, `--timeout` and `--debug`, or emit a redacted brief with `--print`, `--out <file>` or `--json` (including an automatic **Detected SDK codes** table). Both `doctor` and `triage` run even on Node.js older than 26.13 to report the version check cleanly. The table below covers the most common log codes
 
 ## Match a log line with its fix
 
@@ -67,7 +67,7 @@ Node.js could not open the file named after `--env-file`. Run the command from t
 Error: Fluxerly needs Node.js 26.13 or newer, but this is Node.js 24.15.0. Install a current Node.js release from https://nodejs.org, then run the bot again
 ```
 
-The SDK checks the Node.js version when it loads. Run `node --version` to see the version in use, install a newer release, and open a new terminal so that it is found first
+The SDK checks the Node.js version when it loads. Run `node --version` to see the version in use, or run `fluxerly doctor` (which still runs on older Node.js releases to report the mismatch alongside other setup checks), install a newer release, and open a new terminal so that it is found first
 
 ## The process fails with a require error
 
@@ -124,7 +124,7 @@ A `client.on` subscription registered with `overflow: "stop"` closes when its qu
 
 ## A request is slow
 
-Enable Debug records for REST with `logging: { categories: { rest: "debug", ratelimit: "debug" } }` or `FLUXERLY_DEBUG=rest,ratelimit`. Each request prints its method, route template, status, duration and attempt, and each rate-limit wait prints its route and delay. Retries and waits are also counted in `diagnostics().counters`
+Enable Debug records for REST with `logging: { categories: { rest: "debug", ratelimit: "debug" } }` or `FLUXERLY_DEBUG=rest,ratelimit`. Each request prints its `requestId` (`#1` in colored output), method, route template, status, duration and attempt, and each rate-limit wait prints the same `requestId`, its route and delay so retries and waits correlate directly. Retries and waits are also counted in `diagnostics().counters`
 
 <details>
 <summary>Queues, deadlines and timeouts after sending</summary>
@@ -151,6 +151,6 @@ Avoid `process.exit()` as a cleanup shortcut. Set `process.exitCode` after appli
 
 ## Keep diagnostics safe and useful
 
-Record the SDK version from the `lifecycle.starting` record, the Node version, the record codes and the output of `describeError`. The SDK masks tokens, Authorization headers, client secrets, invite codes and the user name and password in URLs in every record
+Record the SDK version from the `lifecycle.starting` record, the Node version, the record codes and the output of `describeError`. Alternatively, run `fluxerly triage --out triage.md`, `fluxerly triage --json` or pipe a log through `fluxerly triage --log - --print` to bundle redacted environment facts, static `doctor` checks and detected SDK codes automatically. The SDK masks tokens, Authorization headers, client secrets, invite codes and the user name and password in URLs in every record
 
 Leave unsafe payload logging off when sharing logs. Application error messages and stacks still appear in ordinary logs, so redact message content from those errors too

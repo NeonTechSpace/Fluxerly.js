@@ -22,7 +22,9 @@ const matches = (url, expected) => {
 }
 
 async function evaluateShard({ index, libPath, options, queryEntries, behaviorCases }) {
-    const { answer } = await import(pathToFileURL(libPath).href)
+    const lib = await import(pathToFileURL(libPath).href)
+    const { answer } = lib
+    const limit = lib.rankLimit ?? 48
     // Cache immutable built index files in memory per thread while refusing any non-file fetch
     const fileCache = new Map()
     let failedChunks = 0
@@ -95,6 +97,27 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
     }
 
     const queryChecks = checks
+    // Cutoff-margin diagnostic: Measures how close each api-name and essential query's earliest expected page sits to
+    // ranking's candidate limit, running after answer() timings so latency numbers stay unaffected
+    const nullResults = (await searcher.search(null)).results
+    const urlById = new Map(await Promise.all(nullResults.map(async (item) => [item.id, place((await item.data()).url)])))
+    const cutoffMargins = []
+    for (const { query } of queryEntries) {
+        if (query.kind !== "api-name" && !query.essential) continue
+        const trimmed = query.q.trim()
+        const withoutClient = trimmed.replace(/^\s*client\.(?=[\p{L}\p{N}_]+\.)/iu, "")
+        const searches = [withoutClient]
+        if (/[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(withoutClient)) searches.push(withoutClient.replaceAll(".", " "))
+        const expectedPages = new Set(query.expect.map((expected) => place(expected).split("#")[0]))
+        let bestPos = Infinity
+        for (const term of searches) {
+            const raw = (await searcher.search(term)).results
+            const at = raw.findIndex((item) => expectedPages.has(urlById.get(item.id)?.split("#")[0]))
+            if (at >= 0 && at + 1 < bestPos) bestPos = at + 1
+        }
+        if (Number.isFinite(bestPos)) cutoffMargins.push({ q: query.q, kind: query.kind, essential: Boolean(query.essential), pos: bestPos, limit })
+    }
+
     const behaviorErrors = []
     for (const check of behaviorCases) {
         const result = await answer(check.q, () => false, copies)
@@ -115,7 +138,7 @@ async function evaluateShard({ index, libPath, options, queryEntries, behaviorCa
 
     await searcher.destroy()
     if (checker) await checker.destroy()
-    return { results, checks: queryChecks, behaviorErrors }
+    return { results, checks: queryChecks, cutoffMargins, behaviorErrors }
 }
 
 if (!isMainThread) {
@@ -210,6 +233,7 @@ if (!isMainThread) {
     const results = ordered.map((item) => item.result)
     const times = ordered.map((item) => item.ms)
     const checks = outcomes.reduce((total, outcome) => total + outcome.checks, 0)
+    const cutoffMargins = outcomes.flatMap((outcome) => outcome.cutoffMargins ?? [])
     const behaviorErrors = outcomes.flatMap((outcome) => outcome.behaviorErrors)
 
     function score(list) {
@@ -260,6 +284,20 @@ if (!isMainThread) {
         `Index ${(speed.indexBytes / 1024).toFixed(0)} KiB of word chunks and ${(speed.fragmentBytes / 1024).toFixed(0)} KiB of page fragments. ` +
             `A query took ${speed.medianMs.toFixed(1)} ms at the median and ${speed.p95Ms.toFixed(1)} ms at p95 on ${workers === 1 ? "the main thread" : `${workers} worker threads`} here, and ${checks} empty answers were checked again`,
     )
+    if (cutoffMargins.length) {
+        const limit = cutoffMargins[0].limit
+        const warnAt = Math.floor(limit * 0.75)
+        const worst = [...cutoffMargins].sort((a, b) => b.pos - a.pos)[0]
+        const tight = cutoffMargins.filter((entry) => entry.pos > warnAt).sort((a, b) => b.pos - a.pos)
+        if (tight.length) {
+            console.log(
+                `Cutoff margin warning (${tight.length} api-name or essential ${tight.length === 1 ? "query" : "queries"} past ${warnAt} of ${limit}): ` +
+                    tight.map((entry) => `${JSON.stringify(entry.q)} at #${entry.pos}`).join(", "),
+            )
+        } else {
+            console.log(`Cutoff margin: Worst api-name or essential candidate sat at #${worst.pos} of ${limit} (${JSON.stringify(worst.q)})`)
+        }
+    }
 
     if (args.includes("--failures")) {
         console.log("")

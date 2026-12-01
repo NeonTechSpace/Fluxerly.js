@@ -16,7 +16,7 @@ import { headingKey } from "../../src/lib/docs-search.ts"
 const shortestWord = 4
 
 // The words of a text as search compares them: Lowercase letters and digits, so createTestBot is createtestbot
-const wordsOf = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= shortestWord && /^\p{L}/u.test(word))
+const allWordsOf = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2 && /^\p{L}/u.test(word))
 
 export async function writeSearchWords(site) {
     const index = join(site, "pagefind")
@@ -34,6 +34,7 @@ export async function writeSearchWords(site) {
         // A null query finds every page
         const { results } = await api.search(null)
         const pages = new Map()
+        const shortPages = new Map()
         const texts = new Map()
         const ids = new Map()
         // Each heading's pages and their titles
@@ -47,7 +48,11 @@ export async function writeSearchWords(site) {
         }
         for (const result of results) {
             const data = await result.data()
-            for (const word of new Set(wordsOf(`${data.meta.title ?? ""} ${data.meta.search ?? ""} ${data.raw_content}`))) pages.set(word, (pages.get(word) ?? 0) + 1)
+            const pageText = `${data.meta.title ?? ""} ${data.meta.search ?? ""} ${data.raw_content}`
+            for (const word of new Set(allWordsOf(pageText))) {
+                const map = word.length >= shortestWord ? pages : shortPages
+                map.set(word, (map.get(word) ?? 0) + 1)
+            }
             const headings = data.anchors.filter((anchor) => /^h\d$/i.test(anchor.element) && /\S/.test(anchor.text))
             const title = data.meta.title ?? data.url
             count(texts, headings.map((anchor) => headingKey(anchor.text)), data.url, title)
@@ -65,10 +70,14 @@ export async function writeSearchWords(site) {
             )
         const sharing = { texts: shared(texts), ids: shared(ids) }
         await writeFile(join(index, "headings.json"), JSON.stringify(sharing))
-        // Most common first, so of two equally close words the one more pages use wins
-        const words = [...pages].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([word]) => word)
+        // Most common first, so of two equally close words the one more pages use wins. Parallel counts hold exact page
+        // frequencies so search can weigh rare words without extra index lookups
+        const sorted = [...pages].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        const words = sorted.map(([word]) => word)
+        const counts = sorted.map(([, pageCount]) => pageCount)
+        const short = Object.fromEntries([...shortPages].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])))
         const real = shippable(await realWordsNear(words))
-        await writeFile(join(index, "words.json"), JSON.stringify({ words, real }))
+        await writeFile(join(index, "words.json"), JSON.stringify({ words, counts, short, real }))
         return { words: words.length, real: real.length, shared: Object.keys(sharing.texts).length + Object.keys(sharing.ids).length }
     } finally {
         globalThis.fetch = send

@@ -55,7 +55,7 @@ const toc: TocItem[] = [
                         <dl class="entries ref-code-list">
                             {group.entries.map((entry) => (
                                 <div class="entry" id={codeId("error", entry.code)}>
-                                    <dt class="entry-term">
+                                    <dt class="entry-term" data-pagefind-weight="4">
                                         <Code class="record" text={entry.code} />
                                         <a class="entry-mark" href={`#${codeId("error", entry.code)}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>
                                     </dt>
@@ -127,9 +127,9 @@ const toc: TocItem[] = [
                         <dl class="entries ref-code-list">
                             {group.entries.map((entry) => (
                                 <div class="entry" id={codeId("log", entry.code)}>
-                                    <dt class="entry-term">
+                                    <dt class="entry-term" data-pagefind-weight="4">
                                         <Code class="record" text={entry.code} />
-                                        <span class="ref-levels">
+                                        <span class="ref-levels" data-pagefind-weight="1">
                                             {entry.levels.map((level) => <span class="ref-flag" data-level={level}>{level}</span>)}
                                         </span>
                                         <a class="entry-mark" href={`#${codeId("log", entry.code)}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>

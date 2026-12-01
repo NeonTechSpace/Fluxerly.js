@@ -1132,6 +1132,33 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
     color: var(--color-success);
 }
 
+.pg-log-req {
+    color: var(--color-cyan);
+}
+
+.pg-log-retry {
+    color: var(--color-gold);
+}
+
+.pg-log-retry[data-retryable] {
+    color: var(--color-success);
+}
+
+.pg-log-validation {
+    display: grid;
+    gap: 2px;
+    color: var(--color-gold);
+}
+
+.pg-log-validation-label {
+    font-weight: var(--weight-semibold);
+}
+
+.pg-log-validation-item {
+    padding-left: 12px;
+    color: var(--color-ink);
+}
+
 .pg-log-text {
     margin: 0;
     white-space: pre-wrap;

@@ -31,6 +31,7 @@ import type {
     SandboxRestEntry,
     SandboxTelemetry,
     SandboxToParentMessage,
+    SandboxValidationError,
 } from "./protocol"
 
 const bootStart = performance.now()
@@ -208,6 +209,22 @@ function serializeReply(message: unknown, fallbackAuthor: string): SandboxBotRep
     }
 }
 
+function serializeValidationErrors(raw: unknown): readonly SandboxValidationError[] | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined
+    const items: SandboxValidationError[] = []
+    for (const item of raw.slice(0, 32)) {
+        if (typeof item !== "object" || item === null) continue
+        const entry = item as Record<string, unknown>
+        if (typeof entry.explanation !== "string") continue
+        items.push({
+            ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
+            ...(typeof entry.providerCode === "string" && entry.providerCode.length > 0 ? { providerCode: entry.providerCode } : {}),
+            explanation: entry.explanation,
+        })
+    }
+    return items.length > 0 ? items : undefined
+}
+
 function collectTelemetry(source: {
     logs(): readonly unknown[]
     requests(): readonly unknown[]
@@ -221,12 +238,16 @@ function collectTelemetry(source: {
         .map((item) => {
             const entry = item as Record<string, unknown>
             const error = typeof entry.error === "object" && entry.error !== null ? (entry.error as Record<string, unknown>) : undefined
+            const parsedTime = typeof entry.time === "number" ? entry.time : typeof entry.time === "string" ? Date.parse(entry.time) : Number.NaN
+            const validationErrors = serializeValidationErrors(error?.validationErrors)
             return {
-                time: typeof entry.time === "number" ? entry.time : Date.now(),
+                time: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
                 level: typeof entry.level === "string" ? entry.level : "info",
                 category: typeof entry.category === "string" ? entry.category : "sdk",
                 code: typeof entry.code === "string" ? entry.code : "",
                 message: typeof entry.message === "string" ? entry.message : "",
+                ...(typeof entry.hint === "string" && entry.hint.length > 0 ? { hint: entry.hint } : {}),
+                ...(typeof entry.requestId === "number" ? { requestId: entry.requestId } : {}),
                 ...(typeof entry.route === "string" ? { route: entry.route } : {}),
                 ...(typeof entry.status === "number" ? { status: entry.status } : {}),
                 ...(typeof entry.delayMs === "number" ? { delayMs: entry.delayMs } : {}),
@@ -237,6 +258,9 @@ function collectTelemetry(source: {
                 ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
                 ...(typeof error?.message === "string" ? { errorMessage: error.message } : {}),
                 ...(typeof error?.hint === "string" ? { errorHint: error.hint } : {}),
+                ...(typeof error?.retryable === "boolean" ? { errorRetryable: error.retryable } : {}),
+                ...(typeof error?.retryAfterMs === "number" ? { errorRetryAfterMs: error.retryAfterMs } : {}),
+                ...(validationErrors ? { errorValidationErrors: validationErrors } : {}),
             }
         })
 

@@ -8,51 +8,55 @@ Every client prints what it is doing by default: Startup, each [shard](/docs/glo
 
 ## Read the default output
 
-On a terminal the client prints one readable line per record: Time, level, category, the record's code in brackets, a message and its facts. Warnings and errors go to standard error, everything else to standard output. A two-shard bot that starts, loses one connection and stops prints lines like these
+On a terminal the client prints one readable line per record: Time, level icon and name, category, the record's code in brackets, a message and its facts. Warnings and errors go to standard error, everything else to standard output. Success milestones such as `lifecycle.ready`, `lifecycle.connected`, `lifecycle.sessionRestored`, `lifecycle.drained` and `lifecycle.shutdownComplete` show `✓`, other Info records show `ℹ`, warnings show `▲` and errors show `✖`. A two-shard bot that starts, loses one connection and stops prints lines like these
 
 ```text
-2026-09-27 03:14:20.850 INFO  lifecycle  [lifecycle.starting] Starting Fluxerly <version> for fluxer.com with 2 shards version=<version> instance=fluxer.com shards=2 totalShards=2
-2026-09-27 03:14:20.853 INFO  lifecycle  [lifecycle.startupDeadline] Startup of 2 shards may take up to 31.0 s: The configured 30.0 s (connection.startupTimeoutMs) plus 1 s per additional shard, because the SDK starts shard sessions 1 s apart. Sending Identify adds up to 25 s while Fluxer starts the session startupTimeoutMs=31000 configuredMs=30000 shards=2 identifyWaitMs=25000
-2026-09-27 03:14:20.891 INFO  lifecycle  [lifecycle.ready] Shard 0 is ready shardId=0 attempt=1 durationMs=36 mode=identify shards=2
-2026-09-27 03:14:21.890 INFO  lifecycle  [lifecycle.ready] Shard 1 is ready shardId=1 attempt=1 durationMs=1033 mode=identify shards=2
-2026-09-27 03:14:21.891 INFO  lifecycle  [lifecycle.connected] Connected to Fluxer as MyBot in 1520 communities communities=1520 shards=2
-2026-09-27 03:14:22.233 WARN  lifecycle  [lifecycle.connectionLost] Shard 1 lost its connection. Close code 4000 (UNKNOWN_ERROR): The gateway reported an unspecified error. Reconnecting and resuming the session in 755 ms shardId=1 closeCode=4000 attempt=1 delayMs=755 reason=closed classification=closed next=resume
-2026-09-27 03:14:22.999 INFO  lifecycle  [lifecycle.ready] Shard 1 resumed its session after 766 ms offline shardId=1 attempt=2 durationMs=1 mode=resume shards=2
-2026-09-27 03:14:23.737 INFO  lifecycle  [lifecycle.stopRequested] The signal passed to runBot was aborted, so the bot is shutting down
-2026-09-27 03:14:23.739 INFO  lifecycle  [lifecycle.shutdown] Shutting down
-2026-09-27 03:14:23.742 INFO  lifecycle  [lifecycle.shutdownComplete] Shutdown complete in 3 ms durationMs=3
+2026-09-27 03:14:20.850 ℹ INFO  lifecycle  [lifecycle.starting] Starting Fluxerly <version> for fluxer.com with 2 shards version=<version> instance=fluxer.com shards=2 totalShards=2
+2026-09-27 03:14:20.853 ℹ INFO  lifecycle  [lifecycle.startupDeadline] Startup of 2 shards may take up to 31.0 s: The configured 30.0 s (connection.startupTimeoutMs) plus 1 s per additional shard, because the SDK starts shard sessions 1 s apart. Sending Identify adds up to 25 s while Fluxer starts the session startupTimeoutMs=31000 configuredMs=30000 shards=2 identifyWaitMs=25000
+2026-09-27 03:14:20.891 ✓ INFO  lifecycle  [lifecycle.ready] Shard 0 is ready shardId=0 attempt=1 durationMs=36 mode=identify shards=2
+2026-09-27 03:14:21.890 ✓ INFO  lifecycle  [lifecycle.ready] Shard 1 is ready shardId=1 attempt=1 durationMs=1033 mode=identify shards=2
+2026-09-27 03:14:21.891 ✓ INFO  lifecycle  [lifecycle.connected] Connected to Fluxer as MyBot in 1520 communities communities=1520 shards=2
+2026-09-27 03:14:22.233 ▲ WARN  lifecycle  [lifecycle.connectionLost] Shard 1 lost its connection. Close code 4000 (UNKNOWN_ERROR): The gateway reported an unspecified error. Reconnecting and resuming the session in 755 ms shardId=1 closeCode=4000 attempt=1 delayMs=755 reason=closed classification=closed next=resume
+2026-09-27 03:14:22.999 ✓ INFO  lifecycle  [lifecycle.ready] Shard 1 resumed its session after 766 ms offline shardId=1 attempt=2 durationMs=1 mode=resume shards=2
+2026-09-27 03:14:23.737 ℹ INFO  lifecycle  [lifecycle.stopRequested] The signal passed to runBot was aborted, so the bot is shutting down
+2026-09-27 03:14:23.739 ℹ INFO  lifecycle  [lifecycle.shutdown] Shutting down
+2026-09-27 03:14:23.742 ✓ INFO  lifecycle  [lifecycle.shutdownComplete] Shutdown complete in 3 ms durationMs=3
 ```
 
-When a stream is not a terminal, such as under a process manager or in a container, its records are printed as one JSON object per line instead. Standard output and standard error decide separately. Set `format` to choose explicitly, or set the `FLUXERLY_LOG_FORMAT` environment variable to `pretty` or `json` for a client without `format`. A [supervisor](/docs/glossary/#supervisor) prints forwarded child records in the format of the stream they go to
+When a stream is not a terminal, such as under a process manager or in a container, its records are printed as one JSON object per line instead. Standard output and standard error decide separately. Set `format` to choose explicitly, or set the `FLUXERLY_LOG_FORMAT` environment variable to `pretty` or `json` for a client without `format`. A [supervisor](/docs/glossary/#supervisor) forwards child records as JSON and reconstructs the same pretty lines, including `Hint`, `Retry` and `Validation` rails, in the format of the stream they go to
 
-Readable output is colored on a terminal. Set `FLUXERLY_LOG_COLOR` to `1`, `true`, `yes` or `on` to force color, or to `0`, `false`, `no` or `off` to turn it off. The `NO_COLOR` variable also turns color off
+Readable output uses ANSI color, Unicode icons and vertical gutter rails on a terminal, falling back to ASCII symbols when Unicode is unavailable and to plain text without icons or rails when color is off. Set `FLUXERLY_LOG_COLOR` to `1`, `true`, `yes` or `on` to force color, or to `0`, `false`, `no` or `off` to turn it off. Any non-empty `NO_COLOR` value, such as `NO_COLOR=1`, disables color even when `FLUXERLY_LOG_COLOR` is set, while an empty `NO_COLOR=""` leaves automatic color enabled. Setting `FORCE_COLOR=0` or `TERM=dumb` disables automatic color. Standalone formatting with `describeError(error, { color: "auto" })` or `report.describe({ color: "auto" })` follows the same terminal and environment rules on standard error, and defaults to plain text (`color: false`)
 
-A failed handler is printed at Error with its message, stack and cause chain, because the error came from the bot's own code. Names, application error codes, messages and stacks, including causes, mask recognized credentials: Authorization, Cookie and X-API-Key headers, a value after a name ending in `token`, `secret`, `password`, `passwd`, `secretAccessKey`, `privateKey` or API key, written as `api_key`, `apiKey` or `X-API-Key`, in forms such as `password=x`, `"apiKey": "x"` or `secret: 'x'`, also in printed objects, and in URLs the user name and password, invite codes, OAuth codes, webhook tokens and the signatures of signed links, such as `X-Amz-Signature`, the `sig` of an Azure link, the `Signature` of a Google link and the `hm` of a Fluxer attachment link, also after a link is split into an object. A short value written another way, such as `token: abc` in a sentence, can stay readable, and another service's secret under a name not listed here may too. So do the bytes of a `Buffer` or `Uint8Array`, which print as numbers, and context the bot adds itself, such as Effect log annotations or a `ConfigurationError` hint. Stack frames inside the SDK and Effect collapse into one line, so the bot's own frames stand out
+A failed handler is printed at Error with its message, stack and cause chain, because the error came from the bot's own code. When the indented error follows on the next line, the header line omits the duplicated error summary. Names, application error codes, messages and stacks, including causes, mask recognized credentials: Authorization, Proxy-Authorization, Cookie, Set-Cookie and X-API-Key headers, a value after a name ending in `token`, `secret`, `password`, `passwd`, `secretAccessKey`, `privateKey` or API key, written as `api_key`, `apiKey` or `X-API-Key`, in forms such as `password=x`, `"apiKey": "x"` or `secret: 'x'`, also in printed objects, voice keys such as `e2eeKey` and ICE credentials, OAuth authorization codes and PKCE `codeVerifier` values, signed JSON tokens such as JWTs, and in URLs the user name and password, invite codes, webhook tokens and the signatures of signed links, such as `X-Amz-Signature`, `X-Goog-Signature`, the `sig` of an Azure link, the `Signature` of a Google link and the `hm` of a Fluxer attachment link, also after a link is split into an object. A short value written another way, such as `token: abc` in a sentence, can stay readable, and another service's secret under a name not listed here may too. So do the bytes of a `Buffer` or `Uint8Array`, which print as numbers, and context the bot adds itself, such as Effect log annotations or a `ConfigurationError` hint. Stack frames inside the SDK and Effect collapse into one line, so the bot's own frames stand out
 
 ```text
-2026-09-26 21:27:52.689 ERROR events     [events.handlerFailed] The messageCreate handler failed: Cannot read properties of undefined (reading 'content') event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800005 channelId=1456074443980800002 guildId=1456074443980800001
-    TypeError: Cannot read properties of undefined (reading 'content')
-      at messageCreate (file:///srv/bot/bot.js:3:78)
-      ... 9 SDK and Effect frames hidden
+2026-09-26 21:27:52.689 ✖ ERROR events     [events.handlerFailed] The messageCreate handler failed event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800005 channelId=1456074443980800002 guildId=1456074443980800001
+    │ ✖ TypeError: Cannot read properties of undefined (reading 'content')
+    │   at messageCreate (file:///srv/bot/bot.js:3:78)
+    │   ... 9 SDK and Effect frames hidden
 ```
 
-An expected SDK error, such as a rejected request, prints its code, hint and details instead of stack frames. Here a handler returned a failed reply because the bot lacks permission in the channel. For a missing permission, the hint and `requiredPermissions` name the permissions Fluxer checks for the operation, because Fluxer does not report which one is missing
+An expected SDK error, such as a rejected request, prints its code, hint, safe details, retry guidance (`Retry:`) and any Fluxer field rejections (`Validation:`) instead of stack frames. Here a handler returned a failed reply because the bot lacks permission in the channel. For a missing permission, the hint and `requiredPermissions` name the permissions Fluxer checks for the operation, because Fluxer does not report which one is missing
 
 ```text
-2026-09-26 21:27:52.804 ERROR events     [events.handlerFailed] The messageCreate handler failed: Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403) event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800006 channelId=1456074443980800002 guildId=1456074443980800001
-    MessageError [message.send.rejected]: Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)
-      Hint: The bot needs View channel and Send messages for this operation. Grant them to the bot's role in the community settings or the channel's permission overrides. Embeds also need Embed links, files need Attach files, and a forward needs View channel in its source channel. In a thread, Send messages in threads in the parent channel replaces Send messages
-      Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS requiredPermissions=["ViewChannel","SendMessages"]
+2026-09-26 21:27:52.804 ✖ ERROR events     [events.handlerFailed] The messageCreate handler failed event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800006 channelId=1456074443980800002 guildId=1456074443980800001
+    │ ✖ MessageError [message.send.rejected]: Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)
+    │   → Hint: The bot needs View channel and Send messages for this operation. Grant them to the bot's role in the community settings or the channel's permission overrides. Embeds also need Embed links, files need Attach files, and a forward needs View channel in its source channel. In a thread, Send messages in threads in the parent channel replaces Send messages
+    │   Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS requiredPermissions=["ViewChannel","SendMessages"]
+    │   ↻ Retry: Do not retry unchanged
 ```
+
+When Fluxer rejects individual request fields, a `Validation:` rail lists each field path, Fluxer validation code and explanation under `Retry:`, such as `embeds.0.title [CONTENT_EXCEEDS_MAX_LENGTH]: Submitted text exceeds Fluxer's limit`
 
 A 401 or 403 rejection waits up to one second for its handler to finish. If the handler fails with that same rejection, directly or in its cause chain, before the Warn is logged and no `onError` hook is configured for that failure, only the handler's failure record appears. A handler that fails more than one second later also logs its failure, because the `rest.rejected` Warn has already appeared
 
 Different requests with the same status and code remain separate rejections
 
-When the handler handles such a rejection itself, or passes it to an `onError` hook, the `rest.rejected` Warn still appears, because it usually points at a token or permission problem that persists. Repeats of it [collapse](/docs/logging/#collapse-repeated-errors) like other Warn records
+When the handler handles such a rejection itself, or passes it to an `onError` hook, the `rest.rejected` Warn still appears, because it usually points at a token or permission problem that persists. Repeats of it [collapse](/docs/logging/#collapse-repeated-errors) like other Warn records. Each REST record also carries a monotonic per-client `requestId` (`#1` in colored output, `requestId=1` in plain text and JSON) to correlate attempts, retries, rate-limit waits, rejections and payload traces for one request, and actionable warnings render their top-level `hint` on an indented `→ Hint:` line
 
 ```text
-2026-09-26 21:27:52.802 WARN  rest       [rest.rejected] POST /channels/:id/messages was rejected for channel 1456074443980800002: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403) route=/channels/:id/messages status=403 method=POST apiError=MISSING_PERMISSIONS hint="Grant the bot's role View channel and Send messages in this channel, plus Embed links or Attach files when the message has them, in the community settings or the channel's permission overrides"
+2026-09-26 21:27:52.802 ▲ WARN  rest       [rest.rejected] POST /channels/:id/messages was rejected for channel 1456074443980800002: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403) #1 route=/channels/:id/messages status=403 method=POST apiError=MISSING_PERMISSIONS
+    → Hint: Grant the bot's role View channel and Send messages in this channel, plus Embed links or Attach files when the message has them, in the community settings or the channel's permission overrides
 ```
 
 ## Look up a record code
@@ -145,7 +149,7 @@ export function runReportedBot(token: string | undefined, report: (text: string)
 }
 ```
 
-A subscription's own `onError` takes precedence for that subscription. The [reliability guide](/docs/reliability/#report-failures-that-have-no-result) explains which failures produce reports
+A subscription's own `onError` takes precedence for that subscription. Pass `{ color: "auto" }` to `failure.describe()` for ANSI styling, icons and gutter rails only when standard error is a terminal and color is not disabled by `NO_COLOR`, `FORCE_COLOR=0` or `TERM=dumb`, or `{ color: true }` to force styling. The [reliability guide](/docs/reliability/#report-failures-that-have-no-result) explains which failures produce reports
 
 <details>
 <summary>How reports are delivered</summary>
@@ -158,7 +162,9 @@ A hook that throws or rejects is logged together with the original failure and i
 
 ## Send records to an existing logger
 
-The `sink` option replaces the console output. It receives frozen `LogRecord` objects with a stable `code`, a readable `message` and optional facts such as `shardId`, `route`, `status`, `closeCode` and `error`. When an Effect failure has more than one reason, such as a task whose cleanup also failed, `otherErrors` lists the rest. Other facts are in `fields`, such as `next` on `lifecycle.retry` and `lifecycle.connectionLost` records, which is `resume` when the next attempt resumes the session and `identify` when it starts a new one. Match on `code` and these facts, because message wording can change between releases
+The `sink` option replaces the console output. It receives frozen `LogRecord` objects with a stable `code`, a readable `message`, optional top-level `hint` and monotonic per-client `requestId` (correlating one REST request across attempts, retries, rate limits and payloads), and optional facts such as `shardId`, `route`, `event`, `command`, `status`, `closeCode`, `delayMs`, `durationMs` and `error`. When an Effect failure has more than one reason, such as a task whose cleanup also failed, `otherErrors` lists the rest. Other facts are in `fields`, such as `next` on `lifecycle.retry` and `lifecycle.connectionLost` records, which is `resume` when the next attempt resumes the session and `identify` when it starts a new one
+
+Each `ErrorInfo` on `record.error` and `record.otherErrors` carries `origin`, `name`, `message`, optional `code`, `hint`, `retryable`, `retryAfterMs`, masked `validationErrors` (`path`, `providerCode`, `explanation`, capped at 32 items), `details`, `stack`, `cause` and `errors`. These structured fields are preserved in JSON logs, custom sinks, Effect log annotations and supervised child pretty logs, so log pipelines and coding agents can match on `code`, `hint`, `requestId` and `ErrorInfo` fields rather than parsing log prose, because message wording can change between releases
 
 Many loggers have one method per level that takes an object of fields and a message. This sink passes each record to such a logger
 
@@ -212,7 +218,7 @@ A sink runs synchronously and its return value is ignored. A sink that throws or
 
 ## Collapse repeated errors
 
-Identical Warn, Error and Fatal records within one minute are printed once. Records about different shards or subscriptions are not identical, so each one's first occurrence is printed. The next identical record after the window says how many were hidden, as in `(repeated 12× since last shown)`, and shutdown prints any remainder
+Identical Warn, Error and Fatal records within one minute are printed once. Records about different shards, subscriptions, routes or commands are not identical, so each one's first occurrence is printed. The next identical record after the window says how many were hidden, as in `(repeated 12× since last shown)`, and shutdown prints any remainder
 
 A sink finds that count in `fields.repeated`. Change the window with `dedupe: { windowMs: 10_000 }` or turn collapsing off with `dedupe: false`. Counters in `diagnostics().counters` still include every occurrence
 
@@ -252,9 +258,9 @@ export function createPayloadDebugClient(token: string) {
 
 ## Use the Effect logger in native programs
 
-A native client, created from the [Effect](/docs/glossary/#effect) entry point `@neontechspace/fluxerly/effect`, sends records through the running program's Effect logger with `Effect.logWithLevel`. Each record carries `fluxerly.*` annotations such as `fluxerly.code`, `fluxerly.category` and `fluxerly.shardId`, so any Effect logger, span and tracer applies. Records with errors also carry a `Cause` with recognized credentials masked, as in printed records
+A native client, created from the [Effect](/docs/glossary/#effect) entry point `@neontechspace/fluxerly/effect`, sends records through the running program's Effect logger with `Effect.logWithLevel`. Each record carries `fluxerly.*` annotations such as `fluxerly.code`, `fluxerly.category`, `fluxerly.hint`, `fluxerly.requestId` and `fluxerly.shardId`, so any Effect logger, span and tracer applies. Records with errors also carry a `Cause` with recognized credentials masked, as in printed records
 
-A record with an SDK error also carries `fluxerly.error.code`, `fluxerly.error.hint` and one `fluxerly.error.<detail>` annotation per safe detail, such as `fluxerly.error.status`. Each error in its cause chain adds the same annotations with one more `cause.` in the prefix, such as `fluxerly.error.cause.code`, `fluxerly.error.cause.hint` and `fluxerly.error.cause.<detail>`
+A record with an SDK error also carries `fluxerly.error.code`, `fluxerly.error.hint`, `fluxerly.error.retryable`, `fluxerly.error.retryAfterMs`, JSON-encoded `fluxerly.error.validationErrors` when Fluxer reports field errors, and one `fluxerly.error.<detail>` annotation per safe detail, such as `fluxerly.error.status`. Each error in its cause chain adds the same annotations with one more `cause.` in the prefix, such as `fluxerly.error.cause.code`, `fluxerly.error.cause.hint` and `fluxerly.error.cause.<detail>`, and any additional `otherErrors` entries appear under `fluxerly.otherErrors.<index>.*`
 
 Native clients accept the same `logging` settings. A `sink` or an explicit `format` replaces the Effect logger with SDK output
 

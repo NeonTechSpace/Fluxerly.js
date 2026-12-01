@@ -51,7 +51,7 @@ export function createReportedClient(token: string, track: (report: FailureRepor
 }
 ```
 
-The `report.describe()` method returns readable text for an error tracker or a chat alert. A failing hook is logged together with the original failure and never retried
+The `report.describe()` method returns readable plain text for an error tracker or a chat alert, and `report.describe({ color: "auto" })` adds terminal styling, icons and gutter rails only when standard error is an interactive terminal and color is not disabled by `NO_COLOR`, `FORCE_COLOR=0` or `TERM=dumb`. A failing hook is logged together with the original failure and never retried
 
 <details>
 <summary>How reports are queued</summary>
@@ -66,12 +66,12 @@ Shutdown does not wait for a hook that never finishes
 
 Every SDK error extends `FluxerlyError` with a stable `code`, an optional fix `hint`, safe `details` and a standard `cause`:
 
-- Readable text: The `describeError(error)` function prints the code, hint and cause chain
+- Readable text: The `describeError(error)` function prints the code, hint, safe details, retry guidance, Fluxer field validation issues and cause chain. Pass `{ color: "auto" }` to style output only when standard error is an interactive terminal and color is not disabled by `NO_COLOR`, `FORCE_COLOR=0` or `TERM=dumb`
 - Safe retries: The `errors.isRetryable(error)` function says whether repeating the same call is safe. For an Effect `Cause` it is true only when the `Cause` has at least one reason and every reason is a retryable failure, so a defect, an interruption or an empty `Cause` gives false
 - Required wait: The `errors.retryAfterMs(error)` function returns the wait in milliseconds that Fluxer or the SDK requires before a retry, or `undefined` when the error carries none. For a `Cause` it returns the longest wait among its failures
-- Fluxer's reason: The `errors.apiCode(error)` function returns Fluxer's error code name, such as `"missingPermissions"`, or `undefined`
+- Fluxer's reason: The `errors.apiCode(error)` function returns Fluxer's error code name, such as `"missingPermissions"`, or `undefined`. When Fluxer rejects individual fields, `error.apiError?.validationErrors` lists each `{ path, providerCode, explanation }` entry
 - Request reach: The `errors.outcome(error)` function returns `"notDispatched"`, `"rejected"` or `"unknown"`, or `undefined` when the SDK cannot establish it, such as for cancellation. Only `"notDispatched"` shows that a write was not sent, so treat any other value, including `undefined`, as a write that may have applied and check remote state before repeating it
-- Missing resource: The `errors.isNotFound(error, "member")` function is true for an HTTP 404, and with a resource name only when Fluxer named that resource as the missing one. A 404 does not say why, because Fluxer answers `UNKNOWN_CHANNEL` for a missing channel and also for message and reaction requests in a thread from a bot that is no longer in the community, while other requests from such a bot get a 403 `missingPermissions`
+- Missing resource: The `errors.isNotFound(error, "member")` function is true for an HTTP 404, and with a resource name (including `"ban"` for `UNKNOWN_BAN`) only when Fluxer named that resource as the missing one. A 404 does not say why, because Fluxer answers `UNKNOWN_CHANNEL` for a missing channel and also for message and reaction requests in a thread from a bot that is no longer in the community, while other requests from such a bot get a 403 `missingPermissions`
 - Missing permissions: For `"missingPermissions"`, `error.details.requiredPermissions` lists the permissions Fluxer checks for the failed operation, such as `ViewChannel` and `SendMessages`, when the SDK knows them
 - Branching: The `errors.match(error, handlers)` function calls the handler named by the error's `_tag`
 

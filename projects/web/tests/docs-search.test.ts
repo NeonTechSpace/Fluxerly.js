@@ -10,14 +10,16 @@ import vm from "node:vm"
 import { build } from "esbuild"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { answer, correction, headingKey, type Hit, type PagefindApi, type PagefindResult, type SearchCopies } from "../src/lib/docs-search.ts"
+import { answer, correction, headingKey, type Hit, type PagefindApi, type PagefindResult, type SearchCopies, type SearchHitKind } from "../src/lib/docs-search.ts"
+import { EnterIntent } from "../src/lib/search-enter.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
 
 interface Page {
     url: string
     title: string
+    kind?: SearchHitKind
     // Each section is a heading and its text. The first one, without a heading, is the page's own opening
-    sections: { id?: string; heading?: string; text: string }[]
+    sections: { id?: string; heading?: string; element?: string; text: string }[]
 }
 
 function index(pages: Page[]): PagefindApi {
@@ -27,7 +29,7 @@ function index(pages: Page[]): PagefindApi {
             const location = words.length
             if (section.heading) words.push(...section.heading.split(" "))
             words.push(...section.text.split(" "))
-            return section.id ? [{ element: "h2", id: section.id, text: section.heading ?? "", location }] : []
+            return section.id ? [{ element: section.element ?? "h2", id: section.id, text: section.heading ?? "", location }] : []
         })
         return { page, words, anchors }
     })
@@ -42,7 +44,7 @@ function index(pages: Page[]): PagefindApi {
                     id: page.url,
                     score: locations.length,
                     words: locations,
-                    data: async () => ({ url: page.url, raw_content: words.join(" "), locations, anchors, meta: { title: page.title } }),
+                    data: async () => ({ url: page.url, raw_content: words.join(" "), locations, anchors, meta: { title: page.title, ...(page.kind ? { kind: page.kind } : {}) } }),
                 },
             ]
         })
@@ -390,4 +392,299 @@ test("docs search input keeps a visible keyboard focus indicator on its search f
     const inputFocus = /\.search-field\s+input:focus-visible\s*\{([^}]*)\}/.exec(docsCss)
     assert.ok(inputFocus, "Expected .search-field input:focus-visible rule for high-contrast focus outlines")
     assert.match(inputFocus[1]!, /outline:\s*2px\s+solid\s+transparent/)
+})
+
+test("synonymVariants deduplicates repeated mapped terms and preserves phrase integrity", () => {
+    assert.deepEqual(synonymVariants("how to use pino or winston logger"), ["how to use existing logger"])
+    assert.deepEqual(synonymVariants("pino and winston"), ["existing logger"])
+    assert.deepEqual(synonymVariants("clear chat"), ["delete many"])
+    assert.deepEqual(synonymVariants("graceful shutdown"), ["clean shutdown"])
+    assert.deepEqual(synonymVariants("error handling"), ["handle failures"])
+    assert.deepEqual(synonymVariants("send a message and a dm"), ["send a message and a direct message"])
+})
+
+test("short keys (<= 3 letters) never falsely match longer words such as ban inside userBanner", async () => {
+    const assets: Page = {
+        url: "/docs/api/js-ts/builders-and-formatting/",
+        title: "Builders and formatting",
+        kind: "reference",
+        sections: [{ text: "Helpers" }, { id: "assethelpers-userbanner", heading: "userBanner", text: "Builds the URL for a user banner image" }],
+    }
+    const moderation: Page = {
+        url: "/docs/api/js-ts/guilds-and-members/",
+        title: "Guilds and members",
+        kind: "reference",
+        sections: [{ text: "Moderation" }, { id: "members-ban", heading: "ban", text: "Ban a user from a guild" }],
+    }
+    const hits = await search([assets, moderation, filler("threads")], "ban a user")
+    assert.equal(hits[0]?.url, "/docs/api/js-ts/guilds-and-members/#members-ban", `Results: ${hits.map((hit) => hit.url).join(", ")}`)
+    // Single-word ban must not match userBanner at all
+    const singleHits = await search([assets, moderation, filler("threads")], "ban")
+    assert.equal(singleHits[0]?.url, "/docs/api/js-ts/guilds-and-members/#members-ban")
+    assert.ok(!singleHits.some((hit) => hit.url.includes("userbanner")))
+})
+
+test("unified stemming matches inflections symmetrically and corrects missing doubled consonants such as embeded", async () => {
+    assert.deepEqual(correction("embeded", { words: ["embed", "embedded"], real: [] }), { text: "embedded", sure: true, confirm: false })
+    assert.equal(correction("canceling", { words: ["cancel", "cancelling"], real: ["canceling"] }), undefined)
+    const deploying: Page = {
+        url: "/docs/deploying/",
+        title: "Deploy a bot",
+        kind: "guide",
+        sections: [{ text: "Keep a bot running cleanly in production" }],
+    }
+    const handling: Page = {
+        url: "/docs/logging/",
+        title: "Logging",
+        kind: "guide",
+        sections: [{ text: "Diagnostics" }, { id: "handle-failures", heading: "Handle failures in one place", text: "Report every failure consistently" }],
+    }
+    const deployHits = await search([deploying, handling, filler("threads")], "deploying a bot")
+    assert.equal(deployHits[0]?.url, "/docs/deploying/")
+    const handleHits = await search([deploying, handling, filler("threads")], "handling failures")
+    assert.equal(handleHits[0]?.url, "/docs/logging/#handle-failures")
+})
+
+test("conceptual questions and plain prose prefer guides over codes and reference while code-shaped queries keep exact priority", async () => {
+    const codes: Page = {
+        url: "/docs/codes/",
+        title: "Error and log codes",
+        kind: "codes",
+        sections: [
+            { text: "Catalogue" },
+            { id: "log-gateway", heading: "gateway", text: "Gateway log records for the gateway connection" },
+            { id: "log-events-dropped", heading: "events.dropped", element: "div", text: "events.dropped is logged when a queue drops an event" },
+        ],
+    }
+    const glossary: Page = {
+        url: "/docs/glossary/",
+        title: "Glossary",
+        kind: "guide",
+        sections: [{ text: "Definitions" }, { id: "gateway", heading: "Gateway", text: "The gateway is the live WebSocket connection" }],
+    }
+    const api: Page = {
+        url: "/docs/api/js-ts/logging-and-diagnostics/",
+        title: "Logging and diagnostics",
+        kind: "reference",
+        sections: [
+            { text: "Counters" },
+            { id: "clientcounters-eventsdropped", heading: "eventsDropped", element: "div", text: "eventsDropped counts dropped events" },
+            { id: "permissions", heading: "Permissions", text: "Permissions bitfield helper" },
+        ],
+    }
+    const guidePerms: Page = {
+        url: "/docs/guilds-and-permissions/",
+        title: "Communities and permissions",
+        kind: "guide",
+        sections: [{ text: "Permissions let members take actions in a community" }],
+    }
+    const pages = [codes, glossary, api, guidePerms, filler("threads")]
+    // Conceptual question prefers guide over codes
+    const gatewayHits = await search(pages, "what is the gateway")
+    assert.equal(gatewayHits[0]?.url, "/docs/glossary/#gateway", `Results: ${gatewayHits.map((hit) => hit.url).join(", ")}`)
+    // Dotted log code matches dotted boundary on /docs/codes/ ahead of camelCase property
+    const codeHits = await search(pages, "events.dropped")
+    assert.equal(codeHits[0]?.url, "/docs/codes/#log-events-dropped", `Results: ${codeHits.map((hit) => hit.url).join(", ")}`)
+    // PascalCase code query keeps exact reference priority
+    const pascalHits = await search(pages, "Permissions")
+    assert.equal(pascalHits[0]?.url, "/docs/api/js-ts/logging-and-diagnostics/#permissions", `Results: ${pascalHits.map((hit) => hit.url).join(", ")}`)
+})
+
+test("combined guide title and heading match split queries and subtract title words from section selection", async () => {
+    const config: Page = {
+        url: "/docs/configuration/",
+        title: "Configure a bot",
+        kind: "guide",
+        sections: [{ text: "Settings" }, { id: "options-at-a-glance", heading: "Options at a glance", text: "Every client configuration option in one table" }],
+    }
+    const forum: Page = {
+        url: "/docs/forum-channels/",
+        title: "Create and manage forum channels",
+        kind: "guide",
+        sections: [
+            { text: "Forum channels hold tagged posts" },
+            { id: "change-a-forum-channel", heading: "Change a forum channel", text: "Edit the forum channel topic and default settings" },
+            { id: "change-one-tag", heading: "Change one tag", text: "Update a single tag name or emoji in the forum channel" },
+        ],
+    }
+    const pages = [config, forum, filler("threads"), filler("webhooks")]
+    const configHits = await search(pages, "config options")
+    assert.equal(configHits[0]?.url, "/docs/configuration/#options-at-a-glance")
+    const forumHits = await search(pages, "how to change a forum tag")
+    assert.equal(forumHits[0]?.url, "/docs/forum-channels/#change-one-tag")
+})
+
+test("pageTexts uses null-query handles, caches per PagefindApi, and caches filters without caching transient errors", async () => {
+    const pages: Page[] = [
+        { url: "/docs/cache-a/", title: "Messages", kind: "guide", sections: [{ text: "Send a message with text and embeds" }] },
+        { url: "/docs/cache-b/", title: "Threads", kind: "guide", sections: [{ text: "Create and join threads in a channel" }] },
+    ]
+    const raw = index(pages)
+    let filterCalls = 0
+    let failNextFilter = true
+    let nullDataCalls = 0
+    let hitDataCalls = 0
+    const wrapApi = (): PagefindApi => ({
+        init: raw.init,
+        destroy: raw.destroy,
+        filters: async () => {
+            filterCalls += 1
+            if (failNextFilter) {
+                failNextFilter = false
+                throw new Error("transient filter failure")
+            }
+            return { alias: { "first bot": 1 } }
+        },
+        search: async (query, options) => {
+            const res = await raw.search(query, options)
+            return {
+                results: res.results.map((r) => ({
+                    ...r,
+                    data: async () => {
+                        if (query === null && !options?.filters) nullDataCalls += 1
+                        else hitDataCalls += 1
+                        return r.data()
+                    },
+                })),
+            }
+        },
+        debouncedSearch: async (query, options) => {
+            const res = await raw.search(query, options)
+            return {
+                results: res.results.map((r) => ({
+                    ...r,
+                    data: async () => {
+                        hitDataCalls += 1
+                        return r.data()
+                    },
+                })),
+            }
+        },
+    })
+    const api = wrapApi()
+    const base = copies(pages)
+    const tracked: SearchCopies = { ...base, searcher: async () => api, checker: async () => api }
+    // First call fails filters transiently, must not cache the rejection
+    await assert.rejects(() => answer("messages", () => false, tracked), /transient filter failure/)
+    // Second call succeeds, loads filters once and page fragments via null handles (zero hit result.data() calls)
+    const first = await answer("messages", () => false, tracked)
+    assert.equal(first?.hits[0]?.url, "/docs/cache-a/")
+    assert.equal(filterCalls, 2)
+    assert.equal(hitDataCalls, 0)
+    assert.equal(nullDataCalls, 1)
+    // Repeating a query on the same api reuses cached filters and pageTexts with zero new data() or filters() calls
+    const second = await answer("messages", () => false, tracked)
+    assert.equal(second?.hits[0]?.url, "/docs/cache-a/")
+    assert.equal(filterCalls, 2)
+    assert.equal(nullDataCalls, 1)
+    assert.equal(hitDataCalls, 0)
+})
+
+test("words.json frequency counts avoid extra Pagefind search calls during multi-word weighing", async () => {
+    const pages: Page[] = [
+        {
+            url: "/docs/df-commands/",
+            title: "Commands",
+            kind: "guide",
+            sections: [{ text: "Register commands" }, { id: "prefix-cooldown", heading: "Prefix cooldown", text: "Add a cooldown to a prefix command" }],
+        },
+        { url: "/docs/df-threads/", title: "Threads", kind: "guide", sections: [{ text: "Manage threads for a bot" }] },
+        { url: "/docs/df-logging/", title: "Logging", kind: "guide", sections: [{ text: "Log records for a bot" }] },
+    ]
+    const makeTracking = (withWordCounts: boolean) => {
+        const raw = index(pages)
+        const queriedTerms: (string | null)[] = []
+        const trackingApi: PagefindApi = {
+            ...raw,
+            search: async (query, options) => {
+                queriedTerms.push(query)
+                return raw.search(query, options)
+            },
+            debouncedSearch: async (query, options) => {
+                queriedTerms.push(query)
+                return raw.search(query, options)
+            },
+        }
+        const base = copies(pages)
+        const copy: SearchCopies = {
+            ...base,
+            searcher: async () => trackingApi,
+            checker: async () => trackingApi,
+            words: async () =>
+                withWordCounts
+                    ? { words: ["commands", "cooldown", "prefix", "register"], counts: [1, 1, 1, 1], short: { bot: 2, add: 1 }, real: [] }
+                    : { words: ["commands", "cooldown", "prefix", "register"], real: [] },
+        }
+        return { copy, queriedTerms }
+    }
+    const fast = makeTracking(true)
+    const res = await answer("prefix cooldown", () => false, fast.copy)
+    assert.equal(res?.hits[0]?.url, "/docs/df-commands/#prefix-cooldown")
+    // With counts in words.json, weigh() skips single-word Pagefind searches for prefix and cooldown
+    assert.ok(!fast.queriedTerms.includes("prefix"), `Unexpected extra search for prefix: ${fast.queriedTerms.join(", ")}`)
+    assert.ok(!fast.queriedTerms.includes("cooldown"), `Unexpected extra search for cooldown: ${fast.queriedTerms.join(", ")}`)
+    // Without counts, weigh() falls back to Pagefind single-word searches
+    const fallback = makeTracking(false)
+    await answer("prefix cooldown", () => false, fallback.copy)
+    assert.ok(fallback.queriedTerms.includes("prefix"))
+    assert.ok(fallback.queriedTerms.includes("cooldown"))
+})
+
+test("unknown typos skip the main-thread checker while real index words still run it", async () => {
+    const pages: Page[] = [
+        { url: "/docs/skip-collectors/", title: "Collectors", kind: "guide", sections: [{ text: "A collector gathers future replies" }] },
+        { url: "/docs/skip-snowflake/", title: "Snowflake", kind: "guide", sections: [{ text: "A snowflake encodes a creation timestamp" }] },
+    ]
+    const raw = index(pages)
+    let checkerCalls = 0
+    // Simulate a worker that lost the snowflake chunk while checker still has it
+    const brokenWorker: PagefindApi = {
+        ...raw,
+        search: async (query, options) => (query === "snowflake" ? { results: [] } : raw.search(query, options)),
+        debouncedSearch: async (query, options) => (query === "snowflake" ? { results: [] } : raw.search(query, options)),
+    }
+    const base = copies(pages)
+    const tracked: SearchCopies = {
+        ...base,
+        searcher: async () => brokenWorker,
+        checker: async () => {
+            checkerCalls += 1
+            return raw
+        },
+    }
+    // Unknown typo word skips checker and corrects directly from words.json
+    const typo = await answer("colector", () => false, tracked)
+    assert.equal(typo?.readAs, "collector")
+    assert.equal(checkerCalls, 0)
+    // Real index word with empty worker answer still invokes checker and recovers
+    const recovered = await answer("snowflake", () => false, tracked)
+    assert.equal(recovered?.hits[0]?.url, "/docs/skip-snowflake/")
+    assert.equal(checkerCalls, 1)
+})
+
+test("asTyped mode uses a distinct EnterIntent key so pressing Enter cannot open stale corrected results", () => {
+    const enter = new EnterIntent()
+    const key = (text: string, typed: boolean) => `${typed ? "1" : "0"}\0${text}`
+    const correctedHits: Hit[] = [{ url: "/docs/collectors/", title: "Collectors", excerpt: "" }]
+    const typedHits: Hit[] = [{ url: "/docs/as-typed/", title: "Colector", excerpt: "" }]
+    // Switching from corrected to asTyped for the same query string waits for the fresh asTyped results
+    assert.equal(enter.press(key("colector", true), key("colector", false), correctedHits, 0), undefined)
+    assert.equal(enter.arrive(key("colector", false), correctedHits), undefined)
+    assert.equal(enter.arrive(key("colector", true), typedHits), typedHits[0])
+})
+
+test("built words.json ships parallel frequency counts and short-word counts alongside words and real", () => {
+    const builtWords = new URL("../dist/pagefind/words.json", import.meta.url)
+    assert.ok(existsSync(builtWords), "Build the site first: the check reads dist/pagefind/words.json")
+    const data = JSON.parse(readFileSync(builtWords, "utf8")) as {
+        words: string[]
+        counts: number[]
+        short: Record<string, number>
+        real: string[]
+    }
+    assert.ok(data.words.length > 1000)
+    assert.equal(data.counts.length, data.words.length)
+    assert.ok(data.counts.every((count) => Number.isInteger(count) && count >= 1))
+    assert.ok(data.short && typeof data.short.bot === "number" && data.short.bot >= 1)
+    assert.ok(Array.isArray(data.real))
 })

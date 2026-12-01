@@ -27,7 +27,7 @@ const unindexed = item.name === "RestRoutes"
         ) : (
             <>
                 <DocText doc={item.doc} part="lead" self={item.url} />
-                <pre class="ref-sig"><code set:html={fitted((width) => declarationHtml(kind, item.name, { type: item.type, tp: item.tp, extends: item.extends, implements: item.implements, const: item.const }, width))} /></pre>
+                <pre class="ref-sig" data-pagefind-weight="0.5"><code set:html={fitted((width) => declarationHtml(kind, item.name, { type: item.type, tp: item.tp, extends: item.extends, implements: item.implements, const: item.const }, width))} /></pre>
                 <DocText doc={item.doc} part="body" self={item.url} />
                 <DocText doc={item.doc} part="rest" self={item.url} />
                 {(!!item.members?.length || !!item.inherited?.length) && <Members members={item.members ?? []} inherited={item.inherited} level={4} unindexed={unindexed} />}

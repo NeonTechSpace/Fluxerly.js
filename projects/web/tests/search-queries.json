@@ -3804,6 +3804,7 @@
             "set": "holdout",
             "expect": [
                 "/docs/troubleshooting/#the-connection-is-recovering",
+                "/docs/glossary/#reconnect",
                 "/docs/glossary/#resume"
             ],
             "source": "synthetic"
@@ -3814,6 +3815,7 @@
             "set": "tune",
             "expect": [
                 "/docs/troubleshooting/#the-connection-is-recovering",
+                "/docs/glossary/#heartbeat",
                 "/docs/glossary/#gateway"
             ],
             "source": "synthetic"

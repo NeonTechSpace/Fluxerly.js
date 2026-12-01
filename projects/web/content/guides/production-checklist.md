@@ -32,4 +32,5 @@ Explained in: [Cache settings](/docs/configuration/#cache) · [Shutdown](/docs/d
 
 ## Before each deploy
 
+- Run offline setup checks with [`fluxerly doctor --strict`](/docs/cli/#check-setup-offline-with-doctor)
 - Run offline tests, as in [writing a first test](/docs/testing/#write-a-first-test)

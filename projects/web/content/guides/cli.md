@@ -10,7 +10,7 @@ search:
     - command line
 ---
 
-The `@neontechspace/fluxerly` package ships the `fluxerly` command for project setup, offline verification, agent-assisted triage, installation URL generation and coding-agent rules. Pass `--help` or `--version` to inspect available commands and the installed SDK version
+The `@neontechspace/fluxerly` package ships the `fluxerly` command for project setup, offline verification, agent-assisted triage, installation URL generation and coding-agent rules. Pass `--help` or `--version` to inspect available commands and the installed SDK version. Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `doctor` and `triage` run even on Node.js older than 26.13 so they report the Node.js version check cleanly instead of crashing on load
 
 Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm
 
@@ -31,7 +31,7 @@ The [quick start](/docs/quick-start/) walks through the generated files, `.env` 
 
 ## Check setup offline with doctor
 
-Verify Node.js version, ESM setup, `tsconfig.json`, TypeScript 7, Effect peer version, `AGENTS.md` freshness, `.gitignore` hygiene and `.env` token prefixes without printing secrets or contacting Fluxer:
+Verify Node.js version, ESM setup, `tsconfig.json` (including legacy `moduleResolution` settings such as `node`, `node10` or `classic`), TypeScript 7, `@types/node`, Effect peer range, local or monorepo-hoisted `node_modules` drift, forbidden `require()` or deep `/dist/` and `/src/` imports, `AGENTS.md` and tool rule freshness, `.gitignore` hygiene, `.env` token prefixes and POSIX `.env` permissions (`chmod 600 .env`) without printing secrets or contacting Fluxer:
 
 ```command
 {"kind":"exec","command":"fluxerly doctor"}
@@ -40,11 +40,12 @@ Verify Node.js version, ESM setup, `tsconfig.json`, TypeScript 7, Effect peer ve
 Available options:
 
 - `--dir <folder>`: Targets a bot folder other than the current directory
-- `--json`: Prints structured check results for scripts or CI
+- `--json`: Prints structured JSON check results (`schemaVersion`, `ok`, `summary`, `versions`, `checks`) for scripts or CI
+- `--strict`: Exits non-zero when warnings or failures are found
 
 ## Investigate failures with triage
 
-Gather redacted project facts, the pinned Fluxer server commit and Fluxerly's triage playbook to diagnose whether an issue comes from application code, Fluxer or the SDK:
+Gather redacted project facts, redacted `tsconfig.json` compiler options, safe proxy and `NODE_OPTIONS` hints, the pinned Fluxer server commit, static `doctor` checks, an automatic **Detected SDK codes** table matched from attached logs or traces, and Fluxerly's triage playbook to diagnose whether an issue comes from application code, Fluxer or the SDK:
 
 ```command
 {"kind":"exec","command":"fluxerly triage"}
@@ -56,9 +57,13 @@ Available options:
 - `--agent antigravity|claude|codex|opencode|t3code|other`: Chooses which coding-agent CLI to start, or `other` for a harness-agnostic prompt
 - `--model <id>`: Passes a model identifier through to the chosen coding-agent CLI
 - `--dir <folder>`: Targets a bot folder other than the current directory
-- `--log <file>`: Attaches a redacted tail (up to 16 KB) of a local log file
+- `--log <file|->`: Attaches a redacted, ANSI-stripped tail (up to 16 KB from a bounded read, symlink-checked to refuse credential files) of a local log file or standard input (`-`)
 - `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output
+- `--timeout <duration>`: Sets the timeout for `--run` (for example `45s`, `60000` or `2m`, default 30 seconds)
+- `--debug <categories>`: Overrides `FLUXERLY_DEBUG` categories used by `--run`
 - `--print`: Prints the triage playbook and redacted context without launching an agent
+- `--out <file>`: Writes the redacted Markdown triage brief to a file (mode `0600` on POSIX, refusing credential-like targets) without launching an agent
+- `--json`: Prints structured JSON triage facts, doctor checks and detected SDK codes
 
 For manual diagnosis steps without an agent, see [troubleshooting](/docs/troubleshooting/)
 

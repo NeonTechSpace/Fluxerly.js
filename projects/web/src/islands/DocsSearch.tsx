@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react"
 import { MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react"
-import { answer as answerQuery, pagefindOptions, searchable, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchWords } from "../lib/docs-search"
+import { answer as answerQuery, pagefindOptions, searchable, warmIndex, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchWords } from "../lib/docs-search"
 import { composing, EnterIntent } from "../lib/search-enter"
 
 // Each published version has its own index, beside its own pages
@@ -72,22 +72,43 @@ function indexCopy(onPage: boolean) {
         forget() {
             forgotten = true
         },
+        close() {
+            forgotten = true
+            const previous = opened
+            opened = undefined
+            previous?.then((api) => api.destroy()).catch(() => {})
+        },
     }
+}
+
+// Session cache of completed answers, keyed by mode and trimmed query, cleared whenever the search copy resets
+const answerCacheLimit = 64
+const answerCache = new Map<string, Answer>()
+const intentKey = (text: string, typed: boolean) => `${typed ? "1" : "0"}\0${text}`
+function rememberAnswer(key: string, value: Answer) {
+    answerCache.delete(key)
+    answerCache.set(key, value)
+    while (answerCache.size > answerCacheLimit) answerCache.delete(answerCache.keys().next().value!)
 }
 
 // Searching runs in Pagefind's web worker, so typing never waits for it. An empty answer is asked again of a copy on
 // the page, where a failed download shows, and only then does the page do that work
 const searcher = indexCopy(false)
 const checker = indexCopy(true)
-const loadPagefind = searcher.load
+const loadPagefind = () => {
+    const loading = searcher.load()
+    loading.then((api) => warmIndex(api), () => {})
+    return loading
+}
 const reopenPagefind = () => {
+    answerCache.clear()
     searcher.forget()
-    checker.forget()
-    return searcher.load()
+    checker.close()
+    return loadPagefind()
 }
 
-// The words the docs use and the real words close to them, for reading a mistyped word. Downloaded once, the first time
-// no title or heading names a whole query, and asked for again after a failure
+// The words the docs use and the real words close to them, for reading a mistyped word and weighing rare words.
+// Downloaded once per session and asked for again after a failure
 let words: Promise<SearchWords> | undefined
 function loadWords() {
     const loading = (words ??= fetch(`${indexPath}words.json`).then((response) => {
@@ -100,6 +121,32 @@ function loadWords() {
     return loading
 }
 
+// Page count and shared heading counts, deduplicated in flight and retried after transient errors
+let pageCountPromise: Promise<number> | undefined
+function loadPageCount() {
+    const loading = (pageCountPromise ??= fetch(`${indexPath}pagefind-entry.json`).then(async (entry) => {
+        if (!entry.ok) throw new Error(`The search index answered ${entry.status}`)
+        const { languages } = (await entry.json()) as { languages: Record<string, { page_count: number }> }
+        return Object.values(languages).reduce((total, language) => total + language.page_count, 0)
+    }))
+    loading.catch(() => {
+        if (pageCountPromise === loading) pageCountPromise = undefined
+    })
+    return loading
+}
+
+let headingsPromise: Promise<HeadingCounts> | undefined
+function loadHeadings() {
+    const loading = (headingsPromise ??= fetch(`${indexPath}headings.json`).then((response) => {
+        if (!response.ok) throw new Error(`The shared headings answered ${response.status}`)
+        return response.json() as Promise<HeadingCounts>
+    }))
+    loading.catch(() => {
+        if (headingsPromise === loading) headingsPromise = undefined
+    })
+    return loading
+}
+
 const copies = {
     searcher: searcher.load,
     checker: checker.load,
@@ -108,20 +155,14 @@ const copies = {
         if (!entry.ok) throw new Error(`The search index answered ${entry.status}`)
     },
     failedChunks: () => failedChunks,
-    forgetSearcher: () => searcher.forget(),
-    forgetChecker: () => checker.forget(),
+    forgetSearcher: () => {
+        answerCache.clear()
+        searcher.forget()
+    },
+    forgetChecker: () => checker.close(),
     words: loadWords,
-    async pageCount() {
-        const entry = await fetch(`${indexPath}pagefind-entry.json`)
-        if (!entry.ok) throw new Error(`The search index answered ${entry.status}`)
-        const { languages } = (await entry.json()) as { languages: Record<string, { page_count: number }> }
-        return Object.values(languages).reduce((total, language) => total + language.page_count, 0)
-    },
-    async headings() {
-        const response = await fetch(`${indexPath}headings.json`)
-        if (!response.ok) throw new Error(`The shared headings answered ${response.status}`)
-        return (await response.json()) as HeadingCounts
-    },
+    pageCount: loadPageCount,
+    headings: loadHeadings,
 }
 const answer = (text: string, isStale: () => boolean, asTyped: boolean) => answerQuery(text, isStale, copies, asTyped)
 
@@ -213,22 +254,38 @@ export default function DocsSearch() {
     const [reading, setReading] = useState<Omit<Answer, "hits">>({})
     // The query the reader asked to search as typed, without correcting it
     const [asTyped, setAsTyped] = useState("")
-    // The query the shown results answer. Until the newest query is answered, no result is not yet nothing found
+    // The query the shown results answer and whether it was searched as typed. Until the newest query and mode are
+    // answered, no result is not yet nothing found and Enter waits for the fresh hits
     const [answered, setAnswered] = useState("")
+    const [answeredTyped, setAnsweredTyped] = useState(false)
     const [active, setActive] = useState(0)
     const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle")
     const [mac, setMac] = useState(false)
     const listId = useId()
     // Enter pressed before the query's results arrived opens the first of them when they do
     const [enter] = useState(() => new EnterIntent())
+    // Tracks the newest delivered answer synchronously so Enter pressed between setState and React's commit never drops
+    const latestRef = useRef<{ key: string; hits: Hit[] }>({ key: "", hits: [] })
+    const startGenRef = useRef(0)
+    const mountedRef = useRef(true)
+
+    useEffect(() => {
+        mountedRef.current = true
+        return () => {
+            mountedRef.current = false
+        }
+    }, [])
 
     const start = (loading: Promise<PagefindApi>) => {
+        const gen = ++startGenRef.current
         setState("loading")
         loading.then(
-            () => setState("ready"),
+            () => {
+                if (mountedRef.current && startGenRef.current === gen) setState("ready")
+            },
             (error) => {
                 console.error("Search could not load:", error)
-                setState("unavailable")
+                if (mountedRef.current && startGenRef.current === gen) setState("unavailable")
             },
         )
     }
@@ -291,56 +348,88 @@ export default function DocsSearch() {
 
     const clearQuery = () => {
         enter.clear()
+        latestRef.current = { key: "", hits: [] }
         setQuery("")
         setAsTyped("")
         setHits([])
         setReading({})
         setAnswered("")
+        setAnsweredTyped(false)
         input.current?.focus()
     }
 
+    const trimmed = query.trim()
+    const wantTyped = trimmed !== "" && trimmed === asTyped
+    const currentKey = intentKey(trimmed, wantTyped)
+    const upToDate = answered === trimmed && answeredTyped === wantTyped
+
     useEffect(() => {
         if (state !== "ready") return
-        const text = query.trim()
         // One letter matches the start of almost every page, so a search waits for a second one
-        if (!searchable(text)) {
+        if (!searchable(trimmed)) {
+            latestRef.current = { key: "", hits: [] }
             setHits([])
             setReading({})
             // Cleared results answer no query. The same query typed again then waits for its own answer, so Enter opens its
             // first result once it arrives, and nothing found never shows before it does
             setAnswered("")
+            setAnsweredTyped(false)
+            return
+        }
+        const key = intentKey(trimmed, wantTyped)
+        const cached = answerCache.get(key)
+        if (cached) {
+            rememberAnswer(key, cached)
+            latestRef.current = { key, hits: cached.hits }
+            setHits(cached.hits)
+            setReading({ readAs: cached.readAs, suggestion: cached.suggestion })
+            setAnswered(trimmed)
+            setAnsweredTyped(wantTyped)
+            setActive(0)
+            go(enter.arrive(key, cached.hits))
             return
         }
         let stale = false
-        answer(text, () => stale, text === asTyped).then(
+        answer(trimmed, () => stale, wantTyped).then(
             (next) => {
                 if (!next || stale) return
+                rememberAnswer(key, next)
+                latestRef.current = { key, hits: next.hits }
                 setHits(next.hits)
                 setReading({ readAs: next.readAs, suggestion: next.suggestion })
-                setAnswered(text)
+                setAnswered(trimmed)
+                setAnsweredTyped(wantTyped)
                 setActive(0)
-                go(enter.arrive(text, next.hits))
+                go(enter.arrive(key, next.hits))
             },
             (error) => {
                 if (stale) return
                 enter.clear()
+                latestRef.current = { key: "", hits: [] }
                 console.error("Search failed:", error)
                 setHits([])
                 setReading({})
                 setAnswered("")
+                setAnsweredTyped(false)
                 setState("unavailable")
             },
         )
         return () => {
             stale = true
         }
-    }, [query, state, asTyped])
+    }, [trimmed, state, wantTyped])
 
     // Searches again for a query the reader picks from the note, as typed or as suggested
     const searchFor = (text: string, typed: boolean) => {
         enter.clear()
-        setAsTyped(typed ? text : "")
+        const nextTrimmed = text.trim()
+        setAsTyped(typed ? nextTrimmed : "")
         setQuery(text)
+        if (nextTrimmed === answered && typed !== answeredTyped) {
+            latestRef.current = { key: "", hits: [] }
+            setAnswered("")
+            setAnsweredTyped(false)
+        }
         input.current?.focus()
     }
 
@@ -361,7 +450,9 @@ export default function DocsSearch() {
             document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: "nearest" })
         } else if (event.key === "Enter") {
             event.preventDefault()
-            go(enter.press(query.trim(), answered, hits, active))
+            const latest = latestRef.current
+            const delivered = latest.key === currentKey
+            go(enter.press(currentKey, latest.key, delivered ? latest.hits : hits, delivered && upToDate ? active : 0))
         }
     }
 
@@ -372,8 +463,7 @@ export default function DocsSearch() {
         dialog.current?.close()
     }
 
-    const trimmed = query.trim()
-    const searching = state === "loading" || (state === "ready" && searchable(trimmed) && answered !== trimmed)
+    const searching = state === "loading" || (state === "ready" && searchable(trimmed) && !upToDate)
     const message =
         state === "unavailable"
             ? "Search could not load. Check the connection and try again"
@@ -381,12 +471,12 @@ export default function DocsSearch() {
               ? "Opening the index"
               : trimmed && !searchable(trimmed)
                 ? "Type at least 2 characters to search"
-                : searchable(trimmed) && answered === trimmed && !hits.length && !reading.suggestion
+                : searchable(trimmed) && upToDate && !hits.length && !reading.suggestion
                   ? `Nothing found for “${trimmed}”`
                   : ""
     // The note above the results, where a phone's keyboard does not hide it: A corrected typo with a way back to the
     // query as typed, or a correction search only suggests
-    const shown = answered === trimmed && state === "ready"
+    const shown = upToDate && state === "ready"
     // The query as read stands out from the muted note, so a one-letter correction is not missed. A long query, such as a
     // pasted log line, shows only part of it, so the note stays short and the first result stays in view on a phone. Each
     // button's spoken name also holds the whole query it searches
@@ -450,6 +540,7 @@ export default function DocsSearch() {
                         value={query}
                         onChange={(event) => {
                             enter.clear()
+                            setAsTyped("")
                             setQuery(event.target.value)
                         }}
                         onKeyDown={onKeyDown}

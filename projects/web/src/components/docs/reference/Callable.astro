@@ -22,7 +22,7 @@ const showsResult = !isConstructor && (signature.doc?.returns || signature.r !==
 
 <div class="ref-callable">
     <DocText doc={signature.doc} part="lead" self={self} />
-    <pre class="ref-sig"><code set:html={fitted((width) => signatureHtml(signature, name, { isConstructor, isStatic }, width))} /></pre>
+    <pre class="ref-sig" data-pagefind-weight="0.5"><code set:html={fitted((width) => signatureHtml(signature, name, { isConstructor, isStatic }, width))} /></pre>
     <DocText doc={signature.doc} part="body" self={self} />
     {
         signature.p.length > 0 && (
@@ -38,7 +38,7 @@ const showsResult = !isConstructor && (signature.doc?.returns || signature.r !==
                 <div class="ref-row">
                     <dt class="ref-label">Returns</dt>
                     <dd>
-                        <pre class="ref-type"><code set:html={fitted((width) => typeHtml(signature.r, width), narrowTypeWidth)} /></pre>
+                        <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => typeHtml(signature.r, width), narrowTypeWidth)} /></pre>
                         <Md md={signature.doc?.returns} self={self} />
                     </dd>
                 </div>

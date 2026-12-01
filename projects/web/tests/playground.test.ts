@@ -139,7 +139,13 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
         const after429 = await sandbox.nextMessage("sayResult")
         assert.equal(after429.ok, true)
         assert.equal((after429.replies as unknown[]).length, 1)
-        assert.equal(((after429.telemetry as { counters: { rateLimitWaits: number } }).counters).rateLimitWaits, 1)
+        const after429Telemetry = after429.telemetry as {
+            counters: { rateLimitWaits: number }
+            logs: { code: string; requestId?: number; hint?: string }[]
+        }
+        assert.equal(after429Telemetry.counters.rateLimitWaits, 1)
+        const rateLimitLog = after429Telemetry.logs.find((entry) => entry.code === "ratelimit.wait")
+        assert.ok(rateLimitLog && typeof rateLimitLog.requestId === "number", `Expected ratelimit.wait with requestId: ${JSON.stringify(after429Telemetry.logs)}`)
 
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "403" })
         assert.equal((await sandbox.nextMessage("faultResult")).ok, true)
@@ -147,6 +153,16 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
         const after403 = await sandbox.nextMessage("sayResult")
         assert.equal(after403.ok, true)
         assert.equal((after403.replies as unknown[]).length, 0)
+        const after403Logs = (
+            after403.telemetry as {
+                logs: { code: string; errorCode?: string; errorHint?: string; errorRetryable?: boolean }[]
+            }
+        ).logs
+        const failed403Log = after403Logs.find((entry) => entry.code === "commands.failed")
+        assert.ok(failed403Log, `Expected commands.failed after 403 fault: ${JSON.stringify(after403Logs)}`)
+        assert.equal(failed403Log.errorCode, "message.send.rejected")
+        assert.equal(failed403Log.errorRetryable, false)
+        assert.ok(typeof failed403Log.errorHint === "string" && failed403Log.errorHint.length > 0)
 
         sandbox.send({ type: "fault", requestId: reqSeq++, fault: "disconnect" })
         const afterDisconnect = await sandbox.nextMessage("faultResult")
@@ -287,6 +303,78 @@ export default defineBot({ commands: { prefix: "!", commands: { ping: { execute:
         const switchedEffectReply = await sandbox.nextMessage("sayResult")
         assert.equal(switchedEffectReply.ok, true)
         assert.equal((switchedEffectReply.replies as { content: string }[])[0]?.content, "Switched to Effect")
+        // Telemetry forwards upgraded LogRecord.hint, requestId, ErrorInfo.retryable, retryAfterMs and validationErrors
+        const structuredLogRunId = runSeq++
+        sandbox.send({
+            type: "run",
+            runId: structuredLogRunId,
+            mode: "default",
+            code: `import { createTestBot } from "@neontechspace/fluxerly/testing"
+const bot = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            validate: { execute: ({ reply }) => reply("Bad embed") },
+            handled: {
+                execute: async ({ reply }) => {
+                    const res = await reply("No access")
+                    if (res.isErr()) return
+                },
+            },
+            deadline: { execute: ({ client }) => client.messages.send(bot.fixtures.ids.channel, "Slow", { timeoutMs: 25 }) },
+        },
+    },
+})
+bot.rest.respond("POST /channels/:id/messages", {
+    status: 400,
+    body: {
+        code: "INVALID_FORM_BODY",
+        message: "Invalid Form Body",
+        errors: [{ path: "embeds.0.title", code: "CONTENT_EXCEEDS_MAX_LENGTH", message: "Too long" }],
+    },
+})
+await bot.ready()
+await bot.say("!validate")
+bot.rest.respond("POST /channels/:id/messages", {
+    status: 403,
+    body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" },
+})
+await bot.say("!handled")
+bot.rest.respond("POST /channels/:id/messages", {
+    status: 429,
+    headers: { "retry-after": "5" },
+    body: { code: "RATE_LIMITED", message: "Slow down", retry_after: 5, global: false },
+})
+await bot.say("!deadline")
+export default bot`,
+        })
+        const structuredResult = await sandbox.nextMessage("runResult")
+        assert.equal(structuredResult.runId, structuredLogRunId)
+        assert.equal(structuredResult.ok, true, `Structured telemetry run failed: ${JSON.stringify(structuredResult.error)}`)
+        const structuredLogs = (
+            structuredResult.telemetry as {
+                logs: {
+                    code: string
+                    hint?: string
+                    requestId?: number
+                    errorCode?: string
+                    errorRetryable?: boolean
+                    errorRetryAfterMs?: number
+                    errorValidationErrors?: { path?: string; providerCode?: string; explanation: string }[]
+                }[]
+            }
+        ).logs
+        const validationLog = structuredLogs.find((entry) => entry.code === "commands.failed" && (entry.errorValidationErrors?.length ?? 0) > 0)
+        assert.ok(validationLog, `Expected commands.failed with errorValidationErrors: ${JSON.stringify(structuredLogs)}`)
+        assert.equal(validationLog.errorRetryable, false)
+        assert.equal(validationLog.errorValidationErrors?.[0]?.path, "embeds.0.title")
+        assert.equal(validationLog.errorValidationErrors?.[0]?.providerCode, "CONTENT_EXCEEDS_MAX_LENGTH")
+        const rejectedLog = structuredLogs.find((entry) => entry.code === "rest.rejected")
+        assert.ok(rejectedLog && typeof rejectedLog.requestId === "number", `Expected rest.rejected with requestId: ${JSON.stringify(structuredLogs)}`)
+        assert.ok(typeof rejectedLog.hint === "string" && rejectedLog.hint.length > 0, `Expected rest.rejected top-level hint: ${JSON.stringify(rejectedLog)}`)
+        const deadlineLog = structuredLogs.find((entry) => entry.code === "commands.failed" && entry.errorRetryable === true)
+        assert.ok(deadlineLog, `Expected retryable commands.failed on rate-limit deadline: ${JSON.stringify(structuredLogs)}`)
+        assert.ok(typeof deadlineLog.errorRetryAfterMs === "number" && deadlineLog.errorRetryAfterMs > 0)
     } finally {
         await sandbox.close()
     }

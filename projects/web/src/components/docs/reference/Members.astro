@@ -44,19 +44,19 @@ const documentedFields = (member: Member) => (member.signatures ? undefined : fi
                 const fields = documentedFields(member)
                 return (
                     <div class="ref-row" id={member.anchor}>
-                        <dt>
+                        <dt data-pagefind-weight="4">
                             <Code class="ref-name" text={member.name} />
-                            {member.optional && <> <span class="ref-flag">optional</span></>}
-                            {member.static && <> <span class="ref-flag">static</span></>}
+                            {member.optional && <> <span class="ref-flag" data-pagefind-weight="1">optional</span></>}
+                            {member.static && <> <span class="ref-flag" data-pagefind-weight="1">static</span></>}
                             {member.anchor && <a class="ref-mark" href={`#${member.anchor}`} data-pagefind-ignore aria-label={`Link to ${member.name}`}>#</a>}
                         </dt>
                         <dd>
                             {" "}
                             <DocText doc={member.doc ?? member.signatures?.[0]?.doc} part="lead" self={selfOf(member)} />
                             {member.signatures ? (
-                                member.signatures.map((signature) => <pre class="ref-type"><code set:html={fitted((width) => signatureHtml(signature, member.name, {}, width), narrowTypeWidth)} /></pre>)
+                                member.signatures.map((signature) => <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => signatureHtml(signature, member.name, {}, width), narrowTypeWidth)} /></pre>)
                             ) : (
-                                !fields && <pre class="ref-type"><code set:html={fitted((width) => typeHtml(member.type ?? "unknown", width), narrowTypeWidth)} /></pre>
+                                !fields && <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => typeHtml(member.type ?? "unknown", width), narrowTypeWidth)} /></pre>
                             )}
                             <DocText doc={member.doc ?? member.signatures?.[0]?.doc} part="body" self={selfOf(member)} />
                             <DocText doc={member.doc} part={nested ? "default" : "rest"} self={selfOf(member)} />
@@ -80,7 +80,7 @@ const documentedFields = (member: Member) => (member.signatures ? undefined : fi
             ) : (
                 <>
                     <DocText doc={member.doc} part="lead" self={selfOf(member)} />
-                    <pre class="ref-sig"><code set:html={fitted((width) => propertyHtml(member, width))} /></pre>
+                    <pre class="ref-sig" data-pagefind-weight="0.5"><code set:html={fitted((width) => propertyHtml(member, width))} /></pre>
                     <DocText doc={member.doc} part="body" self={selfOf(member)} />
                     {documentedFields(member) && <Astro.self members={documentedFields(member)!} nested />}
                     <DocText doc={member.doc} part="rest" self={selfOf(member)} />

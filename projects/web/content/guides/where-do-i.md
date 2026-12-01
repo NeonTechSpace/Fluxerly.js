@@ -105,6 +105,8 @@ Find a task below and follow its link to the guide section or reference page tha
 
 ## Help
 
+- [Check project setup offline with fluxerly doctor](/docs/cli/#check-setup-offline-with-doctor)
+- [Investigate a bug with fluxerly triage](/docs/cli/#investigate-failures-with-triage)
 - [Match a log line with its fix](/docs/troubleshooting/#match-a-log-line-with-its-fix)
 - [Look up an error or log code](/docs/codes/)
 - [Find out why the bot does not reply](/docs/troubleshooting/#no-reply-arrives)

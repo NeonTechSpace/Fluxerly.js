@@ -76,7 +76,7 @@ export default defineBot({
         guide: "Click 403, send !announce, then open Logs to see Fluxerly return a typed Result with a hint instead of crashing",
         mode: "default",
         filename: "results.ts",
-        quickMessages: ["!announce Live in 1003", "!check"],
+        quickMessages: ["!announce Live on Fluxer", "!check"],
         code: `import { defineBot, describeError, errors } from "@neontechspace/fluxerly"
 
 // Click 403 in the channel bar, then send !announce
@@ -166,7 +166,7 @@ export default defineBot({
         guide: "Send !release below, then tweak the color hex or fields in embeds.ts to preview live",
         mode: "default",
         filename: "embeds.ts",
-        quickMessages: ['!release 1003.0.0 "Zero-backend browser sandbox"', "!mention <@42>"],
+        quickMessages: ['!release 1004.0.0 "Zero-backend browser sandbox"', "!mention <@42>"],
         code: `import { builders, colors, commands, defineBot, format, TimestampStyles } from "@neontechspace/fluxerly"
 
 export default defineBot({

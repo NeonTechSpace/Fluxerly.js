@@ -65,9 +65,12 @@ export interface PagefindOptions {
 }
 export const pagefindOptions: PagefindOptions = {}
 
+// How many candidate pages ranking inspects per search
+export const rankLimit = 48
+
 // Words that join a query but say nothing about what to find. They need not match and are never highlighted
 const stopWords = new Set(
-    "a an and are as at be by can do does for from how i in is it its my of on or the this to was what when where which who why will with you your".split(" "),
+    "a all an and are as at be by can could do does for from have how i in is it its my of on or should the this to want was what when where which who why will with would you your".split(" "),
 )
 
 // What Pagefind is asked for. It requires every word it is given, so a question loses the words that say nothing about
@@ -90,6 +93,58 @@ const wordsOf = (text: string) =>
         .split(/[^\p{L}\p{N}]+/u)
         .filter(Boolean)
 
+const isConsonant = (code: number) =>
+    code >= 97 && code <= 122 && code !== 97 && code !== 101 && code !== 105 && code !== 111 && code !== 117
+
+const stemCache = new Map<string, readonly string[]>()
+const stemCacheLimit = 8192
+
+// Base forms a word with a regular English ending may come from: Plurals, -ed, -ing and -er, including doubled final
+// consonants for -ed and -ing such as embedded -> embed or banned -> ban, and -ies/-ied -> -y such as replies -> reply.
+// A doubled last letter without an ending, as in sendd or messagess, is no ending
+function stemsOf(word: string): readonly string[] {
+    const len = word.length
+    if (len < 4) return emptyStems
+    const cached = stemCache.get(word)
+    if (cached) return cached
+    const stems: string[] = []
+    const add = (stem: string) => {
+        if (stem.length >= 3 && !stems.includes(stem)) stems.push(stem)
+    }
+    const last = word.charCodeAt(len - 1)
+    if (last === 115) {
+        // -ies, -s (not -ss), -es
+        if (word.endsWith("ies")) add(`${word.slice(0, -3)}y`)
+        if (word.charCodeAt(len - 2) !== 115) add(word.slice(0, -1))
+        if (word.charCodeAt(len - 2) === 101) add(word.slice(0, -2))
+    } else if (last === 100) {
+        // -ied, -ed, -d (after e)
+        if (word.endsWith("ied")) add(`${word.slice(0, -3)}y`)
+        if (word.charCodeAt(len - 2) === 101) {
+            add(word.slice(0, -2))
+            add(word.slice(0, -1))
+            if (len >= 5 && word.charCodeAt(len - 3) === word.charCodeAt(len - 4) && isConsonant(word.charCodeAt(len - 3))) {
+                add(word.slice(0, -3))
+            }
+        }
+    } else if (last === 103 && word.endsWith("ing")) {
+        add(word.slice(0, -3))
+        add(`${word.slice(0, -3)}e`)
+        if (len >= 6 && word.charCodeAt(len - 4) === word.charCodeAt(len - 5) && isConsonant(word.charCodeAt(len - 4))) {
+            add(word.slice(0, -4))
+        }
+    } else if (last === 114 && word.charCodeAt(len - 2) === 101) {
+        // -er, -r (after e)
+        add(word.slice(0, -2))
+        add(word.slice(0, -1))
+    }
+    const result = stems.length ? stems : emptyStems
+    if (stemCache.size >= stemCacheLimit) stemCache.clear()
+    stemCache.set(word, result)
+    return result
+}
+const emptyStems: readonly string[] = []
+
 // The longest phrase in a guide's sidebar label or search front matter, in words. A query's phrases up to this long are
 // compared with them
 export const aliasWords = 6
@@ -98,23 +153,51 @@ export const aliasWords = 6
 // words joined by single spaces, so first bot, First Bot and first-bot are the same
 export const aliasKey = (text: string) => wordsOf(text).join(" ")
 
+interface IndexedWord {
+    word: string
+    stems: readonly string[]
+}
+
+interface IndexedText {
+    bare: string
+    words: readonly IndexedWord[]
+    contentWords: readonly IndexedWord[]
+}
+
+function indexText(text: string): IndexedText {
+    const rawWords = wordsOf(text)
+    const words: IndexedWord[] = rawWords.map((word) => ({ word, stems: stemsOf(word) }))
+    const contentWords = words.filter((item) => !stopWords.has(item.word))
+    return { bare: bare(text), words, contentWords }
+}
+
 interface Query {
     // Every word as typed, split the way titles are split
     words: string[]
+    // Non-stop words in order, for phrase matching
+    content: string[]
+    // Every word joined without separators, for exact anchor comparisons
+    joinedWords: string
     // The words that must match. A query of only stop words keeps them all
     keys: string[]
+    // Precomputed stems for every key and content word
+    keyStems: Map<string, readonly string[]>
     // A dotted or camelCase name may match as its words instead, as the code guild.notFound is listed under guild.<reason>
     parts: Map<string, string[]>
     // A query that is one name as code writes it, such as client.closed or onError, as one word: clientclosed
     name?: string
     // That name as typed
     token?: string
+    // Hyphenated form for a dotted query such as events.dropped -> events-dropped
+    dottedId?: string
+    // True when the query is shaped like code (dotted, camelCase, PascalCase or underscored)
+    code: boolean
     // How much naming each key word is worth: More for a word few pages use, such as cooldown, than for bot
     weights: Map<string, number>
-    // How many pages hold each key word, as Pagefind counts them, for a query of several key words
+    // How many pages hold each key word, for a query of several key words
     holding: Map<string, number>
     // How many pages share a heading's text and its address, from headings.json
-    sharing: (anchor: PagefindAnchor) => { text: number; id: number }
+    sharing: (anchor: PrecomputedAnchor) => { text: number; id: number }
 }
 
 // A method as code calls it, such as client.messages.send, is named in the reference without the client
@@ -122,71 +205,268 @@ const withoutClient = (text: string) => text.replace(/^\s*client\.(?=[\p{L}\p{N}
 
 function parseQuery(text: string): Query {
     const words = wordsOf(text)
-    const keys = words.filter((word) => !stopWords.has(word))
+    const content = words.filter((word) => !stopWords.has(word))
     // A dotted or camelCase name such as guild.create is also the one word Pagefind indexes, guildcreate
     const names = text.split(/\s+/).filter((word) => bare(word).length > 1 && !stopWords.has(bare(word)))
     const parts = new Map(names.map((name) => [bare(name), wordsOf(name).filter((word) => !stopWords.has(word))] as const).filter(([, split]) => split.length > 1))
     const token = text.trim()
-    const name = /^[\p{L}\p{N}_.]+$/u.test(token) && /[\p{L}\p{N}]\.[\p{L}\p{N}]|[a-z][A-Z]|_/u.test(token) ? bare(token) : undefined
-    return { words, keys: [...new Set([...(keys.length ? keys : words), ...names.map(bare)])], parts, name, token: name && token, weights: new Map(), holding: new Map(), sharing: () => ({ text: 1, id: 1 }) }
+    const singleToken = /^[\p{L}\p{N}_.]+$/u.test(token)
+    const name = singleToken && /[\p{L}\p{N}]\.[\p{L}\p{N}]|[a-z][A-Z]|_/u.test(token) ? bare(token) : undefined
+    const dottedId = name && token.includes(".") ? token.toLowerCase().replaceAll(".", "-") : undefined
+    const code = !!name || (singleToken && /[A-Z]/.test(token)) || /[a-z][A-Z]|[\p{L}\p{N})]\.[\p{L}\p{N}]|_|[()]/u.test(token)
+    const keys = [...new Set([...(content.length ? content : words), ...names.map(bare)])]
+    const keyStems = new Map<string, readonly string[]>()
+    for (const word of new Set([...keys, ...words])) keyStems.set(word, stemsOf(word))
+    return {
+        words,
+        content,
+        joinedWords: words.join(""),
+        keys,
+        keyStems,
+        parts,
+        name,
+        token: name ? token : undefined,
+        dottedId,
+        code,
+        weights: new Map(),
+        holding: new Map(),
+        sharing: () => ({ text: 1, id: 1 }),
+    }
+}
+
+// Whether an indexed word matches a query key symmetrically via exact match, stem match, or prefix for keys of 4+
+// letters (and short prefixes only inside code names such as runB). Stems match exact words or shared stems only, so a
+// stripped typo such as intens -> inten never falsely matches intent
+function wordMatchesIndexed(doc: IndexedWord, key: string, keyStems: readonly string[], allowShortPrefix: boolean): boolean {
+    if (doc.word === key) return true
+    if ((allowShortPrefix || key.length >= 4) && doc.word.startsWith(key)) return true
+    if (doc.stems.includes(key)) return true
+    for (const stem of keyStems) {
+        if (doc.word === stem || doc.stems.includes(stem)) return true
+    }
+    return false
+}
+
+function matchesBare(indexed: IndexedText, key: string): boolean {
+    return key.length >= 4 && indexed.bare.includes(key)
+}
+
+function subWordsMatch(raw: string, plain: string, key: string, allowShortPrefix: boolean): boolean {
+    if (plain === key || stemsOf(plain).includes(key)) return true
+    const parts = wordsOf(raw)
+    return parts.some((part) => part === key || (allowShortPrefix && part.startsWith(key)) || stemsOf(part).includes(key))
 }
 
 // Pagefind matches word prefixes and stems, and with no real match it falls back to as little as one letter. A word
-// counts only when it holds the query word, allowing a stemmed ending such as reply in replies
-const holds = (word: string, key: string) => {
-    const plain = bare(word)
-    return plain.includes(key) || (key.length > 3 && plain.includes(key.slice(0, -1)))
+// counts only when it holds the query word or shares an exact stem, guarding short keys (<= 3 letters) against false
+// substrings such as ban inside userBanner
+function holdsWord(raw: string, plain: string, key: string, keyStems: readonly string[], allowShortPrefix: boolean): boolean {
+    if (!plain) return false
+    if (key.length >= 4) {
+        if (plain.includes(key)) return true
+        const plainStems = stemsOf(plain)
+        if (plainStems.includes(key)) return true
+        for (const stem of keyStems) {
+            if (plain === stem || plainStems.includes(stem)) return true
+            if (plain.includes(stem) && subWordsMatch(raw, plain, stem, false)) return true
+        }
+        return false
+    }
+    if (!plain.includes(key)) return false
+    if (allowShortPrefix) return true
+    return subWordsMatch(raw, plain, key, false)
+}
+
+function keyNamedBy(indexed: IndexedText, key: string, query: Query, words: readonly IndexedWord[]): boolean {
+    const keyStems = query.keyStems.get(key) ?? stemsOf(key)
+    const allowShort = !!query.name
+    return words.some((doc) => wordMatchesIndexed(doc, key, keyStems, allowShort)) || matchesBare(indexed, key)
+}
+
+// 1 for an exact or prefix word match in a title or heading, 0.6 when matched only through a different stem (such as
+// define for defined), and 0 when absent
+function keyMatchStrength(indexed: IndexedText, key: string, query: Query, words: readonly IndexedWord[]): number {
+    const allowShort = !!query.name
+    for (const doc of words) {
+        if (doc.word === key || ((allowShort || key.length >= 4) && doc.word.startsWith(key))) return 1
+    }
+    if (matchesBare(indexed, key)) return 1
+    const keyStems = query.keyStems.get(key) ?? stemsOf(key)
+    return words.some((doc) => wordMatchesIndexed(doc, key, keyStems, allowShort)) ? 0.6 : 0
 }
 
 // How well a title or heading names the query: 2 for the whole phrase in order, 1 for every key word, 0 otherwise
-function nameScore(text: string, query: Query) {
+function nameScoreIndexed(indexed: IndexedText, query: Query) {
     // A heading names a phrase of plain words with stop words between them, as Events and Handlers names event handler.
     // A name as code writes it, such as runB, keeps every word
-    const words = wordsOf(text).filter((word) => !!query.name || !stopWords.has(word))
-    // Words such as how and the may be left out
-    const content = query.words.filter((word) => !stopWords.has(word))
-    const phrase = content.length ? content : query.words
+    const words = query.name ? indexed.words : indexed.contentWords
+    const phrase = query.content.length ? query.content : query.words
+    const allowShort = !!query.name
     for (let start = 0; start + phrase.length <= words.length; start++) {
-        if (phrase.every((word, index) => words[start + index].startsWith(word))) return 2
+        let matched = true
+        for (let index = 0; index < phrase.length; index++) {
+            const word = phrase[index]!
+            if (!wordMatchesIndexed(words[start + index]!, word, query.keyStems.get(word) ?? stemsOf(word), allowShort)) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return 2
     }
-    const names = (key: string) => words.some((word) => word.startsWith(key)) || bare(text).includes(key)
+    const names = (key: string) => keyNamedBy(indexed, key, query, words)
     return query.keys.every((key) => names(key) || !!query.parts.get(key)?.every(names)) ? 1 : 0
 }
 
 // How much of the query a title or heading names, for when none names it all: The weights of the key words it names,
-// each times the evidence its naming gives, in full for a title
-function coverage(text: string, query: Query, evidence: (key: string) => number = () => 1) {
-    const words = wordsOf(text)
-    const names = (key: string) => words.some((word) => word.startsWith(key)) || bare(text).includes(key)
-    return query.keys.filter((key) => names(key) || !!query.parts.get(key)?.every(names)).reduce((sum, key) => sum + (query.weights.get(key) ?? 1) * evidence(key), 0)
+// each times the match strength and the evidence its naming gives, in full for a title
+function coverageIndexed(indexed: IndexedText, query: Query, evidence: (key: string) => number = () => 1) {
+    const strength = (key: string) => {
+        const direct = keyMatchStrength(indexed, key, query, indexed.words)
+        if (direct > 0) return direct
+        const parts = query.parts.get(key)
+        if (!parts?.length) return 0
+        let min = 1
+        for (const part of parts) {
+            const partStrength = keyMatchStrength(indexed, part, query, indexed.words)
+            if (partStrength === 0) return 0
+            if (partStrength < min) min = partStrength
+        }
+        return min
+    }
+    let sum = 0
+    for (const key of query.keys) {
+        const s = strength(key)
+        if (s > 0) sum += (query.weights.get(key) ?? 1) * s * evidence(key)
+    }
+    return sum
 }
 
-// How many pages hold each word, by index copy, so each word is asked for once
+// Per-index caches for filters, null-query page handles, page texts, word counts and metadata
+const filtersCache = new WeakMap<PagefindApi, Promise<Record<string, Record<string, number>>>>()
+function cachedFilters(api: PagefindApi): Promise<Record<string, Record<string, number>>> {
+    const existing = filtersCache.get(api)
+    if (existing) return existing
+    const loading = api.filters()
+    filtersCache.set(api, loading)
+    loading.catch(() => {
+        if (filtersCache.get(api) === loading) filtersCache.delete(api)
+    })
+    return loading
+}
+
+const nullHandlesCache = new WeakMap<PagefindApi, Promise<Map<string, PagefindResult>>>()
+function cachedNullHandles(api: PagefindApi): Promise<Map<string, PagefindResult>> {
+    const existing = nullHandlesCache.get(api)
+    if (existing) return existing
+    const loading = api.search(null).then((response) => new Map(response.results.map((result) => [result.id, result] as const)))
+    nullHandlesCache.set(api, loading)
+    loading.catch(() => {
+        if (nullHandlesCache.get(api) === loading) nullHandlesCache.delete(api)
+    })
+    return loading
+}
+
+// Warms the worker's WASM module, metadata and filter tables while the reader types
+export function warmIndex(api: PagefindApi) {
+    cachedFilters(api).catch(() => {})
+    cachedNullHandles(api).catch(() => {})
+}
+
+// How many pages hold each word, by index copy, preferring exact counts from words.json and falling back to Pagefind
 const pageCounts = new WeakMap<PagefindApi, Map<string, Promise<number>>>()
-const pagesHolding = (api: PagefindApi, word: string) => {
-    const counts = pageCounts.get(api) ?? new Map<string, Promise<number>>()
-    pageCounts.set(api, counts)
-    if (!counts.has(word)) counts.set(word, api.search(word).then((search) => search.results.length))
+const wordLists = new WeakMap<PagefindApi, SearchWords>()
+const wordListPromises = new WeakMap<PagefindApi, Promise<SearchWords | undefined>>()
+
+function pagesHolding(api: PagefindApi, word: string): Promise<number> {
+    const loaded = wordLists.get(api)
+    if (loaded) {
+        const fast = wordIndexOf(loaded).counts?.get(word)
+        if (fast !== undefined) return Promise.resolve(fast)
+    }
+    let counts = pageCounts.get(api)
+    if (!counts) {
+        counts = new Map<string, Promise<number>>()
+        pageCounts.set(api, counts)
+    }
+    if (!counts.has(word)) {
+        const loading = api.search(word).then((search) => search.results.length)
+        counts.set(word, loading)
+        loading.catch(() => {
+            if (counts.get(word) === loading) counts.delete(word)
+        })
+    }
     return counts.get(word)!
 }
 
-// How many pages the index holds, as the answer learned it from its copies
+// How many pages the index holds, deduplicating in-flight requests per index copy without caching transient failures
 const pageTotals = new WeakMap<PagefindApi, number>()
-const pageCountOf = (copies: SearchCopies) =>
-    copies.pageCount().catch((error: unknown) => {
-        console.error("Search could not read how many pages it holds, so it weighs every word the same:", error)
-        return 0
-    })
+const pageTotalPromises = new WeakMap<PagefindApi, Promise<number>>()
+function ensurePageCount(api: PagefindApi, copies: SearchCopies): Promise<number> {
+    const known = pageTotals.get(api)
+    if (known !== undefined) return Promise.resolve(known)
+    const inflight = pageTotalPromises.get(api)
+    if (inflight) return inflight
+    const loading = copies.pageCount().then(
+        (count) => {
+            pageTotals.set(api, count)
+            if (pageTotalPromises.get(api) === loading) pageTotalPromises.delete(api)
+            return count
+        },
+        (error: unknown) => {
+            console.error("Search could not read how many pages it holds, so it weighs every word the same:", error)
+            if (pageTotalPromises.get(api) === loading) pageTotalPromises.delete(api)
+            return 0
+        },
+    )
+    pageTotalPromises.set(api, loading)
+    return loading
+}
 
-// How many pages share each heading, as the answer learned it from its copies
+// How many pages share each heading, deduplicating in-flight requests per index copy without caching transient failures
 const headingTotals = new WeakMap<PagefindApi, HeadingCounts | undefined>()
-const headingsOf = (copies: SearchCopies) =>
-    copies.headings().catch((error: unknown) => {
-        console.error("Search could not read how many pages share each heading, so every heading counts in full:", error)
-        return undefined
-    })
+const headingPromises = new WeakMap<PagefindApi, Promise<HeadingCounts | undefined>>()
+function ensureHeadings(api: PagefindApi, copies: SearchCopies): Promise<HeadingCounts | undefined> {
+    if (headingTotals.has(api)) return Promise.resolve(headingTotals.get(api))
+    const inflight = headingPromises.get(api)
+    if (inflight) return inflight
+    const loading = copies.headings().then(
+        (counts) => {
+            headingTotals.set(api, counts)
+            if (headingPromises.get(api) === loading) headingPromises.delete(api)
+            return counts
+        },
+        (error: unknown) => {
+            console.error("Search could not read how many pages share each heading, so every heading counts in full:", error)
+            if (headingPromises.get(api) === loading) headingPromises.delete(api)
+            return undefined
+        },
+    )
+    headingPromises.set(api, loading)
+    return loading
+}
 
-// Weighs a query of several key words by how rare each word is, as Pagefind counts the pages that hold it
+function ensureWords(api: PagefindApi, copies: SearchCopies): Promise<SearchWords | undefined> {
+    const known = wordLists.get(api)
+    if (known) return Promise.resolve(known)
+    const inflight = wordListPromises.get(api)
+    if (inflight) return inflight
+    const loading = copies.words().then(
+        (list) => {
+            wordLists.set(api, list)
+            if (wordListPromises.get(api) === loading) wordListPromises.delete(api)
+            return list
+        },
+        (error: unknown) => {
+            console.error("Search could not load its word list, so it cannot correct typos:", error)
+            if (wordListPromises.get(api) === loading) wordListPromises.delete(api)
+            return undefined
+        },
+    )
+    wordListPromises.set(api, loading)
+    return loading
+}
+
+// Weighs a query of several key words by how rare each word is, using words.json counts when available and Pagefind otherwise
 async function weigh(api: PagefindApi, query: Query) {
     const total = pageTotals.get(api)
     // A query that already has weights, such as the rest of a query with one word left out, keeps them
@@ -232,9 +512,9 @@ export interface HeadingCounts {
 // guide's variables for Variables, says no more than the heading, so it counts as the heading's text does
 function sharerOf(counts: HeadingCounts | undefined) {
     const count = (shared: Record<string, number> | undefined, key: string) => (shared && Object.hasOwn(shared, key) ? shared[key]! : 1)
-    return (anchor: PagefindAnchor) => {
-        const text = count(counts?.texts, headingKey(anchor.text))
-        return { text, id: bare(anchor.id) === bare(cleanTitle(anchor.text)) ? text : count(counts?.ids, anchor.id) }
+    return (anchor: PrecomputedAnchor) => {
+        const text = count(counts?.texts, anchor.headingKey)
+        return { text, id: anchor.sameIdAndText ? text : count(counts?.ids, anchor.id) }
     }
 }
 
@@ -251,19 +531,39 @@ const fullName = (anchor: PagefindAnchor) => anchor.id.replaceAll("-", " ")
 
 // How much of the query a heading names: By its text, as many pages share it, or by its address, which names a
 // reference entry in full, as messages-send for send, and which fewer pages share
-function headingCoverage(anchor: PagefindAnchor, query: Query) {
+function headingCoverageIndexed(anchor: PrecomputedAnchor, query: Query) {
+    if (!query.keys.length) return 0
     const { text, id } = query.sharing(anchor)
-    return Math.max(coverage(cleanTitle(anchor.text), query, (key) => evidence(text, query.holding.get(key))), coverage(fullName(anchor), query, (key) => evidence(id, query.holding.get(key))))
+    return Math.max(
+        coverageIndexed(anchor.clean, query, (key) => evidence(text, query.holding.get(key))),
+        coverageIndexed(anchor.full, query, (key) => evidence(id, query.holding.get(key))),
+    )
 }
 
+function headingCoversKeyWithEvidence(anchor: PrecomputedAnchor, key: string, query: Query): boolean {
+    const { text, id } = query.sharing(anchor)
+    const textEvidence = evidence(text, query.holding.get(key))
+    if (textEvidence > 0 && (keyNamedBy(anchor.clean, key, query, anchor.clean.words) || !!query.parts.get(key)?.every((part) => keyNamedBy(anchor.clean, part, query, anchor.clean.words)))) {
+        return true
+    }
+    const idEvidence = evidence(id, query.holding.get(key))
+    if (idEvidence > 0 && (keyNamedBy(anchor.full, key, query, anchor.full.words) || !!query.parts.get(key)?.every((part) => keyNamedBy(anchor.full, part, query, anchor.full.words)))) {
+        return true
+    }
+    return false
+}
 
 interface Ranked {
     hit: Hit
+    // Deferred excerpt builder, invoked only for the final displayed results
+    buildExcerpt?: () => string
     // Whether the page title or a section heading names the query: 3 for an entry's exact full name, 2.5 for an entry that
     // only its address or code names, 2 for the phrase, 1 for every key word. It ranks above Pagefind's score
     named: number
     // How well the page title alone names the query
     titled: number
+    // 1 when a phrase-matching heading or title has no extra content words beyond the query, as Gateway for what is the gateway
+    exactHeading: number
     // How much of the query the page title or the chosen heading names, its rare words counting for more
     covered: number
     // 1 when the page holds every key word of the query, 0 when it lacks one
@@ -271,128 +571,265 @@ interface Ranked {
     // 1 for a guide that answers a question in words, such as how do I reply to a message, which asks for a guide more
     // than for a reference entry
     guide: number
+    // 1 for a guide whose title or heading names a plain lowercase prose query, preferring guides over API classes
+    plainGuide: number
     score: number
 }
 
-// The order of results: How well a title or heading names the query, then a guide for a question, how well the page
-// title names it, how much of the query the title or chosen heading names, a page that holds every word before one that
-// lacks one, and Pagefind's score
-const order = (a: Ranked, b: Ranked) => b.named - a.named || b.guide - a.guide || b.titled - a.titled || b.covered - a.covered || b.whole - a.whole || b.score - a.score
+// The order of results: How well a title or heading names the query, then a guide for a question or plain prose match,
+// how well the page title names it, an exact heading with no extra words, how much of the query the title or chosen
+// heading names, a page that holds every word before one that lacks one, and Pagefind's score
+const order = (a: Ranked, b: Ranked) =>
+    b.named - a.named ||
+    b.guide - a.guide ||
+    b.plainGuide - a.plainGuide ||
+    b.titled - a.titled ||
+    b.exactHeading - a.exactHeading ||
+    b.covered - a.covered ||
+    b.whole - a.whole ||
+    b.score - a.score
 
-// A page's address, words, headings and metadata, which stay the same from query to query. Pagefind builds its own
-// excerpts each time a result's data is read, which the dialog does not show, so each page is read once and the 32 most
-// recently used are kept
+interface PrecomputedAnchor {
+    id: string
+    text: string
+    cleanText: string
+    cleanLower: string
+    location: number
+    idBare: string
+    headingKey: string
+    sameIdAndText: boolean
+    headingLength: number
+    clean: IndexedText
+    full: IndexedText
+}
+
+interface PrecomputedSection {
+    anchor?: PrecomputedAnchor
+    start: number
+    end: number
+    entry: boolean
+    familyMatch?: boolean
+}
+
+interface NonHeadingAnchor {
+    anchor: PagefindAnchor
+    idSuffixes: Set<string>
+    end: number
+}
+
+// A page's address, words, headings and normalized metadata, which stay the same from query to query. Each page is
+// loaded once per Pagefind instance through a null-query handle so Pagefind skips its unused excerpt work
 interface PageText {
     url: string
+    baseUrl: string
     words: string[]
-    anchors: PagefindAnchor[]
+    bareWords: (string | undefined)[]
+    titleClean: string
+    titleLower: string
+    title: IndexedText
+    terms: IndexedText[]
     meta: PagefindData["meta"]
-}
-const pageTexts = new Map<string, Promise<PageText>>()
-function pageText(result: PagefindResult) {
-    const kept = pageTexts.get(result.id)
-    pageTexts.delete(result.id)
-    const text = kept ?? result.data().then((data) => ({ url: data.url, words: data.raw_content.split(/[\r\n\s]+/), anchors: data.anchors, meta: data.meta }))
-    pageTexts.set(result.id, text)
-    text.catch(() => pageTexts.delete(result.id))
-    while (pageTexts.size > 32) pageTexts.delete(pageTexts.keys().next().value!)
-    return text
+    kind?: SearchHitKind
+    headings: PrecomputedAnchor[]
+    sections: PrecomputedSection[]
+    nonHeadingAnchors: NonHeadingAnchor[]
 }
 
-// Picks the section whose heading or text best answers the query, and an excerpt that starts at a sentence, prefers
-// prose to code and highlights only the key words
-async function toHit(result: PagefindResult, query: Query): Promise<Omit<Ranked, "guide"> | undefined> {
-    const data = await pageText(result)
-    const locations = result.words ?? (await result.data()).locations
-    const title = cleanTitle(data.meta.title ?? data.url)
-    // Other words for the page's topic, such as getting started for the quick start, which name the page as its title does
-    const terms = (data.meta.search ?? "").split(",").map((term) => term.trim()).filter(Boolean)
-    const termed = Math.max(0, ...terms.map((term) => nameScore(term, query)))
-    const { words } = data
-    const hits = [...new Set(locations)].filter((location) => query.keys.some((key) => holds(words[location] ?? "", key))).sort((a, b) => a - b)
-    const headings = data.anchors
+function precomputeAnchor(anchor: PagefindAnchor): PrecomputedAnchor {
+    const cleanText = cleanTitle(anchor.text)
+    const clean = indexText(cleanText)
+    const full = indexText(fullName(anchor))
+    const idBare = bare(anchor.id)
+    return {
+        id: anchor.id,
+        text: anchor.text,
+        cleanText,
+        cleanLower: cleanText.toLowerCase(),
+        location: anchor.location,
+        idBare,
+        headingKey: aliasKey(cleanText),
+        sameIdAndText: idBare === clean.bare,
+        headingLength: clean.words.length,
+        clean,
+        full,
+    }
+}
+
+function kindOf(meta: PagefindData["meta"]): SearchHitKind | undefined {
+    if (meta.kind === "guide" || meta.kind === "reference" || meta.kind === "codes") return meta.kind
+    if (!meta.group) return undefined
+    if (meta.group === "API reference") return "reference"
+    if (meta.group === "Error and log codes") return "codes"
+    return "guide"
+}
+
+function buildPageText(data: PagefindData): PageText {
+    const words = data.raw_content.split(/[\r\n\s]+/)
+    const titleClean = cleanTitle(data.meta.title ?? data.url)
+    const title = indexText(titleClean)
+    const terms = (data.meta.search ?? "")
+        .split(",")
+        .map((term) => term.trim())
+        .filter(Boolean)
+        .map(indexText)
+    const headingAnchors = data.anchors
         .filter((anchor) => /^h\d$/i.test(anchor.element) && /\S/.test(anchor.text))
         .sort((a, b) => a.location - b.location)
-    // Every key word must really appear, so nonsense finds nothing instead of pages with one matching letter
-    const found = (key: string) => bare(title).includes(key) || terms.some((term) => bare(term).includes(key)) || hits.some((location) => holds(words[location], key)) || headings.some((anchor) => bare(anchor.id) === key)
-    if (!query.keys.every((key) => found(key) || !!query.parts.get(key)?.every(found))) return undefined
-    // Sections run from one heading to the next. The part before the first heading is the page itself
-    const sections = [{ anchor: undefined as PagefindAnchor | undefined, start: 0 }, ...headings.map((anchor) => ({ anchor, start: anchor.location }))].map(
-        (section, index, all) => ({ ...section, end: all[index + 1]?.start ?? words.length, entry: false }),
-    )
-    // An entry without a heading, such as an error code or an option, has an address that ends with its name, such as
-    // error-client-closed for client.closed, or it lists a code family, such as guild.<reason>, that stands for every code
-    // filling its placeholder, such as guild.notFound. It runs to the next address
-    const family = (code = "") =>
-        code.includes("&lt;") &&
-        new RegExp(`^${code.split(/&lt;[^&]*&gt;/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\p{L}\\p{N}]+")}$`, "u").test(query.token ?? "")
-    const namesEntry = (id: string, location: number) => id.split("-").some((_, index, parts) => parts.slice(index).join("") === query.name) || family(words[location])
+    const headings = headingAnchors.map(precomputeAnchor)
+    const sections: PrecomputedSection[] = [{ anchor: undefined, start: 0, end: headings[0]?.location ?? words.length, entry: false }]
+    for (let i = 0; i < headings.length; i++) {
+        sections.push({ anchor: headings[i], start: headings[i]!.location, end: headings[i + 1]?.location ?? words.length, entry: false })
+    }
     const marks = data.anchors.map((anchor) => anchor.location).sort((a, b) => a - b)
-    if (query.name) {
-        for (const anchor of data.anchors.filter((anchor) => !/^h\d$/i.test(anchor.element) && namesEntry(anchor.id, anchor.location))) {
-            sections.push({ anchor: { ...anchor, text: anchor.text || words[anchor.location] || "" }, start: anchor.location, end: marks.find((location) => location > anchor.location) ?? words.length, entry: true })
+    const nonHeadingAnchors: NonHeadingAnchor[] = []
+    for (const anchor of data.anchors) {
+        if (/^h\d$/i.test(anchor.element)) continue
+        const parts = anchor.id.split("-")
+        const idSuffixes = new Set<string>()
+        let suffix = ""
+        for (let index = parts.length - 1; index >= 0; index--) {
+            suffix = parts[index]! + suffix
+            idSuffixes.add(suffix)
+        }
+        // Binary search for first mark strictly greater than anchor.location
+        let lo = 0
+        let hi = marks.length
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1
+            if (marks[mid]! <= anchor.location) lo = mid + 1
+            else hi = mid
+        }
+        nonHeadingAnchors.push({ anchor, idSuffixes, end: lo < marks.length ? marks[lo]! : words.length })
+    }
+    return {
+        url: data.url,
+        baseUrl: data.url.split("#")[0]!,
+        words,
+        bareWords: Array.from<string | undefined>({ length: words.length }),
+        titleClean,
+        titleLower: titleClean.toLowerCase(),
+        title,
+        terms,
+        meta: data.meta,
+        kind: kindOf(data.meta),
+        headings,
+        sections,
+        nonHeadingAnchors,
+    }
+}
+
+const pageTextCaches = new WeakMap<PagefindApi, Map<string, Promise<PageText>>>()
+const pageTextLimit = 256
+
+function pageText(api: PagefindApi, result: PagefindResult): Promise<PageText> {
+    let cache = pageTextCaches.get(api)
+    if (!cache) {
+        cache = new Map<string, Promise<PageText>>()
+        pageTextCaches.set(api, cache)
+    }
+    const kept = cache.get(result.id)
+    if (kept) {
+        cache.delete(result.id)
+        cache.set(result.id, kept)
+        return kept
+    }
+    const loading = (async () => {
+        const handles = await cachedNullHandles(api).catch(() => undefined)
+        const handle = handles?.get(result.id)
+        const data = await (handle ? handle.data() : result.data())
+        return buildPageText(data)
+    })()
+    cache.set(result.id, loading)
+    loading.catch(() => {
+        if (cache.get(result.id) === loading) cache.delete(result.id)
+    })
+    while (cache.size > pageTextLimit) cache.delete(cache.keys().next().value!)
+    return loading
+}
+
+function bareAt(data: PageText, location: number): string {
+    const cached = data.bareWords[location]
+    if (cached !== undefined) return cached
+    const computed = bare(data.words[location] ?? "")
+    data.bareWords[location] = computed
+    return computed
+}
+
+function lowerBound(sorted: readonly number[], value: number): number {
+    let lo = 0
+    let hi = sorted.length
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (sorted[mid]! < value) lo = mid + 1
+        else hi = mid
+    }
+    return lo
+}
+
+function sentenceOf(words: readonly string[], location: number, start: number): readonly [number, number] {
+    let from = location
+    // A sentence also starts where prose follows code, as in } The helper returns
+    while (from > start && !sentenceEnd(words[from - 1]) && !(codeLike(words[from - 1]!) && /^[A-Z][a-z]/.test(words[from]!))) from--
+    let to = location
+    while (to < words.length - 1 && !sentenceEnd(words[to])) to++
+    return [from, to + 1] as const
+}
+
+function proseRatio(words: readonly string[], from: number, to: number): number {
+    const len = to - from
+    if (!len) return 0
+    let codeCount = 0
+    for (let i = from; i < to; i++) {
+        if (codeLike(words[i]!)) codeCount++
+    }
+    return 1 - codeCount / len
+}
+
+function buildExcerptText(data: PageText, section: PrecomputedSection, inside: readonly number[], hits: readonly number[], query: Query): string {
+    const { words } = data
+    const allowShort = !!query.name
+    // The heading's own words open the section, and the title opens the page. The excerpt starts after them
+    const label = section.anchor ? section.anchor.text : data.titleClean
+    const labelWords = label.split(/\s+/).filter(Boolean)
+    let opens = labelWords.length > 0 && section.start + labelWords.length <= words.length
+    for (let i = 0; opens && i < labelWords.length; i++) {
+        if (bareAt(data, section.start + i) !== bare(labelWords[i]!)) opens = false
+    }
+    const body = opens ? Math.min(section.start + labelWords.length, section.end) : section.start
+
+    // The sentence to show: Prose first, then the most key words. Skip repeated hits inside the same sentence
+    let bestPick: { location: number; from: number; keys: number; prose: number } | undefined
+    let prevSentenceEnd = -1
+    for (const location of inside) {
+        if (location < body || location < prevSentenceEnd) continue
+        const [from, to] = sentenceOf(words, location, body)
+        prevSentenceEnd = to
+        let keys = 0
+        for (const key of query.keys) {
+            const stems = query.keyStems.get(key) ?? stemsOf(key)
+            for (let i = from; i < to; i++) {
+                if (holdsWord(words[i]!, bareAt(data, i), key, stems, allowShort)) {
+                    keys++
+                    break
+                }
+            }
+        }
+        const ratio = proseRatio(words, from, to)
+        if (
+            !bestPick ||
+            Number(ratio > 0.6) - Number(bestPick.prose > 0.6) > 0 ||
+            (Number(ratio > 0.6) === Number(bestPick.prose > 0.6) &&
+                (keys > bestPick.keys || (keys === bestPick.keys && (ratio > bestPick.prose || (ratio === bestPick.prose && location < bestPick.location)))))
+        ) {
+            bestPick = { location, from, keys, prose: ratio }
         }
     }
 
-    const sentenceOf = (location: number, start: number) => {
-        let from = location
-        // A sentence also starts where prose follows code, as in } The helper returns
-        while (from > start && !sentenceEnd(words[from - 1]) && !(codeLike(words[from - 1]) && /^[A-Z][a-z]/.test(words[from]))) from--
-        let to = location
-        while (to < words.length - 1 && !sentenceEnd(words[to])) to++
-        return [from, to + 1] as const
-    }
-    const prose = (from: number, to: number) => {
-        const span = words.slice(from, to)
-        return span.length ? 1 - span.filter(codeLike).length / span.length : 0
-    }
-
-    const ranked = sections.map((section) => {
-        const inside = hits.filter((location) => location >= section.start && location < section.end)
-        const held = query.keys.filter((key) => inside.some((location) => holds(words[location], key)))
-        // The exact full name, such as messages.send, ranks above a longer one that starts with it, such as messages.sendMany.
-        // A member of the page's own class, such as connect on the Client page, has the page's title before its name, as in
-        // client.connect
-        const fullAnchor = section.anchor && (bare(section.anchor.id) === query.words.join("") || (!!query.name && bare(title) + bare(section.anchor.id) === query.name))
-        const exact = fullAnchor ? 3 : section.entry ? 2.5 : 0
-        const named = section.anchor ? Math.max(exact, nameScore(cleanTitle(section.anchor.text), query), nameScore(fullName(section.anchor), query)) : 0
-        const covered = section.anchor ? headingCoverage(section.anchor, query) : 0
-        const readable = inside.some((location) => prose(...sentenceOf(location, section.start)) > 0.6)
-        // The query's words in the section's text, and once more for each its heading names, each by its weight
-        const weight = held.reduce((sum, key) => sum + (query.weights.get(key) ?? 1), 0) + covered
-        return { section, inside, named, covered, weight, readable }
-    })
-    const headingLength = (entry: (typeof ranked)[number]) => wordsOf(entry.section.anchor?.text ?? "").length
-    const chosen = ranked
-        // A page named only by its search words opens at its top
-        .filter((entry) => entry.inside.length || entry.named || (!entry.section.anchor && termed))
-        // Without a heading that names the whole query, the section that holds most of it, rare words counting for more, and
-        // a word its heading names counting twice. Of headings that name the query equally well, the one with the fewest
-        // other words names it best
-        .sort((a, b) => b.named - a.named || b.weight - a.weight || (a.named ? headingLength(a) - headingLength(b) : 0) || Number(b.readable) - Number(a.readable) || b.inside.length - a.inside.length)[0]
-    if (!chosen) return undefined
-    const { section } = chosen
-
-    // The heading's own words open the section, and the title opens the page. The excerpt starts after them
-    const label = section.anchor ? section.anchor.text : title
-    const labelWords = label.split(/\s+/).filter(Boolean)
-    const opens = words.slice(section.start, section.start + labelWords.length).map(bare).join(" ") === labelWords.map(bare).join(" ")
-    const body = opens ? Math.min(section.start + labelWords.length, section.end) : section.start
-
-    // The sentence to show: prose first, then the most key words. Without a match in the text, the section's first words
-    const pick = chosen.inside
-        .filter((location) => location >= body)
-        .map((location) => {
-            const [from, to] = sentenceOf(location, body)
-            const keys = query.keys.filter((key) => words.slice(from, to).some((word) => holds(word, key))).length
-            return { location, from, keys, prose: prose(from, to) }
-        })
-        .sort((a, b) => Number(b.prose > 0.6) - Number(a.prose > 0.6) || b.keys - a.keys || b.prose - a.prose || a.location - b.location)[0]
-    let start = pick ? pick.from : body
+    let start = bestPick ? bestPick.from : body
     let lead = ""
     // A long sentence is cut a few words before its match, so the highlight stays in view
-    if (pick && pick.location - start > excerptWords - 8) {
-        start = pick.location - 6
+    if (bestPick && bestPick.location - start > excerptWords - 8) {
+        start = bestPick.location - 6
         lead = "… "
     }
     let stop = Math.min(section.end, start + excerptWords)
@@ -404,32 +841,258 @@ async function toHit(result: PagefindResult, query: Query): Promise<Omit<Ranked,
         }
     }
     const marked = new Set(hits)
-    const text = words
-        .slice(start, stop)
-        .map((word, index) => (marked.has(start + index) ? highlight(word) : display(word)))
-        .join(" ")
-    const tail = stop < section.end && !sentenceEnd(words[stop - 1]) ? " …" : ""
-
-    const heading = section.anchor ? cleanTitle(section.anchor.text) : undefined
-    // A page named exactly as the query, such as EmbedBuilder, ranks with an exact heading
-    const titled = query.name && bare(title) === query.name ? 3 : Math.max(nameScore(title, query), termed)
-    const url = section.anchor ? `${data.url.split("#")[0]}#${section.anchor.id}` : data.url
-    const titleCovered = coverage(title, query)
-    const untitled = { ...query, keys: query.keys.filter((key) => coverage(title, { ...query, keys: [key] }) === 0) }
-    const kindOf = (meta: PagefindData["meta"]): SearchHitKind | undefined => {
-        if (meta.kind === "guide" || meta.kind === "reference" || meta.kind === "codes") return meta.kind
-        if (!meta.group) return undefined
-        if (meta.group === "API reference") return "reference"
-        if (meta.group === "Error and log codes") return "codes"
-        return "guide"
+    const rendered: string[] = []
+    for (let index = start; index < stop; index++) {
+        const word = words[index]!
+        rendered.push(marked.has(index) ? highlight(word) : display(word))
     }
+    const tail = stop < section.end && !sentenceEnd(words[stop - 1]) ? " …" : ""
+    return lead + rendered.join(" ") + tail
+}
+
+function matchesCodeFamily(code: string | undefined, token: string): boolean {
+    if (!code || !code.includes("&lt;")) return false
+    const pattern = code
+        .split(/&lt;[^&]*&gt;/)
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("[\\p{L}\\p{N}]+")
+    return new RegExp(`^${pattern}$`, "u").test(token)
+}
+
+// Picks the section whose heading or text best answers the query, deferring excerpt construction until the top hits are
+// chosen
+async function toHit(api: PagefindApi, result: PagefindResult, query: Query): Promise<Omit<Ranked, "guide" | "plainGuide"> | undefined> {
+    const data = await pageText(api, result)
+    const locations = result.words ?? (await result.data()).locations
+    const allowShort = !!query.name
+    const termed = data.terms.length ? Math.max(0, ...data.terms.map((term) => nameScoreIndexed(term, query))) : 0
+    const { words } = data
+
+    // Deduplicate, filter to real key matches, and record per-location matched key bitmasks in one pass
+    const keyCount = query.keys.length
+    const useMask = keyCount <= 30
+    const keyStemsList = query.keys.map((key) => query.keyStems.get(key) ?? stemsOf(key))
+    const keyWeightsList = query.keys.map((key) => query.weights.get(key) ?? 1)
+    const seenLocations = new Set<number>()
+    const pairs: { location: number; mask: number }[] = []
+    let pageHitMask = 0
+    for (const location of locations) {
+        if (seenLocations.has(location)) continue
+        seenLocations.add(location)
+        const raw = words[location] ?? ""
+        const plain = bareAt(data, location)
+        let mask = 0
+        let matched = false
+        for (let k = 0; k < keyCount; k++) {
+            if (holdsWord(raw, plain, query.keys[k]!, keyStemsList[k]!, allowShort)) {
+                matched = true
+                if (useMask) mask |= 1 << k
+            }
+        }
+        if (matched) {
+            pairs.push({ location, mask })
+            pageHitMask |= mask
+        }
+    }
+    pairs.sort((a, b) => a.location - b.location)
+    const hits = pairs.map((pair) => pair.location)
+    const hitMasks = pairs.map((pair) => pair.mask)
+
+    // Every key word must really appear, so nonsense finds nothing instead of pages with one matching letter
+    const keyIndexMap = useMask ? new Map(query.keys.map((key, index) => [key, index] as const)) : undefined
+    const found = (key: string) => {
+        const bitIndex = keyIndexMap?.get(key)
+        if (bitIndex !== undefined && (pageHitMask & (1 << bitIndex)) !== 0) return true
+        if (keyNamedBy(data.title, key, query, data.title.words)) return true
+        if (data.terms.some((term) => keyNamedBy(term, key, query, term.words))) return true
+        if (bitIndex === undefined && hits.some((location) => holdsWord(words[location] ?? "", bareAt(data, location), key, query.keyStems.get(key) ?? stemsOf(key), allowShort))) {
+            return true
+        }
+        return data.headings.some((anchor) => anchor.idBare === key)
+    }
+    if (!query.keys.every((key) => found(key) || !!query.parts.get(key)?.every(found))) return undefined
+
+    // Precompute title coverage and untitled keys once per page so section scoring does not double-count title words
+    const titleCovered = coverageIndexed(data.title, query)
+    const untitledKeys = query.keys.filter((key) => !keyNamedBy(data.title, key, query, data.title.words) && !query.parts.get(key)?.every((part) => keyNamedBy(data.title, part, query, data.title.words)))
+    const untitledQuery: Query = untitledKeys.length === query.keys.length ? query : { ...query, keys: untitledKeys }
+    const sectionKeys = untitledKeys.length ? untitledKeys : query.keys
+    const sectionKeyIndices = useMask ? sectionKeys.map((key) => keyIndexMap!.get(key)!) : undefined
+    const pageIsGuide = data.kind ? data.kind === "guide" : !/\/docs\/(?:[^/]+\/)?(?:api|codes)\//.test(data.url)
+
+    // Collect candidate sections: Precomputed heading sections plus any matching non-heading entry anchors for code names
+    const sections: PrecomputedSection[] = data.sections.slice()
+    if (query.name) {
+        const token = query.token ?? ""
+        for (const item of data.nonHeadingAnchors) {
+            const familyMatch = matchesCodeFamily(words[item.anchor.location], token)
+            if (item.idSuffixes.has(query.name) || familyMatch) {
+                const entryAnchor = precomputeAnchor({ ...item.anchor, text: item.anchor.text || words[item.anchor.location] || "" })
+                sections.push({ anchor: entryAnchor, start: item.anchor.location, end: item.end, entry: true, familyMatch })
+            }
+        }
+    }
+
+    // Partition hits into base sections in linear time, and use binary search for any extra entry sections
+    const baseCount = data.sections.length
+    let cursor = 0
+    const tokenLower = query.token?.toLowerCase()
+    const dottedSuffix = query.dottedId ? `-${query.dottedId}` : undefined
+
+    interface SectionScore {
+        section: PrecomputedSection
+        begin: number
+        end: number
+        insideCount: number
+        named: number
+        covered: number
+        weight: number
+        headingLength: number
+        readable?: boolean
+    }
+
+    const candidates: SectionScore[] = []
+    for (let index = 0; index < sections.length; index++) {
+        const section = sections[index]!
+        let begin: number
+        let end: number
+        if (index < baseCount) {
+            while (cursor < hits.length && hits[cursor]! < section.start) cursor++
+            begin = cursor
+            while (cursor < hits.length && hits[cursor]! < section.end) cursor++
+            end = cursor
+        } else {
+            begin = lowerBound(hits, section.start)
+            end = begin
+            while (end < hits.length && hits[end]! < section.end) end++
+        }
+        const insideCount = end - begin
+
+        const anchor = section.anchor
+        let exact = 0
+        if (query.code) {
+            if (query.dottedId) {
+                const dottedAnchor =
+                    anchor &&
+                    (anchor.id === query.dottedId ||
+                        anchor.id.endsWith(dottedSuffix!) ||
+                        anchor.cleanLower === tokenLower ||
+                        `${data.title.bare}-${anchor.id}` === query.dottedId)
+                exact = dottedAnchor || (section.entry && section.familyMatch) ? 3 : section.entry ? 2.5 : 0
+            } else {
+                const fullAnchor = anchor && (anchor.idBare === query.joinedWords || (!!query.name && data.title.bare + anchor.idBare === query.name))
+                exact = fullAnchor ? 3 : section.entry ? 2.5 : 0
+            }
+        }
+
+        // Guides split topic (page title) and subtopic (section heading), as Configure a Bot + Options at a Glance
+        let combined = 0
+        if (pageIsGuide && anchor && titleCovered > 0 && untitledKeys.length > 0) {
+            if (untitledKeys.every((key) => headingCoversKeyWithEvidence(anchor, key, query))) combined = 1
+        }
+        const named = anchor ? Math.max(exact, nameScoreIndexed(anchor.clean, query), nameScoreIndexed(anchor.full, query), combined) : 0
+        if (!insideCount && !named && (anchor || !termed)) continue
+
+        const covered = anchor ? headingCoverageIndexed(anchor, untitledQuery) : 0
+        let heldWeight = 0
+        if (insideCount) {
+            if (sectionKeyIndices) {
+                let sectionMask = 0
+                for (let j = begin; j < end; j++) sectionMask |= hitMasks[j]!
+                for (const keyIdx of sectionKeyIndices) {
+                    if ((sectionMask & (1 << keyIdx)) !== 0) heldWeight += keyWeightsList[keyIdx]!
+                }
+            } else {
+                for (const key of sectionKeys) {
+                    const stems = query.keyStems.get(key) ?? stemsOf(key)
+                    for (let j = begin; j < end; j++) {
+                        const location = hits[j]!
+                        if (holdsWord(words[location] ?? "", bareAt(data, location), key, stems, allowShort)) {
+                            heldWeight += query.weights.get(key) ?? 1
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        // Body coverage of untitled query terms comes first, with a heading bonus so a dedicated heading still beats an
+        // untitled opening or dump without letting a single repeated generic verb drown out a missing query term
+        candidates.push({
+            section,
+            begin,
+            end,
+            insideCount,
+            named,
+            covered,
+            weight: heldWeight + 0.5 * covered,
+            headingLength: anchor?.headingLength ?? 0,
+        })
+    }
+
+    if (!candidates.length) return undefined
+
+    const isReadable = (entry: SectionScore) => {
+        if (entry.readable !== undefined) return entry.readable
+        let ok = false
+        for (let j = entry.begin; j < entry.end; j++) {
+            if (proseRatio(words, ...sentenceOf(words, hits[j]!, entry.section.start)) > 0.6) {
+                ok = true
+                break
+            }
+        }
+        entry.readable = ok
+        return ok
+    }
+
+    // Pick best section in a single pass instead of sorting every section
+    let chosen = candidates[0]!
+    for (let i = 1; i < candidates.length; i++) {
+        const next = candidates[i]!
+        const diff =
+            next.named - chosen.named ||
+            next.weight - chosen.weight ||
+            (next.named ? chosen.headingLength - next.headingLength : 0) ||
+            Number(isReadable(next)) - Number(isReadable(chosen)) ||
+            next.insideCount - chosen.insideCount
+        if (diff > 0) chosen = next
+    }
+
+    const { section } = chosen
+    const chosenInside = chosen.insideCount ? hits.slice(chosen.begin, chosen.end) : []
+    const heading = section.anchor?.cleanText
+    // A page named exactly as a code query, such as EmbedBuilder, ranks with an exact heading. A dotted query requires
+    // an exact dotted title so SdkDefect does not outrank sdk.defect
+    const exactTitle =
+        query.code &&
+        (query.dottedId ? data.titleLower === tokenLower : data.title.bare === (query.name ?? query.joinedWords))
+    const titled = exactTitle ? 3 : Math.max(nameScoreIndexed(data.title, query), termed)
+    const named = Math.max(titled, chosen.named)
+    const phraseLen = (query.content.length ? query.content : query.words).length
+    const exactHeading =
+        named === 2 &&
+        ((section.anchor !== undefined && chosen.named === 2 && section.anchor.clean.contentWords.length === phraseLen) ||
+            (titled === 2 && data.title.contentWords.length === phraseLen))
+            ? 1
+            : 0
+    const url = section.anchor ? `${data.baseUrl}#${section.anchor.id}` : data.url
+
     return {
-        hit: { url, title, section: heading && heading !== title ? heading : undefined, group: data.meta.group, kind: kindOf(data.meta), excerpt: lead + text + tail },
-        named: Math.max(titled, chosen.named),
+        hit: {
+            url,
+            title: data.titleClean,
+            section: heading && heading !== data.titleClean ? heading : undefined,
+            group: data.meta.group,
+            kind: data.kind,
+            excerpt: "",
+        },
+        buildExcerpt: () => buildExcerptText(data, section, chosenInside, hits, query),
+        named,
         titled,
+        exactHeading,
         // The title and the heading shown with it name the query together, as Configure a Bot and Options at a Glance
         // name config options. A word only the heading names counts by the evidence the heading gives
-        covered: titleCovered + (section.anchor ? headingCoverage(section.anchor, untitled) : 0),
+        covered: titleCovered + (section.anchor ? headingCoverageIndexed(section.anchor, untitledQuery) : 0),
         whole: 1,
         score: result.score,
     }
@@ -438,17 +1101,19 @@ async function toHit(result: PagefindResult, query: Query): Promise<Omit<Ranked,
 // The API reference has a page of the same name for each entry point. Its address names the entry point
 const entryNames: Record<string, string> = { "js-ts": "JavaScript & TypeScript", effect: "Effect", testing: "Testing", "effect-testing": "Effect Testing" }
 
-// One result per place, at most eight. Shown pages of the same name are told apart by their entry point
-function distinct(hits: Hit[]) {
+// One result per place, at most eight, materializing excerpts only for the displayed hits. Shown pages of the same
+// name are told apart by their entry point
+function finalize(entries: Ranked[]): Hit[] {
     const seen = new Set<string>()
-    const unique = hits
-        .filter((hit) => {
-            const key = hit.url.replace(/index\.html/, "").replace(/\/?(#|$)/, "/$1")
-            if (seen.has(key)) return false
-            seen.add(key)
-            return true
-        })
-        .slice(0, 8)
+    const chosen: Ranked[] = []
+    for (const entry of entries) {
+        const key = entry.hit.url.replace(/index\.html/, "").replace(/\/?(#|$)/, "/$1")
+        if (seen.has(key)) continue
+        seen.add(key)
+        chosen.push(entry)
+        if (chosen.length === 8) break
+    }
+    const unique = chosen.map((entry) => (entry.buildExcerpt && !entry.hit.excerpt ? { ...entry.hit, excerpt: entry.buildExcerpt() } : entry.hit))
     return unique.map((hit) => {
         if (unique.filter((other) => other.title === hit.title).length < 2) return hit
         // A published version's address has its name after /docs/
@@ -457,18 +1122,23 @@ function distinct(hits: Hit[]) {
     })
 }
 
+const isGuideHit = (hit: Hit) => (hit.kind ? hit.kind === "guide" : !/\/docs\/(?:[^/]+\/)?(?:api|codes)\//.test(hit.url))
+
 // A query needs two letters or digits. One matches the start of almost every page
 export const searchable = (text: string) => bare(text).length > 1
 
 // Pagefind ranks whole pages. A page whose title or one of whose headings names the query comes first, as the reader
 // most likely means that place
-async function ranked(api: PagefindApi, results: PagefindResult[], unweighed: Query, limit = 24, concept = false): Promise<Ranked[]> {
+async function ranked(api: PagefindApi, results: PagefindResult[], unweighed: Query, limit = rankLimit, concept = false): Promise<Ranked[]> {
     if (!results.length) return []
     const query = { ...(await weigh(api, unweighed)), sharing: sharerOf(headingTotals.get(api)) }
     const question = concept || (query.words.length > 2 && query.words.some((word) => stopWords.has(word)))
-    const entries = (await Promise.all(results.slice(0, limit).map((result) => toHit(result, query))))
+    const entries = (await Promise.all(results.slice(0, limit).map((result) => toHit(api, result, query))))
         .filter((entry) => !!entry)
-        .map((entry): Ranked => ({ ...entry, guide: Number(question && !/\/docs\/(?:[^/]+\/)?api\//.test(entry.hit.url)) }))
+        .map((entry): Ranked => {
+            const isGuide = isGuideHit(entry.hit)
+            return { ...entry, guide: Number(question && isGuide), plainGuide: Number(!query.code && isGuide && entry.named >= 1) }
+        })
     // At the same level, a page whose title names the query, such as the threads guide for threa, comes first
     entries.sort(order)
     return javascriptFirst(entries)
@@ -479,7 +1149,7 @@ async function ranked(api: PagefindApi, results: PagefindResult[], unweighed: Qu
 // never before its JavaScript & TypeScript twin. Each sort of results ends with it, as sorting by Pagefind's score would
 // put a shorter Effect page first
 function javascriptFirst(entries: Ranked[]) {
-    const level = (entry: Ranked) => `${entry.named} ${entry.covered} ${entry.guide} ${entry.titled}`
+    const level = (entry: Ranked) => `${entry.named} ${entry.covered} ${entry.guide} ${entry.titled} ${entry.plainGuide} ${entry.exactHeading}`
     const effectEntry = /(\/docs\/(?:[^/]+\/)?api\/)effect\//
     const urls = new Set(entries.map((entry) => entry.hit.url))
     const twinned = (entry: Ranked) => effectEntry.test(entry.hit.url) && urls.has(entry.hit.url.replace(effectEntry, "$1js-ts/"))
@@ -493,8 +1163,6 @@ function javascriptFirst(entries: Ranked[]) {
     }
     return sorted
 }
-
-const rank = async (api: PagefindApi, results: PagefindResult[], query: Query) => distinct((await ranked(api, results, query)).map((entry) => entry.hit))
 
 // Pages that hold every word of the query but one, kept only where a title or heading names every word they hold. A
 // word the answering page lacks, such as unit in unit test, then still finds the page named for the rest. It costs one
@@ -515,7 +1183,7 @@ async function mostWords(api: PagefindApi, text: string, isStale: () => boolean)
     for (const entry of (await Promise.all(searches)).flat()) {
         if (entry.named < 1) continue
         // It names every word it holds, not the whole query
-        const partial = { ...entry, named: 0, titled: 0, whole: 0 }
+        const partial = { ...entry, named: 0, titled: 0, exactHeading: 0, plainGuide: 0, whole: 0 }
         const seen = found.get(partial.hit.url)
         if (!seen || order(partial, seen) < 0) found.set(partial.hit.url, partial)
     }
@@ -532,6 +1200,13 @@ function mergeEntries(entries: Ranked[]) {
     return javascriptFirst([...best.values()].sort(order))
 }
 
+// Filters partial-word matches so a page that already matched every query word keeps its full-query section instead of
+// having a partial-word section from the same page override it
+function joinMost(own: Ranked[], most: Ranked[]): Ranked[] {
+    const ownPages = new Set(own.map((entry) => entry.hit.url.split("#")[0]!))
+    return mergeEntries([...own, ...most.filter((entry) => !ownPages.has(entry.hit.url.split("#")[0]!))])
+}
+
 // The pages for the query with the docs' words in place of a reader's, such as event handler for event listener. Each
 // version reads as many pages as the query's own search. A reader's word names a concept, so among pages that name the
 // query equally well, a guide that explains it comes before a reference entry, as for a question
@@ -539,7 +1214,7 @@ async function withSynonyms(api: PagefindApi, text: string, isStale: () => boole
     const variants = synonymVariants(text)
     const searches = variants.map(async (variant) => {
         const { results } = await api.search(retrievalText(variant))
-        return isStale() ? [] : ranked(api, await candidates(api, variant, results), parseQuery(variant), 24, true)
+        return isStale() ? [] : ranked(api, await candidates(api, variant, results), parseQuery(variant), rankLimit, true)
     })
     return (await Promise.all(searches)).flat()
 }
@@ -556,17 +1231,8 @@ const namesQuery = (entries: Ranked[]) => entries.some((entry) => entry.named >=
 // no title or heading names it all, and whether one does
 async function correctedAnswer(api: PagefindApi, text: string, isStale: () => boolean) {
     const own = await ownEntries(api, text, (await api.search(retrievalText(text))).results, isStale)
-    if (namesQuery(own) || isStale()) return { hits: distinct(own.map((entry) => entry.hit)), named: true }
-    return { hits: distinct(mergeEntries([...own, ...(await mostWords(api, text, isStale))]).map((entry) => entry.hit)), named: false }
-}
-
-// How search reads a query's misspelled words, from the word list, which is downloaded the first time it is needed
-async function correctionFor(text: string, copies: SearchCopies) {
-    const words = await copies.words().catch((error: unknown) => {
-        console.error("Search could not load its word list, so it cannot correct typos:", error)
-        return { words: [], real: [] }
-    })
-    return correction(text, words)
+    if (namesQuery(own) || isStale()) return { hits: finalize(own), named: true }
+    return { hits: finalize(joinMost(own, await mostWords(api, text, isStale))), named: false }
 }
 
 // The phrases of up to aliasWords words in a query, as aliasKey writes them
@@ -581,12 +1247,12 @@ function phrasesOf(text: string) {
 
 // The index files a guide's sidebar label and each phrase of its search front matter as an alias filter, such as first
 // bot for the quick start. A query that holds one whole asks for that guide, so the guide always gets a place among the
-// 24 that ranking reads, even when pages that use the query's words more often fill them. Pagefind returns every page
+// pages ranking reads, even when pages that use the query's words more often fill them. Pagefind returns every page
 // that holds all the query's words, so a guide missing from those results lacks some of them and opens at its top when
 // its search phrases name the query
 async function withAliases(api: PagefindApi, text: string, results: PagefindResult[]) {
-    // A search for the filter alone reads the whole word index, so it runs only for a phrase that is an alias
-    const aliases = (await api.filters()).alias ?? {}
+    // Filter keys are cached once per index instance so only matching aliases run a filtered search
+    const aliases = (await cachedFilters(api)).alias ?? {}
     const phrases = phrasesOf(text).filter((phrase) => Object.hasOwn(aliases, phrase))
     if (!phrases.length) return results
     const { results: named } = await api.search(null, { filters: { alias: { any: phrases } } })
@@ -601,7 +1267,7 @@ async function withAliases(api: PagefindApi, text: string, results: PagefindResu
     return [...reserved, ...results.filter((result) => !ids.has(result.id))]
 }
 
-// The pages ranking reads: the query's own, the guides whose search phrases it holds and the pages of a dotted name's words
+// The pages ranking reads: The query's own, the guides whose search phrases it holds and the pages of a dotted name's words
 const candidates = async (api: PagefindApi, text: string, results: PagefindResult[]) => withSplitName(api, text, await withAliases(api, text, results))
 
 // Pagefind reads a dotted name such as threads.join as one word, which a reference entry holds only in its address, so the
@@ -613,9 +1279,9 @@ async function withSplitName(api: PagefindApi, text: string, results: PagefindRe
     // A code such as message.rejected is listed on the codes page under its family, message.<reason>, but pages that use
     // its words more often can push the codes page out of both searches' best pages, so the codes page is asked alone
     const code = /^[\p{L}\p{N}]+(?:\.[\p{L}\p{N}]+)+$/u.test(text.trim()) ? (await api.search(splitText, { filters: { page: "codes" } })).results.slice(0, 1) : []
-    // Ranking reads the first 24, so the split search's best pages always get a place, also one the whole name's search
-    // found but ranked too low to keep. Its scores come from another search, so they rank below the whole name's pages
-    // when headings name the query equally well
+    // Ranking reads the first rankLimit pages, so the split search's best pages always get a place, also one the whole
+    // name's search found but ranked too low to keep. Its scores come from another search, so they rank below the whole
+    // name's pages when headings name the query equally well
     const missing = (kept: PagefindResult[]) => {
         const seen = new Set(kept.map((result) => result.id))
         return [...code, ...split].filter((result) => !seen.has(result.id) && !!seen.add(result.id))
@@ -635,9 +1301,10 @@ async function withSplitName(api: PagefindApi, text: string, results: PagefindRe
             },
         }
     }
-    const kept = results.slice(0, 24 - missing(results.slice(0, 24)).slice(0, 12).length).map(joined)
+    const reservedSplit = Math.min(16, missing(results.slice(0, rankLimit)).length)
+    const kept = results.slice(0, rankLimit - reservedSplit).map(joined)
     const added = missing(kept)
-        .slice(0, 24 - kept.length)
+        .slice(0, rankLimit - kept.length)
         .map((result) => ({ id: result.id, score: result.score / 1000, words: result.words, data: () => result.data() }))
     return [...kept, ...added]
 }
@@ -646,10 +1313,13 @@ async function withSplitName(api: PagefindApi, text: string, results: PagefindRe
 const recordCode = (text: string) => /\[(\p{L}[\p{L}\p{N}]*(?:\.[\p{L}\p{N}<>]+)+)\]/u.exec(text)?.[1]
 
 // The words a typo is read against, as scripts/docs/search-words.mjs writes them: The words the docs use, most common
-// first, and the real words one missing, swapped or doubled letter from one of them, which search never reads as a typo
+// first, optional document-frequency counts parallel to words and for short 2-3 letter words, and the real words one
+// missing, swapped or doubled letter from one of them, which search never reads as a typo
 export interface SearchWords {
     words: readonly string[]
     real: readonly string[]
+    counts?: readonly number[]
+    short?: Readonly<Record<string, number>>
 }
 
 // Where the answer's searches run. The dialog searches in Pagefind's web worker and checks an empty answer with a copy on
@@ -663,8 +1333,7 @@ export interface SearchCopies {
     failedChunks(): number
     forgetSearcher(): void
     forgetChecker(): void
-    // The words the docs use and the real words close to them, from words.json beside the index. Asked for only when no
-    // title or heading names the whole query
+    // The words the docs use and the real words close to them, from words.json beside the index
     words(): Promise<SearchWords>
     // How many pages the index holds, from pagefind-entry.json, for weighing rare words
     pageCount(): Promise<number>
@@ -672,49 +1341,75 @@ export interface SearchCopies {
     headings(): Promise<HeadingCounts>
 }
 
+// True when the loaded word list proves a pure-letter word in the query has no word, prefix or stem anywhere in the
+// index (and is not a known alias or reader synonym), so an empty worker answer cannot be a lost index chunk
+function hasAbsentWord(text: string, words: SearchWords, aliases: Record<string, number>): boolean {
+    if (!words.words.length) return false
+    if (phrasesOf(text).some((phrase) => Object.hasOwn(aliases, phrase))) return false
+    const index = wordIndexOf(words)
+    const tokens = retrievalText(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    for (const token of tokens) {
+        if (token.length < 4 || !/^\p{L}+$/u.test(token) || stopWords.has(token) || isReaderWord(token)) continue
+        if (index.starts(token)) continue
+        if (stemsOf(token).some((stem) => index.starts(stem))) continue
+        return true
+    }
+    return false
+}
+
 // The results for a query, or nothing when a newer query took over. It throws when the index can't be reached. Pagefind
-// hides a failed index request and from then on answers as if the word were missing, so an empty answer counts only once
-// the connection works and the copy on the page agrees without losing a chunk. Only empty answers cost the page that work.
-// When no title or heading names the query, a clear typo is corrected before pages that miss a word are tried, and asTyped
+// hides a failed index request and from then on answers as if the word were missing, so an empty answer for words the
+// index holds counts only once the connection works and the copy on the page agrees without losing a chunk. When no
+// title or heading names the query, a clear typo is corrected before pages that miss a word are tried, and asTyped
 // turns correcting off, for the reader who asks for the query as typed
 export async function answer(typed: string, isStale: () => boolean, copies: SearchCopies, asTyped = false): Promise<Answer | undefined> {
     const api = await copies.searcher()
-    // The page count and the shared headings are read alongside the first search, not before it
-    const counting = pageTotals.has(api) ? undefined : pageCountOf(copies)
-    const sharing = headingTotals.has(api) ? undefined : headingsOf(copies)
     const text = recordCode(typed) ?? withoutClient(typed)
+    const initialQuery = parseQuery(text)
+    // Load page count, shared headings and (for multi-word queries needing IDF weights) word frequencies alongside the search
+    const counting = ensurePageCount(api, copies)
+    const sharing = ensureHeadings(api, copies)
+    let wordsLoading: Promise<SearchWords | undefined> | undefined = initialQuery.keys.length >= 2 || wordLists.has(api) ? ensureWords(api, copies) : undefined
+    const loadWordsOnce = () => (wordsLoading ??= ensureWords(api, copies))
+
     const search = await api.debouncedSearch(retrievalText(text), {}, 120)
-    if (counting) pageTotals.set(api, await counting)
-    if (sharing) headingTotals.set(api, await sharing)
+    await Promise.all([counting, sharing, wordsLoading])
     if (!search || isStale()) return undefined
     const own = await ownEntries(api, text, search.results, isStale)
     if (isStale()) return undefined
-    if (namesQuery(own)) return { hits: distinct(own.map((entry) => entry.hit)) }
+    if (namesQuery(own)) return { hits: finalize(own) }
+
     if (!own.length) {
-        await copies.reachIndex()
+        const [loadedWords, aliases] = await Promise.all([loadWordsOnce(), cachedFilters(api).then((f) => f.alias ?? {}, () => ({}))])
         if (isStale()) return undefined
-        const check = await copies.checker()
-        if (!pageTotals.has(check)) pageTotals.set(check, await pageCountOf(copies))
-        if (!headingTotals.has(check)) headingTotals.set(check, await headingsOf(copies))
-        const failed = copies.failedChunks()
-        const results = await candidates(check, text, (await check.search(retrievalText(text))).results)
-        if (copies.failedChunks() > failed) {
-            // That copy keeps the failed chunk, so the next check opens a new one
-            copies.forgetChecker()
-            throw new Error("The search index could not be downloaded")
-        }
-        const checked = await rank(check, results, parseQuery(text))
-        // The worker missed words the page found, so it lost a chunk earlier. The next search opens a new copy there
-        if (checked.length) {
-            copies.forgetSearcher()
-            return { hits: checked }
+        // Skip the main-thread checker only when the built word list confirms the query has an unknown word
+        if (!loadedWords || !hasAbsentWord(text, loadedWords, aliases)) {
+            await copies.reachIndex()
+            if (isStale()) return undefined
+            const check = await copies.checker()
+            await Promise.all([ensurePageCount(check, copies), ensureHeadings(check, copies)])
+            if (loadedWords && !wordLists.has(check)) wordLists.set(check, loadedWords)
+            const failed = copies.failedChunks()
+            const results = await candidates(check, text, (await check.search(retrievalText(text))).results)
+            if (copies.failedChunks() > failed) {
+                // That copy keeps the failed chunk, so the next check opens a new one
+                copies.forgetChecker()
+                throw new Error("The search index could not be downloaded")
+            }
+            const checked = finalize(await ranked(check, results, parseQuery(text)))
+            // The worker missed words the page found, so it lost a chunk earlier. The next search opens a new copy there
+            if (checked.length) {
+                copies.forgetSearcher()
+                return { hits: checked }
+            }
         }
     }
     // No title or heading names the whole query, or nothing holds every word, perhaps because of a typo
-    const read = asTyped ? undefined : await correctionFor(text, copies)
+    const loadedWords = asTyped ? undefined : await loadWordsOnce()
+    const read = loadedWords ? correction(text, loadedWords) : undefined
     if (isStale()) return undefined
     // A four-letter reading holds where a title or heading names it and the query has another word to go by
-    const confirmable = read?.confirm && parseQuery(text).keys.length > 1
+    const confirmable = read?.confirm && initialQuery.keys.length > 1
     if (read?.sure || confirmable) {
         const found = await correctedAnswer(api, read!.text, isStale)
         if (isStale()) return undefined
@@ -724,16 +1419,16 @@ export async function answer(typed: string, isStale: () => boolean, copies: Sear
     // When no page holds every word, a long word's first letters, such as containe for containerize or permis for
     // permision, may still find pages that hold all of the query, and those come before pages that miss a word
     const loose = looseText(text)
-    let held: Hit[] = []
+    let held: Ranked[] = []
     if (!own.length && loose !== text) {
         const looseSearch = await api.search(retrievalText(loose))
         if (isStale()) return undefined
-        held = await rank(api, await candidates(api, loose, looseSearch.results), parseQuery(loose))
+        held = await ranked(api, await candidates(api, loose, looseSearch.results), parseQuery(loose))
     }
     // Pages whose title or heading names all of the query but one word join its own, ranked by how much of it they name
     const most = await mostWords(api, text, isStale)
     if (isStale()) return undefined
-    return { hits: distinct([...held, ...mergeEntries([...own, ...most]).map((entry) => entry.hit)]), suggestion }
+    return { hits: finalize([...held, ...joinMost(own, most)]), suggestion }
 }
 
 // A query read as corrected, as the reader wrote it, so client.mesages.send reads as client.messages.send rather than
@@ -766,24 +1461,56 @@ const looseText = (text: string) =>
         })
         .join(" ")
 
+// Reusable DP rows for bounded Damerau-Levenshtein distance, grown only if a longer word appears
+let dpEarlier = new Int32Array(64)
+let dpPrevious = new Int32Array(64)
+let dpCurrent = new Int32Array(64)
+
+function ensureDpCapacity(needed: number) {
+    if (dpPrevious.length >= needed) return
+    const size = Math.max(needed, dpPrevious.length * 2)
+    dpEarlier = new Int32Array(size)
+    dpPrevious = new Int32Array(size)
+    dpCurrent = new Int32Array(size)
+}
+
 // How many edits apart two words are, counting a swap of neighbouring letters as one edit. Past limit it stops counting and
 // answers limit + 1
 function distance(a: string, b: string, limit: number) {
-    if (Math.abs(a.length - b.length) > limit) return limit + 1
-    let earlier: number[] = []
-    let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
-    for (let i = 1; i <= a.length; i++) {
-        const row = [i]
-        for (let j = 1; j <= b.length; j++) {
-            let edits = Math.min(previous[j]! + 1, row[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
-            if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) edits = Math.min(edits, earlier[j - 2]! + 1)
-            row.push(edits)
+    const alen = a.length
+    const blen = b.length
+    if (Math.abs(alen - blen) > limit) return limit + 1
+    ensureDpCapacity(blen + 1)
+    let earlier = dpEarlier
+    let previous = dpPrevious
+    let current = dpCurrent
+    for (let j = 0; j <= blen; j++) previous[j] = j
+    for (let i = 1; i <= alen; i++) {
+        const ai = a.charCodeAt(i - 1)
+        const aPrev = i > 1 ? a.charCodeAt(i - 2) : -1
+        current[0] = i
+        let rowMin = i
+        for (let j = 1; j <= blen; j++) {
+            const bj = b.charCodeAt(j - 1)
+            let edits = previous[j]! + 1
+            const ins = current[j - 1]! + 1
+            if (ins < edits) edits = ins
+            const sub = previous[j - 1]! + (ai === bj ? 0 : 1)
+            if (sub < edits) edits = sub
+            if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && aPrev === bj) {
+                const swap = earlier[j - 2]! + 1
+                if (swap < edits) edits = swap
+            }
+            current[j] = edits
+            if (edits < rowMin) rowMin = edits
         }
-        if (Math.min(...row) > limit) return limit + 1
+        if (rowMin > limit) return limit + 1
+        const next = earlier
         earlier = previous
-        previous = row
+        previous = current
+        current = next
     }
-    return previous[b.length]!
+    return previous[blen]!
 }
 
 // Whether a typed word one edit from a docs word differs from it the way a hand mistypes: A missing letter, two swapped
@@ -793,27 +1520,101 @@ function slip(typed: string, docs: string) {
     if (typed.length < docs.length) return true
     if (typed.length > docs.length) {
         let at = 0
-        while (typed[at] === docs[at]) at++
+        while (typed.charCodeAt(at) === docs.charCodeAt(at)) at++
         return typed[at] === typed[at - 1] || typed[at] === typed[at + 1]
     }
-    const at = Array.from({ length: typed.length }, (_, index) => index).filter((index) => typed[index] !== docs[index])
-    return at.length === 2 && at[1] === at[0]! + 1 && typed[at[0]!] === docs[at[1]!] && typed[at[1]!] === docs[at[0]!]
+    let first = -1
+    let second = -1
+    for (let index = 0; index < typed.length; index++) {
+        if (typed.charCodeAt(index) === docs.charCodeAt(index)) continue
+        if (first < 0) first = index
+        else if (second < 0) second = index
+        else return false
+    }
+    return second === first + 1 && typed[first] === docs[second] && typed[second] === docs[first]
 }
 
-// The words a word with an ending such as -s, -ed, -ing or -er may come from. Such a word is not a typo when the docs use
-// one of them, as crashing is not when the docs say crash, and aggregated is not when they say aggregate. A doubled last
-// letter, as in sendd or messagess, is no ending
-const stemsOf = (word: string) =>
-    [
-        [/(?<!s)s$/, ""],
-        [/es$/, ""],
-        [/ed$/, ""],
-        [/(?<=e)d$/, ""],
-        [/ing$/, ""],
-        [/ing$/, "e"],
-        [/er$/, ""],
-        [/(?<=e)r$/, ""],
-    ].flatMap(([ending, put]) => (ending as RegExp).test(word) ? [word.replace(ending as RegExp, put as string)] : [])
+// Whether a shorter word is obtained by deleting exactly one character from a longer word
+function lacksOne(short: string, longer: string): boolean {
+    let i = 0
+    let j = 0
+    let skipped = false
+    while (i < short.length && j < longer.length) {
+        if (short.charCodeAt(i) === longer.charCodeAt(j)) {
+            i++
+            j++
+        } else if (!skipped) {
+            skipped = true
+            j++
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+interface RankedWord {
+    word: string
+    rank: number
+}
+
+interface WordIndex {
+    known: Set<string>
+    real: Set<string>
+    sorted: string[]
+    buckets: Map<string, Map<number, RankedWord[]>>
+    counts?: Map<string, number>
+    starts(part: string): boolean
+}
+
+const wordIndexes = new WeakMap<SearchWords, WordIndex>()
+
+function wordIndexOf(list: SearchWords): WordIndex {
+    const cached = wordIndexes.get(list)
+    if (cached) return cached
+    const known = new Set(list.words)
+    const real = new Set(list.real)
+    const sorted = [...list.words].sort()
+    const buckets = new Map<string, Map<number, RankedWord[]>>()
+    for (let rank = 0; rank < list.words.length; rank++) {
+        const word = list.words[rank]!
+        if (!word) continue
+        const first = word[0]!
+        let byLength = buckets.get(first)
+        if (!byLength) {
+            byLength = new Map<number, RankedWord[]>()
+            buckets.set(first, byLength)
+        }
+        let bucket = byLength.get(word.length)
+        if (!bucket) {
+            bucket = []
+            byLength.set(word.length, bucket)
+        }
+        bucket.push({ word, rank })
+    }
+    let counts: Map<string, number> | undefined
+    if (list.counts && list.counts.length === list.words.length) {
+        counts = new Map<string, number>()
+        for (let i = 0; i < list.words.length; i++) counts.set(list.words[i]!, list.counts[i]!)
+        if (list.short) {
+            for (const [word, count] of Object.entries(list.short)) counts.set(word, count)
+        }
+    }
+    const starts = (part: string) => {
+        if (known.has(part)) return true
+        let lo = 0
+        let hi = sorted.length
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1
+            if (sorted[mid]! < part) lo = mid + 1
+            else hi = mid
+        }
+        return lo < sorted.length && sorted[lo]!.startsWith(part)
+    }
+    const index: WordIndex = { known, real, sorted, buckets, counts, starts }
+    wordIndexes.set(list, index)
+    return index
+}
 
 // How search reads a query's misspelled words. sure means every change is one missing, swapped or doubled letter in a
 // word of five letters or more that is no real word. confirm means a four-letter word that is no real word lacks a
@@ -831,10 +1632,8 @@ export interface Reading {
 // of. A dotted name is read part by part. Stop words, reader words the synonym map knows, names with digits, the start
 // of a docs word such as troublesh and a word whose stem the docs use stay as typed. A reading that is not a slip, or
 // that would replace a real word, such as model for modal or launch for lunch, is a suggestion the reader may take
-export function correction(text: string, { words, real }: SearchWords): Reading | undefined {
-    const known = new Set(words)
-    const realWords = new Set(real)
-    const starts = (part: string) => known.has(part) || words.some((other) => other.startsWith(part))
+export function correction(text: string, wordList: SearchWords): Reading | undefined {
+    const index = wordIndexOf(wordList)
     let sure = true
     let confirm = false
     let suggestOnly = false
@@ -842,37 +1641,52 @@ export function correction(text: string, { words, real }: SearchWords): Reading 
     // One word as search reads it. A four-letter word is read only outside a dotted name
     const readWord = (token: string, short: boolean) => {
         const word = token.toLowerCase()
-        if (word.length < 4 || !/^\p{L}+$/u.test(word) || stopWords.has(word) || isReaderWord(word) || starts(word)) return token
+        if (word.length < 4 || !/^\p{L}+$/u.test(word) || stopWords.has(word) || isReaderWord(word) || index.starts(word)) return token
+        const byLength = index.buckets.get(word[0]!)
         if (word.length === 4) {
-            const longer = short ? words.find((other) => other.length === 5 && other[0] === word[0] && Array.from({ length: other.length }, (_, at) => other.slice(0, at) + other.slice(at + 1)).includes(word)) : undefined
+            const fiveLetter = short ? byLength?.get(5) : undefined
+            const longer = fiveLetter?.find((entry) => lacksOne(word, entry.word))?.word
             if (!longer) return token
             changed = true
             sure = false
-            if (realWords.has(word)) suggestOnly = true
+            if (index.real.has(word)) suggestOnly = true
             else confirm = true
             return inCase(token, longer)
         }
-        if (stemsOf(word).some((stem) => known.has(stem))) return token
+        // A missing doubled consonant before -ed or -ing, such as embeded when the docs use embedded, is a typo rather
+        // than a regular stem inflection, unless the single-consonant form is itself a real word (such as canceled)
+        const missingDouble = /^(.+?)([bcdfghjklmnpqrstvwxyz])(ed|ing)$/.exec(word)
+        const doubledKnown = missingDouble ? index.known.has(`${missingDouble[1]}${missingDouble[2]}${missingDouble[2]}${missingDouble[3]}`) && !index.real.has(word) : false
+        if (!doubledKnown && stemsOf(word).some((stem) => index.known.has(stem))) return token
         const limit = word.length > 7 ? 2 : 1
         let closest: string | undefined
         let edits = limit + 1
         let slipped = false
-        for (const other of words) {
-            // A typo rarely changes the first letter
-            if (other[0] !== word[0]) continue
-            const apart = distance(word, other, Math.min(limit, edits))
-            if (apart > limit || apart > edits) continue
-            const isSlip = apart === 1 && slip(word, other)
-            if (apart < edits || (isSlip && !slipped)) {
-                closest = other
-                edits = apart
-                slipped = isSlip
-                if (slipped) break
+        let bestRank = Infinity
+        if (byLength) {
+            const minLen = Math.max(4, word.length - limit)
+            const maxLen = word.length + limit
+            for (let len = minLen; len <= maxLen; len++) {
+                const bucket = byLength.get(len)
+                if (!bucket) continue
+                for (const entry of bucket) {
+                    if (slipped && entry.rank >= bestRank) break
+                    const apart = distance(word, entry.word, Math.min(limit, edits))
+                    if (apart > limit || apart > edits) continue
+                    const isSlip = apart === 1 && slip(word, entry.word)
+                    if (apart < edits || (apart === edits && ((isSlip && !slipped) || (isSlip === slipped && entry.rank < bestRank)))) {
+                        closest = entry.word
+                        edits = apart
+                        slipped = isSlip
+                        bestRank = entry.rank
+                        if (slipped) break
+                    }
+                }
             }
         }
         if (!closest) return token
         changed = true
-        if (!slipped || realWords.has(word)) {
+        if (!slipped || index.real.has(word)) {
             sure = false
             suggestOnly = true
         }
