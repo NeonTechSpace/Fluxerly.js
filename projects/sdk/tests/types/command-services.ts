@@ -7,6 +7,9 @@ import {
     commands,
     defineBot,
     runBot,
+    type BotCommandEntries,
+    type BotEvents,
+    type BotEventServices,
     type CommandRequirements,
     type CooldownStore,
     type Message,
@@ -14,6 +17,7 @@ import {
     type PrefixCommandGuard,
     type PrefixCommandRejectionFeedback,
     type PrefixCommandRouter,
+    type SelectedMessage,
 } from "../../src/effect.js"
 import { createTestBot } from "../../src/effect-testing.js"
 
@@ -266,4 +270,272 @@ export const explicitRouterErrorsTooNarrow = commands.create<ReplyError>({
     // @ts-expect-error DbError is not in the explicit errors
     // @effect-diagnostics-next-line missingEffectError:off
     onUnmatched: () => Effect.fail(new DbError()),
+})
+
+// BotEventServices<unknown> and BotEventServices<BotEvents<...>> evaluate cleanly to never
+export const unknownEventServices: Assert<Equal<BotEventServices<unknown>, never>> = true
+export const undefinedEventServices: Assert<Equal<BotEventServices<undefined>, never>> = true
+export const wideEventServices: Assert<Equal<BotEventServices<BotEvents<unknown, unknown, Message>>, never>> = true
+
+// Union-typed events with distinct keys keep every member's services across runBot, createTestBot and defineBot
+type DistinctUnionEvents =
+    | { readonly messageCreate: () => Effect.Effect<void, never, Database> }
+    | { readonly guildCreate: () => Effect.Effect<void, never, Metrics> }
+declare const distinctUnionEvents: DistinctUnionEvents
+
+export const distinctUnionEventsRun = runBot({ token: undefined, events: distinctUnionEvents })
+export const distinctUnionEventsRunRequires: Assert<
+    Equal<Requirements<typeof distinctUnionEventsRun>, Database | Metrics>
+> = true
+export const distinctUnionEventsTest = createTestBot({ events: distinctUnionEvents })
+export const distinctUnionEventsTestRequires: Assert<
+    Equal<Requirements<typeof distinctUnionEventsTest>, Database | Metrics>
+> = true
+const distinctUnionEventsDefined = defineBot({ events: distinctUnionEvents })
+export const distinctUnionEventsDefinedRun = runBot({ token: undefined, ...distinctUnionEventsDefined })
+export const distinctUnionEventsDefinedRunRequires: Assert<
+    Equal<Requirements<typeof distinctUnionEventsDefinedRun>, Database | Metrics>
+> = true
+export const distinctUnionEventsDefinedTest = createTestBot(distinctUnionEventsDefined)
+export const distinctUnionEventsDefinedTestRequires: Assert<
+    Equal<Requirements<typeof distinctUnionEventsDefinedTest>, Database | Metrics>
+> = true
+
+// Union-typed events sharing the same key keep every member's services across runBot, createTestBot and defineBot
+type SameKeyUnionEvents =
+    | { readonly messageCreate: () => Effect.Effect<void, never, Database> }
+    | { readonly messageCreate: () => Effect.Effect<void, never, Metrics> }
+declare const sameKeyUnionEvents: SameKeyUnionEvents
+
+export const sameKeyUnionEventsRun = runBot({ token: undefined, events: sameKeyUnionEvents })
+export const sameKeyUnionEventsRunRequires: Assert<
+    Equal<Requirements<typeof sameKeyUnionEventsRun>, Database | Metrics>
+> = true
+export const sameKeyUnionEventsTest = createTestBot({ events: sameKeyUnionEvents })
+export const sameKeyUnionEventsTestRequires: Assert<
+    Equal<Requirements<typeof sameKeyUnionEventsTest>, Database | Metrics>
+> = true
+const sameKeyUnionEventsDefined = defineBot({ events: sameKeyUnionEvents })
+export const sameKeyUnionEventsDefinedRun = runBot({ token: undefined, ...sameKeyUnionEventsDefined })
+export const sameKeyUnionEventsDefinedRunRequires: Assert<
+    Equal<Requirements<typeof sameKeyUnionEventsDefinedRun>, Database | Metrics>
+> = true
+export const sameKeyUnionEventsDefinedTest = createTestBot(sameKeyUnionEventsDefined)
+export const sameKeyUnionEventsDefinedTestRequires: Assert<
+    Equal<Requirements<typeof sameKeyUnionEventsDefinedTest>, Database | Metrics>
+> = true
+
+// Union-typed event option objects keep handler, onError and partitionReady services across all members
+type OptionObjectUnionEvents =
+    | {
+          readonly messageCreate: {
+              readonly partition: "channel"
+              readonly handler: () => Effect.Effect<void, never, Database>
+              readonly partitionReady: (key: string) => Effect.Effect<void, never, Auth>
+          }
+      }
+    | {
+          readonly guildCreate: {
+              readonly handler: () => Effect.Effect<void, never, Metrics>
+              readonly onError: () => Effect.Effect<void, never, Audit>
+          }
+      }
+declare const optionObjectUnionEvents: OptionObjectUnionEvents
+
+export const optionObjectUnionEventsRun = runBot({ token: undefined, events: optionObjectUnionEvents })
+export const optionObjectUnionEventsRunRequires: Assert<
+    Equal<Requirements<typeof optionObjectUnionEventsRun>, Database | Auth | Metrics | Audit>
+> = true
+const optionObjectUnionEventsDefined = defineBot({ events: optionObjectUnionEvents })
+export const optionObjectUnionEventsDefinedTest = createTestBot(optionObjectUnionEventsDefined)
+export const optionObjectUnionEventsDefinedTestRequires: Assert<
+    Equal<Requirements<typeof optionObjectUnionEventsDefinedTest>, Database | Auth | Metrics | Audit>
+> = true
+
+// defineBot with both union events and union commands preserves both sets of services for runBot and createTestBot
+const definedBothUnions = defineBot({ events: distinctUnionEvents, commands: unionReadyOptions })
+export const definedBothUnionsRun = runBot({ token: undefined, ...definedBothUnions })
+export const definedBothUnionsRunRequires: Assert<
+    Equal<Requirements<typeof definedBothUnionsRun>, Database | Metrics>
+> = true
+export const definedBothUnionsTest = createTestBot(definedBothUnions)
+export const definedBothUnionsTestRequires: Assert<
+    Equal<Requirements<typeof definedBothUnionsTest>, Database | Metrics>
+> = true
+
+// Inline events keep contextual parameter typing, including selected messageFields, across defineBot, runBot and createTestBot
+type EmbedsOnly = SelectedMessage<readonly ["embeds"]>
+export const inlineSelectedEventsDefined = defineBot({
+    messageFields: ["embeds"],
+    events: {
+        messageCreate: ({ message, reply }) => {
+            const checkSelected: Assert<Equal<typeof message, EmbedsOnly>> = true
+            void [checkSelected, reply]
+            return Database.use((database) => database.prefix)
+        },
+    },
+})
+export const inlineSelectedEventsDefinedRun = runBot({ token: undefined, ...inlineSelectedEventsDefined })
+export const inlineSelectedEventsDefinedRunRequires: Assert<
+    Equal<Requirements<typeof inlineSelectedEventsDefinedRun>, Database>
+> = true
+export const inlineSelectedEventsDefinedTest = createTestBot(inlineSelectedEventsDefined)
+export const inlineSelectedEventsDefinedTestRequires: Assert<
+    Equal<Requirements<typeof inlineSelectedEventsDefinedTest>, Database>
+> = true
+
+// Unknown event keys are rejected both inline and on any member of a union-typed events object
+type UnionWithUnknownEventKey =
+    | { readonly messageCreate: () => Effect.Effect<void, never, Database> }
+    | {
+          readonly guildCreate: () => Effect.Effect<void, never, Metrics>
+          readonly notAnEvent: () => Effect.Effect<void>
+      }
+declare const unionWithUnknownEventKey: UnionWithUnknownEventKey
+
+export const inlineUnknownEventRun = runBot({
+    token: undefined,
+    // @ts-expect-error messageCreated is not a valid EventName
+    events: { messageCreated: () => Effect.void },
+})
+export const inlineUnknownEventDefine = defineBot({
+    // @ts-expect-error messageCreated is not a valid EventName
+    events: { messageCreated: () => Effect.void },
+})
+export const inlineUnknownEventTest = createTestBot({
+    // @ts-expect-error messageCreated is not a valid EventName
+    events: { messageCreated: () => Effect.void },
+})
+export const unionUnknownEventRun = runBot({
+    token: undefined,
+    // @ts-expect-error notAnEvent on a union member is not a valid EventName
+    events: unionWithUnknownEventKey,
+})
+export const unionUnknownEventDefine = defineBot({
+    // @ts-expect-error notAnEvent on a union member is not a valid EventName
+    events: unionWithUnknownEventKey,
+})
+export const unionUnknownEventTest = createTestBot({
+    // @ts-expect-error notAnEvent on a union member is not a valid EventName
+    events: unionWithUnknownEventKey,
+})
+
+// Explicit ReadyServices constrains commands.partitionReady in defineBot, runBot and createTestBot
+export const explicitReadyDefineOk = defineBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        partitionReady: () => Database.use((database) => database.prefix),
+        commands: {},
+    },
+})
+export const explicitReadyDefineTooNarrow = defineBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        // @ts-expect-error Metrics is not in explicit ReadyServices
+        // @effect-diagnostics-next-line missingEffectContext:off
+        partitionReady: () => Metrics.use((metrics) => metrics.count),
+        commands: {},
+    },
+})
+export const explicitReadyRunOk = runBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        partitionReady: () => Database.use((database) => database.prefix),
+        commands: {},
+    },
+})
+export const explicitReadyRunRequires: Assert<Equal<Requirements<typeof explicitReadyRunOk>, Database>> = true
+export const explicitReadyRunTooNarrow = runBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        // @ts-expect-error Metrics is not in explicit ReadyServices
+        // @effect-diagnostics-next-line missingEffectContext:off
+        partitionReady: () => Metrics.use((metrics) => metrics.count),
+        commands: {},
+    },
+})
+export const explicitReadyTestOk = createTestBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        partitionReady: () => Database.use((database) => database.prefix),
+        commands: {},
+    },
+})
+export const explicitReadyTestRequires: Assert<Equal<Requirements<typeof explicitReadyTestOk>, Database>> = true
+export const explicitReadyTestTooNarrow = createTestBot<
+    undefined,
+    unknown,
+    {},
+    BotCommandEntries<{}>,
+    never,
+    never,
+    never,
+    never,
+    Database
+>({
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        // @ts-expect-error Metrics is not in explicit ReadyServices
+        // @effect-diagnostics-next-line missingEffectContext:off
+        partitionReady: () => Metrics.use((metrics) => metrics.count),
+        commands: {},
+    },
 })

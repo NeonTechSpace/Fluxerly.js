@@ -280,13 +280,17 @@ export type HandlerServices<H> = H extends (...args: never[]) => Effect.Effect<u
  *
  * @category Client and lifecycle
  */
-export type BotEventServices<Events> = {
-    [K in keyof Events]-?: HandlerServices<NonNullable<Events[K]>> extends infer R
-        ? unknown extends R
-            ? never
-            : R
+export type BotEventServices<Events> =
+    // Each member of a union of event maps is read on its own, so handlers present on only some members still count
+    Events extends unknown
+        ? {
+              [K in keyof Events]-?: HandlerServices<NonNullable<Events[K]>> extends infer R
+                  ? unknown extends R
+                      ? never
+                      : R
+                  : never
+          }[keyof Events]
         : never
-}[keyof Events]
 
 /** A native bot's checked event handlers, command router and callbacks, read once before any client exists */
 interface PreparedNativeBot {
@@ -493,11 +497,7 @@ export function installNativeTestBot(
  */
 export function defineBot<
     const F extends MessageFields | undefined = undefined,
-    const Events extends BotEvents<unknown, unknown, SelectedMessage<F>> = BotEvents<
-        unknown,
-        unknown,
-        SelectedMessage<F>
-    >,
+    const Events = unknown,
     const S extends Readonly<Record<string, unknown>> = {},
     const C extends BotCommandEntries<S> = BotCommandEntries<S>,
     RouterServices = never,
@@ -513,7 +513,7 @@ export function defineBot<
         "token" | "events" | "commands" | "setup"
     > & {
         /** Event handlers, as in runBot */
-        readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
         /** Prefix commands, as in runBot */
         readonly commands?: BotCommandsOptions<
             SelectedMessage<F>,
@@ -528,20 +528,50 @@ export function defineBot<
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
         /**
+         * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
+         * Inferred from this separate member, because without exactOptionalPropertyTypes the optional property adds
+         * undefined, and inference into an intersection inside that union kept only the first member
+         */
+        readonly events?: Events
+        /**
          * The same prefix commands, read on their own so that a union-typed option keeps every member's callback services.
          * Inferred from this separate member, because without exactOptionalPropertyTypes the optional property adds
          * undefined, and inference into an intersection inside that union kept only the first member
          */
         readonly commands?: Callbacks
-    },
-    // The commands keep their own inferred type rather than an intersection, so runBot infers the same commands and
-    // callback services from the defined options as from inline ones
-): unknown extends Callbacks
-    ? typeof options
-    : Omit<typeof options, "commands"> & {
-          /** The prefix commands passed in, with their own inferred type, as in runBot */
-          readonly commands?: Callbacks
-      } {
+    } & ([unknown extends Events ? never : Events extends unknown ? Exclude<keyof Events, EventName> : never] extends [
+            never,
+        ]
+            ? {}
+            : {
+                  /** Disallows keys outside EventName on any member of an inline or union-typed events object */
+                  readonly events?: Record<
+                      unknown extends Events
+                          ? never
+                          : Events extends unknown
+                            ? Exclude<keyof Events, EventName>
+                            : never,
+                      never
+                  >
+              }),
+    // Events and commands keep their own inferred types rather than intersections, so runBot and createTestBot infer
+    // the same event handlers, commands and callback services from defined options as from inline ones
+): Omit<
+    typeof options,
+    (unknown extends Events ? never : "events") | (unknown extends Callbacks ? never : "commands")
+> &
+    (unknown extends Events
+        ? {}
+        : {
+              /** The event handlers passed in, with their own inferred type, as in runBot */
+              readonly events?: Events
+          }) &
+    (unknown extends Callbacks
+        ? {}
+        : {
+              /** The prefix commands passed in, with their own inferred type, as in runBot */
+              readonly commands?: Callbacks
+          }) {
     return options as never
 }
 
@@ -604,11 +634,7 @@ export function defineBot<
  */
 export function runBot<
     const F extends MessageFields | undefined = undefined,
-    const Events extends BotEvents<unknown, unknown, SelectedMessage<F>> = BotEvents<
-        unknown,
-        unknown,
-        SelectedMessage<F>
-    >,
+    const Events = unknown,
     const S extends Readonly<Record<string, unknown>> = {},
     const C extends BotCommandEntries<S> = BotCommandEntries<S>,
     RouterServices = never,
@@ -620,17 +646,48 @@ export function runBot<
     const G extends Readonly<Record<string, unknown>> = {},
 >(
     options: Omit<BotOptions<unknown, unknown, OptionsError, OptionsServices, F>, "events" | "commands" | "setup"> & {
-        readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, unknown, unknown, G>
+        /** Event handlers, as in BotOptions */
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
+        /** Prefix commands, as in BotOptions */
+        readonly commands?: BotCommandsOptions<
+            SelectedMessage<F>,
+            S,
+            C,
+            RouterServices,
+            [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
+            unknown,
+            G
+        >
+        /** Startup work before the gateway connects, as in BotOptions */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
+        /**
+         * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
+         * Inferred from this separate member, because without exactOptionalPropertyTypes the optional property adds
+         * undefined, and inference into an intersection inside that union kept only the first member
+         */
+        readonly events?: Events
         /**
          * The same prefix commands, read on their own so that a union-typed option keeps every member's callback services.
          * Inferred from this separate member, because without exactOptionalPropertyTypes the optional property adds
          * undefined, and inference into an intersection inside that union kept only the first member
          */
         readonly commands?: Callbacks
-    },
+    } & ([unknown extends Events ? never : Events extends unknown ? Exclude<keyof Events, EventName> : never] extends [
+            never,
+        ]
+            ? {}
+            : {
+                  /** Disallows keys outside EventName on any member of an inline or union-typed events object */
+                  readonly events?: Record<
+                      unknown extends Events
+                          ? never
+                          : Events extends unknown
+                            ? Exclude<keyof Events, EventName>
+                            : never,
+                      never
+                  >
+              }),
 ): Effect.Effect<
     void,
     ConnectError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError,

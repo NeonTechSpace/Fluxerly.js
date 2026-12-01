@@ -259,23 +259,49 @@ export type ErrorMatchHandlers<E, R> = {
     readonly _?: (error: unknown) => R
 }
 
-/** Call the handler named by the error's _tag, or the _ fallback. Returns R when _ is supplied, or R | undefined otherwise */
-function match<E, R>(
+/** Call the handler named by the error's _tag, or the _ fallback. Returns the matched handler result when _ is supplied, or the result or undefined otherwise */
+function match<E, H extends ErrorMatchHandlers<E, unknown>>(
     error: E,
-    handlers: ErrorMatchHandlers<E, R> & {
+    handlers: H & {
         /** Called for any value without a matching tag handler */
-        readonly _: (error: unknown) => R
-    },
-): R
-function match<E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined
-function match<E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined {
+        readonly _: (error: unknown) => unknown
+    } & ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
+            ? {}
+            : Record<H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never, never>),
+): H extends unknown
+    ? {
+          [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
+              ? Handler extends (...args: never[]) => infer Result
+                  ? Result
+                  : never
+              : never
+      }[keyof H]
+    : never
+function match<E, H extends ErrorMatchHandlers<E, unknown>>(
+    error: E,
+    handlers: H &
+        ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
+            ? {}
+            : Record<H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never, never>),
+):
+    | (H extends unknown
+          ? {
+                [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
+                    ? Handler extends (...args: never[]) => infer Result
+                        ? Result
+                        : never
+                    : never
+            }[keyof H]
+          : never)
+    | undefined
+function match(error: unknown, handlers: ErrorMatchHandlers<unknown, unknown>): unknown {
     const tag =
         typeof error === "object" && error !== null && typeof (error as { _tag?: unknown })._tag === "string"
             ? (error as unknown as { readonly _tag: string })._tag
             : undefined
     const handler =
         tag !== undefined && tag !== "_" && Object.hasOwn(handlers, tag)
-            ? (handlers as Record<string, ((error: unknown) => R) | undefined>)[tag]
+            ? (handlers as Record<string, ((error: unknown) => unknown) | undefined>)[tag]
             : undefined
     if (handler) return handler(error)
     return handlers._ ? handlers._(error) : undefined
@@ -339,17 +365,49 @@ export interface ErrorTools {
      */
     readonly retryAfterMs: (error: unknown) => number | undefined
     /** Call the handler named by the error's _tag, or the _ fallback, and return its result.
-     * Returns `R` when `_` is provided, and `R | undefined` when `_` is omitted and no handler applies
+     * Returns the matched handler's result when `_` is provided, and the result or undefined when `_` is omitted and no handler applies
      */
     readonly match: {
-        <E, R>(
+        <E, H extends ErrorMatchHandlers<E, unknown>>(
             error: E,
-            handlers: ErrorMatchHandlers<E, R> & {
+            handlers: H & {
                 /** Called for any value without a matching tag handler */
-                readonly _: (error: unknown) => R
-            },
-        ): R
-        <E, R>(error: E, handlers: ErrorMatchHandlers<E, R>): R | undefined
+                readonly _: (error: unknown) => unknown
+            } & ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
+                    ? {}
+                    : Record<
+                          H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never,
+                          never
+                      >),
+        ): H extends unknown
+            ? {
+                  [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
+                      ? Handler extends (...args: never[]) => infer Result
+                          ? Result
+                          : never
+                      : never
+              }[keyof H]
+            : never
+        <E, H extends ErrorMatchHandlers<E, unknown>>(
+            error: E,
+            handlers: H &
+                ([H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never] extends [never]
+                    ? {}
+                    : Record<
+                          H extends unknown ? Exclude<keyof H, keyof ErrorMatchHandlers<E, unknown>> : never,
+                          never
+                      >),
+        ):
+            | (H extends unknown
+                  ? {
+                        [K in keyof H]-?: NonNullable<H[K]> extends infer Handler
+                            ? Handler extends (...args: never[]) => infer Result
+                                ? Result
+                                : never
+                            : never
+                    }[keyof H]
+                  : never)
+            | undefined
     }
     /** Whether the failed request may have reached Fluxer: `"notDispatched"` when it was not sent, `"rejected"` when
      * Fluxer refused it and `"unknown"` when the result is uncertain, such as a write whose response was lost.
