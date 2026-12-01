@@ -3,8 +3,14 @@
 // word of a query, each word as typed or as the start of a longer word, as Pagefind does
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { test } from "node:test"
-import { answer, correction, headingKey, type PagefindApi, type PagefindResult, type SearchCopies } from "../src/lib/docs-search.ts"
+import { fileURLToPath } from "node:url"
+import vm from "node:vm"
+import { build } from "esbuild"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { answer, correction, headingKey, type Hit, type PagefindApi, type PagefindResult, type SearchCopies } from "../src/lib/docs-search.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
 
 interface Page {
@@ -327,4 +333,50 @@ test("the built docs search combobox input has an accessible name", () => {
     assert.match(combobox, /\btype="search"/)
     const ariaLabel = /\baria-label="([^"]+)"/.exec(combobox)
     assert.ok(ariaLabel && ariaLabel[1]!.trim().length > 0, `Combobox input must declare a non-empty aria-label: ${combobox}`)
+})
+
+test("search results place role=\"option\" on the link inside a presentational li with no nested interactive descendants", async () => {
+    const entry = fileURLToPath(new URL("../src/islands/DocsSearch.tsx", import.meta.url))
+    const built = await build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "cjs",
+        platform: "node",
+        packages: "external",
+        jsx: "automatic",
+        define: { "import.meta.env.PUBLIC_DOCS_BASE": "undefined" },
+        write: false,
+    })
+    const localRequire = createRequire(import.meta.url)
+    const moduleRequire = (id: string) =>
+        id === "@phosphor-icons/react" ? { MagnifyingGlassIcon: () => null, XIcon: () => null } : localRequire(id)
+    const mod: { exports: Record<string, unknown> } = { exports: {} }
+    // Evaluate the compiled CJS module in memory so React resolves from projects/web/node_modules
+    vm.runInNewContext(built.outputFiles[0]!.text, { require: moduleRequire, exports: mod.exports, module: mod })
+    const SearchResults = mod.exports.SearchResults as (props: { listId: string; hits: readonly Hit[]; active: number; onHitClick: () => void }) => ReturnType<typeof createElement>
+    const sampleHits: Hit[] = [
+        { url: "/docs/quick-start/", title: "Quick Start", group: "Guides", kind: "guide", excerpt: "Start a <mark>bot</mark>" },
+        { url: "/docs/api/js-ts/client/#onmany", title: "Client", section: "onMany", group: "API reference", kind: "reference", excerpt: "Listen to <mark>events</mark>" },
+    ]
+    const html = renderToStaticMarkup(createElement(SearchResults, { listId: "search-list", hits: sampleHits, active: 0, onHitClick: () => {} }))
+
+    assert.match(html, /<ul\b[^>]*\bid="search-list"[^>]*\brole="listbox"/)
+    const items = [...html.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)]
+    assert.equal(items.length, 2)
+    for (const [index, match] of items.entries()) {
+        const liAttrs = match[1]!
+        const liBody = match[2]!
+        assert.match(liAttrs, /\brole="none"/, `Expected role="none" on <li>: ${liAttrs}`)
+        assert.doesNotMatch(liAttrs, /\brole="option"|\baria-selected=/, `<li> must not carry option role or aria-selected: ${liAttrs}`)
+
+        const anchor = /^<a\b([^>]*)>([\s\S]*)<\/a>$/.exec(liBody.trim())
+        assert.ok(anchor, `Expected a single <a> inside <li>: ${liBody}`)
+        const aAttrs = anchor[1]!
+        const aBody = anchor[2]!
+        assert.match(aAttrs, new RegExp(`\\bid="search-list-${index}"`))
+        assert.match(aAttrs, /\brole="option"/)
+        assert.match(aAttrs, new RegExp(`\\baria-selected="${index === 0 ? "true" : "false"}"`))
+        assert.match(aAttrs, /\btabindex="-1"/)
+        assert.doesNotMatch(aBody, /<(?:a|button|input|select|textarea)\b/i, `role="option" must contain no nested interactive descendants: ${aBody}`)
+    }
 })

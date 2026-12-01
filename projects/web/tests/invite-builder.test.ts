@@ -1,6 +1,6 @@
 // Verifies SDK-derived permissions.json parity, InviteBuilder offline calculation/validation/formatting and clean Markdown fallback
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
@@ -267,4 +267,13 @@ test("create-a-bot.md expands {{invite-builder}} to clean Markdown without raw H
     assert.ok(!markdown.includes("<!--fluxerly:invite-builder-->"), "guideAsMarkdown leaked HTML sentinel comment")
     assert.match(markdown, /fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory/)
     assert.match(markdown, /links\.installation\("1234567890123456789", \{ permissions \}\)/)
+})
+
+test("built InviteBuilder renders a disabled button instead of aria-disabled on a span and mounts a polite status region", () => {
+    const builtPath = join(webRoot, "dist/docs/create-a-bot/index.html")
+    assert.ok(existsSync(builtPath), "Build the site first: the check reads dist/docs/create-a-bot/index.html")
+    const html = readFileSync(builtPath, "utf8")
+    assert.doesNotMatch(html, /<span\b[^>]*\bib-open-disabled\b[^>]*\baria-disabled=/, "Generic <span> must not carry aria-disabled")
+    assert.match(html, /<button\b[^>]*\btype="button"[^>]*\bdisabled(?:=""|(?=\s|>))[^>]*\bclass="ib-open-disabled"/)
+    assert.match(html, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/)
 })

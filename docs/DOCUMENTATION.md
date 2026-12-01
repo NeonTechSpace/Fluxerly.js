@@ -7,7 +7,7 @@ This guide covers the website, SDK documentation authoring, local checks, publis
 Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) before adding prose
 
 - Edit caller-visible member behavior in public SDK source comments
-- Edit handwritten guides in `projects/web/content/guides/`. `meta.json` there is the ordered inventory for the sidebar. Use short `navTitle` sidebar labels and `title` for headings. List other words readers use for a guide's topic, such as `getting started`, under `search`. Docs search reads the `navTitle` and the `search` words as it reads the title, so `search` needs no copy of the `navTitle`
+- Edit handwritten guides in `projects/web/content/guides/`. Its `meta.json` file is the ordered inventory for the sidebar. Use short `navTitle` sidebar labels and `title` for headings. List other words readers use for a guide's topic, such as `getting started`, under `search`. Docs search reads the `navTitle` and the `search` words as it reads the title, so `search` needs no copy of the `navTitle`
 - Edit the site under `projects/web/src/`, with shared values at the top of `src/styles/global.css`
 - Author release fragments through Changesets, which owns the SDK changelog that the site renders at `/docs/changelog/`
 - Edit the generated error and log codes page through its entries in `projects/sdk/src/internal/code-catalogue.ts`. Logging an uncatalogued code fails the SDK type check
@@ -19,7 +19,7 @@ Lead with the reader's next task and explain unfamiliar concepts before use. Kee
 
 ## What is generated
 
-`pnpm --filter fluxerly-docs generate` runs [generate.mjs](/projects/web/scripts/docs/generate.mjs) after the SDK is built. It writes these ignored files under `projects/web/content/`:
+Running `pnpm --filter fluxerly-docs generate` invokes [generate.mjs](/projects/web/scripts/docs/generate.mjs) after the SDK is built. It writes these ignored files under `projects/web/content/`:
 
 | File | Source |
 | --- | --- |
@@ -93,7 +93,7 @@ pnpm install --frozen-lockfile
 pnpm docs:dev
 ```
 
-The `docs:dev` script builds the SDK, generates the content and starts Astro. `docs:dev:skip-build` reuses the existing SDK build
+The `docs:dev` script builds the SDK, generates the content and starts Astro. The `docs:dev:skip-build` script reuses the existing SDK build
 
 For non-interactive validation, run `pnpm check`. The aggregate check includes contribution tooling, the SDK, release tooling and the website's lint, build, types, tests and search ranking, each step starting as soon as the steps it reads from pass
 
@@ -115,7 +115,7 @@ Snapshot creation ([snapshot.js](/projects/web/scripts/snapshot.js)) requires a 
 
 Release import ([fetch-releases.js](/projects/web/scripts/fetch-releases.js)) uses authenticated `gh` reads. It selects every Stable release and the newest published nightly, then checks each `docs.json` against its digest, size, tag and source commit. Snapshots written for an earlier version of the site are skipped, so that release has no pages here. A public build needs at least one current snapshot. Imports go to ignored `projects/web/released/`, which must start empty. The import keeps a copy of each asset in ignored `projects/web/.cache/releases/`, named by its digest, and uses a copy only when it matches the digest and size in the fresh release metadata, so each asset is downloaded once. With `--cache-only` it fills that cache without writing `released/`. CI's Check workflow does that on each push to `main` and saves the cache, which the Website workflow only restores. Retain every immutable `docs.json` asset
 
-[build-public.mjs](/projects/web/scripts/docs/build-public.mjs) builds the site:
+The [build-public.mjs](/projects/web/scripts/docs/build-public.mjs) script builds the site:
 
 | Address | Serves |
 | --- | --- |
@@ -130,7 +130,7 @@ Numbered nightly addresses and retired channels return 404. Each version has its
 
 [Website](/.github/workflows/website.yml) is started on `main` by Release publish after the GitHub release is announced, in its own run, or run by hand. It always checks out `main`, imports the published versions' snapshots, and runs `check:public`. The full screen check, `test:browser` on every screen, runs in [Screens](/.github/workflows/screens.yml) after each push to `main` that changes what the website builds from, so a deploy never waits for it. Before upload it requires the `check` job of the main-push [Check workflow](/.github/workflows/ci.yml) run for that exact checkout through [checked-source.js](/projects/web/scripts/checked-source.js), waiting up to twenty minutes and rejecting failed, cancelled, missing or mismatched evidence
 
-[deploy.js](/projects/web/scripts/deploy.js) validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects. It uploads with Wrangler from `projects/web`, then verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com`: The source marker, the `/docs/latest/` redirect and that `/docs/` is open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
+The [deploy.js](/projects/web/scripts/deploy.js) script validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects. It uploads with Wrangler from `projects/web`, then verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com`: The source marker, the `/docs/latest/` redirect and that `/docs/` is open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 
 Set these in GitHub Settings, Environments, `website`:
 

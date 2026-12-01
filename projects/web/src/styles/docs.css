@@ -2660,7 +2660,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 /* The chosen result is marked on its left edge in the tone, like the current entry of the outline */
-.search-results li[aria-selected="true"] a {
+.search-results a[aria-selected="true"] {
     background: var(--tint);
     box-shadow: inset 2px 0 0 var(--tone, var(--accent));
 }

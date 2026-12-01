@@ -477,9 +477,9 @@
     transform: rotate(45deg);
 }
 
-.pg-channel-nightly-wrap:hover .pg-channel-info,
-.pg-channel-nightly-wrap:focus-within .pg-channel-info,
-.pg-channel-info[data-open="true"] {
+.pg-channel-nightly-wrap:not([data-dismissed="true"]):hover .pg-channel-info,
+.pg-channel-nightly-wrap:not([data-dismissed="true"]):focus-within .pg-channel-info,
+.pg-channel-nightly-wrap:not([data-dismissed="true"]) .pg-channel-info[data-open="true"] {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;

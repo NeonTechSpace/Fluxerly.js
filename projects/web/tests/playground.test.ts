@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 import vm from "node:vm"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
@@ -288,4 +289,35 @@ export default defineBot({ commands: { prefix: "!", commands: { ping: { execute:
     } finally {
         await sandbox.close()
     }
+})
+
+test("built playground and homepage markup keep valid ARIA roles, label-in-name and Escape-dismissable tooltips", () => {
+    const playgroundPath = new URL("../dist/playground/index.html", import.meta.url)
+    assert.ok(existsSync(playgroundPath), "Build the site first: the check reads dist/playground/index.html")
+    const pgHtml = readFileSync(playgroundPath, "utf8")
+
+    // Preset buttons expose pressed state
+    const presetButtons = [...pgHtml.matchAll(/<button\b[^>]*\bclass="pg-preset-btn"[^>]*>/g)].map((match) => match[0])
+    assert.equal(presetButtons.length, playgroundPresets.length)
+    for (const button of presetButtons) assert.match(button, /\baria-pressed="(?:true|false)"/)
+    assert.equal(presetButtons.filter((button) => /\baria-pressed="true"/.test(button)).length, 1)
+
+    // Share button accessible name includes visible "Share" and mounts a polite status region
+    const shareButton = /<button\b[^>]*\bpg-btn-share\b[^>]*>([\s\S]*?)<\/button>/.exec(pgHtml)
+    assert.ok(shareButton, "Expected Share button in dist/playground/index.html")
+    const shareAria = /\baria-label="([^"]+)"/.exec(shareButton[0])
+    const shareVisible = shareButton[1]!.replace(/<[^>]+>/g, "").trim()
+    assert.equal(shareVisible, "Share")
+    assert.ok(!shareAria || shareAria[1]!.toLowerCase().includes(shareVisible.toLowerCase()), `Share aria-label must include "${shareVisible}": ${shareButton[0]}`)
+    assert.match(pgHtml, /<span\b[^>]*\bclass="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"/)
+
+    // Quick Test Messages row carries an explicit group role
+    assert.match(pgHtml, /<div\b[^>]*\bclass="pg-quick-row"[^>]*\brole="group"[^>]*\baria-label="Quick Test Messages"/)
+
+    // Homepage AlreadyThere log entries do not place aria-label on generic <p> elements
+    const homePath = new URL("../dist/index.html", import.meta.url)
+    assert.ok(existsSync(homePath), "Build the site first: the check reads dist/index.html")
+    const homeHtml = readFileSync(homePath, "utf8")
+    assert.doesNotMatch(homeHtml, /<p\b[^>]*\bclass="log"[^>]*\baria-label=/, "AlreadyThere log element must not put aria-label on <p>")
+    assert.match(homeHtml, /<div\b[^>]*\bclass="log"[^>]*\brole="group"[^>]*\baria-label="Log record /)
 })

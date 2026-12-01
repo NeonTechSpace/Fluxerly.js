@@ -48,6 +48,12 @@ function renderCliSegment(segment: string) {
 
 type CopyTarget = "url" | "cli" | "code"
 
+const copyAnnouncements: Record<CopyTarget, string> = {
+    url: "Copied URL",
+    cli: "Copied CLI command",
+    code: "Copied TypeScript snippet",
+}
+
 interface InviteBuilderProps {
     readonly data: PermissionsData
 }
@@ -390,10 +396,10 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                                     <ArrowSquareOutIcon size={16} aria-hidden="true" />
                                 </a>
                             ) : (
-                                <span className="ib-open-disabled" aria-disabled="true">
+                                <button type="button" disabled className="ib-open-disabled">
                                     <span>Open Authorization Page</span>
                                     <ArrowSquareOutIcon size={16} aria-hidden="true" />
-                                </span>
+                                </button>
                             )}
                         </div>
                     </div>
@@ -497,8 +503,8 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                 </div>
             </div>
 
-            <span className="sr-only" aria-live="polite">
-                {activeCopied ? "Copied" : ""}
+            <span className="sr-only" role="status" aria-live="polite">
+                {activeCopied ? copyAnnouncements[activeCopied] : ""}
             </span>
         </section>
     )

@@ -95,6 +95,12 @@ export function referenceText(entries: Entry[], { about, absolute }: TextContext
     return `# Fluxerly.js reference, condensed\n\n> ${about}\n\n${sections.join("\n\n")}\n`
 }
 
+const hasRestElement = (elements: Type[]): boolean => {
+    const isRest = (element: Type): boolean =>
+        typeof element === "object" && "k" in element && (element.k === "rest" || (element.k === "named" && isRest(element.t)))
+    return elements.some(isRest)
+}
+
 /**
  * Whether a rest parameter's type is a tuple literal without a rest element, which reads as a fixed number of
  * arguments. TypeDoc drops the rest element and labels of a readonly tuple, so a variadic tuple can arrive this way.
@@ -103,15 +109,31 @@ export function referenceText(entries: Entry[], { about, absolute }: TextContext
 function fixedTuple(type: Type): boolean {
     const inner = typeof type === "object" && "k" in type && type.k === "op" && type.op === "readonly" ? type.t : type
     if (typeof inner !== "object" || !("k" in inner) || inner.k !== "tuple") return false
-    const rest = (element: Type): boolean =>
-        typeof element === "object" && "k" in element && (element.k === "rest" || (element.k === "named" && rest(element.t)))
-    return !inner.t.some(rest)
+    return !hasRestElement(inner.t)
+}
+
+/**
+ * Whether a regular parameter's type contains a readonly tuple whose unlabeled trailing elements repeat the same type
+ * without a rest element, such as `readonly [K, K]` where TypeDoc dropped `...` from `readonly [K, ...K[]]`
+ */
+function corruptedReadonlyTuple(type: Type): boolean {
+    if (typeof type !== "object") return false
+    if ("k" in type && type.k === "union") return type.t.some(corruptedReadonlyTuple)
+    if (!("k" in type) || type.k !== "op" || type.op !== "readonly") return false
+    const inner = type.t
+    if (typeof inner !== "object" || !("k" in inner) || inner.k !== "tuple") return false
+    if (inner.t.length < 2 || hasRestElement(inner.t)) return false
+    const last = inner.t.at(-1)!
+    const previous = inner.t.at(-2)!
+    const isNamed = (element: Type) => typeof element === "object" && "k" in element && element.k === "named"
+    if (isNamed(last) || isNamed(previous)) return false
+    return fullTypeText(last) === fullTypeText(previous)
 }
 
 /**
  * What the text would get wrong about the model, one line each: A description cut inside a sentence, a rest parameter
- * shown as a fixed number of arguments, a static member shown without its marker, or an export with no category, which
- * the text leaves out. An empty list means the text can be served
+ * shown as a fixed number of arguments, a regular parameter with a truncated readonly tuple, a static member shown
+ * without its marker, or an export with no category, which the text leaves out. An empty list means the text can be served
  */
 export function referenceTextProblems(entries: Entry[]): string[] {
     const problems: string[] = []
@@ -123,9 +145,13 @@ export function referenceTextProblems(entries: Entry[]): string[] {
     const signature = (where: string, name: string, item: Signature) => {
         description(where, item.doc?.summary)
         const shown = call(name, item)
-        for (const parameter of item.p.filter((candidate) => candidate.r)) {
-            if (!shown.includes(`...${parameter.n}`)) problems.push(`${where}: Rest parameter ${parameter.n} is shown without "..."`)
-            else if (fixedTuple(parameter.t)) problems.push(`${where}: Rest parameter ${parameter.n} has the fixed-length type ${fullTypeText(parameter.t)}`)
+        for (const parameter of item.p) {
+            if (parameter.r) {
+                if (!shown.includes(`...${parameter.n}`)) problems.push(`${where}: Rest parameter ${parameter.n} is shown without "..."`)
+                else if (fixedTuple(parameter.t)) problems.push(`${where}: Rest parameter ${parameter.n} has the fixed-length type ${fullTypeText(parameter.t)}`)
+            } else if (corruptedReadonlyTuple(parameter.t)) {
+                problems.push(`${where}: Parameter ${parameter.n} has the likely truncated readonly tuple type ${fullTypeText(parameter.t)}`)
+            }
         }
     }
     for (const entry of entries) {

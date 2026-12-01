@@ -8,13 +8,13 @@ Use [npm registry metadata](https://registry.npmjs.org/@neontechspace%2ffluxerly
 There are two kinds of release: Nightly and Stable
 
 - **Nightly** happens by itself twice a day when the SDK changed. It's how new work reaches people first, and it can break things
-- **Stable** is a nightly that's ready. You choose when, and it ships the same code that nightly already shipped
+- **Stable** is a nightly that's ready. A maintainer chooses when to promote it, and it ships the same code that nightly already shipped
 
 ## Release a Stable version
 
 Stable can only ship what a nightly already shipped. The tooling compares the two, and stops if the code differs or there's no nightly of that version
 
-1. Check that the newest nightly has what you want to ship. If `main` has changes the nightly lacks, [run a nightly](/docs/RELEASING.md#nightly-builds) first.
+1. Check that the newest nightly contains the intended changes. If `main` has changes the nightly lacks, [run a nightly](/docs/RELEASING.md#nightly-builds) first.
    Then run the live release run on a checkout of that source, as [release runs](/projects/sdk/tests/live/README.md#release-runs) describes, and fix any failure before going on.
    It reruns only the categories that have not passed on the same code within 14 days and lists the passes it reuses. Add `--fresh` to rerun everything
 2. Run [Release version PR](/.github/workflows/release-version.yml) with `source_ref: main`.
@@ -26,7 +26,7 @@ Stable can only ship what a nightly already shipped. The tooling compares the tw
 6. Confirm the result in the run summaries.
    For a downloaded candidate, `pnpm release:status` reports whether npm serves the reviewed bytes and the current tags
 
-If new SDK code lands on `main` before you merge, don't merge. Close the pull request, let a nightly publish the new code, then run Release version PR again. If it's already merged, revert the new code before the next nightly, because that nightly would otherwise move on to the following version. Then start Release prepare from `main` by hand, because a revert doesn't start it
+If new SDK code lands on `main` before the version pull request is merged, do not merge it. Close the pull request, let a nightly publish the new code, then run Release version PR again. If it's already merged, revert the new code before the next nightly, because that nightly would otherwise move on to the following version. Then start Release prepare from `main` by hand, because a revert doesn't start it
 
 Every step can be rerun with the same inputs. Publication reads npm before uploading and never uploads a version twice.
 If publication fails or does not start, run the `gh workflow run release-publish.yml` command printed in the preparation summary, or start Release publish from `main` with that preparation run ID and candidate checksum
@@ -148,7 +148,7 @@ Website, test and release-tooling changes that do not alter the published SDK ne
 
 ### Stable and nightly
 
-Any Stable, small or big, comes from a nightly. The newest published nightly of that version is its checkpoint: The two must ship the same code, or the release stops. You decide when a nightly is ready, and there is no waiting period
+Any Stable, small or big, comes from a nightly. The newest published nightly of that version is its checkpoint: The two must ship the same code, or the release stops. A maintainer decides when a nightly is ready, and there is no waiting period
 
 Nightlies never wait for anything. A nightly must sort above every published nightly of its version. If a higher one publishes first, the lower run succeeds without publishing when a newer nightly has the same code, and otherwise fails with the newer version error. A nightly publishes under the `nightly` tag and never moves `latest`
 

@@ -15,12 +15,12 @@ opinionated rewrites, and unrelated cleanup are not
 Establish the problem before investing in an implementation. Acceptance of a
 problem does not automatically approve a proposed solution
 
-## Your first contribution
+## First contribution
 
 1. Find or open an issue
-2. Say on the issue that you'd like to work on it, and wait for a maintainer to give you permission
+2. Comment on the issue to ask to work on it, and wait for a maintainer to grant permission
 3. Follow the [repository guide](/docs/REPOSITORY.md) to set up, make the change, and run its checks
-4. Open a PR with `Issue: #123` in its body, using your issue's number, and fill in its template
+4. Open a PR with `Issue: #123` in its body, using the actual issue number, and fill in its template
 5. Answer review questions. A maintainer decides whether the change is merged
 
 The rest of this guide explains each step

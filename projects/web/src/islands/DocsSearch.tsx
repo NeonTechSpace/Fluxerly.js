@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react"
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react"
 import { MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react"
 import { answer as answerQuery, pagefindOptions, searchable, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchWords } from "../lib/docs-search"
 import { composing, EnterIntent } from "../lib/search-enter"
@@ -142,6 +142,65 @@ function brief(text: string, typed = text) {
 const spoken = (label: string, query: string) => (label.includes(query) ? undefined : `${label}, ${query}`)
 
 const quickPicks = ["Quick Start", "Commands", "Messages", "Rate Limits"] as const
+
+interface SearchResultsProps {
+    readonly listId: string
+    readonly hits: readonly Hit[]
+    readonly active: number
+    readonly onHitPointerMove?: (event: PointerEvent<HTMLLIElement>, index: number) => void
+    readonly onHitClick: (event: MouseEvent<HTMLAnchorElement>, url: string) => void
+}
+
+export function SearchResults({ listId, hits, active, onHitPointerMove, onHitClick }: SearchResultsProps) {
+    return (
+        <ul className="search-results" id={listId} role="listbox" aria-label="Results">
+            {hits.map((hit, index) => {
+                const selected = index === active
+                return (
+                    <li
+                        key={hit.url}
+                        role="none"
+                        onPointerMove={onHitPointerMove ? (event) => onHitPointerMove(event, index) : undefined}
+                    >
+                        <a
+                            id={`${listId}-${index}`}
+                            role="option"
+                            aria-selected={selected}
+                            href={hit.url}
+                            tabIndex={-1}
+                            onClick={(event) => onHitClick(event, hit.url)}
+                        >
+                            <span className="search-hit-head">
+                                <span className="search-hit-title">
+                                    {hit.title}
+                                    {hit.section && <span className="search-hit-section"> › {hit.section}</span>}
+                                </span>
+                                {hit.group && (
+                                    <span
+                                        className="search-hit-group"
+                                        data-group={hit.group}
+                                        data-kind={
+                                            hit.kind ??
+                                            (hit.group === "API reference"
+                                                ? "reference"
+                                                : hit.group === "Error and log codes"
+                                                  ? "codes"
+                                                  : "guide")
+                                        }
+                                    >
+                                        {hit.group}
+                                    </span>
+                                )}
+                            </span>
+                            {/* The page text as Pagefind escaped it, with the matched words marked */}
+                            <span className="search-hit-excerpt" dangerouslySetInnerHTML={{ __html: hit.excerpt }} />
+                        </a>
+                    </li>
+                )
+            })}
+        </ul>
+    )
+}
 
 export default function DocsSearch() {
     const dialog = useRef<HTMLDialogElement>(null)
@@ -429,46 +488,22 @@ export default function DocsSearch() {
                         <p className="search-keys">Arrow keys to move · Enter to open · Esc to close</p>
                     </div>
                 )}
-                <ul className="search-results" id={listId} role="listbox" aria-label="Results">
-                    {hits.map((hit, index) => (
-                        <li
-                            key={hit.url}
-                            id={`${listId}-${index}`}
-                            role="option"
-                            aria-selected={index === active}
-                            onPointerMove={(event) => {
-                                const previous = lastPointerRef.current
-                                if (!previous) {
-                                    lastPointerRef.current = { x: event.clientX, y: event.clientY }
-                                    return
-                                }
-                                if (Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 2) return
-                                lastPointerRef.current = { x: event.clientX, y: event.clientY }
-                                setActive(index)
-                            }}
-                        >
-                            <a href={hit.url} tabIndex={-1} onClick={(event) => onHitClick(event, hit.url)}>
-                                <span className="search-hit-head">
-                                    <span className="search-hit-title">
-                                        {hit.title}
-                                        {hit.section && <span className="search-hit-section"> › {hit.section}</span>}
-                                    </span>
-                                    {hit.group && (
-                                        <span
-                                            className="search-hit-group"
-                                            data-group={hit.group}
-                                            data-kind={hit.kind ?? (hit.group === "API reference" ? "reference" : hit.group === "Error and log codes" ? "codes" : "guide")}
-                                        >
-                                            {hit.group}
-                                        </span>
-                                    )}
-                                </span>
-                                {/* The page text as Pagefind escaped it, with the matched words marked */}
-                                <span className="search-hit-excerpt" dangerouslySetInnerHTML={{ __html: hit.excerpt }} />
-                            </a>
-                        </li>
-                    ))}
-                </ul>
+                <SearchResults
+                    listId={listId}
+                    hits={hits}
+                    active={active}
+                    onHitPointerMove={(event, index) => {
+                        const previous = lastPointerRef.current
+                        if (!previous) {
+                            lastPointerRef.current = { x: event.clientX, y: event.clientY }
+                            return
+                        }
+                        if (Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 2) return
+                        lastPointerRef.current = { x: event.clientX, y: event.clientY }
+                        setActive(index)
+                    }}
+                    onHitClick={onHitClick}
+                />
                 <p className="search-status" role="status">
                     {message}
                     {state === "unavailable" && (

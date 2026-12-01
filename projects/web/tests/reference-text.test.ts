@@ -2,7 +2,7 @@
 // that take any number of arguments, static members and exports without a category, on small fixtures and on the
 // generated model itself
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 import type { Entry, Member, Signature } from "../src/lib/reference.ts"
 import { checkedText, firstSentence, referenceText, referenceTextProblems, shownSentence, tasksMarkdown } from "../src/lib/reference-text.ts"
@@ -82,12 +82,58 @@ test("an export without a category is a problem, since the text leaves it out", 
     assert.throws(() => checkedText("text", referenceTextProblems([fixture])), /orphan/)
 })
 
+test("a regular parameter with a truncated readonly tuple is a problem, while variadic and labeled tuples pass", () => {
+    const kRef = { r: "K" }
+    const truncated = { k: "op", op: "readonly", t: { k: "tuple", t: [kRef, kRef] } } as never
+    const variadic = { k: "op", op: "readonly", t: { k: "tuple", t: [kRef, { k: "rest", t: { k: "arr", t: kRef } }] } } as never
+    const optionalTruncated = { k: "union", t: [truncated, "undefined"] } as never
+    const labeledFixed = {
+        k: "op",
+        op: "readonly",
+        t: { k: "tuple", t: [{ k: "named", n: "red", t: "number" }, { k: "named", n: "green", t: "number" }, { k: "named", n: "blue", t: "number" }] },
+    } as never
+    const distinctPair = { k: "op", op: "readonly", t: { k: "tuple", t: [stringType, "number"] } } as never
+
+    const lost = referenceTextProblems([entry([method("onMany", { p: [{ n: "events", t: truncated }], r: stringType })])])
+    assert.equal(lost.length, 1)
+    assert.match(lost[0]!, /Parameter events has the likely truncated readonly tuple type readonly \[K, K\]/)
+
+    const lostOptional = referenceTextProblems([entry([method("onMany", { p: [{ n: "events", o: 1, t: optionalTruncated }], r: stringType })])])
+    assert.equal(lostOptional.length, 1)
+    assert.match(lostOptional[0]!, /Parameter events has the likely truncated readonly tuple type/)
+
+    assert.deepEqual(referenceTextProblems([entry([method("onMany", { p: [{ n: "events", t: variadic }], r: stringType })])]), [])
+    assert.deepEqual(referenceTextProblems([entry([method("rgb", { p: [{ n: "color", t: labeledFixed }], r: stringType })])]), [])
+    assert.deepEqual(referenceTextProblems([entry([method("pair", { p: [{ n: "entry", t: distinctPair }], r: stringType })])]), [])
+})
+
 test("the generated model gives a text reference and task list with no problems", () => {
     const model = JSON.parse(readFileSync(new URL("../content/reference/model.json", import.meta.url), "utf8")) as { entries: Entry[] }
     assert.deepEqual(referenceTextProblems(model.entries), [])
+    const text = referenceText(model.entries, context)
     assert.match(tasksMarkdown(model.entries, context), /^# Every client method by task/)
+    // Client.onMany keeps its variadic readonly tuple in both JS/TS and Effect entries, in model, text and built HTML
+    const onManyLines = text.split("\n").filter((line) => line.includes("`onMany<"))
+    assert.equal(onManyLines.length, 2, `Expected JS/TS and Effect onMany signatures, got: ${onManyLines.join("\n")}`)
+    for (const line of onManyLines) {
+        assert.ok(line.includes("events: readonly [K, ...K[]]"), `Expected variadic readonly tuple in: ${line}`)
+        assert.ok(!line.includes("events: readonly [K, K]"), `Truncated tuple leaked into: ${line}`)
+    }
+    const llmsRefPath = new URL("../dist/docs/llms-reference.txt", import.meta.url)
+    assert.ok(existsSync(llmsRefPath), "Build the site first: the check reads dist/docs/llms-reference.txt")
+    const llmsRef = readFileSync(llmsRefPath, "utf8")
+    const builtOnMany = llmsRef.split("\n").filter((line) => line.includes("`onMany<"))
+    assert.equal(builtOnMany.length, 2)
+    for (const line of builtOnMany) assert.ok(line.includes("events: readonly [K, ...K[]]"), `Built llms-reference.txt lost rest marker: ${line}`)
+    for (const entryKey of ["js-ts", "effect"]) {
+        const htmlPath = new URL(`../dist/docs/api/${entryKey}/client/index.html`, import.meta.url)
+        assert.ok(existsSync(htmlPath), `Build the site first: missing ${htmlPath.pathname}`)
+        const plain = readFileSync(htmlPath, "utf8").replace(/<[^>]+>/g, "").replace(/\s+/g, " ")
+        assert.ok(plain.includes("events: readonly [K, ...K[]]"), `${entryKey} Client HTML lost rest marker on onMany`)
+        assert.ok(!plain.includes("events: readonly [K, K]"), `${entryKey} Client HTML still renders truncated tuple`)
+    }
     // Public text ends no line with a period. A type cut short ends with an ellipsis instead
-    const periodLines = (text: string) => text.split("\n").filter((line) => /(?<!\.)\.$/.test(line))
-    assert.deepEqual(periodLines(referenceText(model.entries, context)), [])
+    const periodLines = (output: string) => output.split("\n").filter((line) => /(?<!\.)\.$/.test(line))
+    assert.deepEqual(periodLines(text), [])
     assert.deepEqual(periodLines(tasksMarkdown(model.entries, context)), [])
 })

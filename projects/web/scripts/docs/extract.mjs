@@ -1,7 +1,7 @@
 // Extracts the SDK's public API and code catalogue from its emitted declarations into JSON under content/reference. It is generated,
 // never committed, and a gap in the SDK's comments or exports fails it. Build the SDK first. scripts/docs/generate.mjs runs this
 // DOCS_CONTENT writes it to another content folder
-import { Application } from "typedoc"
+import { Application, ArrayType, NamedTupleMember, OptionalType, RestType, TupleType, TypeOperatorType, UnionType } from "typedoc"
 import ts from "typescript"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
@@ -40,6 +40,78 @@ const fail = (heading, lines) => {
     throw new Error(`${heading}:\n  ${lines.join("\n  ")}`)
 }
 
+function withoutUndefined(type) {
+    if (type instanceof UnionType) {
+        const remaining = type.types.filter((member) => !(member.type === "intrinsic" && member.name === "undefined"))
+        if (remaining.length === 1) return remaining[0]
+        if (remaining.length !== type.types.length) return new UnionType(remaining)
+    }
+    return type
+}
+
+// TypeDoc's TypeOperator converter loses tuple element flags (rest, variadic, optional) and labels when converting a
+// readonly tuple from a TypeScript type, turning readonly [K, ...K[]] into readonly [K, K]. Restore those from the
+// checker's tuple target
+function repairReadonlyTupleType(converted, tsType, checker, seen = new Set()) {
+    if (!converted || !tsType || typeof tsType !== "object" || "kind" in tsType) return converted
+    if (seen.has(converted)) return converted
+    seen.add(converted)
+    if (converted instanceof TypeOperatorType && converted.operator === "readonly" && converted.target instanceof TupleType) {
+        const target = tsType.target
+        if (
+            target &&
+            (target.objectFlags & ts.ObjectFlags.Tuple) !== 0 &&
+            target.readonly &&
+            Array.isArray(target.elementFlags) &&
+            converted.target.elements.length === target.elementFlags.length
+        ) {
+            const typeArgs = checker.getTypeArguments(tsType)
+            const elements = converted.target.elements.map((element, index) => {
+                const flags = target.elementFlags[index] ?? 0
+                let item = repairReadonlyTupleType(element, typeArgs[index], checker, seen)
+                const namedDeclaration = target.labeledElementDeclarations?.[index]
+                if (namedDeclaration && !(item instanceof NamedTupleMember) && !(item instanceof RestType)) {
+                    const isOptional = Boolean(namedDeclaration.questionToken)
+                    item = new NamedTupleMember(namedDeclaration.name.getText(), isOptional, isOptional ? withoutUndefined(item) : item)
+                }
+                if ((flags & ts.ElementFlags.Rest) !== 0) {
+                    if (item instanceof RestType) return item
+                    if (item instanceof NamedTupleMember) {
+                        const wrapped = item.element instanceof ArrayType ? item.element : new ArrayType(item.element)
+                        return new RestType(new NamedTupleMember(item.name, item.isOptional, wrapped))
+                    }
+                    return new RestType(item instanceof ArrayType ? item : new ArrayType(item))
+                }
+                if ((flags & ts.ElementFlags.Variadic) !== 0) {
+                    return item instanceof RestType ? item : new RestType(item)
+                }
+                if ((flags & ts.ElementFlags.Optional) !== 0 && !(item instanceof NamedTupleMember) && !(item instanceof OptionalType)) {
+                    return new OptionalType(withoutUndefined(item))
+                }
+                return item
+            })
+            return new TypeOperatorType(new TupleType(elements), "readonly")
+        }
+    }
+    if (converted instanceof UnionType && tsType.isUnion?.() && converted.types.length === tsType.types.length) {
+        converted.types = converted.types.map((member, index) => repairReadonlyTupleType(member, tsType.types[index], checker, seen))
+    } else if (converted.type === "intersection" && tsType.isIntersection?.() && converted.types.length === tsType.types.length) {
+        converted.types = converted.types.map((member, index) => repairReadonlyTupleType(member, tsType.types[index], checker, seen))
+    } else if (converted instanceof ArrayType && checker.isArrayType?.(tsType)) {
+        const elementArg = checker.getTypeArguments(tsType)[0]
+        if (elementArg) converted.elementType = repairReadonlyTupleType(converted.elementType, elementArg, checker, seen)
+    } else if (converted instanceof TupleType && tsType.target && (tsType.target.objectFlags & ts.ObjectFlags.Tuple) !== 0) {
+        const typeArgs = checker.getTypeArguments(tsType)
+        converted.elements = converted.elements.map((element, index) => repairReadonlyTupleType(element, typeArgs[index], checker, seen))
+    } else if (converted.type === "reference" && converted.typeArguments?.length) {
+        const typeArgs = tsType.aliasTypeArguments ?? (tsType.target ? checker.getTypeArguments(tsType) : undefined)
+        if (typeArgs?.length === converted.typeArguments.length) {
+            converted.typeArguments = converted.typeArguments.map((argument, index) => repairReadonlyTupleType(argument, typeArgs[index], checker, seen))
+        }
+    }
+    return converted
+}
+
 async function convert() {
     const files = entryPoints.map((entry) => join(sdk, "dist", `${entry.module}.d.ts`).replaceAll("\\", "/"))
     const missing = files.filter((file) => !existsSync(file))
@@ -67,6 +139,9 @@ async function convert() {
             blockTags: ["@remarks", "@example", "@category", "@defaultValue", "@returns", "@see", "@deprecated", "@here", "@everyone"],
             validation: { notExported: true, invalidLink: true, notDocumented: true },
         })
+        const convertType = app.converter.convertType.bind(app.converter)
+        app.converter.convertType = (context, typeOrNode, maybeNode) =>
+            repairReadonlyTupleType(convertType(context, typeOrNode, maybeNode), typeOrNode, context.checker)
         const project = await app.convert()
         if (!project || app.logger.hasErrors()) throw new Error("TypeDoc could not convert the SDK declarations")
         const gaps = { undocumented: [], notExported: [], other: [] }

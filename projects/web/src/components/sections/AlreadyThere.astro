@@ -106,13 +106,13 @@ const facts = ["Results, hints and structured errors", "Commands, builders and c
                                         <CodeBlock code={item.code} label={`${item.title}, example`} />
                                     ) : (
                                         item.log && (
-                                            <p class="log" aria-label={`Log record ${item.log.code}`}>
+                                            <div class="log" role="group" aria-label={`Log record ${item.log.code}`}>
                                                 <span class="level" data-level={item.log.level}>
                                                     {item.log.level}
                                                 </span>
                                                 <span class="category">{item.log.category}</span>
                                                 <span class="record">[{item.log.code}]</span>
-                                            </p>
+                                            </div>
                                         )
                                     )}
                                 </div>

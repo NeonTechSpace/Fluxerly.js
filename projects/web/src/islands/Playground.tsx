@@ -192,7 +192,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [sdkChannel, setSdkChannel] = useState<TsChannel>("stable")
     const [runtimeReloadSeq, setRuntimeReloadSeq] = useState(0)
     const [nightlyInfoOpen, setNightlyInfoOpen] = useState(false)
+    const [nightlyInfoDismissed, setNightlyInfoDismissed] = useState(false)
     const channelSwitchRef = useRef<HTMLDivElement>(null)
+    const nightlyWrapRef = useRef<HTMLSpanElement>(null)
     const [presetId, setPresetId] = useState<string>(playgroundPresets[0]!.id)
     const [mode, setMode] = useState<SandboxMode>(playgroundPresets[0]!.mode)
     const [code, setCode] = useState<string>(playgroundPresets[0]!.code)
@@ -397,24 +399,37 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         const onPointerDown = (event: PointerEvent) => {
             if (!channelSwitchRef.current?.contains(event.target as Node)) setNightlyInfoOpen(false)
         }
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setNightlyInfoOpen(false)
-        }
         document.addEventListener("pointerdown", onPointerDown)
-        document.addEventListener("keydown", onKeyDown)
         return () => {
             document.removeEventListener("pointerdown", onPointerDown)
-            document.removeEventListener("keydown", onKeyDown)
         }
     }, [nightlyInfoOpen])
+
+    useEffect(() => {
+        if (nightlyVersion) return
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return
+            const wrap = nightlyWrapRef.current
+            if (nightlyInfoOpen || wrap?.matches(":hover, :focus-within")) {
+                setNightlyInfoOpen(false)
+                setNightlyInfoDismissed(true)
+            }
+        }
+        document.addEventListener("keydown", onKeyDown)
+        return () => {
+            document.removeEventListener("keydown", onKeyDown)
+        }
+    }, [nightlyInfoOpen, nightlyVersion])
 
     const selectSdkChannel = useCallback(
         (next: TsChannel) => {
             if (next === "nightly" && !nightlyVersion) {
+                setNightlyInfoDismissed(false)
                 setNightlyInfoOpen((open) => !open)
                 return
             }
             setNightlyInfoOpen(false)
+            setNightlyInfoDismissed(false)
             if (next === sdkChannel) return
             clearRunWatchdog()
             runSeqRef.current += 1
@@ -796,6 +811,31 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                       ? "Bot online"
                       : "Script finished"
 
+    const shareButtonText =
+        shareStatus === "copied"
+            ? "Copied"
+            : shareStatus === "ready"
+              ? "Link Updated"
+              : shareStatus === "too-large"
+                ? "Too Large"
+                : "Share"
+    const shareButtonAriaLabel =
+        shareStatus === "copied"
+            ? "Copied playground URL"
+            : shareStatus === "ready"
+              ? "Link Updated in address bar"
+              : shareStatus === "too-large"
+                ? "Too Large to share in URL"
+                : "Share playground URL"
+    const shareLiveMessage =
+        shareStatus === "copied"
+            ? "Share link copied to clipboard"
+            : shareStatus === "ready"
+              ? "Share link updated in the address bar"
+              : shareStatus === "too-large"
+                ? "Snippet exceeds the 64 KiB share link limit"
+                : ""
+
     return (
         <div className="pg" data-still={still || undefined}>
             {iframeSrcDoc && (
@@ -805,6 +845,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     className="pg-sandbox-frame"
                     sandbox="allow-scripts"
                     title="Isolated Fluxerly SDK sandbox runtime"
+                    aria-hidden="true"
+                    tabIndex={-1}
                     srcDoc={iframeSrcDoc}
                 />
             )}
@@ -835,7 +877,20 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         >
                             Stable
                         </button>
-                        <span className="pg-channel-nightly-wrap">
+                        <span
+                            ref={nightlyWrapRef}
+                            className="pg-channel-nightly-wrap"
+                            data-dismissed={nightlyInfoDismissed ? "true" : undefined}
+                            onPointerLeave={(event) => {
+                                if (!event.currentTarget.contains(document.activeElement)) setNightlyInfoDismissed(false)
+                            }}
+                            onFocus={() => setNightlyInfoDismissed(false)}
+                            onBlur={(event) => {
+                                if (!event.currentTarget.contains(event.relatedTarget as Node | null) && !event.currentTarget.matches(":hover")) {
+                                    setNightlyInfoDismissed(false)
+                                }
+                            }}
+                        >
                             <button
                                 type="button"
                                 className="pg-channel-btn"
@@ -879,6 +934,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             type="button"
                             className="pg-preset-btn"
                             data-active={presetId === preset.id || undefined}
+                            aria-pressed={presetId === preset.id}
                             onClick={() => selectPreset(preset)}
                         >
                             {preset.label}
@@ -910,7 +966,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         Reset
                     </button>
 
-                    <button type="button" className="pg-btn pg-btn-subtle pg-btn-share" onClick={() => void shareLink()} aria-label="Copy shareable playground URL">
+                    <button type="button" className="pg-btn pg-btn-subtle pg-btn-share" onClick={() => void shareLink()} aria-label={shareButtonAriaLabel}>
                         {shareStatus === "copied" || shareStatus === "ready" ? (
                             <CheckIcon size={16} weight="bold" aria-hidden="true" />
                         ) : shareStatus === "too-large" ? (
@@ -918,14 +974,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         ) : (
                             <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
                         )}
-                        {shareStatus === "copied"
-                            ? "Copied"
-                            : shareStatus === "ready"
-                              ? "Link Updated"
-                              : shareStatus === "too-large"
-                                ? "Too Large"
-                                : "Share"}
+                        {shareButtonText}
                     </button>
+                    <span className="sr-only" role="status" aria-live="polite">
+                        {shareLiveMessage}
+                    </span>
                 </div>
             </div>
 
@@ -944,7 +997,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                         jumpDiagIndexRef.current = nextIndex + 1
                                         setJumpTarget({ offset: tsDiagnostics[nextIndex]!.from, seq: jumpSeqRef.current++ })
                                     }}
-                                    aria-label={`Jump to TypeScript diagnostic (${tsDiagnostics.length} found)`}
+                                    aria-label={`${tsDiagnostics.length} ${tsDiagnostics.length === 1 ? "issue" : "issues"}: Jump to TypeScript diagnostic`}
                                 >
                                     <WarningCircleIcon size={14} weight="fill" aria-hidden="true" />
                                     <span>
@@ -1177,7 +1230,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             )}
                         </div>
 
-                        <div className="pg-quick-row" aria-label="Quick Test Messages">
+                        <div className="pg-quick-row" role="group" aria-label="Quick Test Messages">
                             {activePreset.quickMessages.map((sample) => (
                                 <button
                                     key={sample}
