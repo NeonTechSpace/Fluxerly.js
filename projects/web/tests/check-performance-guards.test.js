@@ -3,13 +3,14 @@ import { get } from "node:http"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { after, before, describe, test } from "node:test"
+import { chromium } from "playwright"
 import { screens, serveSite } from "../scripts/checks/lib.mjs"
 import { registerAlivePart } from "../scripts/checks/sweep/alive-motion.mjs"
-import { registerChromeParts } from "../scripts/checks/sweep/chrome.mjs"
+import { extractTitlesFromHtml, findTitleCaseViolations, registerChromeParts } from "../scripts/checks/sweep/chrome.mjs"
 import { registerDocsPart } from "../scripts/checks/sweep/docs.mjs"
 import { registerHomeParts } from "../scripts/checks/sweep/home.mjs"
-import { registerLayoutPart } from "../scripts/checks/sweep/layout.mjs"
+import { auditLayout, registerLayoutPart } from "../scripts/checks/sweep/layout.mjs"
 import {
     chunkScreens,
     createLaneScheduler,
@@ -17,6 +18,7 @@ import {
     partPriority,
     registerPlaygroundPart,
     resolveBrowserCount,
+    screenPixelArea,
 } from "../scripts/checks/sweep/runtime.mjs"
 import { buildUiPlan, resolveSweepWorkers } from "../scripts/checks/ui.mjs"
 
@@ -26,7 +28,13 @@ const fetchText = (url, path, headers = {}) =>
         get({ hostname, port, path, headers }, (response) => {
             const chunks = []
             response.on("data", (chunk) => chunks.push(chunk))
-            response.on("end", () => done({ status: response.statusCode, contentType: response.headers["content-type"], body: Buffer.concat(chunks).toString() }))
+            response.on("end", () =>
+                done({
+                    status: response.statusCode,
+                    contentType: response.headers["content-type"],
+                    body: Buffer.concat(chunks).toString(),
+                }),
+            )
         }).on("error", fail)
     })
 
@@ -94,10 +102,7 @@ test("chunkScreens preserves all 64 screens in balanced device-kind chunks", () 
     const chunks = chunkScreens(screens, 9)
     const flattened = chunks.flat()
     assert.equal(flattened.length, 64)
-    assert.deepEqual(
-        flattened.map((screen) => screen.name).sort(),
-        screens.map((screen) => screen.name).sort(),
-    )
+    assert.deepEqual(flattened.map((screen) => screen.name).sort(), screens.map((screen) => screen.name).sort())
     for (const chunk of chunks) {
         assert.ok(chunk.length >= 1 && chunk.length <= 9, `unexpected chunk size ${chunk.length}`)
         const expected = `${Boolean(chunk[0].touch)}|${chunk[0].dpr ?? 1}`
@@ -168,7 +173,21 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
         await runCatching(() => entry.work(entry.pages))
     }
 
-    const nonWebglGroups = ["install", "layout", "scroll", "questions", "parts", "pages", "tour", "menus", "water", "titles", "playground", "docs", "noscript"]
+    const nonWebglGroups = [
+        "install",
+        "layout",
+        "scroll",
+        "questions",
+        "parts",
+        "pages",
+        "tour",
+        "menus",
+        "water",
+        "titles",
+        "playground",
+        "docs",
+        "noscript",
+    ]
     for (const name of nonWebglGroups) {
         const calls = opened.get(name) ?? []
         assert.ok(calls.length > 0, `${name} should open at least one page`)
@@ -242,4 +261,157 @@ test("serveSite serves repeated static reads from its in-memory buffer cache and
     assert.equal(blank.status, 200)
     assert.equal(blank.contentType, "image/png")
     assert.notEqual(blank.body, "real-webp-bytes")
+})
+
+// Catches: Naive sequential slicing packing all 4K/ultrawide screens into one trailing bucket instead of LPT pixel-area balancing
+test("chunkScreens LPT bin-packing keeps per-group pixel-area skew under 1.8 across all 64 screens", () => {
+    const chunks = chunkScreens(screens, 9)
+    const areasByKind = new Map()
+    for (const chunk of chunks) {
+        const key = `${Boolean(chunk[0].touch)}|${chunk[0].dpr ?? 1}`
+        const area = chunk.reduce((sum, screen) => sum + screenPixelArea(screen), 0)
+        if (!areasByKind.has(key)) areasByKind.set(key, [])
+        areasByKind.get(key).push(area)
+    }
+    let checkedGroups = 0
+    for (const [key, areas] of areasByKind) {
+        if (areas.length < 2) continue
+        checkedGroups++
+        const skew = Math.max(...areas) / Math.min(...areas)
+        assert.ok(skew < 1.8, `pixel-area skew for ${key} was ${skew.toFixed(2)}, expected < 1.8`)
+    }
+    assert.ok(checkedGroups >= 2, "expected at least two multi-chunk device-kind groups across 64 screens")
+
+    // Synthetic monotonically growing viewports where sequential slicing produces >5x skew
+    const synthetic = Array.from({ length: 18 }, (_, index) => ({
+        name: `screen-${index}`,
+        width: 400 + index * 240,
+        height: 400 + index * 140,
+    }))
+    const packed = chunkScreens(synthetic, 9)
+    assert.equal(packed.length, 2)
+    const [firstArea, secondArea] = packed.map((chunk) =>
+        chunk.reduce((sum, screen) => sum + screenPixelArea(screen), 0),
+    )
+    const syntheticSkew = Math.max(firstArea, secondArea) / Math.min(firstArea, secondArea)
+    assert.ok(syntheticSkew < 1.8, `synthetic LPT pixel-area skew was ${syntheticSkew.toFixed(2)}, expected < 1.8`)
+})
+
+describe("browser DOM guards for titles DOMParser and layout ToC fast-path", () => {
+    let browser
+
+    before(async () => {
+        browser = await chromium.launch({ headless: true })
+    })
+
+    after(async () => {
+        await browser?.close()
+    })
+
+    // Catches: DOMParser title extraction diverging from live DOM rules or failing to exclude code, svg, sr-only, anchor, aria-hidden and pre
+    test("titles DOMParser extraction matches live DOM and honors all child-node and ancestor exclusions", async () => {
+        const html = `<!doctype html>
+<html>
+<body>
+    <header>
+        <div class="panel"><a class="nav-item" href="/ignored">ignored panel link</a></div>
+        <div class="mode-tip"><span class="control">ignored mode tip</span></div>
+    </header>
+    <main>
+        <h1>Using <code>client.messages</code> Safely<svg viewBox="0 0 10 10"><title>Ignored Svg</title></svg><span class="sr-only">Hidden Label</span><a class="anchor" href="#top">#</a><span aria-hidden="true">Ignored Icon</span></h1>
+        <h2>Wrong case heading</h2>
+        <h3><code>sendMessage</code> and <code>reply</code></h3>
+        <h4>startupTimeoutMs</h4>
+        <pre><h2>ignored inside pre</h2></pre>
+        <a class="next-link go-link" href="/next">ignored next link</a>
+    </main>
+</body>
+</html>`
+
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+        try {
+            const blankPage = await context.newPage()
+            const parsed = await blankPage.evaluate(extractTitlesFromHtml, html)
+
+            const renderedPage = await context.newPage()
+            await renderedPage.setContent(html)
+            const fromLiveDom = await renderedPage.evaluate(() => {
+                const seen = new Set()
+                for (const element of document.querySelectorAll(
+                    "h1,h2,h3,h4,nav a,.control,.go-link,.nav-item,.trigger,.next-title,.pager-title,.part-tab,.station-head,.course-list a,.toc-list a,.outline-title,summary,.side-open,.search-open,.way,.fr-tab",
+                )) {
+                    if (element.closest("pre,.mode-tip,header .panel a") || element.matches(".next-link")) continue
+                    let text = ""
+                    for (const node of element.childNodes) {
+                        if (node.nodeType === 3) text += node.textContent
+                        else if (node.tagName === "CODE") text += " \u0000 "
+                        else if (node.tagName !== "svg" && !node.matches?.(".sr-only,.anchor,[aria-hidden=true]"))
+                            text += node.textContent
+                    }
+                    text = text.trim().replace(/\s+/g, " ").replace(/#$/, "").trim()
+                    if (text.length > 2) seen.add(text)
+                }
+                return [...seen]
+            })
+
+            assert.deepEqual(parsed, fromLiveDom)
+            assert.ok(parsed.includes("Using \u0000 Safely"))
+            assert.ok(parsed.includes("Wrong case heading"))
+            assert.ok(parsed.includes("\u0000 and \u0000"))
+            assert.ok(parsed.includes("startupTimeoutMs"))
+            assert.ok(!parsed.some((title) => /ignored|Hidden Label|Ignored Svg|Ignored Icon/i.test(title)))
+
+            const violations = findTitleCaseViolations(parsed)
+            assert.deepEqual(violations, ["Wrong case heading"])
+        } finally {
+            await context.close()
+        }
+    })
+
+    // Catches: The single-line ToC fast-path in auditLayout skipping a wrapped identifier or WeakMap caching breaking downstream checks
+    test("layout single-line ToC fast-path skips single-line links and still catches a real mid-word wrap", async () => {
+        const html = `<!doctype html>
+<html>
+<head>
+<style>
+    body { margin: 0; font: 16px/1.4 sans-serif; }
+    .docs-outline { width: 130px; }
+    .toc-list { list-style: none; margin: 0; padding: 0; }
+    .toc-list a { display: block; width: 130px; font-size: 15px; line-height: 1.4; }
+    main p.tiny { font-size: 12px; }
+</style>
+</head>
+<body>
+    <aside class="docs-outline">
+        <ul class="toc-list">
+            <li><a href="#single">Messages</a></li>
+            <li><a href="#dotted">client.messages.<wbr>send</a></li>
+            <li><a href="#broken">Attachment<wbr>DownloadOptions</a></li>
+        </ul>
+    </aside>
+    <main>
+        <p class="tiny">Small body line</p>
+    </main>
+</body>
+</html>`
+
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+        try {
+            const page = await context.newPage()
+            await page.setContent(html)
+            const problems = await page.evaluate(auditLayout, false)
+            assert.ok(
+                problems.includes("docs: AttachmentDownloadOptions breaks inside in On This Page"),
+                `expected mid-word wrap problem, got: ${JSON.stringify(problems)}`,
+            )
+            assert.ok(!problems.some((problem) => problem.includes("Messages breaks inside")))
+            assert.ok(!problems.some((problem) => problem.includes("messages breaks inside")))
+            assert.ok(
+                problems.includes("text under 15 px: tiny"),
+                `expected downstream style check after measure span invalidation, got: ${JSON.stringify(problems)}`,
+            )
+        } finally {
+            await context.close()
+        }
+    })
 })

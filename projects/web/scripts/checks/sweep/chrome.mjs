@@ -1,120 +1,277 @@
+import { readFile } from "node:fs/promises"
+import { resolve } from "node:path"
 import { titleCase } from "../../../src/lib/title-case.ts"
-import { experienceKey } from "../lib.mjs"
-import { calm, chunkScreens, frames, routes } from "./runtime.mjs"
+import { experienceKey, tourKey } from "../lib.mjs"
+import { calm, chunkScreens, frames, routes, screenPixelArea } from "./runtime.mjs"
+
+// Runs inside a browser page (such as about:blank) to extract candidate titles from built HTML via DOMParser
+export function extractTitlesFromHtml(html) {
+    const doc = new DOMParser().parseFromString(html, "text/html")
+    const seen = new Set()
+    for (const element of doc.querySelectorAll(
+        "h1,h2,h3,h4,nav a,.control,.go-link,.nav-item,.trigger,.next-title,.pager-title,.part-tab,.station-head,.course-list a,.toc-list a,.outline-title,summary,.side-open,.search-open,.way,.fr-tab",
+    )) {
+        if (element.closest("pre,.mode-tip,header .panel a") || element.matches(".next-link")) continue
+        let text = ""
+        for (const node of element.childNodes) {
+            if (node.nodeType === 3) text += node.textContent
+            else if (node.tagName === "CODE") text += " \u0000 "
+            else if (node.tagName !== "svg" && !node.matches?.(".sr-only,.anchor,[aria-hidden=true]"))
+                text += node.textContent
+        }
+        text = text.trim().replace(/\s+/g, " ").replace(/#$/, "").trim()
+        if (text.length > 2) seen.add(text)
+    }
+    return [...seen]
+}
+
+// Checks extracted title candidates against the site's Title Case rules
+export function findTitleCaseViolations(titles) {
+    const violations = []
+    for (const title of titles) {
+        // A single lower case word is a name from the code, such as an option, and keeps its spelling
+        if (/^[a-z_][\w.-]*$/.test(title) || /[{}()<>=]/.test(title)) continue
+        const parts = title.split(" \u0000 ")
+        const cased = parts
+            .map((part, index) => titleCase(part, { first: index === 0, last: index === parts.length - 1 }))
+            .join(" \u0000 ")
+        if (cased !== title) violations.push(title.replaceAll("\u0000", "code"))
+    }
+    return violations
+}
 
 export function registerChromeParts(ctx) {
     const { sizes, builtPages, covers, report, inParallel, part, newContext, openPage } = ctx
 
     part("tour", ["/", "/docs/commands/", "/does-not-exist/"], async (entries) => {
         // A first visit on each screen: the tip shows, around the switch, whole on the screen and goes for good
-        // Start largest viewports first so huge screens never trail at the end
-        const pixelArea = (screen) => screen.width * screen.height * (screen.dpr ?? 1) ** 2
-        const ordered = sizes.map((screen, index) => ({ screen, route: entries[index % entries.length] })).sort((a, b) => pixelArea(b.screen) - pixelArea(a.screen))
-        await inParallel(ordered, async ({ screen, route }) => {
+        // Chunk by (route, touch, dpr) with LPT pixel-area balancing and reuse one context per chunk
+        const byRoute = new Map(entries.map((route) => [route, []]))
+        sizes.forEach((screen, index) => {
+            const route = entries[index % entries.length]
+            byRoute.get(route).push(screen)
+        })
+        const jobs = []
+        for (const [route, routeScreens] of byRoute) {
+            if (!routeScreens.length) continue
+            for (const chunk of chunkScreens(routeScreens, 6)) {
+                const area = chunk.reduce((sum, screen) => sum + screenPixelArea(screen), 0)
+                jobs.push({ route, screens: chunk, area })
+            }
+        }
+        jobs.sort((a, b) => b.area - a.area)
+        await inParallel(jobs, async ({ route, screens: chunk }) => {
             // The tip has nothing to do with the 3D sky, which on a machine without a graphics card can hold a huge screen for many seconds
-            const { context, page } = await openPage(screen, null, { tour: true, webgl: false, blankImages: true })
+            const { context, page } = await openPage(chunk[0], null, { tour: true, webgl: false, blankImages: true })
             try {
                 await page.clock.install()
-                await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                const where = `${screen.name} ${route}`
-                // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
-                await page.clock.fastForward(1400)
-                await page.clock.runFor(50)
-                if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
-                    report("first visit tip opened before any user interaction", where)
+                for (let index = 0; index < chunk.length; index++) {
+                    const screen = chunk[index]
+                    if (index === 0) {
+                        await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    } else {
+                        // Reset running clock, pointer, storage, scroll and viewport cleanly before reloading as a fresh first visit
+                        await page.clock.resume()
+                        await page.mouse.move(0, 0)
+                        await page.evaluate(
+                            ([seenKey, modeKey]) => {
+                                try {
+                                    localStorage.removeItem(seenKey)
+                                    localStorage.removeItem(modeKey)
+                                } catch {}
+                                window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+                            },
+                            [tourKey, experienceKey],
+                        )
+                        await page.setViewportSize({ width: screen.width, height: screen.height })
+                        await page.reload({ waitUntil: "load" })
+                    }
+                    const where = `${screen.name} ${route}`
+                    // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
+                    await page.clock.fastForward(1400)
+                    await page.clock.runFor(50)
+                    if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
+                        report("first visit tip opened before any user interaction", where)
+                    }
+                    // First trusted interaction arms the tip, which then appears around the switch
+                    await page.keyboard.press("Shift")
+                    await page.clock.fastForward(1200)
+                    await page.clock.resume()
+                    const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(
+                        () => true,
+                        () => false,
+                    )
+                    if (!shown) {
+                        report("first visit tip never showed", where)
+                        continue
+                    }
+                    // The dark and the card come in with a transition, so they are read where they come to rest
+                    await calm(page, ".tour")
+                    const problems = await page.evaluate(() => {
+                        const list = []
+                        const round = (value) => Math.round(value * 10) / 10
+                        const card = document.querySelector(".tour-card").getBoundingClientRect()
+                        if (card.left < 0 || card.top < 0 || card.right > innerWidth || card.bottom > innerHeight)
+                            list.push(
+                                `first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`,
+                            )
+                        const light = document.querySelector(".tour-light").getBoundingClientRect()
+                        const toggle = document.querySelector(".motion").getBoundingClientRect()
+                        if (
+                            light.left > toggle.left ||
+                            light.right < toggle.right ||
+                            light.top > toggle.top ||
+                            light.bottom < toggle.bottom
+                        )
+                            list.push("first visit light misses the switch")
+                        const at = document.elementFromPoint(
+                            toggle.left + toggle.width / 2,
+                            toggle.top + toggle.height / 2,
+                        )
+                        if (!at?.closest(".motion"))
+                            list.push("the switch can't be pressed through the first visit tip")
+                        return list
+                    })
+                    for (const problem of problems) report(problem, where)
+                    // A press anywhere puts it away
+                    await page.mouse.click(screen.width / 2, screen.height - 8)
+                    await page.clock.fastForward(400)
+                    await page.clock.resume()
+                    const gone = await page
+                        .waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 })
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    if (!gone) report("first visit tip won't close", where)
+                    // After dismissal, interacting again on reload must never bring the tip back
+                    await page.reload({ waitUntil: "load" })
+                    await page.keyboard.press("Shift")
+                    await page.clock.fastForward(5000)
+                    await page.clock.runFor(50)
+                    if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open"))))
+                        report("first visit tip came back", where)
                 }
-                // First trusted interaction arms the tip, which then appears around the switch
-                await page.keyboard.press("Shift")
-                await page.clock.fastForward(1200)
-                await page.clock.resume()
-                const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(() => true, () => false)
-                if (!shown) {
-                    report("first visit tip never showed", where)
-                    return
-                }
-                // The dark and the card come in with a transition, so they are read where they come to rest
-                await calm(page, ".tour")
-                const problems = await page.evaluate(() => {
-                    const list = []
-                    const round = (value) => Math.round(value * 10) / 10
-                    const card = document.querySelector(".tour-card").getBoundingClientRect()
-                    if (card.left < 0 || card.top < 0 || card.right > innerWidth || card.bottom > innerHeight) list.push(`first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`)
-                    const light = document.querySelector(".tour-light").getBoundingClientRect()
-                    const toggle = document.querySelector(".motion").getBoundingClientRect()
-                    if (light.left > toggle.left || light.right < toggle.right || light.top > toggle.top || light.bottom < toggle.bottom) list.push("first visit light misses the switch")
-                    const at = document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2)
-                    if (!at?.closest(".motion")) list.push("the switch can't be pressed through the first visit tip")
-                    return list
-                })
-                for (const problem of problems) report(problem, where)
-                // A press anywhere puts it away
-                await page.mouse.click(screen.width / 2, screen.height - 8)
-                await page.clock.fastForward(400)
-                await page.clock.resume()
-                const gone = await page.waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 }).then(() => true, () => false)
-                if (!gone) report("first visit tip won't close", where)
-                // After dismissal, interacting again on reload must never bring the tip back
-                await page.reload({ waitUntil: "load" })
-                await page.keyboard.press("Shift")
-                await page.clock.runFor(5000)
-                if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) report("first visit tip came back", where)
             } finally {
                 await context.close()
             }
         })
     })
 
-    part("parts", ["/", "/commands/", "/effect/", "/first-reply/", "/testing/", "/production/", "/data/", "/results/", "/logs/", "/raw/"], async (pages) => {
-        // A multi-part icon at rest, with its shadow, must look like the whole picture it takes over from, on the page, not only on its own
-        const screen = sizes.find((candidate) => !candidate.touch && candidate.width >= 1280) ?? sizes[0]
-        let sharpPromise
-        const getSharp = () => (sharpPromise ??= import("sharp").then((module) => module.default))
-        await inParallel(pages.filter(covers), async (route) => {
-            const sharp = await getSharp()
-            const { context, page } = await openPage(screen, "immersive", { webgl: false })
-            try {
-                await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                await page.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" })
-                for (const figure of await page.$$(".companion[data-parts]")) {
-                    await figure.scrollIntoViewIfNeeded()
-                    // Bounded only so a broken page can't hang the run. A busy machine took more than 8 s for the homepage's first icon
-                    const live = await figure.evaluate((element) => new Promise((done) => {
-                        const started = Date.now()
-                        const look = () => (element.dataset.live !== undefined ? done(true) : Date.now() - started > 60000 ? done(false) : setTimeout(look, 50))
-                        look()
-                    }))
-                    const name = await figure.evaluate((element) => element.querySelector(".part")?.dataset.src?.split("/").at(-2) ?? "?")
-                    if (!live) {
-                        report("a moving icon never took over", `${route} ${name}`)
-                        continue
+    part(
+        "parts",
+        [
+            "/",
+            "/commands/",
+            "/effect/",
+            "/first-reply/",
+            "/testing/",
+            "/production/",
+            "/data/",
+            "/results/",
+            "/logs/",
+            "/raw/",
+        ],
+        async (pages) => {
+            // A multi-part icon at rest, with its shadow, must look like the whole picture it takes over from, on the page, not only on its own
+            const screen = sizes.find((candidate) => !candidate.touch && candidate.width >= 1280) ?? sizes[0]
+            let sharpPromise
+            const getSharp = () => (sharpPromise ??= import("sharp").then((module) => module.default))
+            await inParallel(pages.filter(covers), async (route) => {
+                const sharp = await getSharp()
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
+                try {
+                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    await page.addStyleTag({
+                        content: "*,*::before,*::after{animation:none!important;transition:none!important}",
+                    })
+                    for (const figure of await page.$$(".companion[data-parts]")) {
+                        await figure.scrollIntoViewIfNeeded()
+                        // Bounded only so a broken page can't hang the run. A busy machine took more than 8 s for the homepage's first icon
+                        const live = await figure.evaluate(
+                            (element) =>
+                                new Promise((done) => {
+                                    if (element.dataset.live !== undefined) {
+                                        done(true)
+                                        return
+                                    }
+                                    let settled = false
+                                    const finish = (value) => {
+                                        if (settled) return
+                                        settled = true
+                                        observer.disconnect()
+                                        clearTimeout(timer)
+                                        done(value)
+                                    }
+                                    const observer = new MutationObserver(() => {
+                                        if (element.dataset.live !== undefined) finish(true)
+                                    })
+                                    observer.observe(element, { attributes: true, attributeFilter: ["data-live"] })
+                                    const timer = setTimeout(() => finish(element.dataset.live !== undefined), 60000)
+                                    if (element.dataset.live !== undefined) finish(true)
+                                }),
+                        )
+                        const name = await figure.evaluate(
+                            (element) => element.querySelector(".part")?.dataset.src?.split("/").at(-2) ?? "?",
+                        )
+                        if (!live) {
+                            report("a moving icon never took over", `${route} ${name}`)
+                            continue
+                        }
+                        // Each picture shown is whole and drawn before it is taken
+                        const drawn = () =>
+                            figure
+                                .evaluate((element) =>
+                                    Promise.all(
+                                        [...element.querySelectorAll("img")].map((picture) =>
+                                            picture.decode().catch(() => {}),
+                                        ),
+                                    ),
+                                )
+                                .then(() => frames(page))
+                        await drawn()
+                        const box = await figure.boundingBox()
+                        if (!box) continue
+                        const clip = {
+                            x: Math.max(0, box.x - box.width * 0.3),
+                            y: Math.max(0, box.y - box.height * 0.3),
+                            width: box.width * 1.6,
+                            height: box.height * 1.6,
+                        }
+                        const parts = await page.screenshot({ clip })
+                        await figure.evaluate((element) => delete element.dataset.live)
+                        await drawn()
+                        const whole = await page.screenshot({ clip })
+                        await figure.evaluate((element) => (element.dataset.live = ""))
+                        // Soft focus, so a browser smoothing thin edges its own way doesn't count, and a wrong shadow or a shifted part still does
+                        const [a, b] = await Promise.all([
+                            sharp(parts).removeAlpha().blur(2).raw().toBuffer(),
+                            sharp(whole).removeAlpha().blur(2).raw().toBuffer(),
+                        ])
+                        let total = 0
+                        for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i])
+                        const mean = total / a.length
+                        if (mean > 2)
+                            report(
+                                `a moving icon doesn't match its whole picture at rest: ${mean.toFixed(1)} levels`,
+                                `${route} ${name}`,
+                            )
                     }
-                    // Each picture shown is whole and drawn before it is taken
-                    const drawn = () => figure.evaluate((element) => Promise.all([...element.querySelectorAll("img")].map((picture) => picture.decode().catch(() => {})))).then(() => frames(page))
-                    await drawn()
-                    const box = await figure.boundingBox()
-                    if (!box) continue
-                    const clip = { x: Math.max(0, box.x - box.width * 0.3), y: Math.max(0, box.y - box.height * 0.3), width: box.width * 1.6, height: box.height * 1.6 }
-                    const parts = await page.screenshot({ clip })
-                    await figure.evaluate((element) => delete element.dataset.live)
-                    await drawn()
-                    const whole = await page.screenshot({ clip })
-                    await figure.evaluate((element) => (element.dataset.live = ""))
-                    // Soft focus, so a browser smoothing thin edges its own way doesn't count, and a wrong shadow or a shifted part still does
-                    const [a, b] = await Promise.all([sharp(parts).removeAlpha().blur(2).raw().toBuffer(), sharp(whole).removeAlpha().blur(2).raw().toBuffer()])
-                    let total = 0
-                    for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i])
-                    const mean = total / a.length
-                    if (mean > 2) report(`a moving icon doesn't match its whole picture at rest: ${mean.toFixed(1)} levels`, `${route} ${name}`)
+                } finally {
+                    await context.close()
                 }
-            } finally {
-                await context.close()
-            }
-        })
-    })
+            })
+        },
+    )
 
     part("menus", ["/docs/commands/"], async () => {
         const chunks = chunkScreens(sizes, 9)
-        const searchBox = () => [...document.querySelectorAll("input")].find((element) => element.offsetWidth > 0 && /search/i.test(`${element.placeholder}${element.type}${element.getAttribute("aria-label") ?? ""}`))
+        const searchBox = () =>
+            [...document.querySelectorAll("input")].find(
+                (element) =>
+                    element.offsetWidth > 0 &&
+                    /search/i.test(`${element.placeholder}${element.type}${element.getAttribute("aria-label") ?? ""}`),
+            )
         await inParallel(chunks, async (chunk) => {
             const { context, page } = await openPage(chunk[0], "still", { webgl: false, blankImages: true })
             try {
@@ -128,9 +285,23 @@ export function registerChromeParts(ctx) {
                     })
                     await page.setViewportSize({ width: screen.width, height: screen.height })
                     await frames(page)
-                    if (await page.evaluate(() => document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") === "true")) {
+                    if (
+                        await page.evaluate(
+                            () =>
+                                document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") ===
+                                "true",
+                        )
+                    ) {
                         await page.keyboard.press("Escape")
-                        await page.waitForFunction(() => document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") !== "true", null, { timeout: 5000 }).catch(() => {})
+                        await page
+                            .waitForFunction(
+                                () =>
+                                    document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") !==
+                                    "true",
+                                null,
+                                { timeout: 5000 },
+                            )
+                            .catch(() => {})
                     }
                     const trigger = await page.$("header .trigger")
                     if (trigger && (await trigger.isVisible())) {
@@ -138,29 +309,54 @@ export function registerChromeParts(ctx) {
                         // A click opens the menu at once, and it is read where its panel finishes entering
                         await calm(page, "header .panel")
                         const problem = await page.evaluate(() => {
-                            const panel = [...document.querySelectorAll("header .panel")].find((element) => element.getBoundingClientRect().width > 0)
+                            const panel = [...document.querySelectorAll("header .panel")].find(
+                                (element) => element.getBoundingClientRect().width > 0,
+                            )
                             if (!panel) return "did not open"
                             const rect = panel.getBoundingClientRect()
                             return rect.right > innerWidth + 1 || rect.left < -1 ? "off screen" : ""
                         })
                         if (problem) report(`Discover menu ${problem}`, screen.name)
                         await page.keyboard.press("Escape")
-                        await page.waitForFunction(() => document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") !== "true", null, { timeout: 5000 }).catch(() => {})
+                        await page
+                            .waitForFunction(
+                                () =>
+                                    document.querySelector("[data-discover-trigger]")?.getAttribute("aria-expanded") !==
+                                    "true",
+                                null,
+                                { timeout: 5000 },
+                            )
+                            .catch(() => {})
                         // Move pointer away immediately so hovering over Discover cannot reopen it via the 110 ms hover timer
                         await page.mouse.move(0, 0)
                     } else report("Discover button missing", screen.name)
                     await page.keyboard.press("Control+k")
                     // The search box, once it shows and its dialog has come to rest. One that never shows is reported below
-                    if (await page.waitForFunction(searchBox, null, { timeout: 15000 }).then(() => true, () => false)) await calm(page, ".search-dialog")
-                    const search = await (await page.evaluateHandle(searchBox)).evaluate((input) => {
+                    if (
+                        await page.waitForFunction(searchBox, null, { timeout: 15000 }).then(
+                            () => true,
+                            () => false,
+                        )
+                    )
+                        await calm(page, ".search-dialog")
+                    const search = await (
+                        await page.evaluateHandle(searchBox)
+                    ).evaluate((input) => {
                         if (!input) return "did not open"
                         const rect = input.getBoundingClientRect()
-                        return rect.right > innerWidth + 1 || rect.left < -1 || rect.top < -1 || rect.bottom > innerHeight + 1 ? "off screen" : ""
+                        return rect.right > innerWidth + 1 ||
+                            rect.left < -1 ||
+                            rect.top < -1 ||
+                            rect.bottom > innerHeight + 1
+                            ? "off screen"
+                            : ""
                     })
                     if (search) report(`search ${search}`, screen.name)
                     if (await page.evaluate(() => Boolean(document.querySelector("dialog[open]")))) {
                         await page.keyboard.press("Escape")
-                        await page.waitForFunction(() => !document.querySelector("dialog[open]"), null, { timeout: 5000 }).catch(() => {})
+                        await page
+                            .waitForFunction(() => !document.querySelector("dialog[open]"), null, { timeout: 5000 })
+                            .catch(() => {})
                     }
                 }
             } finally {
@@ -172,36 +368,23 @@ export function registerChromeParts(ctx) {
     part("titles", builtPages, async (pages) => {
         const covered = pages.filter(covers)
         if (covered.length === 0) return
-        const chunkSize = 12
-        const chunks = []
-        for (let index = 0; index < covered.length; index += chunkSize) chunks.push(covered.slice(index, index + chunkSize))
+        // Parse the built HTML directly from dist/ inside 1 to 4 persistent about:blank Chromium pages via DOMParser
+        const chunkCount = Math.min(4, Math.max(1, Math.ceil(covered.length / 20)))
+        const chunks = Array.from({ length: chunkCount }, () => [])
+        covered.forEach((route, index) => chunks[index % chunkCount].push(route))
+        const distPathOf = (route) =>
+            route.endsWith("/") ? resolve("dist", route.slice(1), "index.html") : resolve("dist", route.slice(1))
         await inParallel(chunks, async (chunk) => {
-            const { context, page } = await openPage({ width: 1440, height: 900 }, "still", { webgl: false, blankImages: true })
+            const { context, page } = await openPage({ width: 1440, height: 900 }, null, {
+                webgl: false,
+                blankImages: true,
+            })
             try {
                 for (const route of chunk) {
-                    await page.goto(ctx.site.url + route, { waitUntil: "domcontentloaded" })
-                    const titles = await page.evaluate(() => {
-                        const seen = new Set()
-                        for (const element of document.querySelectorAll("h1,h2,h3,h4,nav a,.control,.go-link,.nav-item,.trigger,.next-title,.pager-title,.part-tab,.station-head,.course-list a,.toc-list a,.outline-title,summary,.side-open,.search-open,.way,.fr-tab")) {
-                            if (element.closest("pre,.mode-tip,header .panel a") || element.matches(".next-link")) continue
-                            let text = ""
-                            for (const node of element.childNodes) {
-                                if (node.nodeType === 3) text += node.textContent
-                                else if (node.tagName === "CODE") text += " \u0000 "
-                                else if (node.tagName !== "svg" && !node.matches?.(".sr-only,.anchor,[aria-hidden=true]")) text += node.textContent
-                            }
-                            text = text.trim().replace(/\s+/g, " ").replace(/#$/, "").trim()
-                            if (text.length > 2) seen.add(text)
-                        }
-                        return [...seen]
-                    })
-                    for (const title of titles) {
-                        // A single lower case word is a name from the code, such as an option, and keeps its spelling
-                        if (/^[a-z_][\w.-]*$/.test(title) || /[{}()<>=]/.test(title)) continue
-                        const parts = title.split(" \u0000 ")
-                        const cased = parts.map((part, index) => titleCase(part, { first: index === 0, last: index === parts.length - 1 })).join(" \u0000 ")
-                        if (cased !== title) report(`not in Title Case: ${title.replaceAll("\u0000", "code")}`, route)
-                    }
+                    const html = await readFile(distPathOf(route), "utf8")
+                    const titles = await page.evaluate(extractTitlesFromHtml, html)
+                    for (const violation of findTitleCaseViolations(titles))
+                        report(`not in Title Case: ${violation}`, route)
                 }
             } finally {
                 await context.close()
@@ -225,8 +408,14 @@ export function registerChromeParts(ctx) {
                     if (!document.body) return
                     if (!started) seen.push(document.documentElement.hasAttribute("data-still"))
                     started = true
-                    for (const element of document.querySelectorAll("[data-still]:not(.peek-card)")) if (!seen.includes(element.tagName)) seen.push(element.tagName)
-                }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-still"] })
+                    for (const element of document.querySelectorAll("[data-still]:not(.peek-card)"))
+                        if (!seen.includes(element.tagName)) seen.push(element.tagName)
+                }).observe(document, {
+                    subtree: true,
+                    childList: true,
+                    attributes: true,
+                    attributeFilter: ["data-still"],
+                })
             })
             if (extra) await page.addInitScript(extra)
             return { context, page }
@@ -235,7 +424,9 @@ export function registerChromeParts(ctx) {
         const reading = async (page) => {
             await page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
             return page.evaluate(() => {
-                const running = (element, subtree = false) => element.getAnimations({ subtree }).filter((animation) => animation.playState === "running").length > 0
+                const running = (element, subtree = false) =>
+                    element.getAnimations({ subtree }).filter((animation) => animation.playState === "running").length >
+                    0
                 const world = document.querySelector(".night, .docs-night")
                 return {
                     still: document.documentElement.hasAttribute("data-still"),
@@ -249,21 +440,63 @@ export function registerChromeParts(ctx) {
             })
         }
         const expectMode = (state, moving, where) => {
-            if (state.still === moving) report(`<html> has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
-            if (state.held === moving) report(`a page part has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
+            if (state.still === moving)
+                report(`<html> has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
+            if (state.held === moving)
+                report(`a page part has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
             if (state.checked !== moving) report(`the switch reads ${state.checked ? "on" : "off"}`, where)
             if (state.logo !== moving) report(`the logo's waves ${moving ? "stand still" : "move"}`, where)
             if (state.wave !== moving) report(`the switch's waves ${moving ? "stand still" : "move"}`, where)
             if (state.world !== moving) report(`the page's world ${moving ? "stands still" : "moves"}`, where)
         }
         // On the homepage, whether the sky has reached the state asked for. The live scene takes over from the frozen frame in its own time
-        const skyIs = (page, mode) => page.waitForFunction((want) => (document.querySelector("[data-hero]").dataset.scene === "live") === (want === "immersive"), mode, { timeout: 60000 }).then(() => true, () => false)
+        const skyIs = (page, mode) =>
+            page
+                .waitForFunction(
+                    (want) =>
+                        (document.querySelector("[data-hero]").dataset.scene === "live") === (want === "immersive"),
+                    mode,
+                    { timeout: 60000 },
+                )
+                .then(
+                    () => true,
+                    () => false,
+                )
 
         // Nothing is left turning once a page goes still, whichever way it got there. Moving icons are the ones to watch, so each case waits for them
-        const forever = (page) => page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === "running" && animation.effect.getTiming().iterations === Infinity).map((animation) => `${animation.animationName} on ${animation.effect.target.getAttribute("class")?.split(" ")[0]}`))
-        const iconMoving = (page) => page.waitForSelector(".motion[data-ready]", { timeout: 30000 }).then(() => page.waitForFunction(() => document.querySelector(".companion[data-live] .part[data-move]")?.getAnimations().length > 0, null, { timeout: 30000 })).then(() => true, () => false)
+        const forever = (page) =>
+            page.evaluate(() =>
+                document
+                    .getAnimations()
+                    .filter(
+                        (animation) =>
+                            animation.playState === "running" && animation.effect.getTiming().iterations === Infinity,
+                    )
+                    .map(
+                        (animation) =>
+                            `${animation.animationName} on ${animation.effect.target.getAttribute("class")?.split(" ")[0]}`,
+                    ),
+            )
+        const iconMoving = (page) =>
+            page
+                .waitForSelector(".motion[data-ready]", { timeout: 30000 })
+                .then(() =>
+                    page.waitForFunction(
+                        () =>
+                            document.querySelector(".companion[data-live] .part[data-move]")?.getAnimations().length >
+                            0,
+                        null,
+                        { timeout: 30000 },
+                    ),
+                )
+                .then(
+                    () => true,
+                    () => false,
+                )
         const expectStopped = async (page, how) => {
-            await page.waitForFunction(() => document.documentElement.hasAttribute("data-still"), null, { timeout: 15000 }).catch(() => report(`<html> isn't still ${how}`, "/commands/"))
+            await page
+                .waitForFunction(() => document.documentElement.hasAttribute("data-still"), null, { timeout: 15000 })
+                .catch(() => report(`<html> isn't still ${how}`, "/commands/"))
             // A frame for the styles to apply, and asked of the animations themselves
             await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
             for (const left of await forever(page)) report(`${left} keeps running ${how}`, "/commands/")
@@ -285,18 +518,25 @@ export function registerChromeParts(ctx) {
                         await page.click(".motion")
                         expectMode(await reading(page), true, "after a press /")
                         if (!(await skyIs(page, "immersive"))) report("the hero's sky stays frozen after a press", "/")
-                        if ((await page.evaluate((key) => localStorage.getItem(key), experienceKey)) !== "immersive") report("a press isn't saved", "/")
+                        if ((await page.evaluate((key) => localStorage.getItem(key), experienceKey)) !== "immersive")
+                            report("a press isn't saved", "/")
                         for (const route of pages) {
                             await page.goto(ctx.site.url + route, { waitUntil: "load" })
                             const state = await reading(page)
                             expectMode(state, true, `after a reload ${route}`)
-                            if (state.seen.some(Boolean)) report(`a saved press to run shows still for a moment: ${state.seen.filter(Boolean).join(",")}`, route)
+                            if (state.seen.some(Boolean))
+                                report(
+                                    `a saved press to run shows still for a moment: ${state.seen.filter(Boolean).join(",")}`,
+                                    route,
+                                )
                         }
                         await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
-                        if (!(await skyIs(page, "immersive"))) report("the hero's sky stays frozen after a reload with a saved press", "/")
+                        if (!(await skyIs(page, "immersive")))
+                            report("the hero's sky stays frozen after a reload with a saved press", "/")
                         await page.click(".motion[data-ready]")
                         expectMode(await reading(page), false, "after a second press /")
-                        if (!(await skyIs(page, "still"))) report("the hero's sky keeps moving after a second press", "/")
+                        if (!(await skyIs(page, "still")))
+                            report("the hero's sky keeps moving after a second press", "/")
                         for (const route of pages) {
                             await page.goto(ctx.site.url + route, { waitUntil: "load" })
                             const state = await reading(page)
@@ -313,7 +553,13 @@ export function registerChromeParts(ctx) {
                 priority: 130,
                 webgl: true,
                 run: async () => {
-                    const blocked = await open(() => Object.defineProperty(window, "localStorage", { get: () => { throw new DOMException("blocked", "SecurityError") } }))
+                    const blocked = await open(() =>
+                        Object.defineProperty(window, "localStorage", {
+                            get: () => {
+                                throw new DOMException("blocked", "SecurityError")
+                            },
+                        }),
+                    )
                     try {
                         await blocked.page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                         expectMode(await reading(blocked.page), false, "storage blocked")
@@ -334,7 +580,8 @@ export function registerChromeParts(ctx) {
                         await pressed.page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load" })
                         await pressed.page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
                         await pressed.page.click(".motion")
-                        if (!(await iconMoving(pressed.page))) report("a moving icon never moved after a press", "/commands/")
+                        if (!(await iconMoving(pressed.page)))
+                            report("a moving icon never moved after a press", "/commands/")
                         await pressed.page.click(".motion")
                         await expectStopped(pressed.page, "after a press to run and a press to still")
                     } finally {
@@ -384,24 +631,59 @@ export function registerChromeParts(ctx) {
             },
         ]
 
-        await inParallel(tasks, (task) => task.run(), (task) => ({ priority: task.priority, webgl: Boolean(task.webgl) }))
+        await inParallel(
+            tasks,
+            (task) => task.run(),
+            (task) => ({ priority: task.priority, webgl: Boolean(task.webgl) }),
+        )
     })
 
     part("noscript", routes, async () => {
         // Without script nothing can read a saved choice, so the system asking for less motion stops everything, and that includes what a * rule can't reach
-        await inParallel(routes.filter(covers), async (route) => {
-            const context = await newContext({ viewport: { width: 1366, height: 768 }, reducedMotion: "reduce", javaScriptEnabled: false }, { webgl: false })
+        const covered = routes.filter(covers)
+        const chunks = []
+        for (let index = 0; index < covered.length; index += 4) chunks.push(covered.slice(index, index + 4))
+        await inParallel(chunks, async (chunk) => {
+            const context = await newContext(
+                {
+                    viewport: { width: 1366, height: 768 },
+                    reducedMotion: "reduce",
+                    javaScriptEnabled: false,
+                    extraHTTPHeaders: { "x-check-blank-images": "1" },
+                },
+                { webgl: false },
+            )
             try {
                 const page = await context.newPage()
-                await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                const moving = await page.evaluate(() => ({
-                    running: document.getAnimations().filter((animation) => animation.playState === "running").map((animation) => animation.animationName ?? animation.transitionProperty),
-                    drawn: [...document.querySelectorAll("animate,animateMotion,animateTransform")].filter((animation) => getComputedStyle(animation.parentElement).display !== "none").length,
-                    gliding: [...document.querySelectorAll("details")].filter((details) => getComputedStyle(details, "::details-content").transitionDuration.split(", ").some((time) => parseFloat(time) > 0)).length,
-                }))
-                for (const name of new Set(moving.running)) report(`without script ${name} runs under reduced motion`, route)
-                if (moving.drawn) report(`without script ${moving.drawn} SVG animations stay on screen under reduced motion`, route)
-                if (moving.gliding) report(`without script ${moving.gliding} folding sections glide open under reduced motion`, route)
+                for (const route of chunk) {
+                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    const moving = await page.evaluate(() => ({
+                        running: document
+                            .getAnimations()
+                            .filter((animation) => animation.playState === "running")
+                            .map((animation) => animation.animationName ?? animation.transitionProperty),
+                        drawn: [...document.querySelectorAll("animate,animateMotion,animateTransform")].filter(
+                            (animation) => getComputedStyle(animation.parentElement).display !== "none",
+                        ).length,
+                        gliding: [...document.querySelectorAll("details")].filter((details) =>
+                            getComputedStyle(details, "::details-content")
+                                .transitionDuration.split(", ")
+                                .some((time) => parseFloat(time) > 0),
+                        ).length,
+                    }))
+                    for (const name of new Set(moving.running))
+                        report(`without script ${name} runs under reduced motion`, route)
+                    if (moving.drawn)
+                        report(
+                            `without script ${moving.drawn} SVG animations stay on screen under reduced motion`,
+                            route,
+                        )
+                    if (moving.gliding)
+                        report(
+                            `without script ${moving.gliding} folding sections glide open under reduced motion`,
+                            route,
+                        )
+                }
             } finally {
                 await context.close()
             }
@@ -426,7 +708,10 @@ export function registerChromeParts(ctx) {
                                     if (!walker.currentNode.textContent.trim()) continue
                                     range.selectNodeContents(walker.currentNode)
                                     const right = Math.max(...[...range.getClientRects()].map((rect) => rect.right))
-                                    if (right > edge + 0.5) over.push(`${walker.currentNode.textContent.trim().slice(0, 30)} by ${Math.round(right - edge)} px`)
+                                    if (right > edge + 0.5)
+                                        over.push(
+                                            `${walker.currentNode.textContent.trim().slice(0, 30)} by ${Math.round(right - edge)} px`,
+                                        )
                                 }
                             }
                             return over
@@ -439,16 +724,37 @@ export function registerChromeParts(ctx) {
             }),
 
             // The missing page fills one screen with whatever height its footer wraps to, without a scroll or a gap
-            ...[{ width: 900, height: 700 }, { width: 1100, height: 700 }, { width: 1366, height: 768 }, { width: 2560, height: 1440 }].map((size) => async () => {
+            ...[
+                { width: 900, height: 700 },
+                { width: 1100, height: 700 },
+                { width: 1366, height: 768 },
+                { width: 2560, height: 1440 },
+            ].map((size) => async () => {
                 const { context, page } = await openPage(size, "still", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/no-such-page/`, { waitUntil: "load" })
                     // Until the page's script has measured its footer the page has the styles' guess, so a busy machine that ran the script late
                     // read the guess as a scroll. Bounded only so a broken page can't hang the run
-                    const measured = await page.waitForFunction(() => document.querySelector("[data-lost]")?.style.getPropertyValue("--footer"), null, { timeout: 60000 }).then(() => true, () => false)
-                    const fit = await page.evaluate(() => ({ page: document.documentElement.scrollHeight, screen: innerHeight }))
+                    const measured = await page
+                        .waitForFunction(
+                            () => document.querySelector("[data-lost]")?.style.getPropertyValue("--footer"),
+                            null,
+                            { timeout: 60000 },
+                        )
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    const fit = await page.evaluate(() => ({
+                        page: document.documentElement.scrollHeight,
+                        screen: innerHeight,
+                    }))
                     if (!measured) report("the missing page never measures its footer", `${size.width}x${size.height}`)
-                    else if (fit.page > fit.screen + 1) report(`the missing page scrolls by ${fit.page - fit.screen} px`, `${size.width}x${size.height}`)
+                    else if (fit.page > fit.screen + 1)
+                        report(
+                            `the missing page scrolls by ${fit.page - fit.screen} px`,
+                            `${size.width}x${size.height}`,
+                        )
                 } finally {
                     await context.close()
                 }
@@ -461,7 +767,11 @@ export function registerChromeParts(ctx) {
 
                     // The demo runs one message at a time, and Send says so
                     await page.locator(".fr-input").scrollIntoViewIfNeeded()
-                    await page.waitForFunction(() => Object.keys(document.querySelector(".fr-input")).some((key) => key.startsWith("__react")), null, { timeout: 30000 })
+                    await page.waitForFunction(
+                        () => Object.keys(document.querySelector(".fr-input")).some((key) => key.startsWith("__react")),
+                        null,
+                        { timeout: 30000 },
+                    )
                     await page.fill(".fr-input", "!ping")
                     // Watched from inside the page, since a slow runner can let the whole run end between two of this script's steps. React
                     // writes busy and disabled in one commit, so each change seen here has both. The draft stays after Send, so only busy can
@@ -489,13 +799,23 @@ export function registerChromeParts(ctx) {
                     await page.locator('[data-group="pm"] input:checked').focus()
                     const pmBefore = await page.locator('[data-group="pm"] input:checked').inputValue()
                     await page.keyboard.press("ArrowRight")
-                    const pmAfter = await page.evaluate(() => ({ focused: document.activeElement.value, checked: document.querySelector('[data-group="pm"] input:checked').value, command: document.querySelector("[data-waterline] [data-tool]").textContent }))
-                    if (pmAfter.checked === pmBefore || pmAfter.focused !== pmAfter.checked) report("the install menu's package managers ignore the arrow keys", "/")
-                    if (!pmAfter.command.startsWith(pmAfter.checked)) report("an arrow key changes the package manager without changing the command", "/")
+                    const pmAfter = await page.evaluate(() => ({
+                        focused: document.activeElement.value,
+                        checked: document.querySelector('[data-group="pm"] input:checked').value,
+                        command: document.querySelector("[data-waterline] [data-tool]").textContent,
+                    }))
+                    if (pmAfter.checked === pmBefore || pmAfter.focused !== pmAfter.checked)
+                        report("the install menu's package managers ignore the arrow keys", "/")
+                    if (!pmAfter.command.startsWith(pmAfter.checked))
+                        report("an arrow key changes the package manager without changing the command", "/")
                     await page.locator('[data-group="mode"] input:checked').focus()
                     await page.keyboard.press("ArrowRight")
-                    const modeAfter = await page.evaluate(() => ({ focused: document.activeElement.value, checked: document.querySelector('[data-group="mode"] input:checked').value }))
-                    if (modeAfter.checked !== "init" || modeAfter.focused !== "init") report("the install menu's commands ignore the arrow keys", "/")
+                    const modeAfter = await page.evaluate(() => ({
+                        focused: document.activeElement.value,
+                        checked: document.querySelector('[data-group="mode"] input:checked').value,
+                    }))
+                    if (modeAfter.checked !== "init" || modeAfter.focused !== "init")
+                        report("the install menu's commands ignore the arrow keys", "/")
                 } finally {
                     await context.close()
                 }

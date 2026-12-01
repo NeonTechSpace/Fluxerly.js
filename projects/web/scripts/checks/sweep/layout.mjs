@@ -1,22 +1,56 @@
-import { chunkScreens, routes, watchLine } from "./runtime.mjs"
+import { chunkScreens, routes, screenPixelArea, watchLine } from "./runtime.mjs"
 
 // Runs in the page. Every rule here is one a reader would notice on that screen
 export function auditLayout(touch) {
     const problems = []
-    const box = (element) => element.getBoundingClientRect()
-    const name = (element) => element.className?.toString?.().split(" ").find((part) => part && !part.startsWith("astro")) || element.tagName?.toLowerCase()
+    let boxCache = new WeakMap()
+    let styleCache = new WeakMap()
+    const box = (element) => {
+        let rect = boxCache.get(element)
+        if (!rect) {
+            rect = element.getBoundingClientRect()
+            boxCache.set(element, rect)
+        }
+        return rect
+    }
+    const style = (element) => {
+        let computed = styleCache.get(element)
+        if (!computed) {
+            computed = getComputedStyle(element)
+            styleCache.set(element, computed)
+        }
+        return computed
+    }
+    const name = (element) =>
+        element.className
+            ?.toString?.()
+            .split(" ")
+            .find((part) => part && !part.startsWith("astro")) || element.tagName?.toLowerCase()
     const shown = (element) => {
         const rect = box(element)
-        const style = getComputedStyle(element)
-        return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0.02
+        const computed = style(element)
+        return (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            computed.visibility !== "hidden" &&
+            computed.display !== "none" &&
+            Number(computed.opacity) > 0.02
+        )
     }
-    const touching = (a, b, margin = 2) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > margin && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > margin
+    const touching = (a, b, margin = 2) =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > margin &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > margin
     const width = document.documentElement.clientWidth
     const height = innerHeight
-    const zoom = Number.parseFloat(getComputedStyle(document.body).zoom) || 1
+    const zoom = Number.parseFloat(style(document.body).zoom) || 1
 
     if (document.documentElement.scrollWidth > width + 1) {
-        const wide = [...document.querySelectorAll("body *")].filter((element) => shown(element) && box(element).right > width + 1 && !element.closest("svg,canvas,.depth,.near,.motes,.field,.rays,.nebula,pre,table,.docs-night"))
+        const wide = [...document.querySelectorAll("body *")].filter(
+            (element) =>
+                shown(element) &&
+                box(element).right > width + 1 &&
+                !element.closest("svg,canvas,.depth,.near,.motes,.field,.rays,.nebula,pre,table,.docs-night"),
+        )
         problems.push(`page scrolls sideways: ${wide.slice(0, 3).map(name).join(",") || "unknown"}`)
     }
 
@@ -31,7 +65,8 @@ export function auditLayout(touch) {
             if (rect.width === 0 || rect.height === 0) continue
             const nearX = Math.max(rect.left, Math.min(center.x, rect.right))
             const nearY = Math.max(rect.top, Math.min(center.y, rect.bottom))
-            if (Math.hypot(nearX - center.x, nearY - center.y) < reach - 1) problems.push(`the NeonFlux ring reaches over ${name(element)}`)
+            if (Math.hypot(nearX - center.x, nearY - center.y) < reach - 1)
+                problems.push(`the NeonFlux ring reaches over ${name(element)}`)
         }
     }
 
@@ -40,11 +75,11 @@ export function auditLayout(touch) {
     if (thread) {
         // Where each sits on the page, since its plane is far from there at the top of the page
         const bodies = [...document.querySelectorAll(".far:not([data-clear])")].filter(shown).map((element) => {
-            const holder = element.offsetParent.getBoundingClientRect()
+            const holder = box(element.offsetParent)
             const top = holder.top + element.offsetTop * zoom
             return { left: box(element).left, right: box(element).right, top, bottom: top + box(element).height }
         })
-        const origin = thread.ownerSVGElement.getBoundingClientRect()
+        const origin = box(thread.ownerSVGElement)
         const length = thread.getTotalLength()
         for (let along = 0; along < length && bodies.length; along += 24) {
             const point = thread.getPointAtLength(along)
@@ -63,22 +98,30 @@ export function auditLayout(touch) {
         // The rings themselves, since the picture around them has empty corners
         const rings = [...scope.querySelectorAll(".scope-ring")].map(box)
         if (!rings.length) continue
-        const rect = { left: Math.min(...rings.map((ring) => ring.left)), right: Math.max(...rings.map((ring) => ring.right)), top: Math.min(...rings.map((ring) => ring.top)), bottom: Math.max(...rings.map((ring) => ring.bottom)) }
+        const rect = {
+            left: Math.min(...rings.map((ring) => ring.left)),
+            right: Math.max(...rings.map((ring) => ring.right)),
+            top: Math.min(...rings.map((ring) => ring.top)),
+            bottom: Math.max(...rings.map((ring) => ring.bottom)),
+        }
         if (rect.left < 0 || rect.right > width) problems.push("a feature page's orbits run off the screen")
-        for (const words of document.querySelectorAll(".feature-hero .hero-text a, .feature-hero .hero-line, .feature-hero .page-title")) {
-            if (shown(words) && touching(rect, box(words))) problems.push(`a feature page's orbits cross ${name(words)}`)
+        for (const words of document.querySelectorAll(
+            ".feature-hero .hero-text a, .feature-hero .hero-line, .feature-hero .page-title",
+        )) {
+            if (shown(words) && touching(rect, box(words)))
+                problems.push(`a feature page's orbits cross ${name(words)}`)
         }
     }
 
     const scrollsItself = (element) => {
         for (let parent = element; parent && parent !== document.body; parent = parent.parentElement) {
-            if (["auto", "scroll", "hidden", "clip"].includes(getComputedStyle(parent).overflowX)) return true
+            if (["auto", "scroll", "hidden", "clip"].includes(style(parent).overflowX)) return true
         }
         return false
     }
     const scrollsHorizontally = (element) => {
         for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
-            if (["auto", "scroll"].includes(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) {
+            if (["auto", "scroll"].includes(style(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) {
                 const parentRect = box(parent)
                 if (parentRect.left >= -1 && parentRect.right <= width + 1) return true
             }
@@ -86,25 +129,35 @@ export function auditLayout(touch) {
         return false
     }
     for (const element of document.querySelectorAll("h1,h2,h3,h4,p,li,a,button,summary,label,td,th,dt,dd,figcaption")) {
-        if (!shown(element) || !element.textContent?.trim() || element.closest(".skip-link,.sr-only,[aria-hidden=true]")) continue
+        if (
+            !shown(element) ||
+            !element.textContent?.trim() ||
+            element.closest(".skip-link,.sr-only,[aria-hidden=true]")
+        )
+            continue
         const rect = box(element)
-        if ((rect.right > width + 1 || rect.left < -1) && !scrollsItself(element)) problems.push(`text past the edge: ${name(element)}`)
+        if ((rect.right > width + 1 || rect.left < -1) && !scrollsItself(element))
+            problems.push(`text past the edge: ${name(element)}`)
     }
     // Interactive controls clipped by an ancestor's overflow-x: hidden still get cut off on screen
     for (const element of document.querySelectorAll("a,button,summary,input,select,[role=tab]")) {
         if (!shown(element) || element.closest(".skip-link,.sr-only,[aria-hidden=true],[inert],[hidden]")) continue
         const rect = box(element)
-        if ((rect.left < -1 || rect.right > width + 1) && !scrollsHorizontally(element)) problems.push(`control clipped at viewport edge: ${name(element)}`)
+        if ((rect.left < -1 || rect.right > width + 1) && !scrollsHorizontally(element))
+            problems.push(`control clipped at viewport edge: ${name(element)}`)
     }
 
     const header = document.querySelector("header")
     if (header && shown(header)) {
-        const controls = [...header.querySelectorAll("a,button")].filter((element) => shown(element) && !element.closest(".mode-tip,.panel"))
+        const controls = [...header.querySelectorAll("a,button")].filter(
+            (element) => shown(element) && !element.closest(".mode-tip,.panel"),
+        )
         controls.forEach((control, index) => {
             const rect = box(control)
             if (rect.right > width + 1 || rect.left < -1) problems.push(`header control off screen: ${name(control)}`)
             for (const other of controls.slice(index + 1)) {
-                if (!control.contains(other) && !other.contains(control) && touching(rect, box(other))) problems.push(`header controls collide: ${name(control)}, ${name(other)}`)
+                if (!control.contains(other) && !other.contains(control) && touching(rect, box(other)))
+                    problems.push(`header controls collide: ${name(control)}, ${name(other)}`)
             }
         })
     }
@@ -116,22 +169,34 @@ export function auditLayout(touch) {
         const controls = [...hero.querySelectorAll(".control")].map(box)
         const npm = box(hero.querySelector("[data-waterline]"))
         const mascot = box(hero.querySelector("[data-mascot]"))
-        const words = [title, ...[".tagline", ".subline"].map((selector) => hero.querySelector(selector)).filter((element) => element && shown(element)).map(box), ...controls, npm]
+        const words = [
+            title,
+            ...[".tagline", ".subline"]
+                .map((selector) => hero.querySelector(selector))
+                .filter((element) => element && shown(element))
+                .map(box),
+            ...controls,
+            npm,
+        ]
         const lowest = Math.max(...controls.map((control) => control.bottom))
         if (title.top < box(header).bottom - 6) problems.push("hero: title under the header")
         if (mascot.top < box(header).bottom - 34) problems.push("hero: hat under the header")
-        if (lowest > box(hero.querySelector("[data-waterline] .coin")).top - 4 && npm.left < controls[0].right) problems.push("hero: buttons touch the npm row")
+        if (lowest > box(hero.querySelector("[data-waterline] .coin")).top - 4 && npm.left < controls[0].right)
+            problems.push("hero: buttons touch the npm row")
         if (words.some((rect) => touching(mascot, rect, 8))) problems.push("hero: mascot over the words")
         if (lowest > height) problems.push("hero: buttons below the first screen")
-        if (controls.some((control) => control.left < -1 || control.right > width + 1)) problems.push("hero: buttons cut off")
+        if (controls.some((control) => control.left < -1 || control.right > width + 1))
+            problems.push("hero: buttons cut off")
         if (npm.bottom > height + 1) problems.push("hero: npm row below the first screen")
-        if (mascot.right > width + 1 || mascot.left < -1 || mascot.bottom > Math.max(heroBox.bottom, height) + 1) problems.push("hero: mascot cut off")
+        if (mascot.right > width + 1 || mascot.left < -1 || mascot.bottom > Math.max(heroBox.bottom, height) + 1)
+            problems.push("hero: mascot cut off")
         if (heroBox.height < height - 2) problems.push("hero: shorter than the screen")
     }
 
     for (const intro of document.querySelectorAll(".split > .intro")) {
-        if (!shown(intro) || getComputedStyle(intro).position !== "sticky") continue
-        if (box(intro).height / zoom + (Number.parseFloat(getComputedStyle(intro).top) || 0) > height / zoom) problems.push("pinned heading taller than the screen")
+        if (!shown(intro) || style(intro).position !== "sticky") continue
+        if (box(intro).height / zoom + (Number.parseFloat(style(intro).top) || 0) > height / zoom)
+            problems.push("pinned heading taller than the screen")
     }
 
     for (const figure of document.querySelectorAll("section figure.companion")) {
@@ -142,7 +207,8 @@ export function auditLayout(touch) {
             if (figure.contains(text) || !shown(text)) continue
             const range = document.createRange()
             range.selectNodeContents(text)
-            if ([...range.getClientRects()].some((line) => line.width > 2 && touching(image, line, 6))) problems.push(`icon over text: ${section.id || name(section)}`)
+            if ([...range.getClientRects()].some((line) => line.width > 2 && touching(image, line, 6)))
+                problems.push(`icon over text: ${section.id || name(section)}`)
         }
     }
 
@@ -161,12 +227,20 @@ export function auditLayout(touch) {
     }
     // A box's own text counts even when it escapes the box. A chip of inline code wraps, so only its first line's text counts
     const clearOfEdges = (element, edge, need, firstLineOnly = false) => {
-        const inside = textRects(element).filter((rect) => !firstLineOnly || (rect.top >= edge.top - 1 && rect.bottom <= edge.bottom + 1))
+        const inside = textRects(element).filter(
+            (rect) => !firstLineOnly || (rect.top >= edge.top - 1 && rect.bottom <= edge.bottom + 1),
+        )
         if (!inside.length) return
-        const room = Math.min(Math.min(...inside.map((rect) => rect.top)) - edge.top, edge.bottom - Math.max(...inside.map((rect) => rect.bottom)))
-        if (room < need * zoom - 0.05) problems.push(`text ${Math.round(room * 10) / 10} px from its box's edge: ${name(element)}`)
+        const room = Math.min(
+            Math.min(...inside.map((rect) => rect.top)) - edge.top,
+            edge.bottom - Math.max(...inside.map((rect) => rect.bottom)),
+        )
+        if (room < need * zoom - 0.05)
+            problems.push(`text ${Math.round(room * 10) / 10} px from its box's edge: ${name(element)}`)
     }
-    for (const element of document.querySelectorAll("[data-waterline] .chip-wrap > .chip, .cmd-chip, .control:not(.github), [data-menu] .option, .fr-tab[aria-selected=true], .pager-link, .side-open, .code-more")) {
+    for (const element of document.querySelectorAll(
+        "[data-waterline] .chip-wrap > .chip, .cmd-chip, .control:not(.github), [data-menu] .option, .fr-tab[aria-selected=true], .pager-link, .side-open, .code-more",
+    )) {
         if (shown(element)) clearOfEdges(element, box(element), 6)
     }
     // The pager's arrow keeps clear room from its label rather than sitting flush against it when styled as a box
@@ -178,11 +252,17 @@ export function auditLayout(touch) {
         const next = link.classList.contains("next")
         const arrowWidth = parseFloat(getComputedStyle(dir, next ? "::after" : "::before").width)
         if (!Number.isFinite(arrowWidth) || arrowWidth <= 0) continue
-        const gap = next ? box(dir).right - label.right - arrowWidth * zoom : label.left - box(dir).left - arrowWidth * zoom
-        if (gap < 4 * zoom) problems.push(`pager arrow ${Math.round((gap / zoom) * 10) / 10} px from its label: ${name(link)}`)
+        const gap = next
+            ? box(dir).right - label.right - arrowWidth * zoom
+            : label.left - box(dir).left - arrowWidth * zoom
+        if (gap < 4 * zoom)
+            problems.push(`pager arrow ${Math.round((gap / zoom) * 10) / 10} px from its label: ${name(link)}`)
     }
-    for (const element of document.querySelectorAll(".docs-prose :is(p, li) > code, .docs-prose a.peek > code, .inline-code, a.peek-level")) {
-        if (shown(element) && element.getClientRects().length) clearOfEdges(element, element.getClientRects()[0], 2, true)
+    for (const element of document.querySelectorAll(
+        ".docs-prose :is(p, li) > code, .docs-prose a.peek > code, .inline-code, a.peek-level",
+    )) {
+        if (shown(element) && element.getClientRects().length)
+            clearOfEdges(element, element.getClientRects()[0], 2, true)
     }
 
     const title = document.querySelector(".docs-title")
@@ -192,18 +272,32 @@ export function auditLayout(touch) {
     }
     // The docs stand in the header's frame: The sidebar starts under the wordmark, and the outline ends under the header's last control
     const side = document.querySelector(".docs-side")
-    if (header && side && getComputedStyle(side).position === "fixed" && getComputedStyle(side).visibility !== "hidden" && box(side).width > 0) {
-        if (Math.abs(box(side).left - box(header.querySelector(".home")).left) > 2) problems.push("docs: the sidebar doesn't line up with the wordmark")
+    if (
+        header &&
+        side &&
+        style(side).position === "fixed" &&
+        style(side).visibility !== "hidden" &&
+        box(side).width > 0
+    ) {
+        if (Math.abs(box(side).left - box(header.querySelector(".home")).left) > 2)
+            problems.push("docs: the sidebar doesn't line up with the wordmark")
         const outline = document.querySelector(".docs-outline")
         const controls = [...header.querySelectorAll(".nav > *")].filter((element) => box(element).width > 0)
-        if (outline && box(outline).width > 0 && controls.length && Math.abs(box(outline).right - box(controls.at(-1)).right) > 2) problems.push("docs: the outline doesn't line up with the header's last control")
+        if (
+            outline &&
+            box(outline).width > 0 &&
+            controls.length &&
+            Math.abs(box(outline).right - box(controls.at(-1)).right) > 2
+        )
+            problems.push("docs: the outline doesn't line up with the header's last control")
     }
     // A title that wraps has nearly the whole column. Beside the page's icon on a phone it broke into three short lines
     if (title && shown(title)) {
         const lines = document.createRange()
         lines.selectNodeContents(title)
         const wraps = new Set([...lines.getClientRects()].map((rect) => Math.round(rect.top))).size > 1
-        if (wraps && box(title).width < box(title.parentElement).width * 0.8) problems.push("docs: a wrapping title shares its lines with the icon")
+        if (wraps && box(title).width < box(title.parentElement).width * 0.8)
+            problems.push("docs: a wrapping title shares its lines with the icon")
     }
     // A comma, period or closing bracket never starts a line: It stays with the code, link or other inline element before it. An
     // inline block of code let it wrap alone. Only text right after an element can, since text alone never breaks before them
@@ -213,58 +307,108 @@ export function auditLayout(touch) {
         while (walker.nextNode() && stranded.length < 3) {
             const text = walker.currentNode
             const before = text.previousSibling
-            if (!(before instanceof Element) || !/^[.,;:!?)\]]/.test(text.data) || !text.parentElement.closest(".docs-prose, .ref") || !shown(text.parentElement)) continue
-            if (before.tagName === "BR" || !getComputedStyle(before).display.startsWith("inline")) continue
+            if (
+                !(before instanceof Element) ||
+                !/^[.,;:!?)\]]/.test(text.data) ||
+                !text.parentElement.closest(".docs-prose, .ref") ||
+                !shown(text.parentElement)
+            )
+                continue
+            if (before.tagName === "BR" || !style(before).display.startsWith("inline")) continue
             const last = [...before.getClientRects()].filter((rect) => rect.width > 0).at(-1)
             const range = document.createRange()
             range.setStart(text, 0)
             range.setEnd(text, 1)
             const mark = range.getClientRects()[0]
-            if (last && mark && mark.top >= last.bottom - 2) stranded.push(`${before.textContent.slice(-30)}${text.data.slice(0, 10)}`)
+            if (last && mark && mark.top >= last.bottom - 2)
+                stranded.push(`${before.textContent.slice(-30)}${text.data.slice(0, 10)}`)
         }
         for (const line of stranded) problems.push(`a line starts with punctuation: ${line}`)
     }
     // A name in On This Page breaks only between its parts, before a dot or after a slash. A part breaks inside, at a camelCase hump,
     // only when it is wider than the line, and the outline is wide enough for a part as long as AttachmentDownloadOptions
-    for (const link of document.querySelectorAll(".docs-outline .toc-list a")) {
-        if (!shown(link) || /\s/.test(link.textContent.trim())) continue
-        const characters = []
-        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
-        while (walker.nextNode()) {
-            for (let index = 0; index < walker.currentNode.length; index++) {
-                const range = document.createRange()
-                range.setStart(walker.currentNode, index)
-                range.setEnd(walker.currentNode, index + 1)
-                const rect = range.getClientRects()[0]
-                if (rect) characters.push({ character: walker.currentNode.data[index], top: rect.top })
+    {
+        const fullRange = document.createRange()
+        const charRange = document.createRange()
+        for (const link of document.querySelectorAll(".docs-outline .toc-list a")) {
+            if (!shown(link) || /\s/.test(link.textContent.trim())) continue
+            // Fast-path: a link whose non-empty client rects sit on one line cannot wrap inside a word
+            fullRange.selectNodeContents(link)
+            if (
+                new Set(
+                    [...fullRange.getClientRects()]
+                        .filter((rect) => rect.width > 0)
+                        .map((rect) => Math.round(rect.top)),
+                ).size <= 1
+            ) {
+                continue
             }
-        }
-        const text = characters.map((entry) => entry.character).join("")
-        for (let index = 1; index < characters.length; index++) {
-            if (characters[index].top <= characters[index - 1].top + 2 || characters[index].character === "." || /[/(,]/.test(characters[index - 1].character)) continue
-            const part = text.slice(0, index).split(/(?=\.)|(?<=[/(,])/).at(-1) + text.slice(index).split(/(?=\.)|(?<=[/(,])/)[0]
-            const measure = document.createElement("span")
-            measure.style.cssText = "position: absolute; white-space: nowrap"
-            measure.textContent = part
-            link.append(measure)
-            const width = measure.getBoundingClientRect().width / zoom
-            measure.remove()
-            const style = getComputedStyle(link)
-            const line = box(link).width / zoom - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-            if (width <= Math.max(line, 224)) problems.push(`docs: ${part} breaks inside in On This Page`)
-            break
+            const characters = []
+            const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
+            while (walker.nextNode()) {
+                for (let index = 0; index < walker.currentNode.length; index++) {
+                    charRange.setStart(walker.currentNode, index)
+                    charRange.setEnd(walker.currentNode, index + 1)
+                    const rect = charRange.getClientRects()[0]
+                    if (rect) characters.push({ character: walker.currentNode.data[index], top: rect.top })
+                }
+            }
+            const text = characters.map((entry) => entry.character).join("")
+            for (let index = 1; index < characters.length; index++) {
+                if (
+                    characters[index].top <= characters[index - 1].top + 2 ||
+                    characters[index].character === "." ||
+                    /[/(,]/.test(characters[index - 1].character)
+                )
+                    continue
+                const part =
+                    text
+                        .slice(0, index)
+                        .split(/(?=\.)|(?<=[/(,])/)
+                        .at(-1) + text.slice(index).split(/(?=\.)|(?<=[/(,])/)[0]
+                const measure = document.createElement("span")
+                measure.style.cssText = "position: absolute; white-space: nowrap"
+                measure.textContent = part
+                link.append(measure)
+                const partWidth = measure.getBoundingClientRect().width / zoom
+                measure.remove()
+                // Clear memoized geometry and styles after mutating the DOM with a temporary measurement span
+                boxCache = new WeakMap()
+                styleCache = new WeakMap()
+                const computed = style(link)
+                const line =
+                    box(link).width / zoom -
+                    Number.parseFloat(computed.paddingLeft) -
+                    Number.parseFloat(computed.paddingRight)
+                if (partWidth <= Math.max(line, 224)) problems.push(`docs: ${part} breaks inside in On This Page`)
+                break
+            }
         }
     }
 
     for (const element of document.querySelectorAll("main *, header *, footer *")) {
-        if (![...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()) || !shown(element) || element.closest("svg,.station,.log,[aria-hidden=true],.sr-only")) continue
-        if (Number.parseFloat(getComputedStyle(element).fontSize) < 14.5) problems.push(`text under 15 px: ${name(element)}`)
+        if (
+            ![...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()) ||
+            !shown(element) ||
+            element.closest("svg,.station,.log,[aria-hidden=true],.sr-only")
+        )
+            continue
+        if (Number.parseFloat(style(element).fontSize) < 14.5) problems.push(`text under 15 px: ${name(element)}`)
     }
 
     if (touch) {
-        for (const element of document.querySelectorAll("a,button,summary,select,input:not([type=radio]):not([type=checkbox]),[role=tab],label:has(input)")) {
-            if (!shown(element) || element.closest(".skip-link,[hidden],p,.docs-prose li,.docs-prose td,.answer p,.peek-card,figcaption,.lead,.text,.caption,.more")) continue
-            if (getComputedStyle(element).display === "inline" || element.matches(".peek,.entry-mark,.ref-mark,[class*=mark]")) continue
+        for (const element of document.querySelectorAll(
+            "a,button,summary,select,input:not([type=radio]):not([type=checkbox]),[role=tab],label:has(input)",
+        )) {
+            if (
+                !shown(element) ||
+                element.closest(
+                    ".skip-link,[hidden],p,.docs-prose li,.docs-prose td,.answer p,.peek-card,figcaption,.lead,.text,.caption,.more",
+                )
+            )
+                continue
+            if (style(element).display === "inline" || element.matches(".peek,.entry-mark,.ref-mark,[class*=mark]"))
+                continue
             const rect = box(element)
             let targetWidth = rect.width
             let targetHeight = rect.height
@@ -275,41 +419,100 @@ export function auditLayout(touch) {
                 targetHeight = Math.max(targetHeight, rect.height + outside(layer.top) + outside(layer.bottom))
                 targetWidth = Math.max(targetWidth, rect.width + outside(layer.left) + outside(layer.right))
             }
-            if (targetHeight < 43.5 || targetWidth < 24) problems.push(`touch target small: ${name(element.parentElement)} > ${name(element)}`)
+            if (targetHeight < 43.5 || targetWidth < 24)
+                problems.push(`touch target small: ${name(element.parentElement)} > ${name(element)}`)
         }
     }
     return [...new Set(problems)]
+}
+
+const layoutRouteWeight = {
+    "/": 5,
+    "/docs/api/endpoints/": 4,
+    "/docs/api/tasks/": 4,
+    "/docs/codes/": 4,
+    "/playground/": 3,
+    "/commands/": 2,
+    "/effect/": 2,
+    "/first-reply/": 2,
+    "/docs/commands/": 2,
+    "/docs/": 1,
+    "/docs/api/": 1,
+    "/does-not-exist/": 1,
+}
+
+function batchLayoutRoutes(covered) {
+    if (covered.length === 0) return []
+    const count = Math.min(4, covered.length)
+    const sorted = [...covered].sort((a, b) => (layoutRouteWeight[b] ?? 2) - (layoutRouteWeight[a] ?? 2))
+    const batches = Array.from({ length: count }, () => ({ routes: [], weight: 0 }))
+    for (const route of sorted) {
+        let pick = batches[0]
+        for (const candidate of batches) {
+            if (
+                candidate.weight < pick.weight ||
+                (candidate.weight === pick.weight && candidate.routes.length < pick.routes.length)
+            ) {
+                pick = candidate
+            }
+        }
+        pick.routes.push(route)
+        pick.weight += layoutRouteWeight[route] ?? 2
+    }
+    return batches.filter((batch) => batch.routes.length > 0)
 }
 
 export function registerLayoutPart(ctx) {
     const { sizes, covers, report, inParallel, part, openPage } = ctx
 
     part("layout", routes, async () => {
-        // One page for each route and device-kind chunk (8 to 9 screens), resized through each screen with blank images:
-        // pictures carry their dimensions in markup, and chunking avoids running dozens of serial resizes on a single lane
+        // Group routes into balanced batches per device-kind chunk (reusing one context per batch and chunk with blank images):
+        // pictures carry their dimensions in markup, and route batching avoids opening a fresh context for every route and chunk
         const chunks = chunkScreens(sizes, 9)
-        const pixelArea = (screen) => screen.width * screen.height * (screen.dpr ?? 1) ** 2
-        const jobs = routes
-            .filter(covers)
-            .flatMap((route) => chunks.map((screens) => ({ route, screens })))
-            .sort((a, b) => Math.max(...b.screens.map(pixelArea)) - Math.max(...a.screens.map(pixelArea)))
-        await inParallel(
-            jobs,
-            async ({ route, screens }) => {
-                const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
-                try {
-                    await page.addInitScript(watchLine)
-                    await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
+        const routeBatches = batchLayoutRoutes(routes.filter(covers))
+        const jobs = routeBatches
+            .flatMap((batch) =>
+                chunks.map((screens) => ({
+                    batch: batch.routes,
+                    screens,
+                    cost: batch.weight * screens.reduce((sum, screen) => sum + screenPixelArea(screen), 0),
+                })),
+            )
+            .sort((a, b) => b.cost - a.cost)
+        await inParallel(jobs, async ({ batch, screens }) => {
+            const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
+            try {
+                await page.addInitScript(watchLine)
+                await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
+                for (let routeIndex = 0; routeIndex < batch.length; routeIndex++) {
+                    const route = batch[routeIndex]
+                    if (routeIndex > 0)
+                        await page.setViewportSize({ width: screens[0].width, height: screens[0].height })
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                    await page.evaluate(() => document.fonts.ready.then(() => {}))
-                    await page.waitForFunction(() => !document.querySelector("astro-island[ssr]:not([client=visible])"), null, { timeout: 30000 })
-                    for (const screen of screens) {
-                        await page.setViewportSize({ width: screen.width, height: screen.height })
+                    await page.evaluate(() => {
+                        window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+                        return document.fonts.ready.then(() => {})
+                    })
+                    await page.waitForFunction(
+                        () => !document.querySelector("astro-island[ssr]:not([client=visible])"),
+                        null,
+                        { timeout: 30000 },
+                    )
+                    for (let screenIndex = 0; screenIndex < screens.length; screenIndex++) {
+                        const screen = screens[screenIndex]
+                        if (screenIndex > 0) await page.setViewportSize({ width: screen.width, height: screen.height })
                         const problems = await page.evaluate(async (touch) => {
-                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+                            await new Promise((done) =>
+                                requestAnimationFrame(() => requestAnimationFrame(() => done())),
+                            )
                             const timed = document.documentElement
                                 .getAnimations({ subtree: true })
-                                .filter((animation) => animation.playState === "running" && animation.timeline instanceof DocumentTimeline && animation.effect?.getTiming().iterations !== Infinity)
+                                .filter(
+                                    (animation) =>
+                                        animation.playState === "running" &&
+                                        animation.timeline instanceof DocumentTimeline &&
+                                        animation.effect?.getTiming().iterations !== Infinity,
+                                )
                             if (timed.length) await Promise.allSettled(timed.map((animation) => animation.finished))
                             const deadline = performance.now() + 30000
                             while (window.lineDue && performance.now() < deadline) {
@@ -320,10 +523,10 @@ export function registerLayoutPart(ctx) {
                         }, Boolean(screen.touch))
                         for (const problem of problems) report(problem, `${screen.name} ${route}`)
                     }
-                } finally {
-                    await context.close()
                 }
-            },
-        )
+            } finally {
+                await context.close()
+            }
+        })
     })
 }

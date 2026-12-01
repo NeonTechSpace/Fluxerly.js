@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import ts from "typescript"
 import { buildTypeDocTsconfig } from "../scripts/docs/extract.mjs"
+import { generate, isGenerateCacheEnabled } from "../scripts/docs/generate.mjs"
 import { RouteAnalyzer } from "../scripts/docs/sdk-routes.mjs"
 import { realWordsNear, spellingCacheKey } from "../scripts/docs/search-words.mjs"
 
@@ -30,7 +31,9 @@ test("search-words.mjs persists spelling lookups across runs, invalidates on key
 
     const cacheDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-cache-"))
     const cleanDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-clean-"))
-    t.after(() => Promise.all([rm(cacheDir, { recursive: true, force: true }), rm(cleanDir, { recursive: true, force: true })]))
+    t.after(() =>
+        Promise.all([rm(cacheDir, { recursive: true, force: true }), rm(cleanDir, { recursive: true, force: true })]),
+    )
 
     const knownReal = new Set(["lunch", "preset", "loose"])
     let checkCalls = 0
@@ -105,7 +108,12 @@ test("search-words.mjs isolates cleanCache runs from the module-level checked ma
 
     const cacheDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-iso-"))
     const envCleanDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-env-iso-"))
-    t.after(() => Promise.all([rm(cacheDir, { recursive: true, force: true }), rm(envCleanDir, { recursive: true, force: true })]))
+    t.after(() =>
+        Promise.all([
+            rm(cacheDir, { recursive: true, force: true }),
+            rm(envCleanDir, { recursive: true, force: true }),
+        ]),
+    )
 
     const baselineReal = new Set(["lunch", "preset", "loose", "plant"])
     let baselineCalls = 0
@@ -255,4 +263,165 @@ export function entryTwo(channelId: string) {
     for (const [, count] of typeCounts) assert.equal(count, 1)
     for (const [, count] of symbolCounts) assert.equal(count, 1)
     for (const [, count] of shorthandCounts) assert.equal(count, 1)
+})
+
+// Catches: Docs generation skip cache missing repeat hits, skipping after input/output drift, or running under CI/clean flags
+test("generate.mjs caches identical inputs, invalidates on any input or output change and bypasses under CI or clean flags", async (t) => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), "fluxerly-generate-cache-"))
+    t.after(() => rm(workspaceDir, { recursive: true, force: true }))
+
+    const sdkDir = join(workspaceDir, "sdk")
+    const siteDir = join(workspaceDir, "web")
+    const outDir = join(siteDir, "content")
+    const cacheFile = join(siteDir, "node_modules/.cache/docs-generate/stamp.json")
+
+    const writeFixture = async (relPath, content) => {
+        const fullPath = join(workspaceDir, relPath)
+        await mkdir(join(fullPath, ".."), { recursive: true })
+        await writeFile(fullPath, content)
+    }
+
+    await Promise.all([
+        writeFixture("sdk/dist/index.d.ts", "export declare function createClient(): void\n"),
+        writeFixture("sdk/dist/index.js", "export const Permissions = {}\n"),
+        writeFixture("sdk/src/client.ts", "export function createClient() {}\n"),
+        writeFixture("sdk/examples/starter/bot.ts", "console.log('starter')\n"),
+        writeFixture("sdk/examples/starter/node_modules/ignored.js", "ignored\n"),
+        writeFixture("sdk/CHANGELOG.md", "# Changelog\n\n## 1.0.0\n\n- Initial\n"),
+        writeFixture("sdk/package.json", '{"name":"@neontechspace/fluxerly","version":"1.0.0"}\n'),
+        writeFixture("release/upstream/manifest.json", '{"commit":"' + "a".repeat(40) + '"}\n'),
+        writeFixture("release/source.js", "export const source = 1\n"),
+        writeFixture("release/content.js", "export const content = 1\n"),
+        writeFixture("release/planning.js", "export const planning = 1\n"),
+        writeFixture("release/upstream.js", "export const upstream = 1\n"),
+        writeFixture("release/upstream-cache.js", "export const cache = 1\n"),
+        writeFixture("scripts/concurrency.mjs", "export const lanes = 1\n"),
+        writeFixture("web/package.json", '{"name":"fluxerly-docs"}\n'),
+        writeFixture("web/scripts/docs/generate.mjs", "// generate\n"),
+        writeFixture("web/scripts/docs/extract.mjs", "// extract\n"),
+        writeFixture("web/scripts/docs/endpoints.mjs", "// endpoints\n"),
+        writeFixture("web/scripts/docs/sdk-routes.mjs", "// routes\n"),
+        writeFixture(".changeset/pending-note.md", "---\n'@neontechspace/fluxerly': patch\n---\n\nPending\n"),
+    ])
+
+    let runs = 0
+    const writeFakeOutputs = async ({ out }) => {
+        runs += 1
+        await mkdir(join(out, "reference"), { recursive: true })
+        await mkdir(join(out, "examples/starter"), { recursive: true })
+        for (const name of ["model.json", "codes.json", "links.json", "permissions.json", "endpoints.json"]) {
+            await writeFile(join(out, "reference", name), `{"run":${runs}}\n`)
+        }
+        await writeFile(join(out, "changelog.md"), `# Changelog run ${runs}\n`)
+        await writeFile(join(out, "examples/starter/bot.ts"), "console.log('starter')\n")
+    }
+
+    const runOptions = (extra = {}) => ({
+        siteDir,
+        sdkDir,
+        workspaceDir,
+        cacheFile,
+        env: {},
+        gitHead: "1".repeat(40),
+        runGeneration: writeFakeOutputs,
+        ...extra,
+    })
+
+    // First run populates outputs and stamp.json
+    const first = await generate(outDir, runOptions())
+    assert.equal(first.skipped, false)
+    assert.equal(runs, 1)
+    assert.equal(existsSync(cacheFile), true)
+
+    // Repeat run with identical inputs skips generation cleanly
+    const second = await generate(outDir, runOptions())
+    assert.equal(second.skipped, true)
+    assert.equal(second.hash, first.hash)
+    assert.equal(runs, 1)
+
+    // Ignored directory inside sdk/examples/node_modules does not invalidate cache
+    await writeFixture("sdk/examples/starter/node_modules/ignored.js", "changed ignored\n")
+    const afterIgnoredExample = await generate(outDir, runOptions())
+    assert.equal(afterIgnoredExample.skipped, true)
+    assert.equal(runs, 1)
+
+    // Editing any real input invalidates immediately
+    const inputMutations = [
+        ["sdk/dist/index.d.ts", "export declare function createClient(v: number): void\n"],
+        ["sdk/src/client.ts", "export function createClient() { return 1 }\n"],
+        ["sdk/examples/starter/bot.ts", "console.log('updated')\n"],
+        ["sdk/CHANGELOG.md", "# Changelog\n\n## 1.0.1\n\n- Fix\n"],
+        ["sdk/package.json", '{"name":"@neontechspace/fluxerly","version":"1.0.1"}\n'],
+        ["release/upstream/manifest.json", '{"commit":"' + "b".repeat(40) + '"}\n'],
+        ["web/scripts/docs/extract.mjs", "// extract v2\n"],
+    ]
+    for (const [relPath, content] of inputMutations) {
+        const beforeRuns = runs
+        await writeFixture(relPath, content)
+        const result = await generate(outDir, runOptions())
+        assert.equal(result.skipped, false, `expected ${relPath} change to invalidate cache`)
+        assert.equal(runs, beforeRuns + 1)
+        const repeat = await generate(outDir, runOptions())
+        assert.equal(repeat.skipped, true)
+        assert.equal(runs, beforeRuns + 1)
+    }
+
+    // Toggling withPending and editing .changeset notes invalidate cleanly
+    const pendingRun = await generate(outDir, runOptions({ withPending: true }))
+    assert.equal(pendingRun.skipped, false)
+    const pendingRepeat = await generate(outDir, runOptions({ withPending: true }))
+    assert.equal(pendingRepeat.skipped, true)
+    await writeFixture(".changeset/pending-note.md", "---\n'@neontechspace/fluxerly': minor\n---\n\nChanged\n")
+    const pendingAfterEdit = await generate(outDir, runOptions({ withPending: true }))
+    assert.equal(pendingAfterEdit.skipped, false)
+
+    // Changing git HEAD invalidates because endpoints.json records source.sdk.commit
+    const afterHeadChange = await generate(outDir, runOptions({ withPending: true, gitHead: "2".repeat(40) }))
+    assert.equal(afterHeadChange.skipped, false)
+
+    // Missing or emptied output invalidates immediately even when inputs match
+    const beforeMissing = runs
+    await rm(join(outDir, "reference/endpoints.json"))
+    const afterMissing = await generate(outDir, runOptions({ withPending: true, gitHead: "2".repeat(40) }))
+    assert.equal(afterMissing.skipped, false)
+    assert.equal(runs, beforeMissing + 1)
+
+    await writeFile(join(outDir, "changelog.md"), "")
+    const afterEmpty = await generate(outDir, runOptions({ withPending: true, gitHead: "2".repeat(40) }))
+    assert.equal(afterEmpty.skipped, false)
+    assert.equal(runs, beforeMissing + 2)
+
+    // Clean flags and CI bypass reading and writing the cache
+    assert.equal(isGenerateCacheEnabled({}), true)
+    assert.equal(isGenerateCacheEnabled({ CI: "1" }), false)
+    assert.equal(isGenerateCacheEnabled({ FLUXERLY_CLEAN_CACHE: "1" }), false)
+    assert.equal(isGenerateCacheEnabled({ FLUXERLY_CLEAN_BUILD: "1" }), false)
+
+    for (const bypassEnv of [{ CI: "1" }, { FLUXERLY_CLEAN_CACHE: "1" }, { FLUXERLY_CLEAN_BUILD: "1" }]) {
+        const cleanCacheFile = join(workspaceDir, `unused-cache-${Object.keys(bypassEnv)[0]}.json`)
+        const beforeBypass = runs
+        const bypassed = await generate(
+            outDir,
+            runOptions({ withPending: true, gitHead: "2".repeat(40), env: bypassEnv, cacheFile: cleanCacheFile }),
+        )
+        assert.equal(bypassed.skipped, false)
+        assert.equal(runs, beforeBypass + 1)
+        assert.equal(existsSync(cleanCacheFile), false)
+    }
+
+    // Failed generation must not write a stamp
+    const failedCacheFile = join(workspaceDir, "failed-stamp.json")
+    await assert.rejects(
+        generate(
+            outDir,
+            runOptions({
+                cacheFile: failedCacheFile,
+                runGeneration: async () => {
+                    throw new Error("boom")
+                },
+            }),
+        ),
+        /boom/,
+    )
+    assert.equal(existsSync(failedCacheFile), false)
 })

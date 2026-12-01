@@ -9,7 +9,10 @@ function pageInteractionTasks(ctx, screen) {
     return [
         // The docs' water moves by itself and never follows the page's scroll, and rests in Still. No script draws it. Its bubbles rise
         // from 1680 px up, where the reading column has a free side past its prose and full-width tables
-        ...[["immersive", true], ["still", false]].map(([mode, moves]) => ({
+        ...[
+            ["immersive", true],
+            ["still", false],
+        ].map(([mode, moves]) => ({
             priority: 170,
             run: async () => {
                 const { context, page } = await openPage(wide, mode, { webgl: false })
@@ -18,11 +21,20 @@ function pageInteractionTasks(ctx, screen) {
                     const night = await page.evaluate(() => {
                         const box = document.querySelector("[data-night]")
                         const running = box.getAnimations({ subtree: true })
-                        return { running: running.length, tied: running.filter((animation) => !(animation.timeline instanceof DocumentTimeline)).length, canvases: box.querySelectorAll("canvas").length, bubbles: running.filter((animation) => animation.effect.target.matches(".docs-bubble")).length }
+                        return {
+                            running: running.length,
+                            tied: running.filter((animation) => !(animation.timeline instanceof DocumentTimeline))
+                                .length,
+                            canvases: box.querySelectorAll("canvas").length,
+                            bubbles: running.filter((animation) => animation.effect.target.matches(".docs-bubble"))
+                                .length,
+                        }
                     })
-                    if (Boolean(night.running) !== moves) report(moves ? "the docs' water doesn't move" : "the docs' water moves in Still", mode)
+                    if (Boolean(night.running) !== moves)
+                        report(moves ? "the docs' water doesn't move" : "the docs' water moves in Still", mode)
                     if (night.tied) report("something in the docs' background follows the scroll", mode)
-                    if (night.canvases) report("the docs' background draws on a canvas, which costs the page work on every frame", mode)
+                    if (night.canvases)
+                        report("the docs' background draws on a canvas, which costs the page work on every frame", mode)
                     if (moves && !night.bubbles) report("the docs' water has no crystal bubbles", mode)
                 } finally {
                     await context.close()
@@ -37,10 +49,11 @@ function pageInteractionTasks(ctx, screen) {
             run: async () => {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
-                    const reading = () => page.evaluate(() => {
-                        const [sway] = document.querySelector(".ray-b").getAnimations()
-                        return { water: sway.currentTime - sway.effect.getTiming().delay, at: Date.now() }
-                    })
+                    const reading = () =>
+                        page.evaluate(() => {
+                            const [sway] = document.querySelector(".ray-b").getAnimations()
+                            return { water: sway.currentTime - sway.effect.getTiming().delay, at: Date.now() }
+                        })
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
                     const before = await reading()
                     // About time itself: The water has to run a while for a restart to show, and a longer wait on a busy machine only makes
@@ -49,7 +62,11 @@ function pageInteractionTasks(ctx, screen) {
                     await page.goto(`${ctx.site.url}/docs/messages/`, { waitUntil: "load" })
                     const after = await reading()
                     const off = after.water - before.water - (after.at - before.at)
-                    if (Math.abs(off) > 1000) report(`the docs' water doesn't carry on across a page change: ${Math.round(off)} ms off`, "/docs/messages/")
+                    if (Math.abs(off) > 1000)
+                        report(
+                            `the docs' water doesn't carry on across a page change: ${Math.round(off)} ms off`,
+                            "/docs/messages/",
+                        )
                 } finally {
                     await context.close()
                 }
@@ -69,8 +86,15 @@ function pageInteractionTasks(ctx, screen) {
                     await page.goForward({ waitUntil: "load" })
                     // The scroll the browser restores and the header's answer to it have both run after two frames
                     await frames(page)
-                    const place = await page.evaluate(() => ({ y: scrollY, hidden: document.querySelector(".site-header").hasAttribute("data-hidden") }))
-                    if (place.y !== 0 || place.hidden) report(`Forward lands at ${Math.round(place.y)} px with the header ${place.hidden ? "hidden" : "shown"}, not where the reader left`, "/docs/quick-start/")
+                    const place = await page.evaluate(() => ({
+                        y: scrollY,
+                        hidden: document.querySelector(".site-header").hasAttribute("data-hidden"),
+                    }))
+                    if (place.y !== 0 || place.hidden)
+                        report(
+                            `Forward lands at ${Math.round(place.y)} px with the header ${place.hidden ? "hidden" : "shown"}, not where the reader left`,
+                            "/docs/quick-start/",
+                        )
                 } finally {
                     await context.close()
                 }
@@ -87,7 +111,17 @@ function pageInteractionTasks(ctx, screen) {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.mouse.move(screen.width / 2, screen.height / 2)
                     // Waits for the state itself, up to well past any hold-up from the 3D sky's start, so a slow frame can't fail it
-                    const reaches = (hidden) => page.waitForFunction((want) => document.querySelector(".site-header").hasAttribute("data-hidden") === want, hidden, { timeout: 15000 }).then(() => true, () => false)
+                    const reaches = (hidden) =>
+                        page
+                            .waitForFunction(
+                                (want) => document.querySelector(".site-header").hasAttribute("data-hidden") === want,
+                                hidden,
+                                { timeout: 15000 },
+                            )
+                            .then(
+                                () => true,
+                                () => false,
+                            )
                     await page.mouse.wheel(0, 100)
                     if (!(await reaches(true))) report("the header stays after the first scroll down", route)
                     await page.mouse.wheel(0, -60)
@@ -108,25 +142,49 @@ function pageInteractionTasks(ctx, screen) {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     const header = page.locator(".site-header")
                     const motion = header.locator(".motion[data-ready]")
-                    const hidden = (want) => page.waitForFunction((value) => document.querySelector(".site-header").hasAttribute("data-hidden") === value, want, { timeout: 15000 }).then(() => true, () => false)
+                    const hidden = (want) =>
+                        page
+                            .waitForFunction(
+                                (value) => document.querySelector(".site-header").hasAttribute("data-hidden") === value,
+                                want,
+                                { timeout: 15000 },
+                            )
+                            .then(
+                                () => true,
+                                () => false,
+                            )
                     await motion.click()
                     await page.mouse.move(screen.width / 2, screen.height / 2)
                     await page.mouse.wheel(0, 100)
-                    if (!(await hidden(true))) report("the header stays after clicking the motion switch and scrolling down", "/")
+                    if (!(await hidden(true)))
+                        report("the header stays after clicking the motion switch and scrolling down", "/")
                     // A fresh page for the keyboard, because the header hiding took the focus off the switch
                     await page.reload({ waitUntil: "load" })
                     await motion.waitFor()
                     // A reload can restore the old position, so the page starts from the top before the keyboard moves
                     await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }))
                     await page.waitForFunction(() => scrollY === 0)
-                    for (let press = 0; press < 20 && !(await motion.evaluate((element) => element === document.activeElement)); press += 1) await page.keyboard.press("Tab")
-                    if (!(await motion.evaluate((element) => element === document.activeElement && element.matches(":focus-visible")))) report("the motion switch can't be reached with the keyboard", "/")
+                    for (
+                        let press = 0;
+                        press < 20 && !(await motion.evaluate((element) => element === document.activeElement));
+                        press += 1
+                    )
+                        await page.keyboard.press("Tab")
+                    if (
+                        !(await motion.evaluate(
+                            (element) => element === document.activeElement && element.matches(":focus-visible"),
+                        ))
+                    )
+                        report("the motion switch can't be reached with the keyboard", "/")
                     await page.mouse.move(screen.width / 2, screen.height / 2)
                     await page.mouse.wheel(0, 100)
                     await page.waitForFunction(() => scrollY > 12)
                     // The scroll event and the frame that handles it have both run after two more frames
-                    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
-                    if (await header.evaluate((element) => element.hasAttribute("data-hidden"))) report("the header leaves while the keyboard is on the motion switch", "/")
+                    await page.evaluate(
+                        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+                    )
+                    if (await header.evaluate((element) => element.hasAttribute("data-hidden")))
+                        report("the header leaves while the keyboard is on the motion switch", "/")
                 } finally {
                     await context.close()
                 }
@@ -145,17 +203,24 @@ function pageInteractionTasks(ctx, screen) {
                     const frame = button.locator("xpath=ancestor::figure")
                     const height = async () => (await frame.boundingBox()).height
                     const closed = await height()
-                    if (closed > 700) report(`a long code block starts ${Math.round(closed)} px tall`, "/docs/examples/")
+                    if (closed > 700)
+                        report(`a long code block starts ${Math.round(closed)} px tall`, "/docs/examples/")
                     await button.click()
                     const opened = await height()
                     if (opened < closed + 300) report("a long code block's button doesn't open it", "/docs/examples/")
                     await button.click()
-                    if (Math.abs((await height()) - closed) > 1) report("a long code block's button doesn't close it", "/docs/examples/")
+                    if (Math.abs((await height()) - closed) > 1)
+                        report("a long code block's button doesn't close it", "/docs/examples/")
                     const lines = Number((await button.textContent()).match(/\d+/)?.[0])
                     await frame.locator("[data-copy]").click()
                     const copied = await page.evaluate(() => navigator.clipboard.readText())
-                    if (copied.split("\n").length !== lines) report(`copying a long code block gave ${copied.split("\n").length} of its ${lines} lines`, "/docs/examples/")
-                    if (/Show All|Show Less/.test(copied)) report("copying a long code block includes its button", "/docs/examples/")
+                    if (copied.split("\n").length !== lines)
+                        report(
+                            `copying a long code block gave ${copied.split("\n").length} of its ${lines} lines`,
+                            "/docs/examples/",
+                        )
+                    if (/Show All|Show Less/.test(copied))
+                        report("copying a long code block includes its button", "/docs/examples/")
                 } finally {
                     await context.close()
                 }
@@ -169,10 +234,21 @@ function pageInteractionTasks(ctx, screen) {
                     for (const route of ["/docs/examples/", "/docs/logging/", "/docs/api/tasks/"]) {
                         await page.goto(ctx.site.url + route, { waitUntil: "load" })
                         const framed = await page.evaluate(() =>
-                            [...document.querySelectorAll(".docs-main *")].filter((element) => {
-                                const style = getComputedStyle(element)
-                                return !element.closest("table") && element.getBoundingClientRect().height > 20 && parseFloat(style.borderTopWidth) >= 1 && parseFloat(style.borderBottomWidth) >= 1 && style.borderTopStyle !== "none" && style.borderBottomStyle !== "none" && style.borderTopColor !== "rgba(0, 0, 0, 0)" && style.borderBottomColor !== "rgba(0, 0, 0, 0)"
-                            }).map((element) => element.className),
+                            [...document.querySelectorAll(".docs-main *")]
+                                .filter((element) => {
+                                    const style = getComputedStyle(element)
+                                    return (
+                                        !element.closest("table") &&
+                                        element.getBoundingClientRect().height > 20 &&
+                                        parseFloat(style.borderTopWidth) >= 1 &&
+                                        parseFloat(style.borderBottomWidth) >= 1 &&
+                                        style.borderTopStyle !== "none" &&
+                                        style.borderBottomStyle !== "none" &&
+                                        style.borderTopColor !== "rgba(0, 0, 0, 0)" &&
+                                        style.borderBottomColor !== "rgba(0, 0, 0, 0)"
+                                    )
+                                })
+                                .map((element) => element.className),
                         )
                         for (const name of new Set(framed)) report(`two lines frame one thing: ${name}`, route)
                     }
@@ -188,11 +264,20 @@ function pageInteractionTasks(ctx, screen) {
             run: async () => {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
-                    await page.addInitScript(() => addEventListener("pagereveal", (event) => (window.revealedWithTransition = Boolean(event.viewTransition))))
+                    await page.addInitScript(() =>
+                        addEventListener(
+                            "pagereveal",
+                            (event) => (window.revealedWithTransition = Boolean(event.viewTransition)),
+                        ),
+                    )
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
                     await page.locator('.docs-side a[href*="/docs/messages"]').first().click()
                     await page.waitForURL("**/docs/messages/")
-                    if (await page.evaluate(() => window.revealedWithTransition)) report("a page change uses the browser's page transition, which can go blank", "/docs/messages/")
+                    if (await page.evaluate(() => window.revealedWithTransition))
+                        report(
+                            "a page change uses the browser's page transition, which can go blank",
+                            "/docs/messages/",
+                        )
                 } finally {
                     await context.close()
                 }
@@ -205,11 +290,25 @@ function pageInteractionTasks(ctx, screen) {
             run: async () => {
                 const { context, page } = await openPage(screen, "still", { webgl: false })
                 try {
-                    for (const route of ["/docs/api/effect-testing/testing/", "/docs/api/effect/client-and-lifecycle/", "/docs/logging/", "/docs/examples/"]) {
+                    for (const route of [
+                        "/docs/api/effect-testing/testing/",
+                        "/docs/api/effect/client-and-lifecycle/",
+                        "/docs/logging/",
+                        "/docs/examples/",
+                    ]) {
                         await page.goto(ctx.site.url + route, { waitUntil: "load" })
                         const result = await page.evaluate(() => ({
-                            uncut: [...document.querySelectorAll(".docs-main pre")].filter((pre) => pre.querySelectorAll(".line").length > 28 && !pre.querySelector(".code-rest")).length,
-                            uneven: [...document.querySelectorAll(".code-frame")].filter((frame) => new Set([...frame.querySelectorAll("[data-copy-text]")].map((variant) => Boolean(variant.querySelector(".code-rest")))).size > 1).length,
+                            uncut: [...document.querySelectorAll(".docs-main pre")].filter(
+                                (pre) => pre.querySelectorAll(".line").length > 28 && !pre.querySelector(".code-rest"),
+                            ).length,
+                            uneven: [...document.querySelectorAll(".code-frame")].filter(
+                                (frame) =>
+                                    new Set(
+                                        [...frame.querySelectorAll("[data-copy-text]")].map((variant) =>
+                                            Boolean(variant.querySelector(".code-rest")),
+                                        ),
+                                    ).size > 1,
+                            ).length,
                         }))
                         if (result.uncut) report(`${result.uncut} long code blocks aren't cut`, route)
                         if (result.uneven) report(`${result.uneven} code blocks are cut in one language only`, route)
@@ -232,11 +331,20 @@ function pageInteractionTasks(ctx, screen) {
                     const hero = await page.evaluate(() => {
                         const seen = (selector) => {
                             const element = document.querySelector(selector)
-                            return element && element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+                            return (
+                                element && element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+                            )
                         }
-                        return { words: seen("[data-hero-text]"), install: seen("[data-waterline]"), preview: getComputedStyle(document.querySelector("[data-conductor]"), "::before").opacity === "1" }
+                        return {
+                            words: seen("[data-hero-text]"),
+                            install: seen("[data-waterline]"),
+                            preview:
+                                getComputedStyle(document.querySelector("[data-conductor]"), "::before").opacity ===
+                                "1",
+                        }
                     })
-                    for (const [part, there] of Object.entries(hero)) if (!there) report(`the hero holds back its ${part} until the pictures come`, "/")
+                    for (const [part, there] of Object.entries(hero))
+                        if (!there) report(`the hero holds back its ${part} until the pictures come`, "/")
                 } finally {
                     await context.close()
                 }
@@ -264,10 +372,12 @@ function pageInteractionTasks(ctx, screen) {
                     await page.clock.runFor(120)
                     if ((await open()) !== "true") report("hovering doesn't open the Discover menu", "/commands/")
                     await trigger.click()
-                    if ((await open()) !== "true") report("a reflex click closes the Discover menu that hovering just opened", "/commands/")
+                    if ((await open()) !== "true")
+                        report("a reflex click closes the Discover menu that hovering just opened", "/commands/")
                     await page.clock.runFor(900)
                     await trigger.click()
-                    if ((await open()) !== "false") report("a later click doesn't close the Discover menu", "/commands/")
+                    if ((await open()) !== "false")
+                        report("a later click doesn't close the Discover menu", "/commands/")
                 } finally {
                     await context.close()
                 }
@@ -278,12 +388,28 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "immersive", { webgl: false })
+                const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "immersive", {
+                    webgl: false,
+                })
                 try {
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
                     const shrinking = await page.evaluate(() => {
-                        const walk = (rules) => [...rules].flatMap((rule) => (rule.selectorText ? [rule] : !rule.cssRules || (rule.media && !matchMedia(rule.media.mediaText).matches) ? [] : walk(rule.cssRules)))
-                        return [...document.styleSheets].flatMap((sheet) => walk(sheet.cssRules)).filter((rule) => rule.selectorText?.includes(":active") && (rule.style.scale || /scale/.test(rule.style.transform))).map((rule) => rule.selectorText)
+                        const walk = (rules) =>
+                            [...rules].flatMap((rule) =>
+                                rule.selectorText
+                                    ? [rule]
+                                    : !rule.cssRules || (rule.media && !matchMedia(rule.media.mediaText).matches)
+                                      ? []
+                                      : walk(rule.cssRules),
+                            )
+                        return [...document.styleSheets]
+                            .flatMap((sheet) => walk(sheet.cssRules))
+                            .filter(
+                                (rule) =>
+                                    rule.selectorText?.includes(":active") &&
+                                    (rule.style.scale || /scale/.test(rule.style.transform)),
+                            )
+                            .map((rule) => rule.selectorText)
                     })
                     for (const selector of shrinking) report(`a control shrinks under a finger: ${selector}`, "touch")
                 } finally {
@@ -311,27 +437,45 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     // Scrolled there as a reader does, a little at a time. One jump straight after loading can land before the page has its final height
                     await page.waitForFunction(
                         () => {
-                            window.scrollBy({ top: document.documentElement.scrollHeight, behavior: "instant" })
-                            window.scrollBy({ top: -40, behavior: "instant" })
+                            if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
+                                window.__endingScrollHeight = document.documentElement.scrollHeight
+                                window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
+                                window.scrollBy({ top: -40, behavior: "instant" })
+                            }
                             return document.querySelector(".alive[data-live]")
                         },
                         null,
-                        { timeout: 30000, polling: 500 },
+                        { timeout: 30000, polling: 100 },
                     )
                     // Once it has found it can't draw the hole, it says so
-                    const decided = await page.waitForSelector("[data-ending-alive][data-hole]", { state: "attached", timeout: 30000 }).then(() => true, () => false)
-                    const layers = await page.evaluate(() => ({ drawn: Boolean(document.querySelector("[data-ending-face]")), hole: document.querySelector("[data-ending-alive]").dataset.hole, turning: document.querySelector(".hole-ring").getAnimations().length }))
+                    const decided = await page
+                        .waitForSelector("[data-ending-alive][data-hole]", { state: "attached", timeout: 30000 })
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    const layers = await page.evaluate(() => ({
+                        drawn: Boolean(document.querySelector("[data-ending-face]")),
+                        hole: document.querySelector("[data-ending-alive]").dataset.hole,
+                        turning: document.querySelector(".hole-ring").getAnimations().length,
+                    }))
                     const asLayers = decided && !layers.drawn && layers.hole === "layers" && layers.turning > 0
                     if (!asLayers) report("without WebGL the page end's black hole doesn't move as plain layers", "/")
-                    const headBelow = asLayers && await page.evaluate(() => {
-                        for (const animation of document.getAnimations()) animation.pause()
-                        const [turning] = document.querySelector(".hole-ring").getAnimations()
-                        turning.currentTime = (turning.effect.getTiming().duration * 200) / 360
-                        return true
-                    })
+                    const headBelow =
+                        asLayers &&
+                        (await page.evaluate(() => {
+                            for (const animation of document.getAnimations()) animation.pause()
+                            const [turning] = document.querySelector(".hole-ring").getAnimations()
+                            turning.currentTime = (turning.effect.getTiming().duration * 200) / 360
+                            return true
+                        }))
                     if (headBelow) {
                         const box = await page.locator(".hole-rim").boundingBox()
-                        const picture = async () => sharp(await page.screenshot({ clip: box })).removeAlpha().raw().toBuffer()
+                        const picture = async () =>
+                            sharp(await page.screenshot({ clip: box }))
+                                .removeAlpha()
+                                .raw()
+                                .toBuffer()
                         await frames(page)
                         const lit = await picture()
                         await page.addStyleTag({ content: ".hole-ring{visibility:hidden!important}" })
@@ -339,7 +483,11 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         const dark = await picture()
                         let added = 0
                         for (let i = 0; i < lit.length; i++) added += Math.abs(lit[i] - dark[i])
-                        if (added / lit.length > 0.4) report(`the black hole's light runs where no rim is painted: ${(added / lit.length).toFixed(1)} levels`, "/")
+                        if (added / lit.length > 0.4)
+                            report(
+                                `the black hole's light runs where no rim is painted: ${(added / lit.length).toFixed(1)} levels`,
+                                "/",
+                            )
                     }
 
                     // The page end's conductor glides from one look to the next. Stepped through its own time a frame at a time, so a jump shows
@@ -357,7 +505,8 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         }
                         return jump
                     })
-                    if (eyesJump > 1.5) report(`the page end's conductor's eyes jump ${eyesJump.toFixed(1)} px in one frame`, "/")
+                    if (eyesJump > 1.5)
+                        report(`the page end's conductor's eyes jump ${eyesJump.toFixed(1)} px in one frame`, "/")
                 } finally {
                     await context.close()
                 }
@@ -375,35 +524,72 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                 const { context, page } = await openPage(screen, "immersive")
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
-                    const heroFace = await page.waitForSelector("[data-face-slot] canvas[data-on]", { timeout: 60000 }).then(() => true, () => false)
-                    await page.waitForFunction(
-                        () => {
-                            window.scrollBy({ top: document.documentElement.scrollHeight, behavior: "instant" })
-                            window.scrollBy({ top: -40, behavior: "instant" })
-                            // Faded in over the plain layers, which have gone, so the fade can't pass for motion
-                            return document.querySelector("[data-ending-alive][data-hole='live'] [data-ending-face][data-on]")
-                        },
-                        null,
-                        { timeout: 60000, polling: 500 },
-                    ).catch(() => {})
+                    const heroFace = await page
+                        .waitForSelector("[data-face-slot] canvas[data-on]", { timeout: 60000 })
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    await page
+                        .waitForFunction(
+                            () => {
+                                // Only scroll again when the page's height changes so FooterSeaFloor's 250 ms rest check is never reset by polling
+                                if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
+                                    window.__endingScrollHeight = document.documentElement.scrollHeight
+                                    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
+                                    window.scrollBy({ top: -40, behavior: "instant" })
+                                }
+                                // Faded in over the plain layers, which have gone, so the fade can't pass for motion
+                                return document.querySelector(
+                                    "[data-ending-alive][data-hole='live'] [data-ending-face][data-on]",
+                                )
+                            },
+                            null,
+                            { timeout: 60000, polling: 100 },
+                        )
+                        .catch(() => {})
                     const shaders = await page.evaluate(() => {
                         const sources = (canvas) => {
                             const gl = canvas?.getContext("webgl2")
                             const program = gl?.getParameter(gl.CURRENT_PROGRAM)
-                            return program ? gl.getAttachedShaders(program).filter((shader) => gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER).map((shader) => gl.getShaderSource(shader))[0] : null
+                            return program
+                                ? gl
+                                      .getAttachedShaders(program)
+                                      .filter(
+                                          (shader) =>
+                                              gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER,
+                                      )
+                                      .map((shader) => gl.getShaderSource(shader))[0]
+                                : null
                         }
-                        return { ending: sources(document.querySelector("[data-ending-face][data-on]")), hero: sources(document.querySelector("[data-face-slot] canvas")) }
+                        return {
+                            ending: sources(document.querySelector("[data-ending-face][data-on]")),
+                            hero: sources(document.querySelector("[data-face-slot] canvas")),
+                        }
                     })
                     // Its own lines are the hero's, after HOLE_ONLY and the precision three.js puts before them
                     const body = shaders.ending?.split("precision highp float;\n")[1]
-                    if (!heroFace) report("the hero's face never comes alive, so the page end's black hole can't be compared with it", "/")
+                    if (!heroFace)
+                        report(
+                            "the hero's face never comes alive, so the page end's black hole can't be compared with it",
+                            "/",
+                        )
                     else if (!shaders.ending) report("the page end's black hole is not drawn by a shader", "/")
-                    else if (!shaders.ending.startsWith("#define HOLE_ONLY") || !body || !shaders.hero?.includes(body)) report("the page end's black hole is drawn by a shader other than the hero's face", "/")
+                    else if (!shaders.ending.startsWith("#define HOLE_ONLY") || !body || !shaders.hero?.includes(body))
+                        report("the page end's black hole is drawn by a shader other than the hero's face", "/")
                     else {
                         const shot = async (selector, from, to) => {
                             const box = await page.locator(selector).boundingBox()
-                            const clip = { x: box.x + box.width * from[0], y: box.y + box.height * from[1], width: box.width * (to[0] - from[0]), height: box.height * (to[1] - from[1]) }
-                            return sharp(await page.screenshot({ clip })).removeAlpha().raw().toBuffer()
+                            const clip = {
+                                x: box.x + box.width * from[0],
+                                y: box.y + box.height * from[1],
+                                width: box.width * (to[0] - from[0]),
+                                height: box.height * (to[1] - from[1]),
+                            }
+                            return sharp(await page.screenshot({ clip }))
+                                .removeAlpha()
+                                .raw()
+                                .toBuffer()
                         }
                         const change = (a, b) => {
                             let sum = 0
@@ -415,21 +601,30 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         const heroHole = () => shot("[data-face-slot]", [0.2, 0.62], [0.8, 0.92])
                         // Bounded by a time far past a slow machine's frames, only so a broken page can't hang the run
                         const changes = async (picture, from) => {
-                            for (const until = Date.now() + 20000; Date.now() < until; ) if (change(from, await picture()) > 0.3) return true
+                            for (const until = Date.now() + 20000; Date.now() < until;)
+                                if (change(from, await picture()) > 0.3) return true
                             return false
                         }
                         // Keyframes only: the header's slide back in when the page goes up is a transition, and it must run
                         await page.evaluate(() => {
-                            for (const animation of document.getAnimations()) if (animation instanceof CSSAnimation) animation.pause()
+                            for (const animation of document.getAnimations())
+                                if (animation instanceof CSSAnimation) animation.pause()
                         })
-                        if (!(await changes(hole, await hole()))) report("the page end's black hole stands still while the site moves", "/")
+                        if (!(await changes(hole, await hole())))
+                            report("the page end's black hole stands still while the site moves", "/")
 
                         // Back at the top with the page end held on screen too
                         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))
-                        await page.addStyleTag({ content: ".ending{position:fixed!important;left:0;right:0;bottom:0;z-index:50}" })
+                        await page.addStyleTag({
+                            content: ".ending{position:fixed!important;left:0;right:0;bottom:0;z-index:50}",
+                        })
                         const shown = await page.evaluate(() => {
                             const box = document.querySelector(".hole-face").getBoundingClientRect()
-                            return box.top >= 0 && box.bottom <= innerHeight && document.querySelector("[data-face-slot]").getBoundingClientRect().bottom > 0
+                            return (
+                                box.top >= 0 &&
+                                box.bottom <= innerHeight &&
+                                document.querySelector("[data-face-slot]").getBoundingClientRect().bottom > 0
+                            )
                         })
                         if (!shown) report("the check can't put both faces on screen at once", "/")
                         else {
@@ -439,12 +634,25 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                             const heroMovesOn = await changes(heroHole, await heroHole())
                             const drift = change(held, await hole())
                             if (!heroMoves || !heroMovesOn) report("the hero's face stands still on screen", "/")
-                            else if (drift > 0.05) report(`two faces move at once: the page end's black hole changes by ${drift.toFixed(2)} levels while the hero's moves`, "/")
+                            else if (drift > 0.05)
+                                report(
+                                    `two faces move at once: the page end's black hole changes by ${drift.toFixed(2)} levels while the hero's moves`,
+                                    "/",
+                                )
                         }
 
-                        await page.waitForSelector(".site-header:not([data-hidden]) .motion[data-ready]", { timeout: 15000 })
+                        await page.waitForSelector(".site-header:not([data-hidden]) .motion[data-ready]", {
+                            timeout: 15000,
+                        })
                         await page.click(".motion[data-ready]")
-                        const gone = await page.waitForFunction(() => !document.querySelector("[data-ending-face]"), null, { timeout: 15000 }).then(() => true, () => false)
+                        const gone = await page
+                            .waitForFunction(() => !document.querySelector("[data-ending-face]"), null, {
+                                timeout: 15000,
+                            })
+                            .then(
+                                () => true,
+                                () => false,
+                            )
                         if (!gone) report("the page end's black hole keeps drawing after a press to Still", "/")
                     }
                 } finally {
@@ -497,7 +705,10 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     const held = new Promise((done) => (letThrough = done))
                     let asked = false
                     let arrived = false
-                    page.on("requestfinished", (request) => /\/_astro\/ending-face\./.test(request.url()) && (arrived = true))
+                    page.on(
+                        "requestfinished",
+                        (request) => /\/_astro\/ending-face\./.test(request.url()) && (arrived = true),
+                    )
                     await page.route(/\/_astro\/ending-face\.[^/]*\.js$/, async (request) => {
                         asked = true
                         await held
@@ -517,33 +728,45 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     // One step of a scroll: up or down a little, near the page end, and a tenth of a second on its clock once the page has seen it
                     let steps = 0
                     const scroll = async () => {
-                        const seen = await page.evaluate((up) => {
-                            window.scrollBy({ top: up ? -40 : 40, behavior: "instant" })
-                            return window.scrolls
-                        }, steps++ % 2 === 0)
+                        const seen = await page.evaluate(
+                            (up) => {
+                                window.scrollBy({ top: up ? -40 : 40, behavior: "instant" })
+                                return window.scrolls
+                            },
+                            steps++ % 2 === 0,
+                        )
                         await until(() => page.evaluate((seen) => window.scrolls > seen, seen))
                         await page.clock.runFor(100)
                     }
                     const work = () => page.evaluate(() => window.glWork)
-                    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }))
+                    await page.evaluate(() =>
+                        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }),
+                    )
                     await page.evaluate(() => window.scrollBy({ top: -200, behavior: "instant" }))
                     const live = await until(async () => {
                         await page.clock.runFor(100)
                         return page.evaluate(() => document.querySelector("[data-ending-alive][data-live]") !== null)
                     })
                     // At rest, so it asks for its code
-                    const askedAtRest = live && (await until(async () => {
-                        await page.clock.runFor(100)
-                        return asked
-                    }))
-                    if (!live || !askedAtRest) report("the page end's black hole never asks for its shader at rest", route)
+                    const askedAtRest =
+                        live &&
+                        (await until(async () => {
+                            await page.clock.runFor(100)
+                            return asked
+                        }))
+                    if (!live || !askedAtRest)
+                        report("the page end's black hole never asks for its shader at rest", route)
                     else {
                         for (let step = 0; step < 4; step++) await scroll()
                         letThrough()
                         await until(() => arrived)
                         for (let step = 0; step < 20; step++) await scroll()
                         const whileScrolling = await work()
-                        if (whileScrolling.length) report(`the page end's shader starts while the page scrolls: ${[...new Set(whileScrolling)].join(", ")}`, route)
+                        if (whileScrolling.length)
+                            report(
+                                `the page end's shader starts while the page scrolls: ${[...new Set(whileScrolling)].join(", ")}`,
+                                route,
+                            )
                         // At rest it makes its context, then waits for its pictures
                         const madeContext = await until(async () => {
                             await page.clock.runFor(100)
@@ -555,17 +778,26 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                             await page.evaluate(() => window.letDecode())
                             await until(() => page.evaluate(() => window.decoded >= 6))
                             // A turn of the page's tasks, so whatever its decoded pictures let go has run. Its timers wait for the fake clock
-                            await page.evaluate(() => new Promise((done) => {
-                                const channel = new MessageChannel()
-                                channel.port1.onmessage = () => done()
-                                channel.port2.postMessage(0)
-                            }))
+                            await page.evaluate(
+                                () =>
+                                    new Promise((done) => {
+                                        const channel = new MessageChannel()
+                                        channel.port1.onmessage = () => done()
+                                        channel.port2.postMessage(0)
+                                    }),
+                            )
                             for (let step = 0; step < 4; step++) await scroll()
                             const afterScroll = (await work()).filter((step) => step !== "context")
-                            if (afterScroll.length) report(`the page end's shader builds or takes in pictures while the page scrolls: ${[...new Set(afterScroll)].join(", ")}`, route)
+                            if (afterScroll.length)
+                                report(
+                                    `the page end's shader builds or takes in pictures while the page scrolls: ${[...new Set(afterScroll)].join(", ")}`,
+                                    route,
+                                )
                             const shown = await until(async () => {
                                 await page.clock.runFor(100)
-                                return page.evaluate(() => document.querySelector("[data-ending-face][data-on]") !== null)
+                                return page.evaluate(
+                                    () => document.querySelector("[data-ending-face][data-on]") !== null,
+                                )
                             })
                             if (!shown) report("the page end's shader never shows once the page rests", route)
                         }
@@ -586,13 +818,21 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     await page.waitForFunction(
                         () => {
-                            window.scrollBy({ top: document.documentElement.scrollHeight, behavior: "instant" })
+                            if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
+                                window.__endingScrollHeight = document.documentElement.scrollHeight
+                                window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
+                            }
                             return document.querySelector(".ending[data-on]")
                         },
                         null,
-                        { timeout: 30000, polling: 500 },
+                        { timeout: 30000, polling: 100 },
                     )
-                    const started = await page.evaluate(() => Boolean(document.querySelector("[data-ending-face]") || document.querySelector("[data-ending-alive]").dataset.loading !== undefined))
+                    const started = await page.evaluate(() =>
+                        Boolean(
+                            document.querySelector("[data-ending-face]") ||
+                            document.querySelector("[data-ending-alive]").dataset.loading !== undefined,
+                        ),
+                    )
                     if (started) report("the page end's black hole comes alive in Still", "/")
                 } finally {
                     await context.close()
@@ -615,6 +855,10 @@ export function registerAlivePart(ctx) {
             ...heroConductorTasks(ctx, screen, getSharp),
             ...pageInteractionTasks(ctx, screen),
         ].sort((a, b) => b.priority - a.priority)
-        await inParallel(tasks, (task) => task.run(), (task) => ({ priority: task.priority, webgl: Boolean(task.webgl) }))
+        await inParallel(
+            tasks,
+            (task) => task.run(),
+            (task) => ({ priority: task.priority, webgl: Boolean(task.webgl) }),
+        )
     })
 }

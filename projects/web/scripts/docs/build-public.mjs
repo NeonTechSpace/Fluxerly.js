@@ -7,10 +7,10 @@
 // document from a file instead, which the version check uses for its made-up versions
 // Usage: node scripts/docs/build-public.mjs [--released FOLDER] [--out FOLDER] [--registry FILE] [--skip-search]
 import { spawn } from "node:child_process"
-import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
-import { cpuBudget, runBounded } from "../../../scripts/concurrency.mjs"
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { cpuBudget, parallelLanes, runBounded } from "../../../scripts/concurrency.mjs"
 import { channelTargets, compareVersions, npmDeprecations, parseVersion, validateSnapshot } from "../versions.js"
 import { prepareNightlySdkDir, selectPlaygroundNightly } from "../playground-channels.mjs"
 import { snapshotContent } from "./snapshot-content.mjs"
@@ -20,6 +20,62 @@ const site = fileURLToPath(new URL("../../", import.meta.url))
 const packageName = "@neontechspace/fluxerly"
 const bin = (name) => join(site, "node_modules/.bin", name)
 const ioConcurrency = Math.min(32, Math.max(8, cpuBudget() * 2))
+const isolatedRootEntries = [
+    { name: "scripts", isDirectory: true },
+    { name: "public", isDirectory: true },
+    { name: "content", isDirectory: true },
+    { name: "package.json", isDirectory: false },
+    { name: "tsconfig.json", isDirectory: false },
+]
+
+export function publicBuildConcurrency(options = {}) {
+    return parallelLanes({ envVar: "FLUXERLY_PUBLIC_BUILD_CONCURRENCY", perLaneCores: 4, max: 3, ...options })
+}
+
+const buildSlug = (target, isNewest) => (isNewest ? "newest" : target.path).replace(/[^a-zA-Z0-9._-]+/g, "_")
+
+function isInside(parent, child) {
+    const rel = relative(resolve(parent), resolve(child))
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+}
+
+async function linkEntry(target, linkPath, isDirectory) {
+    await symlink(resolve(target), linkPath, isDirectory ? (process.platform === "win32" ? "junction" : "dir") : "file")
+}
+
+// Create a docs-only srcDir so non-newest versions skip compiling homepage, playground and feature pages that are discarded.
+// Copy the small pages/docs route tree as real files instead of symlinking it so Astro's page-to-CSS matcher sees the same path Vite resolves
+export async function prepareDocsSrcDir({ siteDir = site, targetDir }) {
+    const srcDir = join(siteDir, "src")
+    const pagesDir = join(targetDir, "pages")
+    await mkdir(pagesDir, { recursive: true })
+    const entries = await readdir(srcDir, { withFileTypes: true })
+    await Promise.all(
+        entries
+            .filter((entry) => entry.name !== "pages")
+            .map((entry) => linkEntry(join(srcDir, entry.name), join(targetDir, entry.name), entry.isDirectory())),
+    )
+    await cp(join(srcDir, "pages", "docs"), join(pagesDir, "docs"), { recursive: true })
+    return targetDir
+}
+
+// Create an isolated Astro project root so concurrent version builds never share .astro/data-store.json or caches
+export async function prepareIsolatedAstroRoot({ siteDir = site, rootDir, srcDir }) {
+    await mkdir(rootDir, { recursive: true })
+    const entries = [
+        // When rootDir is inside siteDir (such as under .astro/), Node and Vite resolve siteDir/node_modules via ancestor
+        // lookup. Omitting a node_modules symlink under a gitignored .astro/ root prevents Tailwind Oxide from scanning it
+        ...(isInside(siteDir, rootDir) ? [] : [{ name: "node_modules", isDirectory: true }]),
+        ...isolatedRootEntries,
+    ]
+    await Promise.all(
+        entries.map((entry) => linkEntry(join(siteDir, entry.name), join(rootDir, entry.name), entry.isDirectory)),
+    )
+    await linkEntry(srcDir, join(rootDir, "src"), true)
+    const configUrl = pathToFileURL(join(siteDir, "astro.config.mjs")).href
+    await writeFile(join(rootDir, "astro.config.mjs"), `export { default } from ${JSON.stringify(configUrl)}\n`)
+    return rootDir
+}
 
 function runBin(command, args, options = {}) {
     return new Promise((done, fail) => {
@@ -27,7 +83,12 @@ function runBin(command, args, options = {}) {
         child.once("error", fail)
         child.once("close", (code, signal) => {
             if (code === 0) done()
-            else fail(new Error(`Command ${command} ${args.join(" ")} failed with ${signal ? `signal ${signal}` : `exit code ${code}`}`))
+            else
+                fail(
+                    new Error(
+                        `Command ${command} ${args.join(" ")} failed with ${signal ? `signal ${signal}` : `exit code ${code}`}`,
+                    ),
+                )
         })
     })
 }
@@ -40,11 +101,15 @@ async function filesUnder(directory) {
 const anchor = /<a\b[^>]*>/g
 // A version's pages keep the reader in that version. The links in the version switch name their own version and stay as they are
 export function moveLinks(html, base) {
-    return html
-        .replace(anchor, (tag) => (tag.includes("data-docs-version") ? tag : tag.replace(/href="\/docs\//, `href="${base}`)))
-        .replace(/<link rel="canonical"[^>]*>/, '<meta name="robots" content="noindex" />')
-        // The share address and the structured data name this version too
-        .replaceAll(`"https://fluxerly.neontechspace.com/docs/`, `"https://fluxerly.neontechspace.com${base}`)
+    return (
+        html
+            .replace(anchor, (tag) =>
+                tag.includes("data-docs-version") ? tag : tag.replace(/href="\/docs\//, `href="${base}`),
+            )
+            .replace(/<link rel="canonical"[^>]*>/, '<meta name="robots" content="noindex" />')
+            // The share address and the structured data name this version too
+            .replaceAll(`"https://fluxerly.neontechspace.com/docs/`, `"https://fluxerly.neontechspace.com${base}`)
+    )
 }
 
 export async function rewriteVersionDocs(docs, base, concurrency = ioConcurrency) {
@@ -56,13 +121,14 @@ export async function rewriteVersionDocs(docs, base, concurrency = ioConcurrency
     })
 }
 
-// Astro builds run one at a time because they share .astro/data-store.json, while each completed build's link rewrites and search indexing overlap with the next build
+// Runs isolated Astro version builds up to buildConcurrency in parallel while overlapping link rewrites and search indexing
 export async function runPublicPipeline({
     newest,
     builds,
     out,
     temporary,
     skipSearch = false,
+    buildConcurrency = 1,
     buildVersion,
     rewriteDocs = rewriteVersionDocs,
     runPagefind,
@@ -79,8 +145,18 @@ export async function runPublicPipeline({
         return run
     }
 
+    const concurrency = Math.max(1, Math.floor(buildConcurrency))
+    const buildTasks = []
     const postTasks = []
+    let buildFailed = false
     let postFailure = null
+    const trackBuildTask = (task) => {
+        task.catch(() => {
+            buildFailed = true
+        })
+        buildTasks.push(task)
+        return task
+    }
     const trackPostTask = (task) => {
         task.catch((error) => {
             postFailure ??= error
@@ -90,34 +166,91 @@ export async function runPublicPipeline({
     }
 
     const emptyPublicDir = join(temporary, "empty-public")
+    const docsSrcDir = join(temporary, "src-docs")
+    const buildOptionsFor = (target, isNewest) => {
+        const slug = buildSlug(target, isNewest)
+        return {
+            isNewest,
+            rootDir: join(temporary, "astro-root", slug),
+            env: {
+                ...(isNewest ? {} : { DOCS_PUBLIC_DIR: emptyPublicDir, DOCS_SRC_DIR: docsSrcDir }),
+                ASTRO_CACHE_DIR: join(temporary, "astro-cache", slug),
+                VITE_CACHE_DIR: join(temporary, "vite-cache", slug),
+            },
+        }
+    }
+
+    const built = Array.from({ length: builds.length })
 
     try {
-        await buildVersion(newest, out, { env: {} })
-        if (!skipSearch) {
-            trackPostTask(
-                (async () => {
-                    await runPagefind(out)
-                    await runSearchWords(out)
-                })(),
-            )
-        }
+        if (concurrency === 1) {
+            await buildVersion(newest, out, buildOptionsFor(newest, true))
+            if (!skipSearch) {
+                trackPostTask(
+                    (async () => {
+                        await runPagefind(out)
+                        await runSearchWords(out)
+                    })(),
+                )
+            }
 
-        const built = []
-        for (const target of builds) {
-            if (postFailure) throw postFailure
-            const base = `/docs/${target.path}/`
-            const outDir = join(temporary, "built", target.path)
-            await buildVersion(target, outDir, { env: { DOCS_PUBLIC_DIR: emptyPublicDir } })
-            const docs = join(outDir, "docs")
-            built.push({ target, outDir, docs })
-            trackPostTask(
-                (async () => {
-                    await rewriteDocs(docs, base)
-                    if (!skipSearch) {
-                        await runPagefind(docs)
-                        await runSearchWords(docs)
-                    }
-                })(),
+            for (let index = 0; index < builds.length; index++) {
+                if (postFailure) throw postFailure
+                const target = builds[index]
+                const base = `/docs/${target.path}/`
+                const outDir = join(temporary, "built", target.path)
+                await buildVersion(target, outDir, buildOptionsFor(target, false))
+                const docs = join(outDir, "docs")
+                built[index] = { target, outDir, docs }
+                trackPostTask(
+                    (async () => {
+                        await rewriteDocs(docs, base)
+                        if (!skipSearch) {
+                            await runPagefind(docs)
+                            await runSearchWords(docs)
+                        }
+                    })(),
+                )
+            }
+        } else {
+            const items = [
+                { target: newest, isNewest: true, buildIndex: -1 },
+                ...builds.map((target, buildIndex) => ({ target, isNewest: false, buildIndex })),
+            ]
+            await runBounded(items, concurrency, (item) =>
+                trackBuildTask(
+                    (async () => {
+                        if (postFailure) throw postFailure
+                        if (item.isNewest) {
+                            await buildVersion(item.target, out, buildOptionsFor(item.target, true))
+                            if (!skipSearch && !buildFailed && !postFailure) {
+                                trackPostTask(
+                                    (async () => {
+                                        await runPagefind(out)
+                                        await runSearchWords(out)
+                                    })(),
+                                )
+                            }
+                            return
+                        }
+                        const base = `/docs/${item.target.path}/`
+                        const outDir = join(temporary, "built", item.target.path)
+                        await buildVersion(item.target, outDir, buildOptionsFor(item.target, false))
+                        const docs = join(outDir, "docs")
+                        built[item.buildIndex] = { target: item.target, outDir, docs }
+                        if (!buildFailed && !postFailure) {
+                            trackPostTask(
+                                (async () => {
+                                    await rewriteDocs(docs, base)
+                                    if (!skipSearch) {
+                                        await runPagefind(docs)
+                                        await runSearchWords(docs)
+                                    }
+                                })(),
+                            )
+                        }
+                    })(),
+                ),
             )
         }
 
@@ -126,6 +259,7 @@ export async function runPublicPipeline({
         for (const item of built) await copyVersion(item)
         await writeMetadata()
     } finally {
+        await Promise.allSettled(buildTasks)
         await Promise.allSettled(postTasks)
         await cleanup(temporary)
     }
@@ -146,13 +280,17 @@ async function main() {
         const snapshot = validateSnapshot(JSON.parse(await readFile(join(released, name), "utf8")))
         snapshots.set(snapshot.version, snapshot)
     }
-    if (snapshots.size === 0) throw new Error("A public build needs at least one published version with a current docs snapshot in released/")
+    if (snapshots.size === 0)
+        throw new Error("A public build needs at least one published version with a current docs snapshot in released/")
 
     const channels = channelTargets([...snapshots.keys()])
     const newest = channels[0]
     // Older Stable versions keep their own addresses, listed after the channels
     const others = [...snapshots.keys()]
-        .filter((version) => parseVersion(version).channel === "stable" && !channels.some((target) => target.version === version))
+        .filter(
+            (version) =>
+                parseVersion(version).channel === "stable" && !channels.some((target) => target.version === version),
+        )
         .sort(compareVersions)
         .reverse()
         .map((version) => ({ version, label: version, path: version }))
@@ -163,7 +301,10 @@ async function main() {
     async function readRegistry() {
         if (registryAt >= 0) return JSON.parse(await readFile(resolve(process.argv[registryAt + 1]), "utf8"))
         const url = `https://registry.npmjs.org/${packageName.replace("/", "%2F")}`
-        const response = await fetch(url, { headers: { accept: "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8" }, signal: AbortSignal.timeout(30_000) })
+        const response = await fetch(url, {
+            headers: { accept: "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8" },
+            signal: AbortSignal.timeout(30_000),
+        })
         if (!response.ok) throw new Error(`${url} answered ${response.status}`)
         return response.json()
     }
@@ -173,7 +314,10 @@ async function main() {
         registry = await readRegistry()
         deprecated = npmDeprecations(registry, [...snapshots.keys()])
     } catch (error) {
-        throw new Error(`The public build reads npm's registry to mark deprecated versions in the version menu, and couldn't: ${error.message}. It stops rather than leave a deprecation out`, { cause: error })
+        throw new Error(
+            `The public build reads npm's registry to mark deprecated versions in the version menu, and couldn't: ${error.message}. It stops rather than leave a deprecation out`,
+            { cause: error },
+        )
     }
     // Optional Nightly SDK channel for the Playground: built only when npm @nightly is strictly newer than Stable
     let playgroundNightlyDir = ""
@@ -185,7 +329,12 @@ async function main() {
             playgroundNightlyVersion = nightlyTarget.version
         }
     }
-    const versionEntry = (target) => ({ label: target.label, version: target.version, base: baseOf(target), ...(deprecated[target.version] ? { deprecated: deprecated[target.version] } : {}) })
+    const versionEntry = (target) => ({
+        label: target.label,
+        version: target.version,
+        base: baseOf(target),
+        ...(deprecated[target.version] ? { deprecated: deprecated[target.version] } : {}),
+    })
     const shown = channels.map(versionEntry)
     const builds = [...channels.slice(1), ...others]
 
@@ -204,16 +353,32 @@ async function main() {
         return root
     }
 
-    async function buildVersion(target, outDir, { env: extraEnv = {} } = {}) {
-        const isNewest = target.version === newest.version
+    let docsSrcPromise
+    const ensureDocsSrc = (targetDir) => (docsSrcPromise ??= prepareDocsSrcDir({ siteDir: site, targetDir }))
+    let emptyPublicPromise
+    const ensureEmptyPublic = (targetDir) => (emptyPublicPromise ??= mkdir(targetDir, { recursive: true }))
+
+    async function buildVersion(
+        target,
+        outDir,
+        { env: extraEnv = {}, isNewest = target.version === newest.version, rootDir } = {},
+    ) {
         const content = await materialize(snapshots.get(target.version))
-        if (extraEnv.DOCS_PUBLIC_DIR) await mkdir(extraEnv.DOCS_PUBLIC_DIR, { recursive: true })
-        await rm(join(site, ".astro/data-store.json"), { force: true })
-        await rm(join(site, "node_modules/.astro/data-store.json"), { force: true })
+        const srcDir = isNewest
+            ? join(site, "src")
+            : await ensureDocsSrc(extraEnv.DOCS_SRC_DIR ?? join(temporary, "src-docs"))
+        if (extraEnv.DOCS_PUBLIC_DIR) await ensureEmptyPublic(extraEnv.DOCS_PUBLIC_DIR)
+        const isolatedRoot = await prepareIsolatedAstroRoot({
+            siteDir: site,
+            rootDir: rootDir ?? join(temporary, "astro-root", buildSlug(target, isNewest)),
+            srcDir,
+        })
         const env = {
             ...process.env,
             ...extraEnv,
             DOCS_CONTENT: content,
+            // Point Astro directly at the real non-symlinked srcDir so Vite module IDs match Astro's CSS-to-page map
+            DOCS_SRC_DIR: srcDir,
             DOCS_VERSION: target.version,
             DOCS_SNAPSHOT_COMMIT: snapshots.get(target.version).sourceCommit,
             DOCS_VERSIONS: JSON.stringify(shown),
@@ -224,11 +389,14 @@ async function main() {
             // The homepage's short command, for a site with no Stable yet
             ...(isNewest && target.label !== "Stable" ? { PUBLIC_PACKAGE_SPEC: `${packageName}@nightly` } : {}),
             ...(isNewest && playgroundNightlyDir
-                ? { PLAYGROUND_NIGHTLY_SDK_DIR: playgroundNightlyDir, PLAYGROUND_NIGHTLY_VERSION: playgroundNightlyVersion }
+                ? {
+                      PLAYGROUND_NIGHTLY_SDK_DIR: playgroundNightlyDir,
+                      PLAYGROUND_NIGHTLY_VERSION: playgroundNightlyVersion,
+                  }
                 : {}),
         }
         if (isNewest) delete env.DOCS_PUBLIC_DIR
-        await runBin(bin("astro"), ["build", "--outDir", outDir], { env })
+        await runBin(bin("astro"), ["build", "--root", isolatedRoot, "--outDir", outDir], { env })
     }
 
     await runPublicPipeline({
@@ -237,6 +405,7 @@ async function main() {
         out,
         temporary,
         skipSearch,
+        buildConcurrency: publicBuildConcurrency(),
         buildVersion,
         runPagefind: (directory) => runBin(bin("pagefind"), ["--site", directory]),
         copyVersion: async ({ target, outDir, docs }) => {
@@ -254,7 +423,13 @@ async function main() {
         },
     })
 
-    console.log(JSON.stringify({ newest: newest.version, others: builds.map((target) => target.version), deprecated: Object.keys(deprecated) }))
+    console.log(
+        JSON.stringify({
+            newest: newest.version,
+            others: builds.map((target) => target.version),
+            deprecated: Object.keys(deprecated),
+        }),
+    )
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

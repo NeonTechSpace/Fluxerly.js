@@ -25,17 +25,36 @@ import { gitignoreGrammar } from "./scripts/docs/gitignore-grammar.mjs"
 const contentRoot = resolve(process.env.DOCS_CONTENT ?? fileURLToPath(new URL("./content", import.meta.url)))
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 const readContent = (path) => readFileSync(join(contentRoot, path), "utf8")
-const peekSources = { model: readContent("reference/model.json"), codes: readContent("reference/codes.json"), glossary: readContent("guides/glossary.md") }
-const { terms: peekTerms } = buildPeek({ model: JSON.parse(peekSources.model), codes: JSON.parse(peekSources.codes), glossary: peekSources.glossary })
+const peekSources = {
+    model: readContent("reference/model.json"),
+    codes: readContent("reference/codes.json"),
+    glossary: readContent("guides/glossary.md"),
+}
+const { terms: peekTerms } = buildPeek({
+    model: JSON.parse(peekSources.model),
+    codes: JSON.parse(peekSources.codes),
+    glossary: peekSources.glossary,
+})
 // Astro keeps rendered guides until its config changes, and neither the tables above nor the recogniser's code are part
 // of what it compares. Their digest is, so a new reference model, glossary or recogniser renders the guides again
 const peekDigest = createHash("sha256")
-    .update([...Object.values(peekSources), read("./src/lib/peek-index.ts"), read("./src/lib/peek-meanings.ts"), read("./src/lib/rehype-peek.ts")].join("\n"))
+    .update(
+        [
+            ...Object.values(peekSources),
+            read("./src/lib/peek-index.ts"),
+            read("./src/lib/peek-meanings.ts"),
+            read("./src/lib/rehype-peek.ts"),
+        ].join("\n"),
+    )
     .digest("hex")
+
+const viteCacheDir = process.env.VITE_CACHE_DIR || (process.argv.includes("dev") ? "node_modules/.vite-dev" : undefined)
 
 export default defineConfig({
     site: siteOrigin,
     output: "static",
+    srcDir: process.env.DOCS_SRC_DIR || "./src",
+    cacheDir: process.env.ASTRO_CACHE_DIR || "./node_modules/.astro",
     publicDir: process.env.DOCS_PUBLIC_DIR || "./public",
     integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap()]), playgroundRuntime()],
     markdown: {
@@ -45,21 +64,38 @@ export default defineConfig({
         // site open in a new tab, and an example address Markdown would link by itself reads as code
         processor: unified({
             remarkPlugins: [remarkExampleAddresses, remarkGuides, remarkLongCode, remarkEntries, remarkTitles],
-            rehypePlugins: [[rehypePeek, { terms: peekTerms, digest: peekDigest }], rehypeCodeBreaks, rehypeExternalLinks],
+            rehypePlugins: [
+                [rehypePeek, { terms: peekTerms, digest: peekDigest }],
+                rehypeCodeBreaks,
+                rehypeExternalLinks,
+            ],
             smartypants: false,
         }),
-        shikiConfig: { theme: fluxerlyTheme, langs: [gitignoreGrammar], transformers: [codeLineIndent, collapseLongCode] },
+        shikiConfig: {
+            theme: fluxerlyTheme,
+            langs: [gitignoreGrammar],
+            transformers: [codeLineIndent, collapseLongCode],
+        },
     },
     vite: {
         plugins: [tailwindcss()],
         resolve: { alias: { "@content": contentRoot } },
         // The dev server keeps its own dependency cache. Builds run in the same project while it is up, and sharing one
         // cache with them left it serving a React runtime that no longer matched, so every island failed to render
-        cacheDir: process.argv.includes("dev") ? "node_modules/.vite-dev" : undefined,
+        ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
         // The dev server bundles these once at start instead of finding them on a page later, which made it re-bundle
         // mid-session and answer "504 Outdated Optimize Dep" until a reload broke every island
         optimizeDeps: {
-            include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "three", "three/examples/jsm/objects/Reflector.js", "@phosphor-icons/react"],
+            include: [
+                "react",
+                "react-dom",
+                "react-dom/client",
+                "react/jsx-runtime",
+                "react/jsx-dev-runtime",
+                "three",
+                "three/examples/jsm/objects/Reflector.js",
+                "@phosphor-icons/react",
+            ],
         },
     },
 })
