@@ -857,14 +857,16 @@ function trackResponseBody(
                 pulled = true
                 try {
                     const { done: streamDone, value } = await reader.read()
+                    if (cancelling) return
                     if (streamDone) {
-                        if (!cancelling) finish()
+                        finish()
                         controller.close()
                         return
                     }
                     if (value !== undefined) controller.enqueue(value)
                 } catch (error) {
-                    if (!cancelling) finish()
+                    if (cancelling) return
+                    finish()
                     controller.error(error)
                 }
             },
@@ -893,21 +895,44 @@ function trackResponseBody(
     })
 }
 
-function staticResponseCloner(response: Response): () => Promise<Response> {
-    let snapshot: Promise<Uint8Array<ArrayBuffer>> | undefined
-    return async () => {
-        if (response.body === null) return response.clone()
-        snapshot ??= response
-            .clone()
-            .arrayBuffer()
-            .then((buffer) => new Uint8Array(buffer))
-        const bytes = await snapshot
-        return new Response(bytes, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-        })
-    }
+function cloneStaticResponse(response: Response): Response {
+    const cloned = response.clone()
+    const originalBody = cloned.body
+    if (!originalBody || typeof ReadableStream !== "function") return cloned
+    const reader = originalBody.getReader()
+    let closed = false
+    const body = new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                try {
+                    const { done, value } = await reader.read()
+                    if (closed) return
+                    if (done) {
+                        closed = true
+                        controller.close()
+                        return
+                    }
+                    if (value !== undefined) controller.enqueue(value)
+                } catch (error) {
+                    if (closed) return
+                    closed = true
+                    controller.error(error)
+                }
+            },
+            cancel(reason) {
+                if (closed) return
+                closed = true
+                // Detach this clone's tee branch without awaiting the registered Response's uncancelled sibling branch
+                void reader.cancel(reason).catch(() => {})
+            },
+        },
+        { highWaterMark: 0 },
+    )
+    return new Response(body, {
+        status: cloned.status,
+        statusText: cloned.statusText,
+        headers: cloned.headers,
+    })
 }
 
 function wrapSandboxRest(
@@ -926,7 +951,7 @@ function wrapSandboxRest(
                 responder = response
             } else if (response instanceof Response) {
                 if (response.bodyUsed) return rest.respond(matcher, response)
-                responder = staticResponseCloner(response)
+                responder = () => cloneStaticResponse(response)
             } else if (isValidTestResponseDescription(response)) {
                 responder = () => response
             } else {

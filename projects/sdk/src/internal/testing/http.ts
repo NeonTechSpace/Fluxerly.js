@@ -32,7 +32,6 @@ export type TestRecordInput = Omit<LogRecord, "time" | "error"> & { readonly err
 interface Route {
     readonly matches: (request: TestRequest) => boolean
     readonly response: TestResponse | TestResponder
-    readonly cloneStatic?: (() => Promise<Response>) | undefined
     readonly answered: TestRequest[]
     /** How many answered requests next already returned */
     taken: number
@@ -42,25 +41,51 @@ interface Route {
 }
 
 /**
- * Copy a registered static Response into an independent non-teed Response on each match.
- * Plain Response.clone() tees the underlying ReadableStream, and cancelling one branch of an unread tee while the
- * registered Response holds the other branch stalls until both branches cancel under WHATWG Streams
+ * Clone a registered static Response lazily without eagerly buffering its stream or stalling unread cancellation.
+ * Plain Response.clone() tees the underlying ReadableStream, and WHATWG ReadableStreamTee stalls branch2.cancel()
+ * until the registered Response's branch1 also cancels. Forwarding reads through a zero-HWM wrapper and detaching
+ * branch2 on cancel keeps lazy streaming, pull errors, status codes and reusability intact
  */
-function staticResponseCloner(response: Response): () => Promise<Response> {
-    let snapshot: Promise<Uint8Array<ArrayBuffer>> | undefined
-    return async () => {
-        if (response.body === null) return response.clone()
-        snapshot ??= response
-            .clone()
-            .arrayBuffer()
-            .then((buffer) => new Uint8Array(buffer))
-        const bytes = await snapshot
-        return new Response(bytes, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-        })
-    }
+function cloneStaticResponse(response: Response): Response {
+    const cloned = response.clone()
+    const originalBody = cloned.body
+    if (!originalBody || typeof ReadableStream !== "function") return cloned
+    const reader = originalBody.getReader()
+    let closed = false
+    const body = new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                try {
+                    const { done, value } = await reader.read()
+                    if (closed) return
+                    if (done) {
+                        closed = true
+                        controller.close()
+                        return
+                    }
+                    if (value !== undefined) controller.enqueue(value)
+                } catch (error) {
+                    if (closed) return
+                    closed = true
+                    controller.error(error)
+                }
+            },
+            cancel(reason) {
+                if (closed) return
+                closed = true
+                // Detach this clone's tee branch without awaiting the registered Response's uncancelled sibling branch
+                void reader.cancel(reason).catch(() => {
+                    // allow-silent: Detaching a cancelled clone branch must not surface a late tee rejection
+                })
+            },
+        },
+        { highWaterMark: 0 },
+    )
+    return new Response(body, {
+        status: cloned.status,
+        statusText: cloned.statusText,
+        headers: cloned.headers,
+    })
 }
 
 /** A registered route with the abort signal the native entry point passes to next for interruption */
@@ -283,15 +308,7 @@ export class TestHttp implements TestRest {
     respond(matcher: TestRequestMatcher, response: TestResponse | TestResponder): InternalTestRoute {
         const matches = compileMatcher(matcher)
         validateResponse(response)
-        const route: Route = {
-            matches,
-            response,
-            cloneStatic: response instanceof Response ? staticResponseCloner(response) : undefined,
-            answered: [],
-            taken: 0,
-            waiters: new Set(),
-            active: true,
-        }
+        const route: Route = { matches, response, answered: [], taken: 0, waiters: new Set(), active: true }
         this.#routes.push(route)
         return Object.freeze({
             requests: () => Object.freeze([...route.answered]),
@@ -405,9 +422,10 @@ export class TestHttp implements TestRest {
             route.taken++
             waiter(recorded)
         }
-        const { response, cloneStatic } = route
-        // A registered Response answers every match with an independent body so unread cancellation never stalls on a tee
-        if (typeof response !== "function") return cloneStatic ? await settle(cloneStatic()) : toResponse(response)
+        const { response } = route
+        // A registered Response answers every match lazily without stalling unread cancellation on its tee
+        if (typeof response !== "function")
+            return response instanceof Response ? cloneStaticResponse(response) : toResponse(response)
         try {
             return toResponse(await settle(Promise.resolve(response(recorded))))
         } catch (error) {

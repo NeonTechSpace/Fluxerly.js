@@ -754,7 +754,8 @@ const bot = createTestBot({
                         id: bot.fixtures.nextId(),
                     })
                     await reply("BadGatewayFirst")
-                    await reply("HealthySecond")
+                    await reply("BrokenStreamSecond")
+                    await reply("HealthyThird")
                 },
             },
         },
@@ -818,8 +819,19 @@ bot.rest.respond(
     new Response("Bad Gateway", { status: 502, headers: { "content-type": "text/plain" } }),
 )
 bot.rest.respond(
-    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "HealthySecond",
-    new Response(JSON.stringify(bot.fixtures.message({ content: "HealthySecond" })), {
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "BrokenStreamSecond",
+    new Response(
+        new ReadableStream({
+            pull() {
+                throw new Error("stream pull failed")
+            },
+        }),
+        { status: 502, headers: { "content-type": "application/json" } },
+    ),
+)
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "HealthyThird",
+    new Response(JSON.stringify(bot.fixtures.message({ content: "HealthyThird" })), {
         status: 200,
         headers: { "content-type": "application/json" },
     }),
@@ -893,9 +905,10 @@ export default bot`,
         }
         const deleteReq = unreadTel.requests.find((req) => req.method === "DELETE")
         const badGatewayReq = unreadTel.requests.find((req) => req.body?.includes('"BadGatewayFirst"'))
-        const healthyReq = unreadTel.requests.find((req) => req.body?.includes('"HealthySecond"'))
-        const unreadLogs = unreadTel.logs.filter((entry) => entry.code === "rest.request").slice(-3)
-        assert.equal(unreadLogs.length, 3)
+        const brokenStreamReq = unreadTel.requests.find((req) => req.body?.includes('"BrokenStreamSecond"'))
+        const healthyReq = unreadTel.requests.find((req) => req.body?.includes('"HealthyThird"'))
+        const unreadLogs = unreadTel.logs.filter((entry) => entry.code === "rest.request").slice(-4)
+        assert.equal(unreadLogs.length, 4)
         assert.equal(deleteReq?.status, 200, `deleteReq status mismatch: ${JSON.stringify({ deleteReq, unreadLogs })}`)
         assert.equal(
             deleteReq?.requestId,
@@ -910,7 +923,17 @@ export default bot`,
         assert.equal(
             badGatewayReq?.requestId,
             unreadLogs[1]?.requestId,
-            `badGatewayReq swapped #requestId: ${JSON.stringify({ badGatewayReq, healthyReq, unreadLogs })}`,
+            `badGatewayReq swapped #requestId: ${JSON.stringify({ badGatewayReq, brokenStreamReq, healthyReq, unreadLogs })}`,
+        )
+        assert.equal(
+            brokenStreamReq?.status,
+            502,
+            `brokenStreamReq lost HTTP 502: ${JSON.stringify({ brokenStreamReq, unreadLogs })}`,
+        )
+        assert.equal(
+            brokenStreamReq?.requestId,
+            unreadLogs[2]?.requestId,
+            `brokenStreamReq lost #requestId: ${JSON.stringify({ brokenStreamReq, unreadLogs })}`,
         )
         assert.equal(
             healthyReq?.status,
@@ -919,8 +942,8 @@ export default bot`,
         )
         assert.equal(
             healthyReq?.requestId,
-            unreadLogs[2]?.requestId,
-            `healthyReq lost #requestId: ${JSON.stringify({ badGatewayReq, healthyReq, unreadLogs })}`,
+            unreadLogs[3]?.requestId,
+            `healthyReq lost #requestId: ${JSON.stringify({ badGatewayReq, brokenStreamReq, healthyReq, unreadLogs })}`,
         )
 
         // Re-load the interactive reaction/edit/delete bot for confirm/paginate tests

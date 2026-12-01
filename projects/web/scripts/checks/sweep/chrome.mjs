@@ -45,7 +45,6 @@ export function registerChromeParts(ctx) {
 
     part("tour", ["/", "/docs/commands/", "/does-not-exist/"], async (entries) => {
         // A first visit on each screen: the tip shows, around the switch, whole on the screen and goes for good
-        // Chunk by (route, touch, dpr) with LPT pixel-area balancing and reuse one context per chunk
         const byRoute = new Map(entries.map((route) => [route, []]))
         sizes.forEach((screen, index) => {
             const route = entries[index % entries.length]

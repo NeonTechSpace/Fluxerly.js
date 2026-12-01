@@ -581,6 +581,20 @@ test("response registrations match newest first, by method, RegExp, predicate an
     )
     const badGateway = await test.client.messages.send(fixtures.ids.channel, { content: "hi" })
     expect(badGateway.isErr() && badGateway.error).toMatchObject({ reason: "rejected", status: 502 })
+    // A registered static JSON 502 whose stream errors in pull() must keep HTTP 502 rather than becoming a statusless network failure
+    rest.respond(
+        "POST /channels/:id/messages",
+        new Response(
+            new ReadableStream({
+                pull() {
+                    throw new Error("stream read failed")
+                },
+            }),
+            { status: 502, headers: { "content-type": "application/json" } },
+        ),
+    )
+    const brokenStream = await test.client.messages.send(fixtures.ids.channel, { content: "broken stream" })
+    expect(brokenStream.isErr() && brokenStream.error).toMatchObject({ reason: "rejected", status: 502 })
     expect(newer.requests()).toHaveLength(1)
 
     for (const invalid of ["GET", "GET users", "GET /a /b", 42, { path: 1 }, { method: "G T", path: "/a" }])
