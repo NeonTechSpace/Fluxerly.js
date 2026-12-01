@@ -246,8 +246,10 @@ export function detectCliCapabilities(
 }
 
 const ansiSequencePattern =
-    // oxlint-disable-next-line no-control-regex -- Matches ANSI CSI, OSC/DCS/SOS/PM/APC control strings and ESC sequences
-    /(?:\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|[ -/]+[@-~]|[0-~])|\x9b[0-?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c))/g
+    // oxlint-disable-next-line no-control-regex -- Matches ANSI CSI, OSC/DCS/SOS/PM/APC control strings, ESC sequences and stray lead bytes
+    /(?:\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x90\x98\x9b-\x9f]*(?:\x07|\x1b\\|\x9c)|[ -/]+[0-~]|[0-~])|\x9b[0-?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x90\x98\x9b-\x9f]*(?:\x07|\x1b\\|\x9c)|[\x1b\x90\x98\x9b\x9d\x9e\x9f])/g
+
+const ansiSequenceStickyPattern = new RegExp(ansiSequencePattern.source, "y")
 
 /** Remove ANSI CSI, OSC, DCS/SOS/PM/APC and other ESC sequences from a string */
 export function stripAnsi(text: string): string {
@@ -293,12 +295,16 @@ export function truncateVisible(text: string, maxColumns: number, ellipsis = "â€
     let index = 0
     while (index < text.length && visible < budget) {
         if (isAnsiLeadCode(text.charCodeAt(index))) {
-            ansiSequencePattern.lastIndex = index
-            const match = ansiSequencePattern.exec(text)
-            if (match && match.index === index) {
+            ansiSequenceStickyPattern.lastIndex = index
+            const match = ansiSequenceStickyPattern.exec(text)
+            if (match) {
                 out += match[0]
-                if (match[0] === reset) styled = false
-                else if (match[0].startsWith("\x1b[") || match[0].startsWith("\x9b")) styled = true
+                if (match[0] === reset || match[0] === "\x9b0m") styled = false
+                else if (
+                    (match[0].startsWith("\x1b[") && match[0].length > 2) ||
+                    (match[0].startsWith("\x9b") && match[0].length > 1)
+                )
+                    styled = true
                 index += match[0].length
                 continue
             }

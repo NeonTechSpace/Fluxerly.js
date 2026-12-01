@@ -1,11 +1,12 @@
 import { setImmediate as turn } from "node:timers/promises"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Scope } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, References, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { Client, FailureReport, LogRecord, TypingStart } from "../../src/index.js"
 import type { EventContext, EventInvocation } from "../../src/events.js"
 import {
     commands as nativeCommands,
+    createClient as createNativeClient,
     type Client as NativeClient,
     type FailureReport as NativeFailureReport,
 } from "../../src/effect.js"
@@ -14,10 +15,12 @@ import type { ClientOwner } from "../../src/internal/client.js"
 import { currentOwnedWorker, type OwnedWorker } from "../../src/internal/client/ownership.js"
 import { clientServices } from "../../src/internal/client-registry.js"
 import { fiberRejectionScope, type RejectionScope } from "../../src/internal/rejection-scope.js"
+import { createSupervisor } from "../../src/internal/supervisor.js"
+import { platformSocketFactory } from "../../src/internal/transport/index.js"
 import { describeBothApis, setup, type FixtureClientOptions, type Mode } from "../support/both-apis.js"
 import type { ReceivedCommand } from "../support/gateway-server.js"
 import { sdkClock } from "../support/client-clock.js"
-import { startHostedLoopback } from "../support/instance.js"
+import { startHostedLoopback, startInstance } from "../support/instance.js"
 import { counters } from "../support/log-capture.js"
 
 vi.mock("ws", (original) => import("../support/ws-redirect.js").then((ws) => ws.redirectWebSocket(original)))
@@ -821,5 +824,195 @@ test("callbacks registered from inside a live native handler drop the registerin
                 expect(test.failures()).toEqual([])
             }),
         ),
+    )
+})
+
+test("native clients, schedulers, connect workers, discovery, supervisors and self-shutdown started inside a handler drop RejectionScope and OwnedWorker", async () => {
+    const { instance, gateway } = await startInstance()
+    const observed = new Map<
+        string,
+        { readonly worker: OwnedWorker | undefined; readonly rejection: RejectionScope | undefined }
+    >()
+    const recordFiber = (label: string, fiber: Fiber.Fiber<unknown, unknown> | undefined) => {
+        if (!fiber) return
+        observed.set(label, {
+            worker: currentOwnedWorker(fiber.context),
+            rejection: fiberRejectionScope(fiber.context),
+        })
+    }
+    const effectLogger = Logger.make((entry) => {
+        const annotations = entry.fiber.getRef(References.CurrentLogAnnotations)
+        const code = annotations["fluxerly.code"]
+        if (code === "lifecycle.shutdown" || code === "lifecycle.shutdownComplete")
+            recordFiber(String(code), entry.fiber)
+    })
+
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const outerScope = yield* Scope.make()
+                const innerScope = yield* Scope.make()
+                const outer = yield* createNativeClient({
+                    token: "outer-handler-client-token",
+                    instance: { url: instance, allowInsecure: true },
+                    logging: { dedupe: false },
+                }).pipe(Scope.provide(outerScope))
+
+                const channelId = "400"
+                const innerDone = yield* Deferred.make<void>()
+                const innerHookDone = yield* Deferred.make<void>()
+                const innerTimerDone = yield* Deferred.make<void>()
+                const discoverySeen = yield* Deferred.make<void>()
+                const countSeen = yield* Deferred.make<void>()
+                const releaseOuter = yield* Deferred.make<void>()
+                let outerWorker: OwnedWorker | undefined
+                let outerRejection: RejectionScope | undefined
+                let innerClient!: NativeClient
+
+                yield* outer
+                    .on("typingStart", (event) =>
+                        Effect.withFiber((fiber) =>
+                            Effect.gen(function* () {
+                                if (event.channelId !== channelId) return
+                                outerWorker = currentOwnedWorker(fiber.context)
+                                outerRejection = fiberRejectionScope(fiber.context)
+
+                                // 1. Client created inside a handler strips RejectionScope and OwnedWorker from setup, scheduler, discovery and connect worker
+                                innerClient = yield* createNativeClient({
+                                    token: "inner-handler-client-token",
+                                    instance: { url: instance, allowInsecure: true },
+                                    logging: { dedupe: false },
+                                    onError: () =>
+                                        Effect.withFiber((hookFiber) =>
+                                            Effect.sync(() => {
+                                                recordFiber("innerOnError", hookFiber)
+                                                Deferred.doneUnsafe(innerHookDone, Effect.void)
+                                            }),
+                                        ),
+                                    transport: {
+                                        fetch: (url, init) => {
+                                            if (url.endsWith("/.well-known/fluxer")) {
+                                                recordFiber("discovery", Fiber.getCurrent())
+                                                Deferred.doneUnsafe(discoverySeen, Effect.void)
+                                            }
+                                            return fetch(url, init)
+                                        },
+                                        webSocket: (url, options) => {
+                                            recordFiber("connectWorker", Fiber.getCurrent())
+                                            return platformSocketFactory(url, options)
+                                        },
+                                    },
+                                }).pipe(Scope.provide(innerScope))
+
+                                const innerOwner = clientServices(innerClient) as unknown as ClientOwner
+                                observed.set("innerLoggingContext", {
+                                    worker: innerOwner.logging.context
+                                        ? currentOwnedWorker(innerOwner.logging.context)
+                                        : undefined,
+                                    rejection: innerOwner.logging.context
+                                        ? fiberRejectionScope(innerOwner.logging.context)
+                                        : undefined,
+                                })
+
+                                // Trigger LogicalScheduler timer callback on the inner client
+                                innerOwner.logical.set(
+                                    () => {
+                                        recordFiber("logicalScheduler", Fiber.getCurrent())
+                                        Deferred.doneUnsafe(innerTimerDone, Effect.void)
+                                    },
+                                    0,
+                                    "test",
+                                )
+
+                                // Trigger client-level onError hook on the inner client
+                                innerOwner.failures.report({ kind: "observer", error: new Error("inner fault") })
+
+                                // Trigger shared InstanceResolver discovery and connect worker from inside the handler
+                                yield* innerClient.connect()
+
+                                // 2. Native supervisor created and auto-counted inside a handler strips RejectionScope and OwnedWorker
+                                const sup = yield* createSupervisor(
+                                    {
+                                        entry: "/tmp/unused-supervisor-entry.js",
+                                        totalShards: "auto",
+                                        processes: 1,
+                                        token: "supervisor-handler-client-token",
+                                        instance: { url: instance, allowInsecure: true },
+                                        transport: {
+                                            fetch: (url, init) => {
+                                                if (url.includes("/users/@me/guilds")) {
+                                                    recordFiber("supervisorCount", Fiber.getCurrent())
+                                                    Deferred.doneUnsafe(countSeen, Effect.void)
+                                                    return new Promise<Response>((_resolve, reject) => {
+                                                        init.signal?.addEventListener("abort", () =>
+                                                            reject(init.signal?.reason ?? new Error("aborted")),
+                                                        )
+                                                    })
+                                                }
+                                                return fetch(url, init)
+                                            },
+                                        },
+                                    },
+                                    true,
+                                )
+                                const supStart = yield* Effect.forkChild(Effect.exit(sup.start()))
+                                yield* Deferred.await(countSeen)
+                                yield* sup.shutdown()
+                                yield* Fiber.await(supStart)
+
+                                yield* Deferred.succeed(innerDone, undefined)
+                                yield* Deferred.await(releaseOuter)
+                                // 3. Self-shutdown forked from inside the handler also drops RejectionScope and OwnedWorker
+                                return yield* outer.shutdown()
+                            }),
+                        ),
+                    )
+                    .pipe(Scope.provide(outerScope))
+
+                yield* outer.connect()
+                offer(outer, channelId)
+                yield* Effect.all([
+                    Deferred.await(innerDone),
+                    Deferred.await(innerHookDone),
+                    Deferred.await(innerTimerDone),
+                    Deferred.await(discoverySeen),
+                ])
+
+                expect(outerWorker).toBeDefined()
+                expect(outerRejection).toBeDefined()
+                expect(gateway.commands.length).toBeGreaterThan(0)
+
+                for (const label of [
+                    "innerLoggingContext",
+                    "logicalScheduler",
+                    "discovery",
+                    "connectWorker",
+                    "supervisorCount",
+                ]) {
+                    const entry = observed.get(label)
+                    expect(entry, label).toBeDefined()
+                    expect(entry!.rejection, `${label} must not inherit RejectionScope`).toBeUndefined()
+                    expect(entry!.worker, `${label} must not inherit OwnedWorker`).toBeUndefined()
+                }
+                const hookEntry = observed.get("innerOnError")
+                expect(hookEntry).toBeDefined()
+                expect(hookEntry!.rejection).toBeUndefined()
+                expect(hookEntry!.worker).not.toBe(outerWorker)
+
+                yield* Deferred.succeed(releaseOuter, undefined)
+                yield* outer.waitForClose()
+                yield* outer.shutdown()
+                for (const label of ["lifecycle.shutdown", "lifecycle.shutdownComplete"]) {
+                    const entry = observed.get(label)
+                    expect(entry, label).toBeDefined()
+                    expect(entry!.rejection, `${label} must not inherit RejectionScope`).toBeUndefined()
+                    expect(entry!.worker, `${label} must not inherit OwnedWorker`).toBeUndefined()
+                }
+
+                yield* innerClient.shutdown()
+                yield* Scope.close(innerScope, Exit.void)
+                yield* Scope.close(outerScope, Exit.void)
+            }),
+        ).pipe(Effect.withLogger(effectLogger)),
     )
 })

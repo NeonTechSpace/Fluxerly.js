@@ -7,6 +7,7 @@
  * Instance-bound URLs use the advertised bases without refreshing discovery. Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
  */
 import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -21,8 +22,10 @@ import {
     RateLimitError,
 } from "#sdk/errors"
 import { TransportError, withDeadline } from "#sdk/internal/effect-failures"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { record } from "#sdk/internal/decode/primitives"
 import { suspendInput } from "#sdk/internal/defects"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { parseRetryAfterHeader } from "#sdk/internal/rest/classify"
 import { defaultRequestOptionKeys, isValidTimeoutMs } from "#sdk/internal/request-options"
 import { readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/response-json"
@@ -519,6 +522,8 @@ export class InstanceResolver {
                 ),
                 owner.scope,
                 { uninterruptible: true },
+            ).pipe(
+                Effect.updateContext((current: Context.Context<never>) => omitRejectionScope(omitOwnedWorker(current))),
             )
             task.fiber = fiber
             owner.#active = task

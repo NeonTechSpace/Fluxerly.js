@@ -222,7 +222,7 @@ function computeBranchBounds(branch: string): SemverBounds {
     let hasPrerelease = false
     let parsedAny = false
     for (const token of splitComparatorTokens(branch)) {
-        if (/^(?:\*|x|X)$/.test(token)) {
+        if (/^(?:\*|x|X)(?:\.(?:\*|x|X)){0,2}$/.test(token)) {
             parsedAny = true
             const zero: SemverTriple = { major: 0, minor: 0, patch: 0 }
             lower = lower === undefined || compareSemver(zero, lower) > 0 ? zero : lower
@@ -231,7 +231,8 @@ function computeBranchBounds(branch: string): SemverBounds {
         const parsed = parseComparatorToken(token)
         if (!parsed) continue
         parsedAny = true
-        if (parsed.version.prerelease !== undefined) hasPrerelease = true
+        if (parsed.version.prerelease !== undefined && !(parsed.operator === "<" && parsed.version.prerelease === "0"))
+            hasPrerelease = true
         const bounds = comparatorBounds(parsed.operator, parsed.version)
         if (bounds.lower !== undefined) {
             lower = lower === undefined || compareSemver(bounds.lower, lower) > 0 ? bounds.lower : lower

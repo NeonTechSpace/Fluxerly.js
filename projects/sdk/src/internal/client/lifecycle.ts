@@ -8,6 +8,7 @@
  */
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -26,12 +27,13 @@ import type { InstanceResolver } from "../instance.js"
 import { sdkVersion, type ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
 import type { ReactionCollector } from "../reaction-collector.js"
+import { omitRejectionScope } from "../rejection-scope.js"
 import type { RestOwner } from "../rest.js"
 import type { ScheduledTasks } from "../scheduled-tasks.js"
 import { drainWork } from "./drain.js"
 import type { BotIdentity } from "./identity.js"
 import { closeAll, defectsOnly, formatDuration, logShutdownEnd, logShutdownStart } from "./lifetime.js"
-import { currentOwnedWorker, type OwnedWorker } from "./ownership.js"
+import { currentOwnedWorker, omitOwnedWorker, type OwnedWorker } from "./ownership.js"
 import type { ShardCoordinator } from "./sharding.js"
 import type { ClientState, WorkerRun } from "./state.js"
 
@@ -331,6 +333,8 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                 ),
                 scope,
                 { uninterruptible: true },
+            ).pipe(
+                Effect.updateContext((current: Context.Context<never>) => omitRejectionScope(omitOwnedWorker(current))),
             )
             state.worker = { fiber, run }
             // A shutdown or pre-start cancellation can end the worker before its exit handler runs.
@@ -554,7 +558,11 @@ export function shutdownClient<M extends MessageCore>(host: LifecycleHost<M>, dr
                     Effect.andThen(
                         Effect.forkIn(performClientShutdown(host, drainMs), host.scope, {
                             startImmediately: drainMs === 0,
-                        }),
+                        }).pipe(
+                            Effect.updateContext((current: Context.Context<never>) =>
+                                omitRejectionScope(omitOwnedWorker(current)),
+                            ),
+                        ),
                     ),
                     Effect.tap(() =>
                         Effect.sync(() => {

@@ -18,7 +18,7 @@ import type { ClientCounters, ErrorInfo, LogCategory, LogLevel, LogRecord, LogSi
 import { ConfigurationError, FluxerlyError, type ConnectionError } from "#sdk/errors"
 import { record } from "./decode/primitives.js"
 import { readCaller, suspendMarked } from "./defects.js"
-import { supportsTerminalColor, supportsTerminalUnicode } from "./cli-theme.js"
+import { stripAnsi, supportsTerminalColor, supportsTerminalUnicode } from "./cli-theme.js"
 import { metrics } from "./metrics.js"
 import { maskedErrorCode, maskedSummary, maskPayload, maskText, maskValue } from "./masking.js"
 import { retryableConnection } from "./retryable-connection.js"
@@ -290,6 +290,45 @@ export function markSdkErrors(info: ErrorInfo | undefined, depth = 0): void {
 /** Most member errors of an AggregateError kept in ErrorInfo */
 const maximumMembers = 10
 
+/** Recursively freeze a freshly copied JSON value */
+function freezeDeep<T>(value: T): T {
+    if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+    if (Array.isArray(value)) for (const item of value) freezeDeep(item)
+    else for (const item of Object.values(value as Record<string, unknown>)) freezeDeep(item)
+    return Object.freeze(value)
+}
+
+/** Return a frozen masked copy of FluxerlyError.details using masking.ts key, header and text rules */
+function maskDetails(
+    details: Readonly<Record<string, unknown>>,
+    secrets: readonly string[],
+): Readonly<Record<string, unknown>> {
+    if (!record(details) || Object.keys(details).length === 0) return Object.freeze({})
+    try {
+        const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
+        if (record(parsed)) return freezeDeep(parsed)
+    } catch {
+        // allow-silent: Fall back to per-entry masking when details holds a hostile proxy or throwing getter
+    }
+    const masked: Record<string, unknown> = {}
+    for (const key of Object.keys(details)) {
+        const descriptor = Object.getOwnPropertyDescriptor(details, key)
+        if (descriptor === undefined || !("value" in descriptor)) continue
+        const entry = descriptor.value
+        try {
+            const parsed = JSON.parse(maskPayload({ [key]: entry }, secrets, Number.POSITIVE_INFINITY)) as unknown
+            if (record(parsed) && Object.hasOwn(parsed, key)) {
+                masked[key] = freezeDeep(parsed[key])
+                continue
+            }
+        } catch {
+            // allow-silent: Fall back to guarded text masking for an unserializable entry
+        }
+        if (entry !== undefined) masked[key] = maskValue(entry, secrets)
+    }
+    return Object.freeze(masked)
+}
+
 /** Structured SDK fields copied onto ErrorInfo for FluxerlyError values */
 function sdkErrorExtras(
     value: FluxerlyError,
@@ -298,12 +337,13 @@ function sdkErrorExtras(
 ): Pick<ErrorInfo, "hint" | "retryable" | "retryAfterMs" | "validationErrors" | "details"> {
     const retryAfterMs = ownRetryAfterMs(value)
     const validation = validationEntries(apiError, secrets)
+    const details = maskDetails(value.details, secrets)
     return {
         ...(value.hint === undefined ? {} : { hint: value.hint }),
         retryable: isRetryableSdkError(value),
         ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
         ...(validation.length > 0 ? { validationErrors: validation } : {}),
-        ...(Object.keys(value.details).length > 0 ? { details: value.details } : {}),
+        ...(Object.keys(details).length > 0 ? { details } : {}),
     }
 }
 
@@ -476,23 +516,14 @@ function detailText(value: unknown, secrets: readonly string[] = []): string {
     return typeof value === "string" ? maskText(value, secrets) : maskPayload(value, secrets)
 }
 
-const terminalEscapePattern =
-    // oxlint-disable-next-line no-control-regex -- Strips ANSI CSI, OSC, string and non-CSI escapes and stray ESC so untrusted text cannot spoof terminal styling
-    /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]+[0-~]|[0-~])|\x1b/g
-
-/** Strip raw ANSI escape sequences so untrusted text cannot inject terminal styling */
-function stripTerminalEscapes(text: string): string {
-    return text.replace(terminalEscapePattern, "")
-}
-
 /** Sanitize text for a single log line by stripping ANSI escapes and escaping carriage returns and newlines */
 function sanitizeSingleLine(text: string): string {
-    return stripTerminalEscapes(text).replace(/\r\n/g, "\\n").replace(/\r/g, "\\r").replace(/\n/g, "\\n")
+    return stripAnsi(text).replace(/\r\n/g, "\\n").replace(/\r/g, "\\r").replace(/\n/g, "\\n")
 }
 
 /** Sanitize multi-line text by stripping ANSI escapes, normalizing CRLF and escaping lone CR before splitting on LF */
 function sanitizeMultiLine(text: string): readonly string[] {
-    return stripTerminalEscapes(text).replaceAll("\r\n", "\n").replaceAll("\r", "\\r").split("\n")
+    return stripAnsi(text).replaceAll("\r\n", "\n").replaceAll("\r", "\\r").split("\n")
 }
 
 /** Format stack frames for display, collapsing consecutive SDK and Effect frames into summary lines */
@@ -758,7 +789,7 @@ function statusStyle(status: number): string {
 function formatFactValue(value: string | number | boolean | null): string {
     if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(1)
     if (typeof value === "string") {
-        const clean = stripTerminalEscapes(value)
+        const clean = stripAnsi(value)
         return /\s/.test(clean) ? JSON.stringify(clean) : sanitizeSingleLine(clean)
     }
     return String(value)
@@ -1313,7 +1344,9 @@ export class ClientLogger {
                     annotations[`${prefix}validationErrors`] = JSON.stringify(error.validationErrors)
                 for (const [key, value] of Object.entries(error.details ?? {}))
                     annotations[`${prefix}${key}`] =
-                        typeof value === "object" && value !== null ? detailText(value, this.#secrets) : value
+                        typeof value === "string" || (typeof value === "object" && value !== null)
+                            ? detailText(value, this.#secrets)
+                            : value
             }
         }
         annotateError(entry.error, "fluxerly.error.")

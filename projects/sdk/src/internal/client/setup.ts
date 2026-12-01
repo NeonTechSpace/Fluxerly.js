@@ -43,6 +43,7 @@ import { makeLogicalScheduler, type LogicalScheduler, type LogicalTimer } from "
 import { MemberChunkOwner, type MemberRequestGate } from "../member-chunks.js"
 import { PresenceOwner } from "../presence.js"
 import type { ReactionCollector } from "../reaction-collector.js"
+import { omitRejectionScope } from "../rejection-scope.js"
 import { RestOwner } from "../rest.js"
 import { ScheduledTasks } from "../scheduled-tasks.js"
 import type { Transport } from "../transport/index.js"
@@ -51,6 +52,7 @@ import type { BotIdentity } from "./identity.js"
 import type { ClientCaches } from "./intake.js"
 import type { LifecycleHost } from "./lifecycle.js"
 import type { ClientOperationHost } from "./operations.js"
+import { omitOwnedWorker } from "./ownership.js"
 import type { ShardLoopHost } from "./shard-loop.js"
 import { createShardLoopHost, ShardCoordinator } from "./sharding.js"
 import { ClientState } from "./state.js"
@@ -177,7 +179,7 @@ export function prepareClientCreation<F extends MessageFields | undefined = unde
         const configuration = yield* validateConfiguration<F>(raw, native)
         return yield* configuration.logging.provide(
             Effect.gen(function* () {
-                const context = yield* Effect.context<never>()
+                const context = omitRejectionScope(omitOwnedWorker(yield* Effect.context<never>()))
                 if (native) configuration.logging.context = context
                 else if (clock !== undefined) configuration.logging.clock = clock
                 const hook = createErrorHook(

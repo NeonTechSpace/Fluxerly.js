@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as Effect from "effect/Effect"
 import { ConfigurationError } from "#sdk/errors"
+import { normalizeToken } from "#sdk/internal/configuration"
 import { record, safeInteger, snapshotArray } from "#sdk/internal/decode/primitives"
 import { callerFields, readCaller } from "#sdk/internal/defects"
 import { loggingConfiguration, type ClientLogger } from "#sdk/internal/logging"
@@ -208,6 +209,12 @@ function childOutputMode(value: unknown): value is "prefix" | "inherit" | "ignor
     return value === "prefix" || value === "inherit" || value === "ignore"
 }
 
+function registerAutomaticToken(logger: ClientLogger, automatic: AutomaticPlan | undefined): void {
+    if (automatic === undefined) return
+    const token = normalizeToken(automatic.clientOptions.token)
+    if (typeof token === "string") logger.addSecret(token)
+}
+
 /**
  * Validate and snapshot supervisor configuration without creating a child process. Each caller field is read once, and
  * only the reads of the options are marked as application input, so a fault in the surrounding validation or logger
@@ -319,6 +326,7 @@ export function supervisorSettings(
         )
     const logger = loggingConfiguration(field("logging"), native)
     if (logger instanceof ConfigurationError) return Effect.fail(logger)
+    registerAutomaticToken(logger, automatic)
     return Effect.succeed(
         Object.freeze({
             entry,

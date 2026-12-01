@@ -1,7 +1,11 @@
+import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
+import { Effect } from "effect"
 import { expect, test, vi } from "vitest"
 import { supervisor } from "../../../src/index.js"
 import { maximumForwardedLineLength } from "../../../src/internal/supervisor.js"
+import { supervisorSettings } from "../../../src/internal/supervisor/options.js"
+import { forwardLines } from "../../../src/internal/supervisor/output.js"
 import { captureLogs } from "../../support/log-capture.js"
 import { requireBuiltSdk } from "../../support/built-sdk.js"
 
@@ -306,4 +310,85 @@ test("prefix output pauses a child stream while the parent stream applies backpr
         out.mockRestore()
         err.mockRestore()
     }
+})
+
+test("auto-sharding registers the normalized token on the supervisor logger and masks forwarded JSON and pretty output", async () => {
+    const token = "autoShardSupervisorCanarySecret99"
+    const makeConfig = (format: "json" | "pretty") =>
+        Effect.runSync(
+            supervisorSettings(
+                {
+                    entry,
+                    totalShards: "auto",
+                    processes: 1,
+                    token: `  "${token}"  `,
+                    logging: { format },
+                },
+                false,
+            ),
+        )
+
+    const jsonConfig = makeConfig("json")
+    expect(jsonConfig.logger.secrets).toContain(token)
+
+    const child = { id: "process-0", assignment: { totalShards: 1, shardIds: [0] } } as const
+
+    // JSON mode masks the registered auto-sharding token in plain childOutput messages
+    const jsonSource = new PassThrough()
+    const jsonTarget = new PassThrough()
+    const jsonChunks: string[] = []
+    jsonTarget.setEncoding("utf8")
+    jsonTarget.on("data", (chunk: string) => void jsonChunks.push(chunk))
+    const jsonDone = Promise.withResolvers<void>()
+    forwardLines({
+        stream: jsonSource,
+        target: jsonTarget,
+        name: "stdout",
+        configuration: child,
+        logger: jsonConfig.logger,
+        done: () => jsonDone.resolve(),
+    })
+    jsonSource.end(`unstructured child output leaked ${token}\n`)
+    await jsonDone.promise
+    const parsed = JSON.parse(jsonChunks.join("").trim()) as Record<string, unknown>
+    expect(parsed.code).toBe("supervisor.childOutput")
+    expect(parsed.message).toBe("unstructured child output leaked [redacted]")
+    expect(jsonChunks.join("")).not.toContain(token)
+
+    // Pretty mode passes logger.secrets into prettyLine so forwarded SDK error details mask the token
+    const prettyConfig = makeConfig("pretty")
+    expect(prettyConfig.logger.secrets).toContain(token)
+    const prettySource = new PassThrough()
+    const prettyTarget = new PassThrough()
+    const prettyChunks: string[] = []
+    prettyTarget.setEncoding("utf8")
+    prettyTarget.on("data", (chunk: string) => void prettyChunks.push(chunk))
+    const prettyDone = Promise.withResolvers<void>()
+    forwardLines({
+        stream: prettySource,
+        target: prettyTarget,
+        name: "stderr",
+        configuration: child,
+        logger: prettyConfig.logger,
+        done: () => prettyDone.resolve(),
+    })
+    const forwardedRecord = JSON.stringify({
+        time: "2026-12-01T00:00:00.000Z",
+        level: "error",
+        category: "events",
+        code: "events.handlerFailed",
+        message: "Child handler failed",
+        error: {
+            origin: "sdk",
+            name: "DetailError",
+            code: "test.detail",
+            message: "Detail failed",
+            details: { note: `carried ${token}` },
+        },
+    })
+    prettySource.end(`${forwardedRecord}\n`)
+    await prettyDone.promise
+    const rendered = prettyChunks.join("")
+    expect(rendered).toContain("note=carried [redacted]")
+    expect(rendered).not.toContain(token)
 })

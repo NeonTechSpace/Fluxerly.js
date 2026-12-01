@@ -4,6 +4,7 @@
  * Invariant: Adapters start nothing until the caller runs or consumes them, and scoped resources close with the caller's
  * scope or the stream's consumption. Implements [SDK contracts: Public API model](/docs/SDK-CONTRACTS.md#public-api-model)
  */
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
@@ -30,8 +31,10 @@ import { collect } from "#sdk/internal/collector"
 import { collectReactions } from "#sdk/internal/reaction-collector"
 import { effectInstance, type ResolvedInstance } from "#sdk/api/effect/instance"
 import type { ClientOwner } from "#sdk/internal/client"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { memberChunkStream } from "#sdk/internal/member-chunks"
 import { readInput } from "#sdk/internal/defects"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import type { RestCallArguments, RestCallInput, RestRequest, RestRoute, RestRouteResponse } from "#sdk/rest"
 
 export const nativeInstanceResolve = <M extends MessageCore>(owner: ClientOwner<M>) => {
@@ -121,6 +124,8 @@ const releaseWhenClosed = <A, E>(
               ),
               callerScope,
               { uninterruptible: true },
+          ).pipe(
+              Effect.updateContext((current: Context.Context<never>) => omitRejectionScope(omitOwnedWorker(current))),
           )
 
 /**

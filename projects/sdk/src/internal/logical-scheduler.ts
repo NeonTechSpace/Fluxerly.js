@@ -5,12 +5,15 @@
  */
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
+import { omitOwnedWorker } from "./client/ownership.js"
 import { nowMs } from "./clock.js"
 import { maskedSummary } from "./masking.js"
+import { omitRejectionScope } from "./rejection-scope.js"
 
 export type LogicalTimer = object
 
@@ -131,7 +134,9 @@ export const makeLogicalScheduler = (
     Effect.gen(function* () {
         const clock = yield* Clock.Clock
         const scheduler = new LogicalScheduler(clock, onFailure)
-        yield* Effect.forkIn(scheduler.run.pipe(Effect.interruptible), scope, { uninterruptible: true })
+        yield* Effect.forkIn(scheduler.run.pipe(Effect.interruptible), scope, { uninterruptible: true }).pipe(
+            Effect.updateContext((current: Context.Context<never>) => omitRejectionScope(omitOwnedWorker(current))),
+        )
         yield* Scope.addFinalizer(
             scope,
             Effect.sync(() => scheduler.close()),

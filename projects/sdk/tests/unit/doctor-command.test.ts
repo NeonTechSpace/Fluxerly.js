@@ -145,6 +145,11 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             ">6.9",
             "6.0.0 - 7.5.0",
             "npm:typescript@5.8.0",
+            "^7.0.0 || *.*.*",
+            "^7 || x.x",
+            "*.*",
+            "x.x.x",
+            "X.X",
         ]) {
             const project = temporaryDir()
             writeFileSync(
@@ -168,6 +173,7 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             ">6",
             ">=7.0.0",
             ">=7.0.0 <8.0.0",
+            ">=7.0.0 <8.0.0-0",
             ">=7.0.0 <=7.5",
             "7.0.0 - 7.5.0",
             "workspace:*",
@@ -222,6 +228,18 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             "^4.1.2-rc.1",
             "4.1.5-alpha.0",
             "^3 || ^4.1.2",
+            "^4.1.2 || x.x",
+            "^4.1.2 || *.*.*",
+            "x.x",
+            "*.*.*",
+            "X.x.X",
+            ">=4.1.2-0 <5.0.0-0",
+            ">=4.1.2 <=5.0.0-0",
+            ">=4.1.2 <5.0.0-rc.1",
+            ">=4.1.2 <4.2.0-alpha.1",
+            ">=4.1.2 <4.1.2-0",
+            ">=4.1.2 <5.1.0-0",
+            "<5.0.0-0",
         ]) {
             const project = temporaryDir()
             writeFileSync(
@@ -240,6 +258,9 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             "4.2.0",
             "^4.2",
             ">=4.1.2 <5.0.0",
+            ">=4.1.2 <5.0.0-0",
+            ">=4.1.2 <4.2.0-0",
+            ">=4.1.2 < 5.0.0-0",
             ">=4.1.2 <=4.1",
             ">=4.1.2 <=4",
             ">=4.1.2 <=4.5.0",

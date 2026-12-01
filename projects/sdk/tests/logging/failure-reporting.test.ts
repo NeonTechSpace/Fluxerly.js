@@ -547,3 +547,75 @@ test("FailureReport.describe({ color: true }) masks before ANSI styling so prose
     expect(detailColored).not.toContain(clientSecret)
     expect(detailColored).toContain(`note=${"\u001b[0m"}carried [redacted]`)
 })
+
+test("FailureReport.describe strips 8-bit C1 escapes and masks credential details across reports and error logs", async () => {
+    class DetailLeakError extends FluxerlyError {
+        readonly _tag = "DetailLeakError"
+    }
+    const clientSecret = "reportCanaryBotSecretToken42"
+    const records: LogRecord[] = []
+    const reports: FailureReport[] = []
+    const stub = createTestClient({
+        token: clientSecret,
+        logging: { dedupe: false, sink: (record) => void records.push(record) },
+    })
+    onTestFinished(() => stub.shutdown())
+    const errors = [
+        new Error("Alert \x9b31mSPOOFED\x9b0m \x9d0;hidden-title\x9c \x90hidden-dcs\x9c safe\x9d"),
+        new DetailLeakError("Detail leak check", {
+            code: "test.detailLeak",
+            details: {
+                token: "raw-detail-token",
+                apiKey: "raw-detail-apikey",
+                note: `saw ${clientSecret}`,
+                streamUsed: true,
+            },
+        }),
+    ]
+    stub.client.on(
+        "typingStart",
+        (event) => {
+            throw errors[event.timestamp - 1]
+        },
+        {
+            onError: (report) => {
+                reports.push(report)
+            },
+        },
+    )
+    stub.client.on("typingStart", (event) => {
+        throw errors[event.timestamp - 1]
+    })
+    await stub.ready()
+    stub.emit("TYPING_START", typing(1))
+    stub.emit("TYPING_START", typing(2))
+    await stub.idle()
+    await vi.waitFor(() => expect(reports).toHaveLength(2))
+    await vi.waitFor(() =>
+        expect(
+            records.filter((record) => record.code === "events.handlerFailed" && record.level === "error"),
+        ).toHaveLength(2),
+    )
+
+    const c1Described = reports[0]!.describe()
+    expect(c1Described).toContain("Alert SPOOFED")
+    expect(c1Described).toContain("safe")
+    for (const forbidden of ["hidden-title", "hidden-dcs", "\x9b", "\x9c", "\x9d", "\x90"])
+        expect(c1Described).not.toContain(forbidden)
+
+    const detailDescribed = reports[1]!.describe()
+    const detailRecord = records.find(
+        (record) => record.code === "events.handlerFailed" && record.error?.code === "test.detailLeak",
+    )!
+    expect(detailRecord.error?.details).toEqual({
+        token: "[redacted]",
+        apiKey: "[redacted]",
+        note: "saw [redacted]",
+        streamUsed: true,
+    })
+    for (const output of [detailDescribed, JSON.stringify(detailRecord)]) {
+        for (const secret of [clientSecret, "raw-detail-token", "raw-detail-apikey"])
+            expect(output).not.toContain(secret)
+    }
+    expect(stub.failures()).toHaveLength(2)
+})

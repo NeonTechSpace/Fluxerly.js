@@ -2,7 +2,7 @@ import { Cause, Effect, Logger, References } from "effect"
 import { inspect } from "node:util"
 import { afterEach, expect, test, vi } from "vitest"
 import { apiErrorDetail } from "../../src/api-errors.js"
-import { ApplicationError, ConfigurationError } from "../../src/errors.js"
+import { ApplicationError, ConfigurationError, FluxerlyError } from "../../src/errors.js"
 import { MessageError } from "../../src/message-errors.js"
 import { createClient, describeError, type LogRecord } from "../../src/index.js"
 import type { LogCode } from "../../src/internal/code-catalogue.js"
@@ -1117,4 +1117,154 @@ test("FLUXERLY_LOG_COLOR ignores Object.prototype property names with sdk.unknow
         if (stdoutTerminal) Object.defineProperty(process.stdout, "isTTY", stdoutTerminal)
         else delete (process.stdout as { isTTY?: boolean }).isTTY
     }
+})
+
+test("prettyLine, errorText and describeError strip 8-bit C1 sequences and ST terminators in linear time", () => {
+    const c1Message =
+        "head \x9b31mSPOOFED\x9b0m \x9d0;c1-title\x9c \x90dcs-secret\x9c \x98sos-secret\x9c \x9epm-secret\x9c \x9fapc-secret\x9c \x1b]0;esc-st\x9c tail\x9d"
+    const entry: LogRecord = {
+        time: "2026-12-01T00:00:00.000Z",
+        level: "error",
+        category: "events",
+        code: "events.handlerFailed",
+        message: "The messageCreate handler failed",
+        fields: { note: "tag \x9b32mgreen\x9b0m \x9d0;field-title\x9c" },
+        error: { origin: "application", name: "Error", message: c1Message },
+    }
+    const plain = prettyLine(entry, false)
+    const described = describeError(new Error(c1Message))
+    for (const output of [plain, described]) {
+        expect(output).toContain("head SPOOFED")
+        expect(output).toContain("tail")
+        for (const stripped of [
+            "c1-title",
+            "dcs-secret",
+            "sos-secret",
+            "pm-secret",
+            "apc-secret",
+            "esc-st",
+            "\x9b",
+            "\x9c",
+            "\x9d",
+            "\x90",
+            "\x98",
+            "\x9e",
+            "\x9f",
+        ])
+            expect(output).not.toContain(stripped)
+    }
+    expect(plain).not.toContain("field-title")
+
+    const start = performance.now()
+    const stress = describeError(new Error("\x9da".repeat(20_000)))
+    expect(performance.now() - start).toBeLessThan(1_000)
+    expect(stress).toContain("a".repeat(100))
+    expect(stress).not.toContain("\x9d")
+})
+
+test("FluxerlyError.details masks secrets and credential keys across sinks, JSON logs, pretty logs and native Effect annotations", async () => {
+    class DetailCanaryError extends FluxerlyError {
+        readonly _tag = "DetailCanaryError"
+    }
+    const clientSecret = "customClientCanarySecretToken99"
+    const nestedSecret = "nestedClientSecretCanaryValue88"
+    const rawToken = "short-raw-token"
+    const rawApiKey = "short-raw-apikey"
+    const rawPassword = "short-raw-password"
+    const rawAuth = "Basic dXNlcjpwYXNz"
+    const rawSecret = "short-raw-secret"
+    const failure = new DetailCanaryError("Operation failed", {
+        code: "test.detailMasking",
+        details: {
+            token: rawToken,
+            secret: rawSecret,
+            password: rawPassword,
+            apiKey: rawApiKey,
+            authorization: rawAuth,
+            note: `carried ${clientSecret}`,
+            nested: {
+                clientSecret: nestedSecret,
+                items: [`Authorization: Bot ${clientSecret}`, 42, true, null],
+            },
+            requiredPermissions: ["SendMessages"],
+            streamUsed: true,
+            read: true,
+            uploadSlotsBusy: false,
+            count: 7,
+            empty: null,
+        },
+    })
+    const input = {
+        level: "error",
+        category: "rest",
+        code: "rest.test" as LogCode,
+        message: "Request failed",
+        error: failure,
+    } as const
+
+    // 1. Custom sink receives a frozen masked details object while preserving non-secret structured facts
+    const sunk = collect({ dedupe: false })
+    sunk.logger.addSecret(clientSecret)
+    sunk.logger.log(input)
+    const sunkDetails = sunk.records[0]!.error!.details!
+    expect(Object.isFrozen(sunkDetails)).toBe(true)
+    expect(Object.isFrozen(sunkDetails.nested)).toBe(true)
+    expect(Object.isFrozen((sunkDetails.nested as { readonly items: readonly unknown[] }).items)).toBe(true)
+    expect(sunkDetails).toEqual({
+        token: "[redacted]",
+        secret: "[redacted]",
+        password: "[redacted]",
+        apiKey: "[redacted]",
+        authorization: "[redacted]",
+        note: "carried [redacted]",
+        nested: {
+            clientSecret: "[redacted]",
+            items: ["Authorization: [redacted]", 42, true, null],
+        },
+        requiredPermissions: ["SendMessages"],
+        streamUsed: true,
+        read: true,
+        uploadSlotsBusy: false,
+        count: 7,
+        empty: null,
+    })
+
+    // 2. JSON and pretty console outputs never emit raw details credentials
+    const printed: string[] = []
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => void printed.push(String(line)))
+    const jsonLogger = configured({ format: "json", dedupe: false })
+    jsonLogger.addSecret(clientSecret)
+    jsonLogger.log(input)
+    const parsedJson = JSON.parse(printed[0]!) as LogRecord
+    expect(parsedJson.error?.details).toEqual(sunkDetails)
+
+    const prettyLogger = configured({ format: "pretty", dedupe: false })
+    prettyLogger.addSecret(clientSecret)
+    prettyLogger.log(input)
+
+    // 3. Native Effect annotations mask string and object details while keeping primitive types
+    const annotations: Record<string, unknown>[] = []
+    const effectLogger = Logger.make((entry) => {
+        annotations.push({ ...entry.fiber.getRef(References.CurrentLogAnnotations) })
+    })
+    const nativeLogger = configured({ dedupe: false }, true)
+    nativeLogger.addSecret(clientSecret)
+    await Effect.runPromise(nativeLogger.logEffect(input).pipe(Effect.withLogger(effectLogger)))
+    expect(annotations[0]).toMatchObject({
+        "fluxerly.error.token": "[redacted]",
+        "fluxerly.error.secret": "[redacted]",
+        "fluxerly.error.password": "[redacted]",
+        "fluxerly.error.apiKey": "[redacted]",
+        "fluxerly.error.authorization": "[redacted]",
+        "fluxerly.error.note": "carried [redacted]",
+        "fluxerly.error.streamUsed": true,
+        "fluxerly.error.read": true,
+        "fluxerly.error.uploadSlotsBusy": false,
+        "fluxerly.error.count": 7,
+        "fluxerly.error.empty": null,
+    })
+
+    const allOutputs = [JSON.stringify(sunk.records), printed.join("\n"), JSON.stringify(annotations)].join("\n")
+    for (const secret of [clientSecret, nestedSecret, rawToken, rawApiKey, rawPassword, rawAuth, rawSecret])
+        expect(allOutputs).not.toContain(secret)
 })

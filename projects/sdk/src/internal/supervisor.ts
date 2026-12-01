@@ -14,13 +14,16 @@
  */
 import type { ChildProcess } from "node:child_process"
 import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import type { ConfigurationError } from "#sdk/errors"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { record } from "#sdk/internal/decode/primitives"
 import { suspendMarked } from "#sdk/internal/defects"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { admitReshard } from "#sdk/internal/sharding"
 import { SupervisorError, type SupervisorOptions, type SupervisorState, type SupervisorStatus } from "#sdk/supervisor"
 import {
@@ -159,7 +162,12 @@ export class SupervisorOwner {
             onExit: (exit) => this.#planned(exit, automatic.split),
         })
         const context = configuration.logger.context
-        const fiber = (context ? Effect.runForkWith(context) : Effect.runFork)(counting)
+        const sanitized = context ? omitRejectionScope(omitOwnedWorker(context)) : undefined
+        const fiber = (sanitized ? Effect.runForkWith(sanitized) : Effect.runFork)(
+            counting.pipe(
+                Effect.updateContext((current: Context.Context<never>) => omitRejectionScope(omitOwnedWorker(current))),
+            ),
+        )
         if (!this.#countSettled) this.#counting = fiber
     }
 
@@ -590,7 +598,7 @@ export function createSupervisor(
     return suspendMarked(() => supervisorSettings(options, native)).pipe(
         Effect.tap((configuration) =>
             Effect.withFiber((fiber) => {
-                if (native) configuration.logger.context = fiber.context
+                if (native) configuration.logger.context = omitRejectionScope(omitOwnedWorker(fiber.context))
                 return Effect.void
             }),
         ),

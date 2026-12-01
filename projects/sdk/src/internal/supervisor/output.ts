@@ -36,7 +36,12 @@ function sdkRecord(value: unknown): value is Record<string, unknown> {
 /** One child line in the parent's JSON Lines output. An SDK record gains a fields.child entry, another JSON object
  * passes through unchanged, and any other text becomes a supervisor.childOutput record, so the output stays valid
  */
-function jsonOutputLine(line: string, configuration: ChildConfiguration, stream: "stdout" | "stderr"): string {
+function jsonOutputLine(
+    line: string,
+    configuration: ChildConfiguration,
+    stream: "stdout" | "stderr",
+    secrets: readonly string[],
+): string {
     try {
         const value = JSON.parse(line) as unknown
         if (record(value)) {
@@ -52,7 +57,7 @@ function jsonOutputLine(line: string, configuration: ChildConfiguration, stream:
         level: stream === "stderr" ? "warn" : "info",
         category: "supervisor",
         code: "supervisor.childOutput",
-        message: maskText(line),
+        message: maskText(line, secrets),
         fields: { child: configuration.id, shards: configuration.assignment.shardIds.join(","), stream },
     })
 }
@@ -60,14 +65,14 @@ function jsonOutputLine(line: string, configuration: ChildConfiguration, stream:
 /** One child line in the parent's pretty output. An SDK record prints as the parent would print its own record,
  * and any other text keeps its content. Every printed line carries the label
  */
-function prettyOutputLine(line: string, label: string, color: boolean): string {
+function prettyOutputLine(line: string, label: string, color: boolean, secrets: readonly string[]): string {
     try {
         const value = JSON.parse(line) as unknown
         if (sdkRecord(value)) {
             const entry = value as unknown as LogRecord
             markSdkErrors(entry.error)
             if (Array.isArray(entry.otherErrors)) for (const other of entry.otherErrors) markSdkErrors(other)
-            return prettyLine(entry, color)
+            return prettyLine(entry, color, secrets)
                 .split("\n")
                 .map((part) => `${label} ${part}`)
                 .join("\n")
@@ -111,7 +116,9 @@ export function forwardLines(options: ForwardLinesOptions): () => void {
     }
     const emit = (line: string) => {
         const text =
-            format === "json" ? jsonOutputLine(line, configuration, name) : prettyOutputLine(line, label, color)
+            format === "json"
+                ? jsonOutputLine(line, configuration, name, logger.secrets)
+                : prettyOutputLine(line, label, color, logger.secrets)
         if (!target.write(`${text}\n`) && !finished && !stream.isPaused()) {
             stream.pause()
             if (!waitingDrain) {

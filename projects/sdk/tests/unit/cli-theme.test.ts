@@ -172,6 +172,33 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         expect(stripAnsi(truncated)).toBe("fluxerly …")
     })
 
+    test("stripAnsi and truncateVisible strip nF/stray C1 bytes in linear time without ReDoS", () => {
+        // nF sequence with 0-? final byte (DEC Special Graphics) and stray lead bytes
+        expect(stripAnsi("\x1b(0plain\x1b(B")).toBe("plain")
+        expect(stripAnsi("a\x1b\nb\x90c\x98d\x9b\ne\x9df\x9eg\x9fh")).toBe("a\nbcd\nefgh")
+        expect(stripAnsi("end\x1b\x9b")).toBe("end")
+
+        // Unmatched C1 OSC lead bytes must not trigger quadratic backtracking
+        const repeatedOsc = "\x9da".repeat(20_000)
+        const repeatedLeadOnly = "\x9d".repeat(262_144)
+        const start = performance.now()
+        expect(stripAnsi(repeatedOsc)).toBe("a".repeat(20_000))
+        expect(stripAnsi(repeatedLeadOnly)).toBe("")
+        const truncatedOsc = truncateVisible(repeatedOsc, 10, "…")
+        const truncatedLong = truncateVisible(`${"\x9d".repeat(50_000)}hello world`, 8, "…")
+        const elapsedMs = performance.now() - start
+
+        expect(elapsedMs).toBeLessThan(1_000)
+        expect(stripAnsi(truncatedOsc)).toBe("aaaaaaaaa…")
+        expect(visibleLength(truncatedOsc)).toBe(10)
+        expect(stripAnsi(truncatedLong)).toBe("hello w…")
+        expect(visibleLength(truncatedLong)).toBe(8)
+
+        // A stray C1 CSI byte does not open styling, while a real C1 CSI color sequence does
+        expect(truncateVisible("\x9b\nhello world", 6, "…")).not.toContain("\x1b[0m")
+        expect(truncateVisible("\x9b31mhello world", 6, "…")).toContain("\x1b[0m")
+    })
+
     test("createCliErrorWriter formats plain and styled error lines with optional hints", () => {
         const plainStreams = captureCliStreams()
         const plainWrite = createCliErrorWriter(plainStreams.errorOutput, { env: {}, platform: "linux" })
