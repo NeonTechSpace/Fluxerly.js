@@ -188,19 +188,21 @@ function createSemaphore(limit) {
     let free = Math.max(1, limit)
     const queue = []
     return async (work, priority = 0) => {
-        if (free === 0) {
+        if (free > 0) {
+            free -= 1
+        } else {
             await new Promise((done) => {
                 const index = queue.findIndex((entry) => entry.priority < priority)
                 if (index === -1) queue.push({ priority, done })
                 else queue.splice(index, 0, { priority, done })
             })
         }
-        free -= 1
         try {
             return await work()
         } finally {
-            free += 1
-            queue.shift()?.done()
+            const next = queue.shift()
+            if (next) next.done()
+            else free += 1
         }
     }
 }

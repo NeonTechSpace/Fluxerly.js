@@ -37,7 +37,15 @@ const releaseInputFiles = [
 ]
 
 export function isGenerateCacheEnabled(env = process.env) {
-    return !env.CI && env.FLUXERLY_CLEAN_CACHE !== "1" && env.FLUXERLY_CLEAN_BUILD !== "1"
+    return (
+        !env.CI &&
+        env.FLUXERLY_CLEAN_CACHE !== "1" &&
+        env.FLUXERLY_CLEAN_BUILD !== "1" &&
+        !env.DOCS_SDK_ROUTES &&
+        !env.FLUXER_ENDPOINT_DOCS_DIR &&
+        !env.FLUXER_OPENAPI_FILE &&
+        !env.FLUXER_UPSTREAM_CACHE
+    )
 }
 
 function readGitHead(directory) {
@@ -181,6 +189,18 @@ async function readStamp(cacheFile) {
     return { version: stampVersion, outputs: {} }
 }
 
+async function clearStamp(cacheFile, resolvedOut) {
+    const current = await readStamp(cacheFile)
+    if (!Object.hasOwn(current.outputs, resolvedOut)) return
+    const nextOutputs = { ...current.outputs }
+    delete nextOutputs[resolvedOut]
+    const directory = dirname(cacheFile)
+    await mkdir(directory, { recursive: true })
+    const tempFile = join(directory, `.stamp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
+    await writeFile(tempFile, JSON.stringify({ version: stampVersion, outputs: nextOutputs }, null, 2) + "\n")
+    await rename(tempFile, cacheFile)
+}
+
 async function writeStamp(cacheFile, resolvedOut, hash) {
     const directory = dirname(cacheFile)
     await mkdir(directory, { recursive: true })
@@ -280,6 +300,10 @@ export async function generate(
             return { skipped: true, hash: inputHash }
         }
     }
+
+    // Drop any previous stamp for this output before overwriting so a clean or --with-pending run can never leave an older
+    // matching stamp behind for a later cached run
+    await clearStamp(cacheFile, resolvedOut)
 
     if (runGeneration) {
         await runGeneration({ out: resolvedOut, withPending, env })

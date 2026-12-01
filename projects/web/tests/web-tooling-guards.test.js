@@ -391,11 +391,36 @@ test("generate.mjs caches identical inputs, invalidates on any input or output c
     assert.equal(afterEmpty.skipped, false)
     assert.equal(runs, beforeMissing + 2)
 
-    // Clean flags and CI bypass reading and writing the cache
+    // Clean flags, CI and upstream/route overrides bypass reading and writing the cache
     assert.equal(isGenerateCacheEnabled({}), true)
     assert.equal(isGenerateCacheEnabled({ CI: "1" }), false)
     assert.equal(isGenerateCacheEnabled({ FLUXERLY_CLEAN_CACHE: "1" }), false)
     assert.equal(isGenerateCacheEnabled({ FLUXERLY_CLEAN_BUILD: "1" }), false)
+    assert.equal(isGenerateCacheEnabled({ DOCS_SDK_ROUTES: "/tmp/routes.json" }), false)
+    assert.equal(isGenerateCacheEnabled({ FLUXER_ENDPOINT_DOCS_DIR: "/tmp/docs" }), false)
+    assert.equal(isGenerateCacheEnabled({ FLUXER_OPENAPI_FILE: "/tmp/openapi.json" }), false)
+    assert.equal(isGenerateCacheEnabled({ FLUXER_UPSTREAM_CACHE: "/tmp/cache" }), false)
+
+    // A clean --with-pending run must clear any earlier cached stamp for the same output so a later normal run regenerates
+    const pendingStampFile = join(workspaceDir, "pending-invalidation-stamp.json")
+    const normalFirst = await generate(outDir, runOptions({ withPending: false, cacheFile: pendingStampFile }))
+    assert.equal(normalFirst.skipped, false)
+    const normalHit = await generate(outDir, runOptions({ withPending: false, cacheFile: pendingStampFile }))
+    assert.equal(normalHit.skipped, true)
+    const cleanPending = await generate(
+        outDir,
+        runOptions({ withPending: true, env: { FLUXERLY_CLEAN_BUILD: "1" }, cacheFile: pendingStampFile }),
+    )
+    assert.equal(cleanPending.skipped, false)
+    const normalAfterCleanPending = await generate(
+        outDir,
+        runOptions({ withPending: false, cacheFile: pendingStampFile }),
+    )
+    assert.equal(
+        normalAfterCleanPending.skipped,
+        false,
+        "A clean --with-pending run must invalidate the earlier withPending:false stamp so ordinary local runs do not reuse Unreleased notes",
+    )
 
     for (const bypassEnv of [{ CI: "1" }, { FLUXERLY_CLEAN_CACHE: "1" }, { FLUXERLY_CLEAN_BUILD: "1" }]) {
         const cleanCacheFile = join(workspaceDir, `unused-cache-${Object.keys(bypassEnv)[0]}.json`)

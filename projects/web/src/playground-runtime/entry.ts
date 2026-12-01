@@ -801,21 +801,58 @@ function buildPersonas(fixtures: DefaultTestBot["fixtures"]): {
     }
 }
 
-function trackResponseBody(response: Response, onBodyDone: () => void): Response {
+const nullBodyStatuses = new Set([204, 205, 304])
+
+function isValidTestResponseDescription(
+    value: unknown,
+): value is { readonly status?: number; readonly headers?: Record<string, string>; readonly body?: unknown } {
+    if (typeof value !== "object" || value === null) return false
+    const desc = value as { readonly status?: unknown; readonly headers?: unknown; readonly body?: unknown }
+    if (
+        desc.status !== undefined &&
+        (typeof desc.status !== "number" ||
+            !Number.isSafeInteger(desc.status) ||
+            desc.status < 200 ||
+            desc.status > 599)
+    ) {
+        return false
+    }
+    if (desc.status !== undefined && nullBodyStatuses.has(desc.status) && desc.body !== undefined) {
+        return false
+    }
+    if (
+        desc.headers !== undefined &&
+        (typeof desc.headers !== "object" ||
+            desc.headers === null ||
+            Array.isArray(desc.headers) ||
+            Object.values(desc.headers).some((entry) => typeof entry !== "string"))
+    ) {
+        return false
+    }
+    return true
+}
+
+function trackResponseBody(
+    response: Response,
+    headersLogIndex: number,
+    onBodyDone: (overrideMinLogIndex?: number) => void,
+): Response {
     const originalBody = response.body
     if (!originalBody || typeof ReadableStream !== "function") {
         onBodyDone()
         return response
     }
     let done = false
-    const finish = () => {
+    let pulled = false
+    const finish = (overrideMinLogIndex?: number) => {
         if (done) return
         done = true
-        onBodyDone()
+        onBodyDone(overrideMinLogIndex)
     }
     const reader = originalBody.getReader()
     const trackedBody = new ReadableStream<Uint8Array>({
         async pull(controller) {
+            pulled = true
             try {
                 const { done: streamDone, value } = await reader.read()
                 if (streamDone) {
@@ -829,9 +866,14 @@ function trackResponseBody(response: Response, onBodyDone: () => void): Response
                 controller.error(error)
             }
         },
-        cancel(reason) {
-            finish()
-            return reader.cancel(reason)
+        async cancel(reason) {
+            // Wait for delayed stream cancellation to settle before recording completion. If no chunk was ever
+            // pulled (unread body cancelled by attempt.ts finalizer after rest.request logged), keep headersLogIndex
+            try {
+                return await reader.cancel(reason)
+            } finally {
+                finish(pulled ? undefined : headersLogIndex)
+            }
         },
     })
     return new Response(trackedBody, {
@@ -851,9 +893,20 @@ function wrapSandboxRest(
             matcher: fluxerlyTesting.TestRequestMatcher,
             response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
         ) {
-            if (typeof response !== "function") return rest.respond(matcher, response)
+            // Preserve eager SDK validation on invalid static responses (consumed Response or invalid description)
+            let responder: fluxerlyTesting.TestResponder
+            if (typeof response === "function") {
+                responder = response
+            } else if (response instanceof Response) {
+                if (response.bodyUsed) return rest.respond(matcher, response)
+                responder = () => response.clone()
+            } else if (isValidTestResponseDescription(response)) {
+                responder = () => response
+            } else {
+                return rest.respond(matcher, response)
+            }
             return rest.respond(matcher, (request) => {
-                const recordCompletion = (result?: unknown) => {
+                const recordCompletion = (result?: unknown, overrideMinLogIndex?: number) => {
                     const existing = state.requestMeta.get(request)
                     let resolvedStatus = existing?.status
                     if (resolvedStatus === undefined) {
@@ -876,23 +929,38 @@ function wrapSandboxRest(
                     state.requestMeta.set(request, {
                         ...(existing ?? { faultInjected: false }),
                         ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
-                        minLogIndex: getLogs().length,
+                        minLogIndex: overrideMinLogIndex ?? getLogs().length,
                         completedSeq: ++state.completedSeq,
                     })
                 }
                 const finalize = (resolved: fluxerlyTesting.TestResponse): fluxerlyTesting.TestResponse => {
+                    const headersLogIndex = getLogs().length
                     if (resolved instanceof Response) {
                         if (resolved.bodyUsed) {
                             recordCompletion(resolved)
                             return resolved
                         }
-                        return trackResponseBody(resolved, () => recordCompletion(resolved))
+                        return trackResponseBody(resolved, headersLogIndex, (overrideMinLogIndex) =>
+                            recordCompletion(resolved, overrideMinLogIndex),
+                        )
+                    }
+                    if (isValidTestResponseDescription(resolved)) {
+                        const status = resolved.status ?? (resolved.body === undefined ? 204 : 200)
+                        const bodyText = resolved.body === undefined ? null : JSON.stringify(resolved.body)
+                        const headers =
+                            resolved.body === undefined
+                                ? { ...resolved.headers }
+                                : { "content-type": "application/json", ...resolved.headers }
+                        const wrapped = new Response(bodyText, { status, headers })
+                        return trackResponseBody(wrapped, headersLogIndex, (overrideMinLogIndex) =>
+                            recordCompletion(wrapped, overrideMinLogIndex),
+                        )
                     }
                     recordCompletion(resolved)
                     return resolved
                 }
                 try {
-                    const out = response(request)
+                    const out = responder(request)
                     if (
                         out !== null &&
                         (typeof out === "object" || typeof out === "function") &&
@@ -900,7 +968,14 @@ function wrapSandboxRest(
                         typeof (out as PromiseLike<unknown>).then === "function"
                     ) {
                         return (out as Promise<fluxerlyTesting.TestResponse>).then(
-                            (resolved) => finalize(resolved),
+                            (resolved) => {
+                                try {
+                                    return finalize(resolved)
+                                } catch (error) {
+                                    recordCompletion()
+                                    throw error
+                                }
+                            },
                             (error) => {
                                 recordCompletion()
                                 throw error

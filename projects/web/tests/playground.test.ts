@@ -722,6 +722,139 @@ export default bot`,
             `StreamSlow swapped #requestId: ${JSON.stringify({ streamSendReqs, streamRestLogs })}`,
         )
 
+        // Registered static Response objects and delayed cancellation of oversized responses must not swap #requestId
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { setTimeout as delay } from "node:timers/promises"
+import { createTestBot } from "@neontechspace/fluxerly/testing"
+
+const bot = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            staticRace: {
+                execute: async ({ client, reply }) => {
+                    await Promise.all([reply("SlowFirst"), client.messages.send(bot.fixtures.ids.channel, { content: "StaticSecond" })])
+                },
+            },
+            cancelRace: {
+                execute: async ({ client, reply }) => {
+                    await Promise.all([
+                        reply("OversizedSlowCancel"),
+                        client.messages.send(bot.fixtures.ids.channel, { content: "QuickOk" }),
+                    ])
+                },
+            },
+        },
+    },
+})
+
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "SlowFirst",
+    async () => {
+        await delay(40)
+        return new Response(JSON.stringify(bot.fixtures.message({ content: "SlowFirst" })), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        })
+    },
+)
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "StaticSecond",
+    new Response(JSON.stringify(bot.fixtures.message({ content: "StaticSecond" })), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+    }),
+)
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "OversizedSlowCancel",
+    () => {
+        const chunk = new TextEncoder().encode("x".repeat(1024 * 1024))
+        let sent = 0
+        const stream = new ReadableStream({
+            pull(controller) {
+                sent += 1
+                if (sent <= 32) controller.enqueue(chunk)
+                else controller.close()
+            },
+            async cancel() {
+                await delay(50)
+            },
+        })
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } })
+    },
+)
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "QuickOk",
+    async () => {
+        await delay(15)
+        return new Response(JSON.stringify(bot.fixtures.message({ content: "QuickOk" })), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        })
+    },
+)
+
+export default bot`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!staticRace" })
+        const staticSay = await sandbox.nextMessage("sayResult")
+        assert.equal(staticSay.ok, true, `staticRace say failed: ${JSON.stringify(staticSay.error)}`)
+        const staticTel = staticSay.telemetry as {
+            requests: { method: string; path: string; status?: number; requestId?: number; body?: string }[]
+            logs: { code: string; status?: number; requestId?: number }[]
+        }
+        const staticReqs = staticTel.requests.filter(
+            (req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path),
+        )
+        const slowFirstReq = staticReqs.find((req) => req.body?.includes('"SlowFirst"'))
+        const staticSecondReq = staticReqs.find((req) => req.body?.includes('"StaticSecond"'))
+        const staticRestLogs = staticTel.logs.filter((entry) => entry.code === "rest.request")
+        assert.equal(staticRestLogs.length, 2)
+        // StaticSecond finished immediately -> first log belongs to StaticSecond; SlowFirst finished second -> second log
+        assert.equal(staticSecondReq?.requestId, staticRestLogs[0]?.requestId)
+        assert.equal(slowFirstReq?.requestId, staticRestLogs[1]?.requestId)
+
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!cancelRace" })
+        const cancelSay = await sandbox.nextMessage("sayResult")
+        assert.equal(cancelSay.ok, true, `cancelRace say failed: ${JSON.stringify(cancelSay.error)}`)
+        const cancelTel = cancelSay.telemetry as {
+            requests: { method: string; path: string; status?: number; requestId?: number; body?: string }[]
+            logs: { code: string; status?: number; requestId?: number }[]
+        }
+        const cancelReqs = cancelTel.requests.filter(
+            (req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path),
+        )
+        const oversizedReq = cancelReqs.find((req) => req.body?.includes('"OversizedSlowCancel"'))
+        const quickOkReq = cancelReqs.find((req) => req.body?.includes('"QuickOk"'))
+        const cancelRestLogs = cancelTel.logs.filter((entry) => entry.code === "rest.request").slice(-2)
+        assert.equal(cancelRestLogs.length, 2)
+        // QuickOk finishes at ~15 ms while OversizedSlowCancel waits ~50 ms in reader.cancel() before logging
+        assert.equal(
+            quickOkReq?.status,
+            200,
+            `cancelRace mismatch: ${JSON.stringify({ cancelReqs, cancelRestLogs, allLogs: cancelTel.logs })}`,
+        )
+        assert.equal(
+            oversizedReq?.status,
+            200,
+            `cancelRace mismatch: ${JSON.stringify({ cancelReqs, cancelRestLogs, allLogs: cancelTel.logs })}`,
+        )
+        assert.equal(
+            quickOkReq?.requestId,
+            cancelRestLogs[0]?.requestId,
+            `cancelRace id mismatch: ${JSON.stringify({ cancelReqs, cancelRestLogs })}`,
+        )
+        assert.equal(
+            oversizedReq?.requestId,
+            cancelRestLogs[1]?.requestId,
+            `cancelRace id mismatch: ${JSON.stringify({ cancelReqs, cancelRestLogs })}`,
+        )
+
         // Re-load the interactive reaction/edit/delete bot for confirm/paginate tests
         sandbox.send({
             type: "run",

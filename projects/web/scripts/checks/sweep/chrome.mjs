@@ -62,30 +62,43 @@ export function registerChromeParts(ctx) {
         jobs.sort((a, b) => b.area - a.area)
         await inParallel(jobs, async ({ route, screens: chunk }) => {
             // The tip has nothing to do with the 3D sky, which on a machine without a graphics card can hold a huge screen for many seconds
-            const { context, page } = await openPage(chunk[0], null, { tour: true, webgl: false, blankImages: true })
+            const { context, page: firstPage } = await openPage(chunk[0], null, {
+                tour: true,
+                webgl: false,
+                blankImages: true,
+            })
+            let page = firstPage
             try {
-                await page.clock.install()
                 for (let index = 0; index < chunk.length; index++) {
                     const screen = chunk[index]
-                    if (index === 0) {
-                        await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                    } else {
-                        // Reset running clock, pointer, storage, scroll and viewport cleanly before reloading as a fresh first visit
-                        await page.clock.resume()
-                        await page.mouse.move(0, 0)
+                    if (index > 0) {
+                        // Clear storage on the warm context and open a fresh page with a brand-new fake clock for each screen
                         await page.evaluate(
                             ([seenKey, modeKey]) => {
                                 try {
                                     localStorage.removeItem(seenKey)
                                     localStorage.removeItem(modeKey)
                                 } catch {}
-                                window.scrollTo({ top: 0, left: 0, behavior: "instant" })
                             },
                             [tourKey, experienceKey],
                         )
+                        await page.close()
+                        page = await context.newPage()
                         await page.setViewportSize({ width: screen.width, height: screen.height })
-                        await page.reload({ waitUntil: "load" })
+                        page.on("pageerror", (error) =>
+                            report(`page error: ${error.message.slice(0, 120)}`, `${screen.width}x${screen.height}`),
+                        )
+                        await page.addInitScript(() => {
+                            const getContext = HTMLCanvasElement.prototype.getContext
+                            HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+                                return typeof kind === "string" && kind.includes("webgl")
+                                    ? null
+                                    : getContext.call(this, kind, ...rest)
+                            }
+                        })
                     }
+                    await page.clock.install()
+                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     const where = `${screen.name} ${route}`
                     // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
                     await page.clock.fastForward(1400)
