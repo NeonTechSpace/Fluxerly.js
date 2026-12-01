@@ -574,6 +574,13 @@ test("response registrations match newest first, by method, RegExp, predicate an
     // A registered Response answers repeatedly with its own copy each time
     expect(await settle(test.client.users.fetch(fixtures.ids.user))).toMatchObject({ username: "raw" })
     expect(await settle(test.client.users.fetch(fixtures.ids.user))).toMatchObject({ username: "raw" })
+    // A registered static Response whose body is left unread (non-JSON error) must cancel cleanly without stalling on a tee
+    rest.respond(
+        "POST /channels/:id/messages",
+        new Response("Bad Gateway", { status: 502, headers: { "content-type": "text/plain" } }),
+    )
+    const badGateway = await test.client.messages.send(fixtures.ids.channel, { content: "hi" })
+    expect(badGateway.isErr() && badGateway.error).toMatchObject({ reason: "rejected", status: 502 })
     expect(newer.requests()).toHaveLength(1)
 
     for (const invalid of ["GET", "GET users", "GET /a /b", 42, { path: 1 }, { method: "G T", path: "/a" }])
