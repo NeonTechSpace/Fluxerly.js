@@ -152,7 +152,15 @@ export type BotCommandCallbackServices<O> =
                             ? never
                             : R
                         : never
-                    : never
+                    : unknown extends Commands
+                      ? never
+                      : Commands extends Readonly<Record<string, unknown>>
+                        ? BatchRequirements<Commands> extends infer BR
+                            ? unknown extends BR
+                                ? never
+                                : BR
+                            : never
+                        : never
                 : never)
         : never
 
@@ -194,26 +202,28 @@ export interface BotCommandsOptions<
               PrefixCommandBatch<M, S, G> & {
                   /** Rejects function values on the batch branch so a malformed router callback fails typechecking */
                   readonly [Symbol.hasInstance]?: never
-              } & (NoInfer<C> extends infer Batch
-                  ? Batch extends unknown
-                      ? {
-                            readonly [K in keyof Batch]: Record<
-                                Batch[K] extends infer Entry
-                                    ? Entry extends unknown
-                                        ? Exclude<
-                                              keyof Entry,
-                                              keyof Omit<
-                                                  PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
-                                                  "name"
-                                              >
-                                          >
-                                        : never
-                                    : never,
-                                never
-                            >
-                        }
-                      : never
-                  : never))
+              } & {
+                  readonly [
+                      K in NoInfer<C> extends infer Batch ? (Batch extends unknown ? keyof Batch : never) : never
+                  ]?: Record<
+                      NoInfer<C> extends infer Batch
+                          ? Batch extends unknown
+                              ? Batch[K & keyof Batch] extends infer Entry
+                                  ? Entry extends unknown
+                                      ? Exclude<
+                                            keyof Entry,
+                                            keyof Omit<
+                                                PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                                "name"
+                                            >
+                                        >
+                                      : never
+                                  : never
+                              : never
+                          : never,
+                      never
+                  >
+              })
         | ((router: PrefixCommandRouter<never, M>) => PrefixCommandRouter<RouterServices, M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
@@ -605,6 +615,89 @@ export function defineBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                      ? Batch extends unknown
+                          ? unknown extends Batch
+                              ? never
+                              : Batch extends (...args: never[]) => unknown
+                                ? never
+                                : Batch[keyof Batch] extends infer Entry
+                                  ? Entry extends unknown
+                                      ? unknown extends Entry
+                                          ? never
+                                          : Exclude<
+                                                keyof Entry,
+                                                keyof Omit<
+                                                    PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                                    "name"
+                                                >
+                                            >
+                                      : never
+                                  : never
+                          : never
+                      : never
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows "name" and unknown command keys on any member of an inline or union-typed commands batch */
+                  readonly commands?: {
+                      /** Batch entries checked against PrefixCommand keys excluding "name" */
+                      readonly commands?: {
+                          readonly [
+                              K in unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : keyof Batch
+                                            : never
+                                        : never
+                                    : never
+                          ]?: Record<
+                              unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : Batch[K & keyof Batch] extends infer Entry
+                                                    ? Entry extends unknown
+                                                        ? unknown extends Entry
+                                                            ? never
+                                                            : Exclude<
+                                                                  keyof Entry,
+                                                                  keyof Omit<
+                                                                      PrefixCommand<
+                                                                          unknown,
+                                                                          unknown,
+                                                                          CommandArgumentSchema,
+                                                                          MessageCore
+                                                                      >,
+                                                                      "name"
+                                                                  >
+                                                              >
+                                                        : never
+                                                    : never
+                                            : never
+                                        : never
+                                    : never,
+                              never
+                          >
+                      }
+                  }
               }),
     // Events and commands keep their own inferred types rather than intersections, so runBot and createTestBot infer
     // the same event handlers, commands and callback services from defined options as from inline ones
@@ -758,6 +851,89 @@ export function runBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                      ? Batch extends unknown
+                          ? unknown extends Batch
+                              ? never
+                              : Batch extends (...args: never[]) => unknown
+                                ? never
+                                : Batch[keyof Batch] extends infer Entry
+                                  ? Entry extends unknown
+                                      ? unknown extends Entry
+                                          ? never
+                                          : Exclude<
+                                                keyof Entry,
+                                                keyof Omit<
+                                                    PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                                    "name"
+                                                >
+                                            >
+                                      : never
+                                  : never
+                          : never
+                      : never
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows "name" and unknown command keys on any member of an inline or union-typed commands batch */
+                  readonly commands?: {
+                      /** Batch entries checked against PrefixCommand keys excluding "name" */
+                      readonly commands?: {
+                          readonly [
+                              K in unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : keyof Batch
+                                            : never
+                                        : never
+                                    : never
+                          ]?: Record<
+                              unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : Batch[K & keyof Batch] extends infer Entry
+                                                    ? Entry extends unknown
+                                                        ? unknown extends Entry
+                                                            ? never
+                                                            : Exclude<
+                                                                  keyof Entry,
+                                                                  keyof Omit<
+                                                                      PrefixCommand<
+                                                                          unknown,
+                                                                          unknown,
+                                                                          CommandArgumentSchema,
+                                                                          MessageCore
+                                                                      >,
+                                                                      "name"
+                                                                  >
+                                                              >
+                                                        : never
+                                                    : never
+                                            : never
+                                        : never
+                                    : never,
+                              never
+                          >
+                      }
+                  }
               }),
 ): Effect.Effect<
     void,

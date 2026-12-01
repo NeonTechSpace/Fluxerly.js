@@ -1381,3 +1381,140 @@ test("independent default-API callbacks do not inherit an active handler Rejecti
     expect(records.filter((record) => record.code === "rest.rejected")).toHaveLength(labels.length)
     expect(test.failures()).toHaveLength(1)
 })
+
+test("default-API message cleanup onProgress callbacks do not inherit an active handler RejectionScope or have 403 rest.rejected warnings suppressed or claimed", async () => {
+    const forbidden = () => ({ status: 403, body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" } })
+    const records: LogRecord[] = []
+    const test = createDefaultTestClient({
+        gateway: { ignoredEvents: [] },
+        logging: { dedupe: false, sink: (record) => void records.push(record) },
+    })
+    onTestFinished(() => test.shutdown())
+
+    const channelId = test.fixtures.ids.channel
+    const authorId = test.fixtures.ids.user
+    const triggerChannelId = test.fixtures.nextId()
+    const releaseOuter = Promise.withResolvers<void>()
+    const cleanupsDone = Promise.withResolvers<void>()
+    const callbackDone = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+    ]
+    let bulkDeleteAttempts = 0
+
+    test.rest.respond("POST /channels/:id/messages", forbidden)
+    test.rest.respond("GET /channels/:id/messages", () => {
+        const olderId = test.fixtures.nextId()
+        const newerId = test.fixtures.nextId()
+        return {
+            status: 200,
+            body: [
+                test.fixtures.message({
+                    id: newerId,
+                    channel_id: channelId,
+                    author: test.fixtures.user({ id: authorId, username: "fixture" }),
+                }),
+                test.fixtures.message({
+                    id: olderId,
+                    channel_id: channelId,
+                    author: test.fixtures.user({ id: authorId, username: "fixture" }),
+                }),
+            ],
+        }
+    })
+    test.rest.respond("POST /channels/:id/messages/bulk-delete", () => {
+        bulkDeleteAttempts++
+        return bulkDeleteAttempts === 1 ? { status: 204 } : { status: 400, body: { message: "bulk delete rejected" } }
+    })
+
+    await test.ready()
+
+    let outerScope: RejectionScope | undefined
+    let outerScopeAfter: RejectionScope | undefined
+    const observed: {
+        readonly state: string
+        readonly syncRejection: RejectionScope | undefined
+        readonly syncCallbackRun: ReturnType<typeof currentCallbackRun>
+        asyncRejection?: RejectionScope | undefined
+        asyncCallbackRun?: ReturnType<typeof currentCallbackRun>
+    }[] = []
+    const capturedErrors: unknown[] = []
+
+    const onProgress = (event: { readonly state: string }) => {
+        const index = observed.length
+        const entry: {
+            readonly state: string
+            readonly syncRejection: RejectionScope | undefined
+            readonly syncCallbackRun: ReturnType<typeof currentCallbackRun>
+            asyncRejection?: RejectionScope | undefined
+            asyncCallbackRun?: ReturnType<typeof currentCallbackRun>
+        } = {
+            state: event.state,
+            syncRejection: currentRejectionScope(),
+            syncCallbackRun: currentCallbackRun(),
+        }
+        observed.push(entry)
+        return (async () => {
+            await Promise.resolve()
+            entry.asyncRejection = currentRejectionScope()
+            entry.asyncCallbackRun = currentCallbackRun()
+            const result = await test.client.messages.send(channelId, { content: `progress-${event.state}-${index}` })
+            if (result.isErr()) capturedErrors.push(result.error)
+            callbackDone[index]?.resolve()
+        })()
+    }
+
+    test.client.on("typingStart", async (event) => {
+        if (event.channelId !== triggerChannelId) return
+        outerScope = currentRejectionScope()
+
+        const firstPreview = await test.client.messages.previewCleanup(channelId, {
+            authorId,
+            maxScanned: 10,
+            maxSelected: 2,
+        })
+        if (firstPreview.isErr()) throw firstPreview.error
+        const firstCleanup = await test.client.messages.cleanup(firstPreview.value, { onProgress })
+        if (firstCleanup.isErr()) throw firstCleanup.error
+
+        const secondPreview = await test.client.messages.previewCleanup(channelId, {
+            authorId,
+            maxScanned: 10,
+            maxSelected: 2,
+        })
+        if (secondPreview.isErr()) throw secondPreview.error
+        const secondCleanup = await test.client.messages.cleanup(secondPreview.value, { onProgress })
+        expect(secondCleanup.isErr()).toBe(true)
+
+        outerScopeAfter = currentRejectionScope()
+        cleanupsDone.resolve()
+        await releaseOuter.promise
+        throw capturedErrors[0]
+    })
+
+    test.emit("TYPING_START", typingWire(triggerChannelId))
+    await cleanupsDone.promise
+    await Promise.all(callbackDone.map((gate) => gate.promise))
+
+    expect(outerScope).toBeDefined()
+    expect(outerScopeAfter).toBe(outerScope)
+    expect(observed.map((entry) => entry.state)).toEqual(["submitting", "submitted", "submitting", "failed"])
+    for (const entry of observed) {
+        expect(entry.syncRejection, `${entry.state} sync rejection`).toBeUndefined()
+        expect(entry.syncCallbackRun, `${entry.state} sync callbackRun`).toBeUndefined()
+        expect(entry.asyncRejection, `${entry.state} async rejection`).toBeUndefined()
+        expect(entry.asyncCallbackRun, `${entry.state} async callbackRun`).toBeUndefined()
+    }
+    expect(capturedErrors).toHaveLength(4)
+
+    // Every 403 rest.rejected Warn must already be logged while the outer handler is still open
+    expect(records.filter((record) => record.code === "rest.rejected")).toHaveLength(4)
+
+    // Failing the outer handler with an onProgress callback's 403 error must not claim or suppress its warning
+    releaseOuter.resolve()
+    await test.idle()
+    expect(records.filter((record) => record.code === "rest.rejected")).toHaveLength(4)
+    expect(test.failures()).toHaveLength(1)
+})

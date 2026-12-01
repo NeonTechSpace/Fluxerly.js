@@ -59,7 +59,8 @@ import type { ClientCounters, LogRecord } from "./logging.js"
 import { ConfigurationError, type ApplicationError, type ConnectError } from "./errors.js"
 import type { EventName } from "./events.js"
 import type { GatewayErrorData } from "./gateway-payloads.js"
-import type { BatchRequirements } from "./native-commands.js"
+import type { CommandArgumentSchema } from "./command-arguments.js"
+import type { BatchRequirements, PrefixCommand } from "./native-commands.js"
 import {
     installNativeTestBot,
     type BotCommandEntries,
@@ -621,6 +622,89 @@ export function createTestBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends Callbacks
+                ? never
+                : Callbacks extends unknown
+                  ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                      ? Batch extends unknown
+                          ? unknown extends Batch
+                              ? never
+                              : Batch extends (...args: never[]) => unknown
+                                ? never
+                                : Batch[keyof Batch] extends infer Entry
+                                  ? Entry extends unknown
+                                      ? unknown extends Entry
+                                          ? never
+                                          : Exclude<
+                                                keyof Entry,
+                                                keyof Omit<
+                                                    PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                                    "name"
+                                                >
+                                            >
+                                      : never
+                                  : never
+                          : never
+                      : never
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows "name" and unknown command keys on any member of an inline or union-typed commands batch */
+                  readonly commands?: {
+                      /** Batch entries checked against PrefixCommand keys excluding "name" */
+                      readonly commands?: {
+                          readonly [
+                              K in unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : keyof Batch
+                                            : never
+                                        : never
+                                    : never
+                          ]?: Record<
+                              unknown extends Callbacks
+                                  ? never
+                                  : Callbacks extends unknown
+                                    ? Callbacks[keyof Callbacks & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : Batch[K & keyof Batch] extends infer Entry
+                                                    ? Entry extends unknown
+                                                        ? unknown extends Entry
+                                                            ? never
+                                                            : Exclude<
+                                                                  keyof Entry,
+                                                                  keyof Omit<
+                                                                      PrefixCommand<
+                                                                          unknown,
+                                                                          unknown,
+                                                                          CommandArgumentSchema,
+                                                                          MessageCore
+                                                                      >,
+                                                                      "name"
+                                                                  >
+                                                              >
+                                                        : never
+                                                    : never
+                                            : never
+                                        : never
+                                    : never,
+                              never
+                          >
+                      }
+                  }
               }),
 ): Effect.Effect<
     TestBot<SelectedMessage<F>>,

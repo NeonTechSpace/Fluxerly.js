@@ -30,6 +30,7 @@ import type { FailureReport } from "#sdk/failures"
 import {
     botRouter,
     boundDefaultReply,
+    type PrefixCommand,
     type PrefixCommandBatch,
     type PrefixCommandRouter,
     type PrefixCommandsOptions,
@@ -338,6 +339,72 @@ export function defineBot<
                             : never,
                       never
                   >
+              }) &
+        ([
+            unknown extends DefinedCommands
+                ? never
+                : DefinedCommands extends unknown
+                  ? DefinedCommands[keyof DefinedCommands & "commands"] extends infer Batch
+                      ? Batch extends unknown
+                          ? unknown extends Batch
+                              ? never
+                              : Batch extends (...args: never[]) => unknown
+                                ? never
+                                : Batch[keyof Batch] extends infer Entry
+                                  ? Entry extends unknown
+                                      ? unknown extends Entry
+                                          ? never
+                                          : Exclude<keyof Entry, keyof Omit<PrefixCommand, "name">>
+                                      : never
+                                  : never
+                          : never
+                      : never
+                  : never,
+        ] extends [never]
+            ? {}
+            : {
+                  /** Disallows "name" and unknown command keys on any member of an inline or union-typed commands batch */
+                  readonly commands?: {
+                      /** Batch entries checked against PrefixCommand keys excluding "name" */
+                      readonly commands?: {
+                          readonly [
+                              K in unknown extends DefinedCommands
+                                  ? never
+                                  : DefinedCommands extends unknown
+                                    ? DefinedCommands[keyof DefinedCommands & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : keyof Batch
+                                            : never
+                                        : never
+                                    : never
+                          ]?: Record<
+                              unknown extends DefinedCommands
+                                  ? never
+                                  : DefinedCommands extends unknown
+                                    ? DefinedCommands[keyof DefinedCommands & "commands"] extends infer Batch
+                                        ? Batch extends unknown
+                                            ? unknown extends Batch
+                                                ? never
+                                                : Batch extends (...args: never[]) => unknown
+                                                  ? never
+                                                  : Batch[K & keyof Batch] extends infer Entry
+                                                    ? Entry extends unknown
+                                                        ? unknown extends Entry
+                                                            ? never
+                                                            : Exclude<keyof Entry, keyof Omit<PrefixCommand, "name">>
+                                                        : never
+                                                    : never
+                                            : never
+                                        : never
+                                    : never,
+                              never
+                          >
+                      }
+                  }
               }),
 ): unknown extends DefinedCommands
     ? Omit<BotOptions<F, S, G>, "token">

@@ -714,27 +714,28 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
         const G extends Readonly<Record<string, unknown>> = {},
     >(
         commands: C &
-            PrefixCommandBatch<M, S, G> &
-            (NoInfer<C> extends infer Batch
-                ? Batch extends unknown
-                    ? {
-                          readonly [K in keyof Batch]: Record<
-                              Batch[K] extends infer Entry
-                                  ? Entry extends unknown
-                                      ? Exclude<
-                                            keyof Entry,
-                                            keyof Omit<
-                                                PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
-                                                "name"
-                                            >
-                                        >
-                                      : never
-                                  : never,
-                              never
-                          >
-                      }
-                    : never
-                : never),
+            PrefixCommandBatch<M, S, G> & {
+                readonly [
+                    K in NoInfer<C> extends infer Batch ? (Batch extends unknown ? keyof Batch : never) : never
+                ]?: Record<
+                    NoInfer<C> extends infer Batch
+                        ? Batch extends unknown
+                            ? Batch[K & keyof Batch] extends infer Entry
+                                ? Entry extends unknown
+                                    ? Exclude<
+                                          keyof Entry,
+                                          keyof Omit<
+                                              PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                              "name"
+                                          >
+                                      >
+                                    : never
+                                : never
+                            : never
+                        : never,
+                    never
+                >
+            },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<R | BatchRequirements<C>, M>
     /**
@@ -970,27 +971,28 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
         const G extends Readonly<Record<string, unknown>> = {},
     >(
         commands: C &
-            PrefixCommandBatch<M, S, G> &
-            (NoInfer<C> extends infer Batch
-                ? Batch extends unknown
-                    ? {
-                          readonly [K in keyof Batch]: Record<
-                              Batch[K] extends infer Entry
-                                  ? Entry extends unknown
-                                      ? Exclude<
-                                            keyof Entry,
-                                            keyof Omit<
-                                                PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
-                                                "name"
-                                            >
-                                        >
-                                      : never
-                                  : never,
-                              never
-                          >
-                      }
-                    : never
-                : never),
+            PrefixCommandBatch<M, S, G> & {
+                readonly [
+                    K in NoInfer<C> extends infer Batch ? (Batch extends unknown ? keyof Batch : never) : never
+                ]?: Record<
+                    NoInfer<C> extends infer Batch
+                        ? Batch extends unknown
+                            ? Batch[K & keyof Batch] extends infer Entry
+                                ? Entry extends unknown
+                                    ? Exclude<
+                                          keyof Entry,
+                                          keyof Omit<
+                                              PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                              "name"
+                                          >
+                                      >
+                                    : never
+                                : never
+                            : never
+                        : never,
+                    never
+                >
+            },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<R | BatchRequirements<C>, M> {
         return localSetup(() => {

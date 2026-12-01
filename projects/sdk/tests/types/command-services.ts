@@ -13,6 +13,7 @@ import {
     guards,
     runBot,
     type BotCommandEntries,
+    type BotCommandsOptions,
     type BotEvents,
     type BotEventServices,
     type CommandRequirements,
@@ -994,8 +995,8 @@ export const botBatchForbiddenNameRun = runBot({
     token: undefined,
     commands: {
         prefix: "!",
-        // @ts-expect-error runBot batch entries forbid the "name" key
         commands: {
+            // @ts-expect-error runBot batch entries forbid the "name" key
             ping: { name: "ping", execute: () => Effect.void },
         },
     },
@@ -1004,8 +1005,8 @@ export const botBatchForbiddenUndefinedNameRun = runBot({
     token: undefined,
     commands: {
         prefix: "!",
-        // @ts-expect-error runBot batch entries forbid explicit undefined for "name" under starter settings too
         commands: {
+            // @ts-expect-error runBot batch entries forbid explicit undefined for "name" under starter settings too
             ping: { name: undefined, execute: () => Effect.void },
         },
     },
@@ -1014,8 +1015,8 @@ export const botBatchMisspelledRun = runBot({
     token: undefined,
     commands: {
         prefix: "!",
-        // @ts-expect-error runBot batch entries reject unknown command keys
         commands: {
+            // @ts-expect-error runBot batch entries reject unknown command keys
             ping: { misspelled: 123, execute: () => Effect.void },
         },
     },
@@ -1023,17 +1024,27 @@ export const botBatchMisspelledRun = runBot({
 export const botBatchForbiddenNameDefine = defineBot({
     commands: {
         prefix: "!",
-        // @ts-expect-error defineBot batch entries forbid the "name" key
         commands: {
+            // @ts-expect-error defineBot batch entries forbid the "name" key
             ping: { name: "ping", execute: () => Effect.void },
+        },
+    },
+})
+export const botBatchForbiddenNameContextualRun = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error runBot batch entries forbid "name" even with a context-sensitive execute callback
+            ping: { name: "ping", execute: ({ reply }) => reply("Pong") },
         },
     },
 })
 export const botBatchMisspelledDefine = defineBot({
     commands: {
         prefix: "!",
-        // @ts-expect-error defineBot batch entries reject unknown command keys
         commands: {
+            // @ts-expect-error defineBot batch entries reject unknown command keys
             ping: { misspelled: 123, execute: () => Effect.void },
         },
     },
@@ -1041,8 +1052,8 @@ export const botBatchMisspelledDefine = defineBot({
 export const botBatchForbiddenNameTest = createTestBot({
     commands: {
         prefix: "!",
-        // @ts-expect-error createTestBot batch entries forbid the "name" key
         commands: {
+            // @ts-expect-error createTestBot batch entries forbid the "name" key
             ping: { name: "ping", execute: () => Effect.void },
         },
     },
@@ -1050,8 +1061,8 @@ export const botBatchForbiddenNameTest = createTestBot({
 export const botBatchMisspelledTest = createTestBot({
     commands: {
         prefix: "!",
-        // @ts-expect-error createTestBot batch entries reject unknown command keys
         commands: {
+            // @ts-expect-error createTestBot batch entries reject unknown command keys
             ping: { misspelled: 123, execute: () => Effect.void },
         },
     },
@@ -1070,9 +1081,348 @@ export const botUnionBadEntry = runBot({
     token: undefined,
     commands: {
         prefix: "!",
-        // @ts-expect-error An excess key on any union branch of a runBot batch entry is rejected
         commands: {
+            // @ts-expect-error An excess key on any union branch of a runBot batch entry is rejected
             ping: unionBadBatchEntry,
         },
     },
 })
+
+// Union-typed command batches with forbidden "name" or excess keys on one branch are rejected in Effect registerMany and bot helpers
+type UnionBatchSameKeyBadName =
+    | { readonly ping: { readonly execute: () => Effect.Effect<void> } }
+    | { readonly ping: { readonly name: "ping"; readonly execute: () => Effect.Effect<void> } }
+declare const unionBatchSameKeyBadName: UnionBatchSameKeyBadName
+
+type UnionBatchExtraKeyBadName =
+    | { readonly ping: { readonly execute: () => Effect.Effect<void> } }
+    | {
+          readonly ping: { readonly execute: () => Effect.Effect<void> }
+          readonly pong: { readonly name: "pong"; readonly execute: () => Effect.Effect<void> }
+      }
+declare const unionBatchExtraKeyBadName: UnionBatchExtraKeyBadName
+
+type UnionBatchUndefinedExcess =
+    | { readonly ping: { readonly execute: () => Effect.Effect<void> } }
+    | { readonly ping: { readonly name: undefined; readonly execute: () => Effect.Effect<void> } }
+declare const unionBatchUndefinedExcess: UnionBatchUndefinedExcess
+
+export const registerManyUnionBatchSameKeyBadName = commands
+    .create({ prefix: "!" })
+    // @ts-expect-error A union batch where one branch sets forbidden "name" on a shared key is rejected
+    .registerMany(unionBatchSameKeyBadName)
+export const registerManyUnionBatchExtraKeyBadName = commands
+    .create({ prefix: "!" })
+    // @ts-expect-error A union batch where one branch adds a key with forbidden "name" is rejected
+    .registerMany(unionBatchExtraKeyBadName)
+export const registerManyUnionBatchUndefinedExcess = commands
+    .create({ prefix: "!" })
+    // @ts-expect-error A union batch where one branch sets explicit undefined "name" is rejected under starter settings too
+    .registerMany(unionBatchUndefinedExcess)
+
+export const runBotUnionBatchSameKeyBadName = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with forbidden "name" on a shared key is rejected in runBot
+        commands: unionBatchSameKeyBadName,
+    },
+})
+export const runBotUnionBatchExtraKeyBadName = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with forbidden "name" on an extra key is rejected in runBot
+        commands: unionBatchExtraKeyBadName,
+    },
+})
+export const runBotUnionBatchUndefinedExcess = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with explicit undefined "name" is rejected in runBot
+        commands: unionBatchUndefinedExcess,
+    },
+})
+export const defineBotUnionBatchSameKeyBadName = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with forbidden "name" on a shared key is rejected in defineBot
+        commands: unionBatchSameKeyBadName,
+    },
+})
+export const defineBotUnionBatchExtraKeyBadName = defineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with forbidden "name" on an extra key is rejected in defineBot
+        commands: unionBatchExtraKeyBadName,
+    },
+})
+// Direct BotCommandsOptions and explicit-C createTestBot also reject union batches with forbidden "name"
+export const botCommandsOptionsUnionSameKeyBadName: BotCommandsOptions<
+    Message,
+    { readonly ping: unknown },
+    UnionBatchSameKeyBadName
+> = {
+    prefix: "!",
+    // @ts-expect-error BotCommandsOptions rejects forbidden "name" on any branch of a union batch
+    commands: unionBatchSameKeyBadName,
+}
+export const botCommandsOptionsUnionExtraKeyBadName: BotCommandsOptions<
+    Message,
+    { readonly ping: unknown },
+    UnionBatchExtraKeyBadName
+> = {
+    prefix: "!",
+    // @ts-expect-error BotCommandsOptions rejects forbidden "name" on an extra key in a union batch
+    commands: unionBatchExtraKeyBadName,
+}
+export const testBotExplicitUnionBatchBadName = createTestBot<
+    undefined,
+    unknown,
+    { readonly ping: unknown },
+    UnionBatchExtraKeyBadName
+>({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error createTestBot with union C rejects forbidden "name" on an extra key
+        commands: unionBatchExtraKeyBadName,
+    },
+})
+
+type UnionOptionsBadBatch =
+    | { readonly prefix: string; readonly commands: { readonly ping: { readonly execute: () => Effect.Effect<void> } } }
+    | {
+          readonly prefix: string
+          readonly commands: {
+              readonly ping: { readonly execute: () => Effect.Effect<void> }
+              readonly pong: { readonly name: "pong"; readonly execute: () => Effect.Effect<void> }
+          }
+      }
+declare const unionOptionsBadBatch: UnionOptionsBadBatch
+
+export const runBotUnionOptionsBadBatch = runBot({
+    token: undefined,
+    // @ts-expect-error A union commands option whose batch branch sets forbidden "name" is rejected in runBot
+    commands: unionOptionsBadBatch,
+})
+export const defineBotUnionOptionsBadBatch = defineBot({
+    // @ts-expect-error A union commands option whose batch branch sets forbidden "name" is rejected in defineBot
+    commands: unionOptionsBadBatch,
+})
+
+// Valid union batches compile cleanly and keep every branch's services on registerMany
+type ValidUnionBatch =
+    | { readonly ping: { readonly execute: () => Effect.Effect<void, never, Database> } }
+    | {
+          readonly ping: { readonly execute: () => Effect.Effect<void, never, Database> }
+          readonly pong: { readonly execute: () => Effect.Effect<void, never, Metrics> }
+      }
+declare const validUnionBatch: ValidUnionBatch
+
+export const registerManyValidUnionBatch = commands.create({ prefix: "!" }).registerMany(validUnionBatch)
+export const registerManyValidUnionBatchRequires: Assert<
+    Equal<RouterServices<typeof registerManyValidUnionBatch>, Database | Metrics>
+> = true
+export const botCommandsOptionsValidUnionBatch: BotCommandsOptions<
+    Message,
+    { readonly ping: unknown },
+    ValidUnionBatch
+> = {
+    prefix: "!",
+    commands: validUnionBatch,
+}
+export const runBotValidUnionBatch = runBot({
+    token: undefined,
+    commands: { prefix: "!", commands: validUnionBatch },
+})
+export const defineBotValidUnionBatch = defineBot({
+    commands: { prefix: "!", commands: validUnionBatch },
+})
+
+// Default defineBot rejects forbidden "name" and excess keys on inline and union batch entries while keeping valid batches and callbacks working
+export const defaultDefineBatchForbiddenName = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Default defineBot batch entries forbid the "name" key
+            ping: { name: "ping", execute: () => undefined },
+        },
+    },
+})
+export const defaultDefineBatchForbiddenNameContextual = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Default defineBot batch entries forbid "name" even with a context-sensitive execute callback
+            ping: { name: "ping", execute: ({ reply }) => reply("Pong") },
+        },
+    },
+})
+export const defaultDefineBatchForbiddenUndefinedName = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Default defineBot batch entries forbid explicit undefined "name" under starter settings too
+            ping: { name: undefined, execute: () => undefined },
+        },
+    },
+})
+export const defaultDefineBatchMisspelledKey = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Default defineBot batch entries reject unknown command keys
+            ping: { misspelled: 123, execute: () => undefined },
+        },
+    },
+})
+export const defaultDefineBatchMisspelledUndefinedKey = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Default defineBot batch entries reject explicit undefined on unknown command keys
+            ping: { misspelled: undefined, execute: () => undefined },
+        },
+    },
+})
+export const defaultDefineBatchFunctionNamedKeyForbiddenName = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            // @ts-expect-error Function-named batch keys like bind still forbid "name"
+            bind: { name: "bind", execute: () => undefined },
+        },
+    },
+})
+
+type DefaultUnionBatchSameKeyBadName =
+    | { readonly ping: { readonly execute: () => void } }
+    | { readonly ping: { readonly name: "ping"; readonly execute: () => void } }
+declare const defaultUnionBatchSameKeyBadName: DefaultUnionBatchSameKeyBadName
+
+type DefaultUnionBatchExtraKeyMisspelled =
+    | { readonly ping: { readonly execute: () => void } }
+    | {
+          readonly ping: { readonly execute: () => void }
+          readonly pong: { readonly misspelled: number; readonly execute: () => void }
+      }
+declare const defaultUnionBatchExtraKeyMisspelled: DefaultUnionBatchExtraKeyMisspelled
+
+type DefaultUnionMixedRouterAndBadBatch =
+    | {
+          readonly prefix: string
+          readonly commands: (router: DefaultPrefixCommandRouter) => DefaultPrefixCommandRouter
+      }
+    | {
+          readonly prefix: string
+          readonly commands: { readonly ping: { readonly name: "ping"; readonly execute: () => void } }
+      }
+declare const defaultUnionMixedRouterAndBadBatch: DefaultUnionMixedRouterAndBadBatch
+
+export const defaultDefineUnionBatchSameKeyBadName = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with forbidden "name" on a shared key is rejected in default defineBot
+        commands: defaultUnionBatchSameKeyBadName,
+    },
+})
+export const defaultDefineUnionBatchExtraKeyMisspelled = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error A union batch with an unknown key on an extra branch key is rejected in default defineBot
+        commands: defaultUnionBatchExtraKeyMisspelled,
+    },
+})
+export const defaultDefineUnionMixedRouterAndBadBatch = defaultDefineBot({
+    // @ts-expect-error A union of a router callback and a batch with forbidden "name" is rejected in default defineBot
+    commands: defaultUnionMixedRouterAndBadBatch,
+})
+
+// Valid default defineBot forms still compile and preserve argument inference and router callbacks
+export const defaultDefineNoCommands = defaultDefineBot({})
+export const defaultDefineValidInline = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            roll: {
+                arguments: { sides: { type: "integer" } },
+                execute: ({ values }) => {
+                    const sides: Assert<Equal<typeof values.sides, number>> = true
+                    return sides
+                },
+            },
+            bind: { execute: () => undefined },
+            call: { execute: () => undefined },
+        },
+    },
+})
+export const defaultDefineValidCallback = defaultDefineBot({
+    commands: {
+        prefix: "!",
+        commands: (router) => router.register({ name: "ping", execute: () => undefined }),
+    },
+})
+
+type DefaultValidUnionBatch =
+    | { readonly ping: { readonly execute: () => void } }
+    | {
+          readonly ping: { readonly execute: () => void }
+          readonly pong: { readonly execute: () => void }
+      }
+declare const defaultValidUnionBatch: DefaultValidUnionBatch
+
+type DefaultValidUnionMixedRouterAndBatch =
+    | {
+          readonly prefix: string
+          readonly commands: (router: DefaultPrefixCommandRouter) => DefaultPrefixCommandRouter
+      }
+    | {
+          readonly prefix: string
+          readonly commands: { readonly ping: { readonly execute: () => void } }
+      }
+declare const defaultValidUnionMixedRouterAndBatch: DefaultValidUnionMixedRouterAndBatch
+
+export const defaultDefineValidUnionBatch = defaultDefineBot({
+    commands: { prefix: "!", commands: defaultValidUnionBatch },
+})
+export const defaultDefineValidUnionMixed = defaultDefineBot({
+    commands: defaultValidUnionMixedRouterAndBatch,
+})
+
+// Effect createTestBot also rejects subtype-related union batches with forbidden "name" or excess keys,
+// and runBot/defineBot/createTestBot preserve services from every branch of a subtype-related union batch
+type EffectSubtypeUnionBadBatch =
+    | { readonly ping: { readonly execute: () => Effect.Effect<void> } }
+    | { readonly ping: { readonly name: "ping"; readonly execute: () => Effect.Effect<void> } }
+declare const effectSubtypeUnionBadBatch: EffectSubtypeUnionBadBatch
+
+export const effectTestBotSubtypeUnionBadBatch = createTestBot({
+    commands: {
+        prefix: "!",
+        // @ts-expect-error Subtype-related union batch with forbidden "name" is rejected in createTestBot
+        commands: effectSubtypeUnionBadBatch,
+    },
+})
+
+type EffectSubtypeUnionServiceBatch =
+    | { readonly ping: { readonly execute: () => Effect.Effect<string, never, Database> } }
+    | {
+          readonly ping: { readonly execute: () => Effect.Effect<string, never, Database> }
+          readonly pong: { readonly execute: () => Effect.Effect<number, never, Metrics> }
+      }
+declare const effectSubtypeUnionServiceBatch: EffectSubtypeUnionServiceBatch
+
+export const effectRunSubtypeUnionServices = runBot({
+    token: undefined,
+    commands: { prefix: "!", commands: effectSubtypeUnionServiceBatch },
+})
+export const effectRunSubtypeUnionServicesRequires: Assert<
+    Equal<Requirements<typeof effectRunSubtypeUnionServices>, Database | Metrics>
+> = true
+export const effectTestSubtypeUnionServices = createTestBot({
+    commands: { prefix: "!", commands: effectSubtypeUnionServiceBatch },
+})
+export const effectTestSubtypeUnionServicesRequires: Assert<
+    Equal<Requirements<typeof effectTestSubtypeUnionServices>, Database | Metrics>
+> = true

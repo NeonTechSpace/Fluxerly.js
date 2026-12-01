@@ -190,7 +190,8 @@ function headerProse(after: string): boolean {
 /** A quoted value, hidden whole with its escapes up to its own closing quote, or to the end of the line when it is cut
  * off. The group numbered `open` is the opening quote and the next group the closing one, empty when it is cut off
  */
-const quotedValue = (open: number) => `(["'\`])(?:\\\\.|(?!\\${open})[^\\\\\\n])*(\\${open}|(?=\\n)|$)`
+const quotedValue = (open: number) =>
+    `(["'\`])(?:\\\\[^\\n]|(?!\\${open})[^\\\\\\n])*(?:\\\\(?=(?:\\n|$)))?(\\${open}|(?=\\n)|$)`
 /** An array value, hidden whole up to its closing bracket, a cut off quoted element at the end of a line or the end of
  * cut off text. The group numbered `open` holds the bracket and the next group the quote of a string inside it
  */
@@ -242,7 +243,7 @@ const labelledColon = new RegExp(
 const stringEnd = `(?=\\s*(?:[}\\])]|$|,\\s*(?:["'\`\\[{]|[A-Za-z_$][\\w$-]*\\s*:)))`
 // A quoted header value, which ends only at its own quote followed by such structure, because a cookie value can hold an
 // unescaped quote of its own, as in "session="x"; theme=y" written into JSON by hand. Group 2 opens it and 3 closes it
-const headerQuoted = `(["'\`])(?:\\\\.|(?!\\2${stringEnd})[^\\\\\\n])*(\\2|(?=\\n)|$)`
+const headerQuoted = `(["'\`])(?:\\\\[^\\n]|(?!\\2${stringEnd})[^\\\\\\n])*(?:\\\\(?=(?:\\n|$)))?(\\2|(?=\\n)|$)`
 /**
  * The one header rule. A credential header hides its value in every form it is written or inspected in:
  * - A header line, such as Authorization: Basic x or Cookie: session="x"; theme=y
@@ -548,6 +549,10 @@ function maskJsonKeys(text: string, inviteBody = false): string {
                     scanQuote = undefined
                     lastNonSpace = character
                 }
+            } else if (character === "\\") {
+                const next = text[scanned + 1]
+                if (next === "\\" || next === '"' || next === "'" || next === "`") scanned++
+                lastNonSpace = character
             } else if (character === '"' || character === "'" || character === "`") {
                 scanQuote = character
                 lastNonSpace = character
@@ -1157,7 +1162,8 @@ function snapshotDetails(
         try {
             descriptor = Object.getOwnPropertyDescriptor(details, key)
         } catch {
-            // allow-silent: Skip a property whose descriptor cannot be read on a hostile proxy
+            // allow-silent: Keep an unreadable own key for sibling redaction while skipping its value on a hostile proxy
+            knownKeys.push(key)
             continue
         }
         if (descriptor === undefined || !descriptor.enumerable) continue
@@ -1239,16 +1245,22 @@ export function maskDetails(
     if (read === undefined || read.keys.length === 0) return Object.freeze({})
     if (read.enumerableKeys)
         try {
-            const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
-            if (isRecord(parsed)) return freezeDeep(parsed)
+            const serialized = JSON.stringify(maskedCopy(details, secrets, true))
+            if (serialized !== undefined) {
+                const parsed = JSON.parse(serialized) as unknown
+                if (isRecord(parsed)) return freezeDeep(parsed)
+            }
         } catch {
             // allow-silent: Fall back to snapshot and per-entry masking when details holds a hostile proxy or throwing getter
         }
     const snap = snapshotDetails(details, read.keys)
     if (snap === undefined) return Object.freeze({})
     try {
-        const parsed = JSON.parse(maskPayload(snap.snapshot, secrets, Number.POSITIVE_INFINITY)) as unknown
-        if (isRecord(parsed)) return freezeDeep(parsed)
+        const serialized = JSON.stringify(maskedCopy(snap.snapshot, secrets, true))
+        if (serialized !== undefined) {
+            const parsed = JSON.parse(serialized) as unknown
+            if (isRecord(parsed)) return freezeDeep(parsed)
+        }
     } catch {
         // allow-silent: Fall back to per-entry masking when a nested value in snapshot cannot be serialized
     }

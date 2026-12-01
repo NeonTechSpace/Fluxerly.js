@@ -1278,6 +1278,60 @@ test("maskJsonKeys guards escaped quotes against O(N^2) backtracking while maski
     expect(performance.now() - start).toBeLessThan(500)
 })
 
+test("maskJsonKeys scanObjects handles balanced escaped quotes before real JSON without swallowing braces", () => {
+    expect(masking.maskText('{\\"a\\":1} {"code":"secret-invite","max_uses":5}')).toBe(
+        '{\\"a\\":1} {"code":"[redacted]","max_uses":5}',
+    )
+    expect(masking.maskText('prefix \\"note\\" {"token":{\n "inner":{"deep":"secret"}\n}}')).toBe(
+        'prefix \\"note\\" {"token":"[redacted]"}',
+    )
+    expect(masking.maskText('prefix \\\'note\\\' {"code":"secret-invite-single","max_uses":5}')).toBe(
+        'prefix \\\'note\\\' {"code":"[redacted]","max_uses":5}',
+    )
+    expect(masking.maskText('prefix \\`note\\` {"code":"secret-invite-backtick","max_uses":5}')).toBe(
+        'prefix \\`note\\` {"code":"[redacted]","max_uses":5}',
+    )
+    expect(masking.maskText('\\{ code: "secret-escaped-brace", max_uses: 5 \\}')).toBe(
+        '\\{ code: "[redacted]", max_uses: 5 \\}',
+    )
+    expect(masking.maskText('prefix\\\\"ignored {" {"token":"after-even-slashes"}')).toBe(
+        'prefix\\\\"ignored {" {"token":"[redacted]"}',
+    )
+})
+
+test("quotedValue and headerQuoted mask truncated values with trailing backslashes and stay linear", () => {
+    expect(masking.maskText('token: "secret123\\')).toBe('token: "[redacted]')
+    expect(masking.maskText('password="secret123\\')).toBe('password="[redacted]')
+    expect(masking.maskText('Authorization: "secret123\\')).toBe('Authorization: "[redacted]')
+    expect(masking.maskText('X-API-Key: "secret123\\')).toBe('X-API-Key: "[redacted]')
+    expect(masking.maskText('["Authorization", "secret123\\')).toBe('["Authorization", "[redacted]')
+    expect(masking.maskText("token: 'secret123\\")).toBe("token: '[redacted]")
+    expect(masking.maskText("Authorization: `secret123\\")).toBe("Authorization: `[redacted]")
+
+    expect(masking.maskText('token: "secret123\\\nnext')).toBe('token: "[redacted]\nnext')
+    expect(masking.maskText('password="secret123\\\nnext')).toBe('password="[redacted]\nnext')
+    expect(masking.maskText('Authorization: "secret123\\\nnext')).toBe('Authorization: "[redacted]\nnext')
+    expect(masking.maskText('X-API-Key: "secret123\\\nnext')).toBe('X-API-Key: "[redacted]\nnext')
+    expect(masking.maskText('["Authorization", "secret123\\\nnext')).toBe('["Authorization", "[redacted]\nnext')
+    expect(masking.maskText('token: "secret123\\\r\nnext')).toBe('token: "[redacted]\nnext')
+    expect(masking.maskText('Authorization: "secret123\\\r\nnext')).toBe('Authorization: "[redacted]\nnext')
+
+    expect(masking.maskText('token: "secret123\\\\"')).toBe('token: "[redacted]"')
+    expect(masking.maskText('Authorization: "secret123\\\\"')).toBe('Authorization: "[redacted]"')
+
+    const longQuotedEof = `token: "${"a\\x".repeat(30_000)}\\`
+    const longAssignNewline = `password="${"a".repeat(80_000)}\\\nnext`
+    const longHeaderEof = `Authorization: "${'a"'.repeat(40_000)}\\`
+    const longHeaderPairNewline = `["Authorization", "${"a".repeat(80_000)}\\\nnext`
+
+    const start = performance.now()
+    expect(masking.maskText(longQuotedEof)).toBe('token: "[redacted]')
+    expect(masking.maskText(longAssignNewline)).toBe('password="[redacted]\nnext')
+    expect(masking.maskText(longHeaderEof)).toBe('Authorization: "[redacted]')
+    expect(masking.maskText(longHeaderPairNewline)).toBe('["Authorization", "[redacted]\nnext')
+    expect(performance.now() - start).toBeLessThan(500)
+})
+
 test("arrayValue masks truncated quoted array elements, keeps multi-line arrays intact and stays linear on ReDoS input", () => {
     expect(masking.maskText('token: ["superSecretCanary12345')).toBe("token: [redacted]")
     expect(masking.maskText('Authorization: ["superSecretCanary12345')).toBe("Authorization: [redacted]")
@@ -1501,6 +1555,70 @@ test("maskDetails preserves sibling context and companion redaction across throw
     expect(Object.getPrototypeOf(maskedProtoFallback)).toBe(Object.prototype)
     expect(Object.hasOwn(maskedProtoFallback, "__proto__")).toBe(true)
     expect((maskedProtoFallback as Record<string, unknown>)["__proto__"]).toEqual({ token: "[redacted]" })
+
+    // Proxies throwing in getOwnPropertyDescriptor on companion keys still redact sibling credentials
+    const stateThrowProxy = new Proxy(
+        { code: "proxy-state-desc-canary", state: "public-state" },
+        {
+            getOwnPropertyDescriptor(target, prop) {
+                if (prop === "state") throw new Error("hostile state descriptor")
+                return Reflect.getOwnPropertyDescriptor(target, prop)
+            },
+            has() {
+                throw new Error("hostile has")
+            },
+        },
+    )
+    expect(masking.maskDetails(stateThrowProxy)).toEqual({ code: "[redacted]" })
+
+    const svThrowProxy = new Proxy(
+        { sig: "proxy-sv-desc-canary", sv: "2024-01-01" },
+        {
+            getOwnPropertyDescriptor(target, prop) {
+                if (prop === "sv") throw new Error("hostile sv descriptor")
+                return Reflect.getOwnPropertyDescriptor(target, prop)
+            },
+            has() {
+                throw new Error("hostile has")
+            },
+        },
+    )
+    expect(masking.maskDetails(svThrowProxy)).toEqual({ sig: "[redacted]" })
+
+    // [inspect.custom] on a throwing-getter object cannot bypass snapshotDetails and leak secrets
+    let customInspectCalls = 0
+    const customBypassTarget = withThrowingGetter({
+        code: "custom-inspect-bypass-canary",
+        state: "public-state",
+        [inspect.custom]() {
+            customInspectCalls++
+            return JSON.stringify({ code: "custom-inspect-bypass-canary", leaked: "custom-inspect-secret" })
+        },
+    })
+    const maskedCustomBypass = masking.maskDetails(customBypassTarget)
+    expect(maskedCustomBypass).toEqual({ code: "[redacted]", state: "public-state" })
+    expect(JSON.stringify(maskedCustomBypass)).not.toContain("custom-inspect-bypass-canary")
+    expect(JSON.stringify(maskedCustomBypass)).not.toContain("custom-inspect-secret")
+    expect(customInspectCalls).toBe(0)
+
+    const nestedCustomBypassTarget = {
+        code: "nested-custom-bypass-canary",
+        state: "public-state",
+        broken: withThrowingGetter({}),
+        [inspect.custom]() {
+            customInspectCalls++
+            return JSON.stringify({ code: "nested-custom-bypass-canary", leaked: "nested-custom-secret" })
+        },
+    }
+    const maskedNestedCustomBypass = masking.maskDetails(nestedCustomBypassTarget)
+    expect(maskedNestedCustomBypass).toEqual({
+        code: "[redacted]",
+        state: "public-state",
+        broken: "{ boom: [Getter] }",
+    })
+    expect(JSON.stringify(maskedNestedCustomBypass)).not.toContain("nested-custom-bypass-canary")
+    expect(JSON.stringify(maskedNestedCustomBypass)).not.toContain("nested-custom-secret")
+    expect(customInspectCalls).toBe(0)
 })
 
 /** Whether a found conversion, file:line kind expression, is the allowed file, kind and expression start */

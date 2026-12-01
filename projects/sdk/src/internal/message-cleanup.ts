@@ -32,6 +32,7 @@ import type { ClientOwner } from "./client.js"
 import { failures, mapFailureCause } from "./effect-failures.js"
 import { inputId, record } from "./decode/primitives.js"
 import { readCaller, suspendInput, suspendMarked } from "./defects.js"
+import { withoutRejectionScope } from "./rejection-scope.js"
 import { validateRequestOptions } from "./request-options.js"
 import type { RequestOptions } from "#sdk/client"
 
@@ -272,27 +273,29 @@ function progressCallback(
     // Like other application callbacks without a returned result, a failure goes to onError or an Error record
     const failed = (thrown: unknown) => failures.report({ kind: "progress", error: thrown })
     return (event) => {
-        try {
-            const result = callback(event)
-            // The callback is synchronous in both APIs, so a returned Effect would never run. Report it rather than drop it
-            if (Effect.isEffect(result))
-                return failed(
-                    new TypeError(
-                        "A cleanup onProgress callback returned an Effect, which is not run. Perform the work synchronously, or run the Effect explicitly inside the callback",
-                    ),
+        withoutRejectionScope(() => {
+            try {
+                const result = callback(event)
+                // The callback is synchronous in both APIs, so a returned Effect would never run. Report it rather than drop it
+                if (Effect.isEffect(result))
+                    return failed(
+                        new TypeError(
+                            "A cleanup onProgress callback returned an Effect, which is not run. Perform the work synchronously, or run the Effect explicitly inside the callback",
+                        ),
+                    )
+                if (
+                    result !== null &&
+                    (typeof result === "object" || typeof result === "function") &&
+                    typeof (result as { then?: unknown }).then === "function"
                 )
-            if (
-                result !== null &&
-                (typeof result === "object" || typeof result === "function") &&
-                typeof (result as { then?: unknown }).then === "function"
-            )
-                void Promise.resolve(result).then(throwIfErr).catch(failed)
-            // An Err result is reported like a throw of its error
-            else throwIfErr(result)
-        } catch (thrown) {
-            // Callback failures are isolated from the cleanup request but still recorded
-            failed(thrown)
-        }
+                    void Promise.resolve(result).then(throwIfErr).catch(failed)
+                // An Err result is reported like a throw of its error
+                else throwIfErr(result)
+            } catch (thrown) {
+                // Callback failures are isolated from the cleanup request but still recorded
+                failed(thrown)
+            }
+        })
     }
 }
 
