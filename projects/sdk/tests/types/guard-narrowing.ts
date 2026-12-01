@@ -112,7 +112,7 @@ export function defaultGuardNarrowing(dynamicGuards: readonly PrefixCommandGuard
         })
         .register({
             name: "perms",
-            guard: guards.requirePermissions(["KickMembers"]),
+            guard: guards.requirePermissions(["KickMembers"], { preferCache: false }),
             execute: ({ message }) => {
                 const guildId: Assert<Equal<typeof message.guildId, string>> = true
                 return guildId
@@ -330,7 +330,7 @@ export function nativeGuardNarrowing(dynamicGuards: readonly NativePrefixCommand
         })
         .register({
             name: "kick",
-            guard: [nativeGuards.guildOnly(), nativeGuards.requirePermissions(["KickMembers"])],
+            guard: [nativeGuards.guildOnly(), nativeGuards.requirePermissions(["KickMembers"], { preferCache: false })],
             arguments: { member: { type: "member" } },
             afterParse: [
                 nativeGuards.canManage("member"),

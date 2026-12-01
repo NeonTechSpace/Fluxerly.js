@@ -125,7 +125,7 @@ export function requiredRoleIds(value: unknown): readonly string[] {
 /** Validate optional cache settings shared by guards */
 export function guardCacheOptions(
     value: unknown,
-    guardName: "requireBotPermissions" | "guildOwnerOnly",
+    guardName: "requirePermissions" | "requireBotPermissions" | "guildOwnerOnly",
 ): { readonly preferCache: boolean } {
     if (value === undefined) return { preferCache: true }
     if (!record(value)) throw new ConfigurationError("command", `The ${guardName} guard options must be an object`)

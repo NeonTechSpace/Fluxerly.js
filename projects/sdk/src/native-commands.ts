@@ -589,8 +589,12 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
      * The resulting router requires the services of this command's execute, guards, onReject and cooldown store in
      * addition to existing `R` when attached. Each of these may need different services and fail with different errors,
      * and the router requires all of the services.
+     * Omitting type arguments infers `arguments`, guard narrowing and per-callback failures and services automatically.
      * Passing `E` and `R2` explicitly, such as `register<AuthError | DbError, Auth | Database>(...)`, instead limits every
-     * callback to the failures in `E` and the services in `R2`.
+     * callback to the failures in `E` and the services in `R2`, and fixes omitted trailing type parameters (`S` and `G`)
+     * to their defaults. Undeclared `arguments` keys are rejected unless `S` is also passed, and built-in community guards
+     * do not narrow `context.message.guildId` when `G` is omitted, so omit type arguments and annotate callbacks when using
+     * `arguments` or narrowing guards.
      * Names and aliases must not collide with sibling commands or groups under the router's case policy.
      * Invalid definitions, collisions and missing or alias-only parent paths throw ConfigurationError.
      * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. Earlier routers and active attachments remain unchanged
@@ -627,8 +631,14 @@ export interface PrefixCommandRouter<R = never, M extends MessageCore = Message>
                 NoInfer<R2> | AfterParseServices,
                 NoInfer<E> | AfterParseErrors
             >,
-            "guard"
+            "arguments" | "guard"
         > & {
+            /**
+             * Named positional conversions in property order. Omitted leaves parsed `args` unrestricted and converted
+             * `values` empty. When `E` and `R2` are passed explicitly without `S`, keys are rejected so `values` cannot
+             * silently collapse to `{}`
+             */
+            readonly arguments?: S & ([keyof NoInfer<S>] extends [never] ? Readonly<Record<string, never>> : unknown)
             /**
              * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
              * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`
@@ -904,8 +914,14 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                 NoInfer<R2> | AfterParseServices,
                 NoInfer<E> | AfterParseErrors
             >,
-            "guard"
+            "arguments" | "guard"
         > & {
+            /**
+             * Named positional conversions in property order. Omitted leaves parsed `args` unrestricted and converted
+             * `values` empty. When `E` and `R2` are passed explicitly without `S`, keys are rejected so `values` cannot
+             * silently collapse to `{}`
+             */
+            readonly arguments?: S & ([keyof NoInfer<S>] extends [never] ? Readonly<Record<string, never>> : unknown)
             /**
              * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
              * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`

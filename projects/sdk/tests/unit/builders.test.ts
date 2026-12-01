@@ -20,6 +20,7 @@ import {
     type MessageInput,
     type MessageReference,
 } from "../../src/index.js"
+import { decodeEmbeds } from "../../src/internal/embeds.js"
 import {
     builders as nativeBuilders,
     createClient as createNative,
@@ -773,6 +774,73 @@ test("MessageBuilder.addEmbeds accepts dynamic arrays while keeping body state a
     })
 })
 
+test("MessageBuilder.addAttachments and addStickers accept dynamic arrays while keeping body state accurate", () => {
+    const fileOne: AttachmentInput = { data: new Uint8Array([1]), filename: "one.txt" }
+    const fileTwo: AttachmentInput = { data: new Uint8Array([2]), filename: "two.txt" }
+    const dynamicFiles: AttachmentInput[] = [fileOne, fileTwo]
+    const emptyFiles: AttachmentInput[] = []
+    const nonEmptyFiles: readonly [AttachmentInput, ...AttachmentInput[]] = [fileOne]
+
+    const dynamicStickers: string[] = ["101", "102"]
+    const emptyStickers: string[] = []
+    const nonEmptyStickers: readonly [string, ...string[]] = ["103"]
+
+    // Dynamic arrays compile after body selection, and empty dynamic arrays add nothing
+    expect(
+        builders
+            .message()
+            .content("Hi")
+            .addAttachments(...dynamicFiles)
+            .addStickers(...dynamicStickers)
+            .build(),
+    ).toEqual({
+        content: "Hi",
+        attachments: [fileOne, fileTwo],
+        stickerIds: ["101", "102"],
+    })
+    expect(
+        builders
+            .message()
+            .content("Hi")
+            .addAttachments(...emptyFiles)
+            .addStickers(...emptyStickers)
+            .build(),
+    ).toEqual({ content: "Hi" })
+
+    // Static non-empty arguments and tuples make an empty builder buildable
+    expect(builders.message().addAttachments(fileOne).build()).toEqual({ attachments: [fileOne] })
+    expect(
+        builders
+            .message()
+            .addAttachments(...nonEmptyFiles)
+            .build(),
+    ).toEqual({ attachments: [fileOne] })
+    expect(builders.message().addStickers("101").build()).toEqual({ stickerIds: ["101"] })
+    expect(
+        builders
+            .message()
+            .addStickers(...nonEmptyStickers)
+            .build(),
+    ).toEqual({ stickerIds: ["103"] })
+
+    // Dynamic spreads on an empty builder compile, but stay unbuildable until a guaranteed body is selected
+    const maybeAttachments = builders.message().addAttachments(...dynamicFiles)
+    // @ts-expect-error A dynamic attachment array might be empty, so build still requires a guaranteed body
+    if (false) maybeAttachments.build()
+    expect(maybeAttachments.content("now buildable").build()).toEqual({
+        content: "now buildable",
+        attachments: [fileOne, fileTwo],
+    })
+
+    const maybeStickers = builders.message().addStickers(...dynamicStickers)
+    // @ts-expect-error A dynamic sticker array might be empty, so build still requires a guaranteed body
+    if (false) maybeStickers.build()
+    expect(maybeStickers.content("now buildable").build()).toEqual({
+        content: "now buildable",
+        stickerIds: ["101", "102"],
+    })
+})
+
 test("EmbedBuilder.from, clone and string shorthands copy independently", () => {
     const source: EmbedInput = {
         title: "Original",
@@ -833,3 +901,171 @@ test("EmbedBuilder.from, clone and string shorthands copy independently", () => 
         footer: { text: "Page 1 of 3" },
     })
 })
+
+test.each(modes)(
+    "%s round-trips a full received Embed through EmbedBuilder.from into messages.send and messages.edit cleanly",
+    async (mode) => {
+        const decoded = decodeEmbeds([
+            {
+                type: "rich",
+                title: "Original",
+                description: "Body",
+                url: "https://example.com/post",
+                color: 0x336699,
+                timestamp: "2026-09-08T12:00:00.000Z",
+                author: {
+                    name: "Author",
+                    url: "https://example.com/author",
+                    icon_url: "https://example.com/author.png",
+                    proxy_icon_url: "https://media.example.com/proxy-author.png",
+                },
+                footer: {
+                    text: "Footer",
+                    icon_url: "https://example.com/footer.png",
+                    proxy_icon_url: "https://media.example.com/proxy-footer.png",
+                },
+                image: {
+                    url: "https://example.com/image.png",
+                    proxy_url: "https://media.example.com/proxy-image.png",
+                    content_type: "image/png",
+                    content_hash: "abc123",
+                    width: 800,
+                    height: 600,
+                    description: "Banner",
+                    placeholder: "base64-placeholder",
+                    duration: 0,
+                    flags: 32,
+                },
+                thumbnail: {
+                    url: "https://example.com/thumb.png",
+                    proxy_url: "https://media.example.com/proxy-thumb.png",
+                    width: 128,
+                    height: 128,
+                    description: "Thumb",
+                    flags: 0,
+                },
+                fields: [{ name: "Status", value: "Ok", inline: true }],
+                provider: { name: "Example", url: "https://example.com" },
+                video: {
+                    url: "https://example.com/video.mp4",
+                    proxy_url: "https://media.example.com/proxy-video.mp4",
+                    duration: 15,
+                    flags: 0,
+                },
+                audio: {
+                    url: "https://example.com/audio.mp3",
+                    duration: 45,
+                    flags: 0,
+                },
+                html: "<div>Preview</div>",
+                html_width: 640,
+                html_height: 480,
+                nsfw: false,
+                children: [
+                    {
+                        type: "image",
+                        image: { url: "https://example.com/child.png", width: 320, height: 240, flags: 0 },
+                    },
+                ],
+            },
+        ])
+        expect(decoded).toHaveLength(1)
+        const received = decoded![0]!
+
+        const rebuilt = EmbedBuilder.from(received).title("Updated")
+        const built = rebuilt.build()
+        expect(built).toEqual({
+            title: "Updated",
+            description: "Body",
+            url: "https://example.com/post",
+            color: 0x336699,
+            timestamp: "2026-09-08T12:00:00.000Z",
+            author: {
+                name: "Author",
+                url: "https://example.com/author",
+                iconUrl: "https://example.com/author.png",
+            },
+            footer: {
+                text: "Footer",
+                iconUrl: "https://example.com/footer.png",
+            },
+            image: { url: "https://example.com/image.png", description: "Banner" },
+            thumbnail: { url: "https://example.com/thumb.png", description: "Thumb" },
+            fields: [{ name: "Status", value: "Ok", inline: true }],
+        })
+        expect(built).not.toHaveProperty("type")
+        expect(built).not.toHaveProperty("provider")
+        expect(built).not.toHaveProperty("video")
+        expect(built).not.toHaveProperty("audio")
+        expect(built).not.toHaveProperty("children")
+        expect(built.author).not.toHaveProperty("proxyIconUrl")
+        expect(built.footer).not.toHaveProperty("proxyIconUrl")
+        expect(built.image).not.toHaveProperty("flags")
+        expect(built.image).not.toHaveProperty("proxyUrl")
+        expect(built.thumbnail).not.toHaveProperty("width")
+
+        const sentBodies: { method: string; body: Record<string, unknown> }[] = []
+        stubFetchWithHostedDiscovery(async (_url, init) => {
+            sentBodies.push({
+                method: init.method ?? "GET",
+                body: JSON.parse(String(init.body)) as Record<string, unknown>,
+            })
+            return Response.json({
+                id: "100",
+                channel_id: "20",
+                content: "",
+                author: { id: "30", username: "bot", bot: true },
+            })
+        })
+        const client = await setup(mode)
+        await settle(client.messages.send("20", { embeds: [built] }))
+        await settle(client.messages.edit({ id: "100", channelId: "20" }, { embeds: [rebuilt] }))
+        await settle(
+            client.messages.send(
+                "20",
+                builders
+                    .message()
+                    .embed(received)
+                    .embed(
+                        builders
+                            .embed()
+                            .author(received.author!)
+                            .footer(received.footer!)
+                            .image(received.image!)
+                            .thumbnail(received.thumbnail!),
+                    ),
+            ),
+        )
+        expect(sentBodies.map((entry) => entry.method)).toEqual(["POST", "PATCH", "POST"])
+        expect(sentBodies[0]!.body.embeds).toEqual([
+            {
+                title: "Updated",
+                description: "Body",
+                url: "https://example.com/post",
+                color: 0x336699,
+                timestamp: "2026-09-08T12:00:00.000Z",
+                author: {
+                    name: "Author",
+                    url: "https://example.com/author",
+                    icon_url: "https://example.com/author.png",
+                },
+                footer: { text: "Footer", icon_url: "https://example.com/footer.png" },
+                image: { url: "https://example.com/image.png", description: "Banner" },
+                thumbnail: { url: "https://example.com/thumb.png", description: "Thumb" },
+                fields: [{ name: "Status", value: "Ok", inline: true }],
+            },
+        ])
+        expect(sentBodies[1]!.body.embeds).toEqual(sentBodies[0]!.body.embeds)
+
+        // Unknown user-supplied nested keys still surface as local allowedFields validation errors
+        const badNested = EmbedBuilder.from({
+            title: "Bad",
+            author: { name: "Author", icon_url: "https://example.com/a.png" } as never,
+        })
+        expect(await expectErr(client.messages.send("20", { embeds: [badNested] }))).toMatchObject({
+            _tag: "MessageError",
+            reason: "input",
+            inputValidation: { path: "embeds[].author", constraint: "allowedFields" },
+        })
+    },
+)

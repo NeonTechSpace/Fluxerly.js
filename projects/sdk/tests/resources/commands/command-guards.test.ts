@@ -1,7 +1,8 @@
+import { setImmediate as turn } from "node:timers/promises"
 import { Effect, Exit, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { guards, Permissions, type PermissionName, type PrefixCommandRejection } from "../../../src/index.js"
+import { commands, guards, Permissions, type PermissionName, type PrefixCommandRejection } from "../../../src/index.js"
 import { guards as nativeGuards } from "../../../src/effect.js"
 import { createTestClient as createDefaultTestClient, fixtures } from "../../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../../src/effect-testing.js"
@@ -343,6 +344,9 @@ describe.each(modes)("%s built-in guards", (mode) => {
         }
         for (const options of [null, [], { preferCache: "yes" }, { extra: true }]) {
             expect(
+                configurationError(() => guardSet.requirePermissions(["ManageMessages"], options as never)).field,
+            ).toBe("command")
+            expect(
                 configurationError(() => guardSet.requireBotPermissions(["ManageMessages"], options as never)).field,
             ).toBe("command")
             expect(configurationError(() => guardSet.guildOwnerOnly(options as never)).field).toBe("command")
@@ -418,6 +422,59 @@ describe.each(modes)("%s built-in guards", (mode) => {
         expect(reason).toContain("Kick members")
         expect(reason).not.toContain("Send messages")
         expect(executed).toEqual(["purge"])
+        expect(reports).toEqual([])
+    })
+
+    test("requirePermissions with preferCache false bypasses cached grants and reads fresh permissions remotely", async () => {
+        let remoteRoles = [roleWire(guildId, "0"), roleWire("41", moderator)]
+        const remote = await commandFixture((call) => {
+            if (call.method === "GET" && call.path === `/api/v1/guilds/${guildId}/roles`)
+                return Response.json(remoteRoles)
+            return permissionRoutes(call)
+        })
+        const connected = await connect(mode, { cache: { guilds: true, members: true, roles: true, channels: true } })
+        const executed: string[] = []
+        const rejected: { name: string; rejection: PrefixCommandRejection }[] = []
+        const router = createRouter(mode, { prefix: "!" }).registerMany({
+            cached: {
+                guard: guardSet.requirePermissions(["ManageMessages"]),
+                onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                    act(mode, () => void rejected.push({ name, rejection })),
+                execute: () => act(mode, () => void executed.push("cached")),
+            },
+            fresh: {
+                guard: guardSet.requirePermissions(["ManageMessages"], { preferCache: false }),
+                onReject: ({ name }: { name: string }, rejection: PrefixCommandRejection) =>
+                    act(mode, () => void rejected.push({ name, rejection })),
+                execute: () => act(mode, () => void executed.push("fresh")),
+            },
+        })
+        const reports = await attach(connected, router, { concurrency: 1 })
+
+        // First call populates the caches with ManageMessages granted on role 41
+        remote.deliver("!cached", { guildId })
+        await vi.waitFor(() => expect(executed).toEqual(["cached"]))
+        const callsAfterPrime = remote.calls.length
+
+        // Revoke ManageMessages remotely without a gateway event so the cache stays stale
+        remoteRoles = [roleWire(guildId, "0"), roleWire("41", String(Permissions.SendMessages))]
+
+        // Default preferCache: true reuses the cached grant without making remote requests
+        remote.deliver("!cached", { guildId })
+        await vi.waitFor(() => expect(executed).toEqual(["cached", "cached"]))
+        expect(remote.calls).toHaveLength(callsAfterPrime)
+
+        // preferCache: false fetches remotely, sees the revoked permission and denies
+        remote.deliver("!fresh", { guildId })
+        await vi.waitFor(() => expect(rejected).toHaveLength(1))
+        expect(rejected[0]).toEqual({
+            name: "fresh",
+            rejection: { _tag: "CommandGuardRejected", reason: guardDenials.missing(["ManageMessages"]) },
+        })
+        expect(remote.calls.slice(callsAfterPrime).map((call) => call.path)).toContain(
+            `/api/v1/guilds/${guildId}/roles`,
+        )
+        expect(executed).toEqual(["cached", "cached"])
         expect(reports).toEqual([])
     })
 
@@ -1060,4 +1117,45 @@ test("a native guard failure is reported with the command name", async () => {
     remote.deliver("!ping")
     await vi.waitFor(() => expect(reports).toHaveLength(1))
     expect(reports[0]).toMatchObject({ kind: "handler", command: "ping", error: failure })
+})
+
+test("default multi-guard commands do not run subsequent guards after cancellation", async () => {
+    const remote = await commandFixture()
+    const connected = await connect("default")
+    const firstEntered = Promise.withResolvers<void>()
+    const releaseFirst = Promise.withResolvers<boolean>()
+    let guardSignal: AbortSignal | undefined
+    let secondCalls = 0
+    let executeCalls = 0
+    const router = commands.create({ prefix: "!" }).register({
+        name: "gated",
+        guard: [
+            (context) => {
+                guardSignal = context.signal
+                firstEntered.resolve()
+                return releaseFirst.promise
+            },
+            () => {
+                secondCalls++
+                return true
+            },
+        ],
+        execute: () => {
+            executeCalls++
+        },
+    })
+    const subscription = router.attach(connected.client)
+
+    remote.deliver("!gated")
+    await firstEntered.promise
+    expect(guardSignal!.aborted).toBe(false)
+
+    subscription.close()
+    expect((await subscription.waitForClose()).isOk()).toBe(true)
+    expect(guardSignal!.aborted).toBe(true)
+
+    releaseFirst.resolve(true)
+    for (let index = 0; index < 5; index++) await turn()
+    expect(secondCalls).toBe(0)
+    expect(executeCalls).toBe(0)
 })

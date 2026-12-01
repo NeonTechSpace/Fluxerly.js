@@ -980,11 +980,11 @@ export interface RawDispatch {
  * @example
  * ```ts
  * import type { Client } from "@neontechspace/fluxerly"
- * export function logVoiceServerUpdates(client: Client) {
+ * export function logForumUnreads(client: Client) {
  *     return client.on("raw", (dispatch) => {
- *         if (!dispatch.documented || dispatch.t !== "VOICE_SERVER_UPDATE") return
+ *         if (!dispatch.documented || dispatch.t !== "FORUM_UNREADS") return
  *         // Fluxer's own field names are typed on dispatch.d for documented dispatches
- *         console.log(`Voice server updated for guild ${dispatch.d.guild_id ?? "DM"}`)
+ *         console.log(`Forum ${dispatch.d.channel_id} reported ${dispatch.d.threads.length} threads`)
  *     })
  * }
  * ```

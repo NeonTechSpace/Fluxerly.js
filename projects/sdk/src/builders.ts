@@ -27,7 +27,7 @@ export interface EmbedFieldOptions {
  * Setters change this builder and return it so calls can be chained. Later setters replace earlier values, while field methods append.
  * Every build returns a fresh object, including copied author, footer, media and field objects.
  * The builder reads supported properties by name, including inherited properties and getters that do not appear in normal key lists.
- * Values that are not objects and unknown own enumerable fields remain for the message operation to validate.
+ * Server-generated read-only fields on a received Embed and its nested author, footer and media objects are omitted so a received embed can be edited or resent, while non-object values and other unknown own enumerable fields remain for the message operation to validate.
  * Building sends nothing. Only color and timestamp convert their input, throwing HelperError for input they cannot convert.
  * The field method throws ConfigurationError for options that are not an object with an optional boolean inline, and EmbedBuilder.from throws ConfigurationError for non-object input or non-array fields.
  * Message operations check lengths, URLs and server limits
@@ -47,7 +47,9 @@ export class EmbedBuilder {
     private readonly fieldValues: EmbedFieldInput[] = []
 
     /**
-     * Create a new mutable EmbedBuilder by deep-copying an existing EmbedInput object or EmbedBuilder.
+     * Create a new mutable EmbedBuilder by deep-copying an existing EmbedInput object, received Embed or EmbedBuilder.
+     * Server-generated read-only fields from a received Embed, such as `type`, `provider`, `proxyIconUrl` and media
+     * metadata, are omitted so the built embed passes message validation on send or edit.
      * Later changes to the source or the returned builder do not affect each other.
      * Non-object input or a non-array fields property throws ConfigurationError
      */
@@ -209,7 +211,7 @@ export class EmbedBuilder {
  * A send or reply operation builds a supplied builder once when it reads its input, so later changes do not affect that operation.
  * Methods change the same builder. Content and settings replace earlier values, while embeds, attachments and stickers append.
  * The builder reads supported properties by name, including inherited properties and getters that do not appear in normal key lists.
- * Values that are not objects and unknown own enumerable fields remain for the message operation to validate.
+ * Server-generated read-only fields on a received Embed and its nested author, footer and media objects are omitted so a received embed can be edited or resent, while non-object values and other unknown own enumerable fields remain for the message operation to validate.
  * Building does not send or validate a message. The tts, suppressEmbeds and suppressNotifications methods throw ConfigurationError for non-boolean arguments. In TypeScript, select content, an embed, an attachment or a sticker before passing the builder or calling build.
  * JavaScript can pass or build an empty builder, but message operations reject it. The HasBody type parameter tracks whether a body was selected, not whether its content is valid
  *
@@ -267,8 +269,11 @@ export class MessageBuilder<HasBody extends boolean = false> {
         return this as unknown as MessageBuilder<true>
     }
 
-    /** Add one or more attachments in argument order and return this builder. Metadata is copied, but bytes, file and stream sources stay shared just as with `attachment` */
-    addAttachments(...values: [first: AttachmentInput, ...rest: AttachmentInput[]]): MessageBuilder<true> {
+    /** Add one or more attachments in argument order and return this builder, now buildable in TypeScript. Metadata is copied, but bytes, file and stream sources stay shared just as with `attachment` */
+    addAttachments(...values: [first: AttachmentInput, ...rest: AttachmentInput[]]): MessageBuilder<true>
+    /** Add zero or more attachments from a dynamic array in argument order and return this builder, keeping its current buildable state. Metadata is copied, but bytes, file and stream sources stay shared just as with `attachment` */
+    addAttachments(...values: readonly AttachmentInput[]): MessageBuilder<HasBody>
+    addAttachments(...values: readonly AttachmentInput[]): MessageBuilder<true> | MessageBuilder<HasBody> {
         this.attachmentValues.push(...values.map(copyAttachment))
         return this as unknown as MessageBuilder<true>
     }
@@ -279,8 +284,11 @@ export class MessageBuilder<HasBody extends boolean = false> {
         return this as unknown as MessageBuilder<true>
     }
 
-    /** Add one or more decimal sticker IDs in argument order and return this builder. This does not look up or validate the stickers */
-    addStickers(...values: [first: string, ...rest: string[]]): MessageBuilder<true> {
+    /** Add one or more decimal sticker IDs in argument order and return this builder, now buildable in TypeScript. This does not look up or validate the stickers */
+    addStickers(...values: [first: string, ...rest: string[]]): MessageBuilder<true>
+    /** Add zero or more decimal sticker IDs from a dynamic array in argument order and return this builder, keeping its current buildable state. This does not look up or validate the stickers */
+    addStickers(...values: readonly string[]): MessageBuilder<HasBody>
+    addStickers(...values: readonly string[]): MessageBuilder<true> | MessageBuilder<HasBody> {
         this.stickerValues.push(...values)
         return this as unknown as MessageBuilder<true>
     }
@@ -401,19 +409,37 @@ export const builders: Readonly<{
     message: () => new MessageBuilder(),
 })
 
+/** Server-only fields present on received Embed objects that message sends and edits reject locally */
+const embedReadOnlyKeys: ReadonlySet<PropertyKey> = new Set([
+    "type",
+    "provider",
+    "video",
+    "audio",
+    "html",
+    "htmlWidth",
+    "htmlHeight",
+    "nsfw",
+    "children",
+])
+const embedAuthorReadOnlyKeys: ReadonlySet<PropertyKey> = new Set(["proxyIconUrl"])
+const embedFooterReadOnlyKeys: ReadonlySet<PropertyKey> = new Set(["proxyIconUrl"])
+const embedMediaReadOnlyKeys: ReadonlySet<PropertyKey> = new Set([
+    "proxyUrl",
+    "contentType",
+    "contentHash",
+    "width",
+    "height",
+    "placeholder",
+    "duration",
+    "flags",
+])
+
 function copyEmbed(value: EmbedInput): EmbedInput {
-    const copied = copyStructuralInput(value, [
-        "title",
-        "description",
-        "url",
-        "color",
-        "timestamp",
-        "author",
-        "footer",
-        "image",
-        "thumbnail",
-        "fields",
-    ])
+    const copied = copyStructuralInput(
+        value,
+        ["title", "description", "url", "color", "timestamp", "author", "footer", "image", "thumbnail", "fields"],
+        embedReadOnlyKeys,
+    )
     if (!structuralRecord(copied)) return copied
     return {
         ...copied,
@@ -436,15 +462,15 @@ function copyAllowedMentions(value: AllowedMentions): AllowedMentions {
 }
 
 function copyEmbedAuthor(value: EmbedAuthorInput): EmbedAuthorInput {
-    return copyStructuralInput(value, ["name", "url", "iconUrl"])
+    return copyStructuralInput(value, ["name", "url", "iconUrl"], embedAuthorReadOnlyKeys)
 }
 
 function copyEmbedFooter(value: EmbedFooterInput): EmbedFooterInput {
-    return copyStructuralInput(value, ["text", "iconUrl"])
+    return copyStructuralInput(value, ["text", "iconUrl"], embedFooterReadOnlyKeys)
 }
 
 function copyEmbedMedia(value: EmbedMediaInput): EmbedMediaInput {
-    return copyStructuralInput(value, ["url", "description"])
+    return copyStructuralInput(value, ["url", "description"], embedMediaReadOnlyKeys)
 }
 
 function copyEmbedField(value: EmbedFieldInput): EmbedFieldInput {
@@ -472,12 +498,24 @@ function copyMessageReference(value: MessageReference): MessageReference {
     return copyStructuralInput(value, ["id", "channelId"])
 }
 
-/** Copy an object's enumerable own keys and supported properties read from that object.
+/** Copy an object's enumerable own keys (skipping omitted read-only keys) and supported properties read from that object.
  * Other values remain unchanged for the message operation to validate
  */
-function copyStructuralInput<Value extends object>(value: Value, properties: readonly (keyof Value)[]): Value {
+function copyStructuralInput<Value extends object>(
+    value: Value,
+    properties: readonly (keyof Value)[],
+    omittedKeys?: ReadonlySet<PropertyKey>,
+): Value {
     if (!structuralRecord(value)) return value
-    const copied = { ...value } as Record<PropertyKey, unknown>
+    const copied: Record<PropertyKey, unknown> = {}
+    for (const key of Reflect.ownKeys(value)) {
+        if (omittedKeys?.has(key)) continue
+        if (!Object.prototype.propertyIsEnumerable.call(value, key)) continue
+        const item = (value as Record<PropertyKey, unknown>)[key]
+        if (key === "__proto__")
+            Object.defineProperty(copied, key, { value: item, enumerable: true, writable: true, configurable: true })
+        else copied[key] = item
+    }
     for (const property of properties) {
         if (Object.hasOwn(copied, property)) continue
         const item = value[property]

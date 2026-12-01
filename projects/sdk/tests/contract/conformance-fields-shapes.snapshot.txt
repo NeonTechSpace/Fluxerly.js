@@ -243,7 +243,7 @@ operation|native|Client.connect|() => Effect<void, ConnectError, never>
 operation|native|Client.diagnostics|() => ClientDiagnostics
 operation|native|Client.observeState|() => Stream<ConnectionState, never, never>
 operation|native|Client.on|<E, R, E2 = never, R2 = never, K extends EventName = "messageCreate">(event: K, handler: (event: EventMap<M>[K], context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventMap<M>[K]> | undefined) => Effect<Subscription, never, R | R2 | Scope>
-operation|native|Client.onMany|<E, R, E2 = never, R2 = never, const K extends EventName = keyof EventMap<Message>>(events: readonly [K, ...K[]], handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventEntry<K, M>> | undefined) => Effect<Subscription, never, R | R2 | Scope>
+operation|native|Client.onMany|<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(events: readonly [K, ...K[]], handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect<unknown, E, R>, options?: EventHandlerOptions<E2, R2, EventEntry<K, M>> | undefined) => Effect<Subscription, never, R | R2 | Scope>
 operation|native|Client.run|() => Effect<void, ConnectError, never>
 operation|native|Client.schedule|<E = never, R = never>(task: Effect<unknown, E, R>, options?: ScheduleOptions | undefined) => Effect<ScheduledTask, never, Exclude<R, Scope>>
 operation|native|Client.shardIdForGuild|(guildId: string) => number | undefined
@@ -2533,9 +2533,9 @@ field|shared|Message.thread|GuildThreadChannel | undefined|optional=true|nullabl
 field|shared|Message.tts|boolean | undefined|optional=true|nullable=false
 field|shared|Message.type|number | undefined|optional=true|nullable=false
 field|shared|Message.webhookId|string | undefined|optional=true|nullable=false
-field|shared|MessageBuilder.addAttachments|(first: AttachmentInput, ...rest: AttachmentInput[]) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.addAttachments|{ (first: AttachmentInput, ...rest: AttachmentInput[]): MessageBuilder<true>; (...values: readonly AttachmentInput[]): MessageBuilder<HasBody>; }|optional=false|nullable=false
 field|shared|MessageBuilder.addEmbeds|{ (first: EmbedBuilder | EmbedInput, ...rest: (EmbedBuilder | EmbedInput)[]): MessageBuilder<true>; (...values: readonly (EmbedBuilder | EmbedInput)[]): MessageBuilder<HasBody>; }|optional=false|nullable=false
-field|shared|MessageBuilder.addStickers|(first: string, ...rest: string[]) => MessageBuilder<true>|optional=false|nullable=false
+field|shared|MessageBuilder.addStickers|{ (first: string, ...rest: string[]): MessageBuilder<true>; (...values: readonly string[]): MessageBuilder<HasBody>; }|optional=false|nullable=false
 field|shared|MessageBuilder.allowedMentions|(value: AllowedMentions) => MessageBuilder<HasBody>|optional=false|nullable=false
 field|shared|MessageBuilder.attachment|(value: AttachmentInput) => MessageBuilder<true>|optional=false|nullable=false
 field|shared|MessageBuilder.build|[HasBody] extends [true] ? [true] extends [HasBody] ? () => MessageInput : MissingMessageBody : MissingMessageBody|optional=false|nullable=false

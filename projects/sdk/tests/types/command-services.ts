@@ -134,6 +134,30 @@ export const explicitCommandTooNarrow = commands.create({ prefix: "!" }).registe
     execute: () => Database.use((database) => database.prefix),
 })
 
+// Explicit <E, R2> without S rejects undeclared argument keys instead of silently collapsing values to {}
+export const explicitCommandUndeclaredArguments = commands.create({ prefix: "!" }).register<never, Database>({
+    name: "ban",
+    // @ts-expect-error Passing arguments with explicit <E, R2> requires omitting type arguments or supplying S
+    arguments: { count: { type: "integer" } },
+    execute: () => Database.use((database) => database.prefix),
+})
+export const explicitCommandEmptyArguments = commands.create({ prefix: "!" }).register<never, Database>({
+    name: "ban",
+    arguments: {},
+    execute: () => Database.use((database) => database.prefix),
+})
+export const explicitCommandWithSchema = commands
+    .create({ prefix: "!" })
+    .register<never, Database, { readonly count: { readonly type: "integer" } }>({
+        name: "ban",
+        arguments: { count: { type: "integer" } },
+        execute: ({ values }) => {
+            const count: Assert<Equal<typeof values.count, number>> = true
+            void count
+            return Database.use((database) => database.prefix)
+        },
+    })
+
 // A guard in an optional property, such as one a factory spreads in conditionally, still adds its services
 function guardedCommand(guard?: PrefixCommandGuard<never, Auth>) {
     return { execute: () => Effect.void, ...(guard === undefined ? {} : { guard }) }

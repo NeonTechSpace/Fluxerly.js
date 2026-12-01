@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Scope } from "effect"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import {
     CancelledError,
@@ -567,7 +567,7 @@ describeBothApis("client.voice signaling", (mode) => {
         expect(cached?.name).toBe("Voice Guild")
     })
 
-    test("gateway.ignoredEvents auto suppresses VOICE_SERVER_UPDATE and VOICE_SIGNAL until subscribed while staying active", async () => {
+    test("gateway.ignoredEvents auto keeps VOICE_SERVER_UPDATE and suppresses VOICE_SIGNAL until subscribed while staying active", async () => {
         const clock = sdkClock()
         const { server, client } = await connected(
             mode,
@@ -579,31 +579,203 @@ describeBothApis("client.voice signaling", (mode) => {
             (c) => subscribe(mode, c, "messageCreate", []),
         )
         const firstIgnored = identifies(server)[0]!.ignored_events as string[]
-        expect(firstIgnored).toContain("VOICE_SERVER_UPDATE")
+        expect(firstIgnored).not.toContain("VOICE_SERVER_UPDATE")
         expect(firstIgnored).toContain("VOICE_SIGNAL")
         expect(firstIgnored).toContain("TYPING_START")
 
-        // Subscribe to voiceServerUpdate: only VOICE_SERVER_UPDATE leaves ignored_events; auto stays active
-        subscribe(mode, client, "voiceServerUpdate", [])
+        // Subscribe to voiceSignal: VOICE_SIGNAL leaves ignored_events while unrelated events remain suppressed
+        subscribe(mode, client, "voiceSignal", [])
         server.send({ op: Opcode.invalidSession, d: false }, server.sockets.at(-1))
         await clock.waiting(50)
         await clock.advance(50)
         await vi.waitFor(() => expect(identifies(server)).toHaveLength(2))
         const secondIgnored = identifies(server)[1]!.ignored_events as string[]
         expect(secondIgnored).not.toContain("VOICE_SERVER_UPDATE")
-        expect(secondIgnored).toContain("VOICE_SIGNAL")
+        expect(secondIgnored).not.toContain("VOICE_SIGNAL")
         expect(secondIgnored).toContain("TYPING_START")
+    })
 
-        // Subscribe to voiceSignal: both voice events are active while unrelated events remain suppressed
-        subscribe(mode, client, "voiceSignal", [])
-        server.send({ op: Opcode.invalidSession, d: false }, server.sockets.at(-1))
-        await clock.waiting(100)
-        await clock.advance(100)
-        await vi.waitFor(() => expect(identifies(server)).toHaveLength(3))
-        const thirdIgnored = identifies(server)[2]!.ignored_events as string[]
-        expect(thirdIgnored).not.toContain("VOICE_SERVER_UPDATE")
-        expect(thirdIgnored).not.toContain("VOICE_SIGNAL")
-        expect(thirdIgnored).toContain("TYPING_START")
+    test("gateway.ignoredEvents auto delivers post-connect voiceServerUpdate waits without a pre-connect listener", async () => {
+        const guildId = "1189375284394692608"
+        const channelId = "1189375284394692610"
+        const { server, client } = await connected(
+            mode,
+            { gateway: { ignoredEvents: "auto" } },
+            {
+                onCommand: ({ op, d }) => {
+                    if (op === Opcode.voiceStateUpdate && d.channel_id === channelId) {
+                        server.dispatch("VOICE_SERVER_UPDATE", {
+                            connection_id: "conn-post-connect",
+                            channel_id: channelId,
+                            guild_id: guildId,
+                            endpoint: "wss://voice.example.test",
+                            token: "fixture-only-voice-token",
+                        })
+                    }
+                },
+            },
+            (c) => subscribe(mode, c, "messageCreate", []),
+        )
+        expect(identifies(server)[0]!.ignored_events).not.toContain("VOICE_SERVER_UPDATE")
+
+        if (mode === "default") {
+            const defaultClient = client as Client
+            const controller = new AbortController()
+            const grant = defaultClient.waitFor("voiceServerUpdate", {
+                filter: (update) => update.guildId === guildId && update.channelId === channelId,
+                timeoutMs: 10_000,
+                signal: controller.signal,
+            })
+            const refusal = defaultClient.waitFor("gatewayError", {
+                timeoutMs: 10_000,
+                signal: controller.signal,
+            })
+            try {
+                const joined = await defaultClient.voice.join({ guildId, channelId, selfDeaf: true })
+                expect(joined.isOk()).toBe(true)
+                const outcome = await Promise.race([
+                    Promise.resolve(grant).then((result) => ({ kind: "grant" as const, result })),
+                    Promise.resolve(refusal).then((result) => ({ kind: "refusal" as const, result })),
+                ])
+                expect(outcome.kind).toBe("grant")
+                if (outcome.kind === "grant") {
+                    expect(outcome.result.isOk()).toBe(true)
+                    if (outcome.result.isOk())
+                        expect(outcome.result.value).toMatchObject({
+                            connectionId: "conn-post-connect",
+                            guildId,
+                            channelId,
+                        })
+                }
+            } finally {
+                controller.abort()
+            }
+            return
+        }
+
+        const nativeClient = client as NativeClient
+        const outcome = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const settled = yield* Deferred.make<
+                        | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+                        | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+                    >()
+                    yield* nativeClient.on("voiceServerUpdate", (grant) =>
+                        grant.guildId === guildId && grant.channelId === channelId
+                            ? Deferred.succeed(settled, { kind: "grant", grant })
+                            : Effect.void,
+                    )
+                    yield* nativeClient.on("gatewayError", (refusal) =>
+                        Deferred.succeed(settled, { kind: "refusal", refusal }),
+                    )
+                    yield* nativeClient.voice.join({ guildId, channelId, selfDeaf: true })
+                    return yield* Deferred.await(settled).pipe(Effect.timeout(10_000))
+                }),
+            ),
+        )
+        expect(outcome.kind).toBe("grant")
+        if (outcome.kind === "grant")
+            expect(outcome.grant).toMatchObject({
+                connectionId: "conn-post-connect",
+                guildId,
+                channelId,
+            })
+    })
+
+    test("voice join refusal resolves immediately without waiting for timeout and aborts/closes both listeners", async () => {
+        const guildId = "1189375284394692608"
+        const channelId = "1189375284394692610"
+        const { client } = await connected(
+            mode,
+            { gateway: { ignoredEvents: "auto" } },
+            {
+                onCommand: ({ op, d }, socket) => {
+                    if (op === Opcode.voiceStateUpdate && d.channel_id === channelId)
+                        socket.send(
+                            JSON.stringify({
+                                op: Opcode.gatewayError,
+                                d: { code: "VOICE_PERMISSION_DENIED", message: "Missing voice permission" },
+                            }),
+                        )
+                },
+            },
+        )
+
+        if (mode === "default") {
+            const defaultClient = client as Client
+            // Refused join resolves through gatewayError instead of hanging until timeoutMs
+            const refusalController = new AbortController()
+            const grant = defaultClient.waitFor("voiceServerUpdate", {
+                filter: (update) => update.guildId === guildId && update.channelId === channelId,
+                timeoutMs: 10_000,
+                signal: refusalController.signal,
+            })
+            const refusal = defaultClient.waitFor("gatewayError", {
+                timeoutMs: 10_000,
+                signal: refusalController.signal,
+            })
+            try {
+                const joined = await defaultClient.voice.join({ guildId, channelId, selfDeaf: true })
+                expect(joined.isOk()).toBe(true)
+                const outcome = await Promise.race([
+                    Promise.resolve(grant).then((result) => ({ kind: "grant" as const, result })),
+                    Promise.resolve(refusal).then((result) => ({ kind: "refusal" as const, result })),
+                ])
+                expect(outcome.kind).toBe("refusal")
+                if (outcome.kind === "refusal") {
+                    expect(outcome.result.isOk()).toBe(true)
+                    if (outcome.result.isOk()) expect(outcome.result.value.d.code).toBe("VOICE_PERMISSION_DENIED")
+                }
+            } finally {
+                refusalController.abort()
+            }
+            // Aborting on join error cancels both waits cleanly without leaking open sources
+            const failedController = new AbortController()
+            const leakedGrant = defaultClient.waitFor("voiceServerUpdate", {
+                timeoutMs: 10_000,
+                signal: failedController.signal,
+            })
+            const leakedRefusal = defaultClient.waitFor("gatewayError", {
+                timeoutMs: 10_000,
+                signal: failedController.signal,
+            })
+            try {
+                const badJoin = await defaultClient.voice.join({ guildId: "0", channelId, selfDeaf: true })
+                expect(badJoin.isErr()).toBe(true)
+            } finally {
+                failedController.abort()
+            }
+            expect((await leakedGrant).isErr()).toBe(true)
+            expect((await leakedRefusal).isErr()).toBe(true)
+            await vi.waitFor(() => expect(defaultClient.diagnostics().events.subscriptions).toBe(0))
+            return
+        }
+
+        const nativeClient = client as NativeClient
+        const outcome = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const settled = yield* Deferred.make<
+                        | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+                        | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+                    >()
+                    yield* nativeClient.on("voiceServerUpdate", (grant) =>
+                        grant.guildId === guildId && grant.channelId === channelId
+                            ? Deferred.succeed(settled, { kind: "grant", grant })
+                            : Effect.void,
+                    )
+                    yield* nativeClient.on("gatewayError", (refusal) =>
+                        Deferred.succeed(settled, { kind: "refusal", refusal }),
+                    )
+                    yield* nativeClient.voice.join({ guildId, channelId, selfDeaf: true })
+                    return yield* Deferred.await(settled).pipe(Effect.timeout(10_000))
+                }),
+            ),
+        )
+        expect(outcome.kind).toBe("refusal")
+        if (outcome.kind === "refusal") expect(outcome.refusal.d.code).toBe("VOICE_PERMISSION_DENIED")
+        await vi.waitFor(() => expect(nativeClient.diagnostics().events.subscriptions).toBe(0))
     })
 
     test("pairs client.voice.join with opcode 12 gatewayError refusal frames without disconnecting the shard", async () => {

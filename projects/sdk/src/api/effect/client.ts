@@ -397,7 +397,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * }
      * ```
      */
-    onMany<E, R, E2 = never, R2 = never, const K extends EventName = EventName>(
+    onMany<const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
         events: readonly [K, ...K[]],
         handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
         options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,
@@ -825,7 +825,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                             .pipe(Effect.orDie)
                         return nativeSubscription(source)
                     }),
-                onMany: <E, R, E2 = never, R2 = never, const K extends EventName = EventName>(
+                onMany: <const K extends EventName, E = never, R = never, E2 = never, R2 = never>(
                     events: readonly [K, ...K[]],
                     handler: (entry: EventEntry<K, M>, context: EventContext<K, M>) => Effect.Effect<unknown, E, R>,
                     options?: EventHandlerOptions<E2, R2, EventEntry<K, M>>,

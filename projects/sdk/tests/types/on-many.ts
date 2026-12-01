@@ -1,7 +1,7 @@
 // Compile-only check, run by the test typecheck (under both strict exactOptionalPropertyTypes and starter settings):
 // client.onMany narrows entry.payload from entry.event, passes typed entries to partition, rejects empty arrays,
 // preserves selected MessageFields and propagates Effect service requirements
-import { Context, Effect, type Scope } from "effect"
+import { Context, Data, Effect, type Scope } from "effect"
 import type { Client, EventContext, EventEntry, Message, MessageReaction, SelectedMessage } from "../../src/index.js"
 import type { Client as NativeClient } from "../../src/effect.js"
 
@@ -66,6 +66,9 @@ export function defaultOnManyTypes(client: Client, selectedClient: Client<Embeds
     return { reactions, mixed }
 }
 
+class SyncError extends Data.TaggedError("SyncError")<{}> {}
+class UnlistedError extends Data.TaggedError("UnlistedError")<{}> {}
+
 export function nativeOnManyTypes(client: NativeClient, selectedClient: NativeClient<EmbedsOnly>) {
     const reactions = client.onMany(
         ["messageReactionAdd", "messageReactionRemove"],
@@ -93,8 +96,33 @@ export function nativeOnManyTypes(client: NativeClient, selectedClient: NativeCl
         return Effect.succeed(payload.userId)
     })
 
+    // Explicit type arguments place K first, keeping event narrowing exact instead of widening to all EventName
+    const explicit = client.onMany<"messageCreate" | "messageUpdate", SyncError, RolesService>(
+        ["messageCreate", "messageUpdate"],
+        ({ event, payload }) => {
+            const narrowedEvent: Assert<Equal<typeof event, "messageCreate" | "messageUpdate">> = true
+            const narrowedPayload: Assert<Equal<typeof payload, Message>> = true
+            void [narrowedEvent, narrowedPayload]
+            return RolesService.use((roles) => roles.sync(payload.author.id)).pipe(
+                Effect.andThen(Effect.fail(new SyncError())),
+            )
+        },
+    )
+    const explicitRequires: Assert<Equal<Requirements<typeof explicit>, RolesService>> = true
+    const explicitBadEvent = client.onMany<"messageCreate" | "messageUpdate", SyncError, RolesService>(
+        // @ts-expect-error typingStart is not in the explicit K event union
+        ["messageCreate", "typingStart"],
+        () => Effect.fail(new SyncError()),
+    )
+    const explicitBadError = client.onMany<"messageCreate", SyncError, RolesService>(
+        ["messageCreate"],
+        // @ts-expect-error UnlistedError is not in the explicit E error type
+        // @effect-diagnostics-next-line missingEffectError:off
+        () => Effect.fail(new UnlistedError()),
+    )
+
     // @ts-expect-error Empty event array is rejected at compile time
     const empty = client.onMany([], () => Effect.void)
 
-    return { reactions, required, mixed, empty }
+    return { reactions, required, mixed, explicit, explicitRequires, explicitBadEvent, explicitBadError, empty }
 }

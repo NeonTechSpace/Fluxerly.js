@@ -117,14 +117,18 @@ export interface Guards {
     ownerOnly(ownerIds: string | readonly string[]): BuiltInCommandGuard
     /**
      * Allow the command only when the invoking member has every named permission in the message's channel, and deny it in
-     * direct messages. The guard decides with permissions.fetch and preferCache: It reads the community, member, roles and
-     * channel from enabled caches first and fetches only what is missing, at most once each per invocation, then applies
-     * permissions.calculate. The reads share one deadline, rest.defaultTimeoutMs, and only fetches count toward it.
+     * direct messages. The guard decides with permissions.fetch, using enabled caches first by default
+     * (`options.preferCache`, default true): It reads the community, member, roles and channel from enabled caches first
+     * and fetches only what is missing, at most once each per invocation, then applies permissions.calculate. Pass
+     * `{ preferCache: false }` to fetch fresh permission inputs remotely on every invocation. The reads share one
+     * deadline, rest.defaultTimeoutMs, and only fetches count toward it.
      * Cached observations reflect the last applied gateway events, so a permission change that Fluxer has made but the
-     * gateway has not yet delivered is not seen. Where a stale grant matters, check again with permissions.fetch before acting.
+     * gateway has not yet delivered is not seen. Where a stale grant matters, pass `{ preferCache: false }` or check
+     * again with permissions.fetch before acting.
      * A cached channel without its overwrite list is read again instead of being treated as having no overwrites.
-     * In a thread, the guard also reads the thread's parent channel the same way, cache first, and decides as Fluxer
-     * does: From the parent channel's permissions, with SendMessages granted exactly when SendMessagesInThreads is.
+     * In a thread, the guard also reads the thread's parent channel the same way, cache first when `preferCache` is true,
+     * and decides as Fluxer does: From the parent channel's permissions, with SendMessages granted exactly when
+     * SendMessagesInThreads is.
      * It does not check whether the member can see a private thread or whether the thread is archived or locked.
      * Fluxer sends a channel's permission overwrite list, empty when there are none. When Fluxer sent the channel
      * without its permission overwrite list, its permissions cannot be confirmed, so the guard denies the command
@@ -136,7 +140,10 @@ export interface Guards {
      * The denial names each missing permission by Fluxer's label, such as Manage community.
      * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
-    requirePermissions(names: readonly PermissionName[]): BuiltInCommandGuard<GuildMessageRefinement>
+    requirePermissions(
+        names: readonly PermissionName[],
+        options?: GuardCacheOptions,
+    ): BuiltInCommandGuard<GuildMessageRefinement>
     /**
      * Allow the command only when the bot itself has every named permission in the message's channel, and deny it in
      * direct messages. The bot's account ID comes from users.getSelf when READY supplied it, otherwise users.fetchSelf
@@ -221,13 +228,17 @@ export const guards: Guards = Object.freeze({
         const owners = validOwnerIds(ownerIds[0])
         return ({ message }) => owners.has(message.author.id) || denied
     },
-    requirePermissions: (names: readonly PermissionName[]): BuiltInCommandGuard<GuildMessageRefinement> => {
+    requirePermissions: (
+        names: readonly PermissionName[],
+        options?: GuardCacheOptions,
+    ): BuiltInCommandGuard<GuildMessageRefinement> => {
         const required = permissionNames(names)
+        const { preferCache } = guardCacheOptions(options, "requirePermissions")
         return async ({ client, message, signal }) => {
             if (!inGuild(message)) return { deny: guardDenials.guildOnly }
             const read = await client.permissions.fetch(
                 { guildId: message.guildId, userId: message.author.id, channelId: message.channelId },
-                { preferCache: true, signal },
+                { preferCache, signal },
             )
             if (read.isErr() && isUnconfirmedPermissions(read.error)) return { deny: guardDenials.unconfirmedChannel }
             const bits = orThrow(read)

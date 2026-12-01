@@ -226,7 +226,8 @@ export interface GuildAnnouncementChannel extends GuildTextChannelBase {
 
 /**
  * A community voice-call channel, selected by `type === ChannelType.Voice`.
- * Fluxer's rtc_p2p voice setting is not kept, because this SDK does not join voice
+ * Gateway voice signaling is available through `client.voice`, whereas Fluxer's `rtc_p2p` setting is omitted while
+ * built-in audio transport waits on Fluxer's own voice engine
  *
  * @category Channels
  */

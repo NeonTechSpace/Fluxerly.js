@@ -49,6 +49,7 @@ function readDispatch(dispatch: RawDispatchEvent): string | undefined {
     // Typing and reactions keep the member's user
     if (dispatch.t === "TYPING_START") return dispatch.d.member?.user.id
     if (dispatch.t === "VOICE_SERVER_UPDATE") return dispatch.d.connection_id
+    if (dispatch.t === "FORUM_UNREADS") return `${dispatch.d.channel_id}:${dispatch.d.threads.length}`
     // The thread member object with the guild_id the prose adds
     if (dispatch.t === "THREAD_MEMBER_UPDATE") return `${dispatch.d.id} ${dispatch.d.guild_id}`
     if (dispatch.t === "USER_PINNED_DMS_UPDATE") return dispatch.d.join(",")

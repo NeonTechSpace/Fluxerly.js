@@ -2,7 +2,8 @@
  * Event filtering for Identify: Which dispatch types deliver each public event, which types SDK-owned state needs, and
  * the ignored_events list the SDK sends for explicit and automatic filtering.
  * Invariant: Automatic filtering never suppresses a dispatch that a registered event, an enabled cache category,
- * presence member selection, reaction pages, READY or RESUMED needs, and suppresses nothing while a raw subscriber exists. Types
+ * presence member selection, reaction pages, voice signaling grants, READY or RESUMED needs, and suppresses nothing
+ * while a raw subscriber exists. Types
  * without an entry here, such as correlated request replies and types this SDK version does not know, are never
  * suppressed automatically.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
@@ -80,15 +81,19 @@ export type MappedEvent = keyof typeof eventDispatchMap
 
 export const eventDispatchTypes: Readonly<Record<string, readonly string[]>> = Object.freeze(eventDispatchMap)
 
-/** Every dispatch type that automatic filtering may suppress, in a stable order */
-const filterableTypes: readonly string[] = Object.freeze([...new Set(Object.values(eventDispatchTypes).flat())].sort())
-
 /**
- * Dispatch types SDK-owned state needs whatever the application registers.
- * GUILD_CREATE replays presence member selections for guilds that become available, and GUILD_DELETE clears every
- * cache category for a removed or unavailable guild. Both arrive about once per guild per session
+ * Dispatch types SDK-owned state and post-connect signaling need whatever the application registers.
+ * GUILD_CREATE replays presence member selections for guilds that become available, GUILD_DELETE clears every
+ * cache category for a removed or unavailable guild, and VOICE_SERVER_UPDATE is sent only to the session that
+ * explicitly sends opcode 4, so keeping it costs no idle traffic and allows post-connect `waitFor("voiceServerUpdate")`
  */
-const alwaysNeeded: readonly string[] = ["GUILD_CREATE", "GUILD_DELETE"]
+const alwaysNeeded: readonly string[] = ["GUILD_CREATE", "GUILD_DELETE", "VOICE_SERVER_UPDATE"]
+const alwaysNeededSet: ReadonlySet<string> = new Set(alwaysNeeded)
+
+/** Every dispatch type that automatic filtering may suppress, in a stable order */
+const filterableTypes: readonly string[] = Object.freeze(
+    [...new Set(Object.values(eventDispatchTypes).flat())].filter((type) => !alwaysNeededSet.has(type)).sort(),
+)
 
 /**
  * Dispatch types reaction pages read for clicks. Pages can start after Identify from any handler, through

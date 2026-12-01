@@ -24,8 +24,9 @@ export interface Voice {
      * Request joining a community voice channel by sending an opcode 4 Voice State Update on the community's owning
      * shard.
      * Subscribe to `voiceServerUpdate`, `voiceStateUpdate` and `gatewayError` before calling so the voice grant,
-     * voice state or refusal cannot be missed. Keeping `gateway.ignoredEvents: "auto"` active works cleanly once those
-     * handlers are registered before connecting.
+     * voice state or refusal cannot be missed. Automatic `gateway.ignoredEvents: "auto"` keeps `VOICE_SERVER_UPDATE`,
+     * so post-connect `waitFor("voiceServerUpdate")` works without a pre-connect listener, while `voiceStateUpdate` and
+     * `voiceSignal` handlers should still be registered before connecting.
      * The `guildId` and `channelId` fields must be positive canonical decimal IDs no greater than 9223372036854775807.
      * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
      * No voice-state cache is updated and no media connection is opened.
@@ -48,13 +49,26 @@ export interface Voice {
      * ```ts
      * import type { Client } from "@neontechspace/fluxerly"
      * export async function joinVoiceChannel(client: Client, guildId: string, channelId: string) {
+     *     const controller = new AbortController()
      *     const grant = client.waitFor("voiceServerUpdate", {
      *         filter: (update) => update.guildId === guildId && update.channelId === channelId,
      *         timeoutMs: 10_000,
+     *         signal: controller.signal,
      *     })
-     *     const joined = await client.voice.join({ guildId, channelId, selfDeaf: true })
-     *     if (joined.isErr()) return joined
-     *     return grant
+     *     const refusal = client.waitFor("gatewayError", {
+     *         timeoutMs: 10_000,
+     *         signal: controller.signal,
+     *     })
+     *     try {
+     *         const joined = await client.voice.join({ guildId, channelId, selfDeaf: true })
+     *         if (joined.isErr()) return { kind: "joinFailed" as const, error: joined.error }
+     *         return await Promise.race([
+     *             Promise.resolve(grant).then((result) => ({ kind: "grant" as const, result })),
+     *             Promise.resolve(refusal).then((result) => ({ kind: "refusal" as const, result })),
+     *         ])
+     *     } finally {
+     *         controller.abort()
+     *     }
      * }
      * ```
      */
@@ -114,8 +128,14 @@ export interface Voice {
      * @example
      * ```ts
      * import type { Client } from "@neontechspace/fluxerly"
-     * export function toggleSelfMute(client: Client, guildId: string, channelId: string, selfMute: boolean) {
-     *     return client.voice.updateState({ guildId, channelId, selfMute, selfDeaf: false })
+     * export function toggleSelfMute(
+     *     client: Client,
+     *     guildId: string,
+     *     channelId: string,
+     *     connectionId: string,
+     *     selfMute: boolean,
+     * ) {
+     *     return client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf: false })
      * }
      * ```
      */

@@ -488,8 +488,8 @@ export interface GuildMessageRefinement {
 /**
  * Message narrowed to a community message whose `guildId` is present.
  * Built-in community guards such as `guards.guildOnly()`, `guards.requirePermissions`, `guards.requireBotPermissions`,
- * `guards.requireRoles` and `guards.guildOwnerOnly` narrow `context.message` to this type inside subsequent guards,
- * `afterParse`, `cooldown.key` and `execute`
+ * `guards.requireRoles` and `guards.guildOwnerOnly` narrow `context.message` to this type inside `afterParse`,
+ * `cooldown.key` and `execute`
  *
  * @category Commands
  */

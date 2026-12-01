@@ -22,8 +22,9 @@ export interface Voice {
      * Request joining a community voice channel by sending an opcode 4 Voice State Update on the community's owning
      * shard.
      * Subscribe to `voiceServerUpdate`, `voiceStateUpdate` and `gatewayError` before calling so the voice grant,
-     * voice state or refusal cannot be missed. Keeping `gateway.ignoredEvents: "auto"` active works cleanly once those
-     * handlers are registered before connecting.
+     * voice state or refusal cannot be missed. Automatic `gateway.ignoredEvents: "auto"` keeps `VOICE_SERVER_UPDATE`,
+     * so post-connect `waitFor("voiceServerUpdate")` works without a pre-connect listener, while `voiceStateUpdate` and
+     * `voiceSignal` handlers should still be registered before connecting.
      * The `guildId` and `channelId` fields must be positive canonical decimal IDs no greater than 9223372036854775807.
      * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
      * No voice-state cache is updated and no media connection is opened.
@@ -42,19 +43,25 @@ export interface Voice {
      *
      * @example
      * ```ts
-     * import { Effect, Fiber } from "effect"
-     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * import { Deferred, Effect } from "effect"
+     * import type { Client, GatewayErrorEvent, VoiceServerUpdate } from "@neontechspace/fluxerly/effect"
      * export const joinVoiceChannel = (client: Client, guildId: string, channelId: string) =>
-     *     Effect.gen(function* () {
-     *         const grant = yield* Effect.forkChild(
-     *             client.waitFor("voiceServerUpdate", {
-     *                 filter: (update) => update.guildId === guildId && update.channelId === channelId,
-     *                 timeoutMs: 10_000,
-     *             }),
-     *         )
-     *         yield* client.voice.join({ guildId, channelId, selfDeaf: true })
-     *         return yield* Fiber.join(grant)
-     *     })
+     *     Effect.scoped(
+     *         Effect.gen(function* () {
+     *             const outcome = yield* Deferred.make<
+     *                 | { readonly kind: "grant"; readonly grant: VoiceServerUpdate }
+     *                 | { readonly kind: "refusal"; readonly refusal: GatewayErrorEvent }
+     *             >()
+     *             yield* client.on("voiceServerUpdate", (grant) =>
+     *                 grant.guildId === guildId && grant.channelId === channelId
+     *                     ? Deferred.succeed(outcome, { kind: "grant", grant })
+     *                     : Effect.void,
+     *             )
+     *             yield* client.on("gatewayError", (refusal) => Deferred.succeed(outcome, { kind: "refusal", refusal }))
+     *             yield* client.voice.join({ guildId, channelId, selfDeaf: true })
+     *             return yield* Deferred.await(outcome).pipe(Effect.timeout(10_000))
+     *         }),
+     *     )
      * ```
      */
     join(input: VoiceJoinInput): Effect.Effect<void, VoiceFailure>
@@ -103,8 +110,13 @@ export interface Voice {
      * @example
      * ```ts
      * import type { Client } from "@neontechspace/fluxerly/effect"
-     * export const toggleSelfMute = (client: Client, guildId: string, channelId: string, selfMute: boolean) =>
-     *     client.voice.updateState({ guildId, channelId, selfMute, selfDeaf: false })
+     * export const toggleSelfMute = (
+     *     client: Client,
+     *     guildId: string,
+     *     channelId: string,
+     *     connectionId: string,
+     *     selfMute: boolean,
+     * ) => client.voice.updateState({ guildId, channelId, connectionId, selfMute, selfDeaf: false })
      * ```
      */
     updateState(input: VoiceStateUpdateInput): Effect.Effect<void, VoiceFailure>

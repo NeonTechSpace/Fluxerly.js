@@ -463,9 +463,9 @@ export function optionalCommandTypes(client: Client) {
     // @ts-expect-error Empty variadic calls do not select a message body
     empty.addEmbeds().build()
     // @ts-expect-error Empty variadic calls do not select a message body
-    empty.addAttachments()
+    empty.addAttachments().build()
     // @ts-expect-error Empty variadic calls do not select a message body
-    empty.addStickers()
+    empty.addStickers().build()
     return Effect.gen(function* () {
         const original = commands.create({ prefix: "!" })
         const extended = original.register({

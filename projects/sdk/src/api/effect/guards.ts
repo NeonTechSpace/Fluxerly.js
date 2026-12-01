@@ -67,7 +67,7 @@ export interface Guards {
      * Allow the command only for a message that carries its community's guildId, and deny every other message without a
      * request. Fluxer's gateway supplies the guildId with every community message, so a message without one is denied even
      * when its channel belongs to a community.
-     * Narrows `context.message.guildId` to `string` in subsequent guards, `afterParse`, `cooldown.key` and `execute`
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     guildOnly(): BuiltInCommandGuard<never, never, GuildMessageRefinement>
     /**
@@ -99,14 +99,18 @@ export interface Guards {
     ownerOnly(ownerIds: string | readonly string[]): BuiltInCommandGuard
     /**
      * Allow the command only when the invoking member has every named permission in the message's channel, and deny it in
-     * direct messages. The guard decides with permissions.fetch and preferCache: It reads the community, member, roles and
-     * channel from enabled caches first and fetches only what is missing, at most once each per invocation, then applies
-     * permissions.calculate. The reads share one deadline, rest.defaultTimeoutMs, and only fetches count toward it.
+     * direct messages. The guard decides with permissions.fetch, using enabled caches first by default
+     * (`options.preferCache`, default true): It reads the community, member, roles and channel from enabled caches first
+     * and fetches only what is missing, at most once each per invocation, then applies permissions.calculate. Pass
+     * `{ preferCache: false }` to fetch fresh permission inputs remotely on every invocation. The reads share one
+     * deadline, rest.defaultTimeoutMs, and only fetches count toward it.
      * Cached observations reflect the last applied gateway events, so a permission change that Fluxer has made but the
-     * gateway has not yet delivered is not seen. Where a stale grant matters, check again with permissions.fetch before acting.
+     * gateway has not yet delivered is not seen. Where a stale grant matters, pass `{ preferCache: false }` or check
+     * again with permissions.fetch before acting.
      * A cached channel without its overwrite list is read again instead of being treated as having no overwrites.
-     * In a thread, the guard also reads the thread's parent channel the same way, cache first, and decides as Fluxer
-     * does: From the parent channel's permissions, with SendMessages granted exactly when SendMessagesInThreads is.
+     * In a thread, the guard also reads the thread's parent channel the same way, cache first when `preferCache` is true,
+     * and decides as Fluxer does: From the parent channel's permissions, with SendMessages granted exactly when
+     * SendMessagesInThreads is.
      * It does not check whether the member can see a private thread or whether the thread is archived or locked.
      * Fluxer sends a channel's permission overwrite list, empty when there are none. When Fluxer sent the channel
      * without its permission overwrite list, its permissions cannot be confirmed, so the guard denies the command
@@ -116,10 +120,11 @@ export interface Guards {
      * but Fluxer blocks sending, editing and publishing own messages, reacting, uploading, typing, changing the own
      * nickname, writing in threads and joining voice, so check members.timeoutState as well.
      * The denial names each missing permission by Fluxer's label, such as Manage community.
-     * Narrows `context.message.guildId` to `string` in subsequent guards, `afterParse`, `cooldown.key` and `execute`
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     requirePermissions(
         names: readonly PermissionName[],
+        options?: GuardCacheOptions,
     ): BuiltInCommandGuard<GuildOperationFailure | ChannelOperationFailure, never, GuildMessageRefinement>
     /**
      * Allow the command only when the bot itself has every named permission in the message's channel, and deny it in
@@ -132,7 +137,7 @@ export interface Guards {
      * list, the guard denies the command rather than guessing.
      * Every other failed read fails the guard's Effect, which is reported with the command name.
      * The denial names each permission the bot is missing by Fluxer's label, such as Manage messages.
-     * Narrows `context.message.guildId` to `string` in subsequent guards, `afterParse`, `cooldown.key` and `execute`
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     requireBotPermissions(
         names: readonly PermissionName[],
@@ -150,7 +155,7 @@ export interface Guards {
      * falls back to members.fetch when absent. Set `options.preferCache: false` to fetch the member remotely on every
      * invocation. A failed member fetch fails the guard's Effect with GuildOperationFailure, which is reported with the
      * command name.
-     * Narrows `context.message.guildId` to `string` in subsequent guards, `afterParse`, `cooldown.key` and `execute`
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     requireRoles(
         roleIds: readonly string[],
@@ -163,7 +168,7 @@ export interface Guards {
      * falls back to guilds.fetch when absent. Set `options.preferCache: false` to fetch the community remotely on every
      * invocation. A failed community fetch fails the guard's Effect with GuildOperationFailure, which is reported with
      * the command name.
-     * Narrows `context.message.guildId` to `string` in subsequent guards, `afterParse`, `cooldown.key` and `execute`
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     guildOwnerOnly(
         options?: GuardCacheOptions,
@@ -244,14 +249,16 @@ export const guards: Guards = Object.freeze({
     }) as Guards["ownerOnly"],
     requirePermissions: (
         names: readonly PermissionName[],
+        options?: GuardCacheOptions,
     ): BuiltInCommandGuard<GuildOperationFailure | ChannelOperationFailure, never, GuildMessageRefinement> => {
         const required = permissionNames(names)
+        const { preferCache } = guardCacheOptions(options, "requirePermissions")
         return ({ client, message }) =>
             inGuild(message)
                 ? client.permissions
                       .fetch(
                           { guildId: message.guildId, userId: message.author.id, channelId: message.channelId },
-                          { preferCache: true },
+                          { preferCache },
                       )
                       .pipe(
                           Effect.map((bits): PrefixCommandGuardResult => {
