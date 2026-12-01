@@ -1,0 +1,828 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { fileURLToPath } from "node:url"
+import { afterEach, describe, expect, test } from "vitest"
+import { runAgentsCommand } from "../../src/internal/agents-section.js"
+import { stripAnsi } from "../../src/internal/cli-theme.js"
+import {
+    collectProjectFacts,
+    inspectProject,
+    runDoctor,
+    type DoctorJsonReport,
+} from "../../src/internal/doctor-command.js"
+import { pinnedFluxerCommit } from "../../src/internal/fluxer-pin.js"
+import { assertSupportedNodeVersion, isSupportedNodeVersion, minimumNode } from "../../src/internal/node-version.js"
+import { writeStarterProject } from "../../src/internal/starter-project.js"
+
+const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
+const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string }).version
+const sdkAgentsGuide = readFileSync(join(sdkRoot, "agents/AGENTS.md"), "utf8")
+const tempDirs: string[] = []
+
+afterEach(() => {
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
+})
+
+function temporaryDir(prefix = "fluxerly-doctor-test-"): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+}
+
+function captureStreams(overrides: { isTTY?: boolean; columns?: number; rows?: number; depth?: number } = {}) {
+    const output = new PassThrough() as PassThrough & {
+        isTTY?: boolean
+        columns?: number
+        rows?: number
+        hasColors?(): boolean
+        getColorDepth?(): number
+    }
+    const errorOutput = new PassThrough() as PassThrough & {
+        isTTY?: boolean
+        hasColors?(): boolean
+        getColorDepth?(): number
+    }
+    output.isTTY = overrides.isTTY ?? false
+    if (overrides.columns !== undefined) output.columns = overrides.columns
+    if (overrides.rows !== undefined) output.rows = overrides.rows
+    output.hasColors = () => (overrides.depth ?? 0) >= 4
+    output.getColorDepth = () => overrides.depth ?? 1
+    errorOutput.isTTY = false
+    let stdout = ""
+    let stderr = ""
+    output.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8")
+    })
+    errorOutput.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8")
+    })
+    return {
+        output,
+        errorOutput,
+        stdout: () => stdout,
+        stderr: () => stderr,
+    }
+}
+
+function createFakeInstalledSdk(
+    rootDir: string,
+    version: string,
+    options: { peerEffect?: string; guide?: string } = {},
+): string {
+    const dir = join(rootDir, "node_modules/@neontechspace/fluxerly")
+    mkdirSync(join(dir, "agents"), { recursive: true })
+    mkdirSync(join(dir, "src/internal"), { recursive: true })
+    writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+            name: "@neontechspace/fluxerly",
+            version,
+            peerDependencies: { effect: options.peerEffect ?? "^4.1.2" },
+        }),
+    )
+    writeFileSync(join(dir, "agents/AGENTS.md"), options.guide ?? sdkAgentsGuide)
+    writeFileSync(
+        join(dir, "src/internal/fluxer-pin.ts"),
+        `export const pinnedFluxerCommit = "${pinnedFluxerCommit}" as const\n`,
+    )
+    return dir
+}
+
+function createHealthyProject(options: { installSdk?: boolean; token?: string; mode?: number } = {}): string {
+    const project = temporaryDir()
+    writeStarterProject(project, sdkRoot, "ts", "pnpm")
+    writeFileSync(join(project, "pnpm-lock.yaml"), "")
+    writeFileSync(
+        join(project, "package.json"),
+        JSON.stringify({
+            private: true,
+            type: "module",
+            dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` },
+            devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+        }),
+    )
+    if (options.installSdk !== false) createFakeInstalledSdk(project, sdkVersion)
+    if (options.token !== undefined) {
+        const envPath = join(project, ".env")
+        writeFileSync(envPath, `FLUXER_BOT_TOKEN=${options.token}\n`)
+        if (process.platform !== "win32" && options.mode !== undefined) chmodSync(envPath, options.mode)
+    }
+    return project
+}
+
+describe("node-version helpers shared by doctor and CLI", () => {
+    test("exports minimumNode, isSupportedNodeVersion and assertSupportedNodeVersion", () => {
+        expect(minimumNode).toEqual({ major: 26, minor: 13 })
+        expect(isSupportedNodeVersion("26.13.0")).toBe(true)
+        expect(isSupportedNodeVersion("v26.13.1")).toBe(true)
+        expect(isSupportedNodeVersion("27.0.0")).toBe(true)
+        expect(isSupportedNodeVersion("26.12.9")).toBe(false)
+        expect(isSupportedNodeVersion("22.12.0")).toBe(false)
+        expect(isSupportedNodeVersion("not-a-version")).toBeUndefined()
+        expect(isSupportedNodeVersion(undefined)).toBeUndefined()
+        expect(() => assertSupportedNodeVersion({ node: "26.13.0" })).not.toThrow()
+        expect(() => assertSupportedNodeVersion({ node: "22.12.0" })).toThrow("Node.js 26.13 or newer")
+    })
+})
+
+describe("fluxerly doctor .gitignore security checks", () => {
+    test("accepts valid .env and node_modules rules and handles re-ignore after negation", () => {
+        for (const content of [
+            "node_modules\n.env\n",
+            "node_modules/\n/.env\n!.env.example\n",
+            "**/node_modules/\n**/.env*\n!*.example\n",
+            "/node_modules\n\\.env\n",
+            "node_modules\n.env\n!.env\n.env\n",
+            "node_modules/\n!node_modules/.keep\n.env\n",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+            writeFileSync(join(project, ".gitignore"), content)
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+            expect(check?.status, content).toBe("pass")
+        }
+    })
+
+    test("rejects .env.local, .env.*, directory-only .env/ and ! negations that re-include secrets", () => {
+        for (const content of [
+            "node_modules\n.env.local\n",
+            "node_modules\n.env.*\n",
+            "node_modules\n.env/\n",
+            "node_modules\n .env\n",
+            "node_modules\n.env\n!.env\n",
+            "node_modules\n.env\n!/.env\n",
+            "node_modules\n.env\n!**/.env\n",
+            "node_modules\n.env\n!\\.env\n",
+            "node_modules\n.env*\n!.env*\n",
+            "node_modules\n.env\n!*\n",
+            "node_modules\n!node_modules\n.env\n",
+            "node_modules/*\n!node_modules/*\n.env\n",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+            writeFileSync(join(project, ".gitignore"), content)
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+            expect(check?.status, content).toBe("warn")
+        }
+    })
+
+    test("warns cleanly when .gitignore cannot be read instead of throwing", () => {
+        const project = temporaryDir()
+        writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+        // A directory named .gitignore triggers EISDIR on readFileSync on every OS and user account
+        mkdirSync(join(project, ".gitignore"))
+        const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+        expect(check?.status).toBe("warn")
+        expect(check?.message).toContain("could not be read")
+    })
+})
+
+describe("fluxerly doctor version-range and Effect peer checks", () => {
+    test("rejects single-number and wildcard old TypeScript ranges while accepting TypeScript 7 ranges", () => {
+        for (const badRange of [
+            "^5",
+            "5",
+            "5.x",
+            "5.*",
+            "~5.8",
+            "5.9.3",
+            "^6",
+            "6.x",
+            "^5 || ^7",
+            "<7.0.0",
+            "npm:typescript@5.8.0",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({
+                    type: "module",
+                    devDependencies: { typescript: badRange, "@types/node": "26.6.7" },
+                }),
+            )
+            writeFileSync(join(project, "bot.ts"), "export const x = 1\n")
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "typescript")
+            expect(check?.status, badRange).toBe("fail")
+        }
+
+        for (const goodRange of [
+            "7",
+            "^7",
+            "7.x",
+            "7.0.2",
+            "^7.0.2",
+            ">=7.0.0",
+            ">=7.0.0 <8.0.0",
+            "workspace:*",
+            "catalog:",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({
+                    type: "module",
+                    devDependencies: { typescript: goodRange, "@types/node": "26.6.7" },
+                }),
+            )
+            writeFileSync(join(project, "bot.ts"), "export const x = 1\n")
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "typescript")
+            expect(check?.status, goodRange).toBe("pass")
+        }
+    })
+
+    test("enforces peerDependencies.effect floor (^4.1.2) and rejects Effect 4 prereleases in both package.json and node_modules", () => {
+        for (const badDeclared of [
+            "^3",
+            "3",
+            "3.x",
+            "3.14.0",
+            "^5",
+            "5.0.0",
+            "^4",
+            "4",
+            "4.x",
+            "^4.0.0",
+            "4.0.0",
+            "4.1.0",
+            "4.1.1",
+            "^4.1.1",
+            "4.1.x",
+            "~4.1",
+            "4.0.0-beta.1",
+            "^4.0.0-beta.1",
+            "4.1.2-rc.1",
+            "^4.1.2-rc.1",
+            "4.1.5-alpha.0",
+            "^3 || ^4.1.2",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({ type: "module", dependencies: { effect: badDeclared } }),
+            )
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "effect")
+            expect(check?.status, badDeclared).toBe("fail")
+        }
+
+        for (const goodDeclared of [
+            "4.1.2",
+            "^4.1.2",
+            "~4.1.2",
+            "^4.1.5",
+            "4.2.0",
+            "^4.2",
+            ">=4.1.2 <5.0.0",
+            "4.1.2 - 4.5.0",
+            "workspace:*",
+        ]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({ type: "module", dependencies: { effect: goodDeclared } }),
+            )
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "effect")
+            expect(check?.status, goodDeclared).toBe("pass")
+        }
+
+        for (const badInstalled of ["3.14.0", "4.0.0", "4.1.1", "4.0.0-beta.1", "4.1.2-rc.1", "4.1.5-rc.0", "5.0.0"]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({ type: "module", dependencies: { effect: "^4.1.2" } }),
+            )
+            mkdirSync(join(project, "node_modules/effect"), { recursive: true })
+            writeFileSync(
+                join(project, "node_modules/effect/package.json"),
+                JSON.stringify({ name: "effect", version: badInstalled }),
+            )
+            const check = inspectProject(project, sdkRoot, "26.13.1").checks.find(
+                (item) => item.id === "installed-effect",
+            )
+            expect(check?.status, badInstalled).toBe("fail")
+        }
+
+        const okInstalledProject = temporaryDir()
+        writeFileSync(
+            join(okInstalledProject, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { effect: "^4.1.2" } }),
+        )
+        mkdirSync(join(okInstalledProject, "node_modules/effect"), { recursive: true })
+        writeFileSync(
+            join(okInstalledProject, "node_modules/effect/package.json"),
+            JSON.stringify({ name: "effect", version: "4.1.2" }),
+        )
+        expect(
+            inspectProject(okInstalledProject, sdkRoot, "26.13.1").checks.find(
+                (item) => item.id === "installed-effect",
+            ),
+        ).toBeUndefined()
+    })
+})
+
+describe("fluxerly doctor .env parsing, shell fallback, permissions and directory guards", () => {
+    test("strips unquoted inline comments, applies last-wins semantics and handles unreadable .env", () => {
+        const inlineCommentEmpty = temporaryDir()
+        writeFileSync(join(inlineCommentEmpty, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(inlineCommentEmpty, ".env"), "FLUXER_BOT_TOKEN=   # paste here\n")
+        expect(
+            inspectProject(inlineCommentEmpty, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")
+                ?.status,
+        ).toBe("warn")
+
+        const inlineCommentSet = temporaryDir()
+        writeFileSync(join(inlineCommentSet, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(inlineCommentSet, ".env"), "FLUXER_BOT_TOKEN=real-token # inline note\n")
+        expect(
+            inspectProject(inlineCommentSet, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")?.status,
+        ).toBe("pass")
+
+        const quotedHash = temporaryDir()
+        writeFileSync(join(quotedHash, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(quotedHash, ".env"), 'FLUXER_BOT_TOKEN="tok#with#hash" # comment\n')
+        expect(
+            inspectProject(quotedHash, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")?.status,
+        ).toBe("pass")
+
+        // Last-wins: set then cleared => warn
+        const clearedLater = temporaryDir()
+        writeFileSync(join(clearedLater, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(clearedLater, ".env"), "FLUXER_BOT_TOKEN=first-token\nFLUXER_BOT_TOKEN=  # cleared\n")
+        expect(
+            inspectProject(clearedLater, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")?.status,
+        ).toBe("warn")
+
+        // Last-wins: empty then set => pass
+        const setLater = temporaryDir()
+        writeFileSync(join(setLater, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(setLater, ".env"), "FLUXER_BOT_TOKEN=\nFLUXER_BOT_TOKEN=second-token\n")
+        expect(
+            inspectProject(setLater, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")?.status,
+        ).toBe("pass")
+
+        // Last-wins: bad prefix overridden by clean token => pass
+        const fixedLater = temporaryDir()
+        writeFileSync(join(fixedLater, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(fixedLater, ".env"), "FLUXER_BOT_TOKEN=Bot bad\nFLUXER_BOT_TOKEN=clean-token\n")
+        expect(
+            inspectProject(fixedLater, sdkRoot, "26.13.1").checks.find((item) => item.id === "env-token")?.status,
+        ).toBe("pass")
+
+        // Unreadable .env (directory causes EISDIR) warns cleanly without throwing
+        const unreadable = temporaryDir()
+        writeFileSync(join(unreadable, "package.json"), JSON.stringify({ type: "module" }))
+        mkdirSync(join(unreadable, ".env"))
+        const unreadableCheck = inspectProject(unreadable, sdkRoot, "26.13.1").checks.find(
+            (item) => item.id === "env-token",
+        )
+        expect(unreadableCheck?.status).toBe("warn")
+        expect(unreadableCheck?.message).toContain("could not be read")
+    })
+
+    test("supports FLUXER_BOT_TOKEN from shell environment fallback and catches Bot/Bearer prefix without leaking", () => {
+        const project = temporaryDir()
+        writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+        const secret = "super-secret-docker-token-999"
+
+        const envPass = inspectProject(project, sdkRoot, "26.13.1", {
+            env: { FLUXER_BOT_TOKEN: secret },
+        })
+        const passCheck = envPass.checks.find((item) => item.id === "env-token")
+        expect(passCheck?.status).toBe("pass")
+        expect(passCheck?.message).toContain("environment")
+        expect(JSON.stringify(envPass)).not.toContain(secret)
+
+        const badSecret = "Bearer leaked-shell-secret-888"
+        const envFail = inspectProject(project, sdkRoot, "26.13.1", {
+            env: { FLUXER_BOT_TOKEN: badSecret },
+        })
+        const failCheck = envFail.checks.find((item) => item.id === "env-token")
+        expect(failCheck?.status).toBe("fail")
+        expect(failCheck?.message).toContain("environment")
+        expect(JSON.stringify(envFail)).not.toContain("leaked-shell-secret-888")
+    })
+
+    test("warns on group- or world-readable .env on POSIX and skips on win32", () => {
+        if (process.platform === "win32") return
+        const project = temporaryDir()
+        writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+        const envPath = join(project, ".env")
+        writeFileSync(envPath, "FLUXER_BOT_TOKEN=secret\n")
+        chmodSync(envPath, 0o644)
+
+        const posixReport = inspectProject(project, sdkRoot, "26.13.1", { platform: "linux" })
+        const permWarn = posixReport.checks.find((item) => item.id === "env-permissions")
+        expect(permWarn?.status).toBe("warn")
+        expect(permWarn?.fix).toContain("chmod 600 .env")
+
+        const winReport = inspectProject(project, sdkRoot, "26.13.1", { platform: "win32" })
+        expect(winReport.checks.find((item) => item.id === "env-permissions")).toBeUndefined()
+
+        chmodSync(envPath, 0o600)
+        const lockedReport = inspectProject(project, sdkRoot, "26.13.1", { platform: "linux" })
+        expect(lockedReport.checks.find((item) => item.id === "env-permissions")).toBeUndefined()
+    })
+})
+
+describe("fluxerly doctor monorepo, src/, tsconfig, agents, drift and import scan checks", () => {
+    test("walks ancestor directories for hoisted workspace node_modules", () => {
+        const workspace = temporaryDir()
+        writeFileSync(join(workspace, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+        writeFileSync(join(workspace, "pnpm-lock.yaml"), "")
+        createFakeInstalledSdk(workspace, sdkVersion)
+        mkdirSync(join(workspace, "node_modules/effect"), { recursive: true })
+        writeFileSync(
+            join(workspace, "node_modules/effect/package.json"),
+            JSON.stringify({ name: "effect", version: "4.1.5" }),
+        )
+        mkdirSync(join(workspace, "node_modules/typescript"), { recursive: true })
+        writeFileSync(
+            join(workspace, "node_modules/typescript/package.json"),
+            JSON.stringify({ name: "typescript", version: "7.0.2" }),
+        )
+
+        const botPkg = join(workspace, "packages/bot")
+        mkdirSync(botPkg, { recursive: true })
+        writeFileSync(
+            join(botPkg, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}`, effect: "^4.1.5" },
+                devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+            }),
+        )
+
+        const report = inspectProject(botPkg, sdkRoot, "26.13.1")
+        expect(report.ok).toBe(true)
+        expect(report.checks.find((item) => item.id === "installed-sdk")).toBeUndefined()
+        expect(report.checks.find((item) => item.id === "installed-effect")).toBeUndefined()
+        expect(report.checks.find((item) => item.id === "installed-typescript")).toBeUndefined()
+
+        const facts = collectProjectFacts(botPkg, sdkRoot, "26.13.1")
+        expect(facts.installedSdkVersion).toBe(sdkVersion)
+        expect(facts.installedEffectVersion).toBe("4.1.5")
+        expect(facts.installedTypeScriptVersion).toBe("7.0.2")
+        expect(facts.packageManager).toBe("pnpm")
+
+        // Hoisted broken effect version is still caught
+        writeFileSync(
+            join(workspace, "node_modules/effect/package.json"),
+            JSON.stringify({ name: "effect", version: "4.1.2-rc.1" }),
+        )
+        expect(
+            inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "installed-effect")?.status,
+        ).toBe("fail")
+    })
+
+    test("detects TypeScript files under src/ when tsconfig.json is absent", () => {
+        const project = temporaryDir()
+        mkdirSync(join(project, "src"), { recursive: true })
+        writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(project, "src/bot.mts"), "export const ready = true\n")
+
+        const report = inspectProject(project, sdkRoot, "26.13.1")
+        expect(report.checks.find((item) => item.id === "typescript")?.status).toBe("warn")
+        expect(report.checks.find((item) => item.id === "types-node")?.status).toBe("fail")
+    })
+
+    test("catches legacy moduleResolution, non-ESM modules and missing verbatimModuleSyntax while respecting extends", () => {
+        for (const badResolution of ["node", "node10", "classic", "Node"]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({
+                    type: "module",
+                    devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+                }),
+            )
+            writeFileSync(
+                join(project, "tsconfig.json"),
+                JSON.stringify({
+                    compilerOptions: { module: "ESNext", moduleResolution: badResolution, strict: true },
+                }),
+            )
+            expect(
+                inspectProject(project, sdkRoot, "26.13.1").checks.find(
+                    (item) => item.id === "tsconfig-module-resolution",
+                )?.status,
+                badResolution,
+            ).toBe("fail")
+        }
+
+        for (const badModule of ["commonjs", "amd", "umd", "system"]) {
+            const project = temporaryDir()
+            writeFileSync(
+                join(project, "package.json"),
+                JSON.stringify({
+                    type: "module",
+                    devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+                }),
+            )
+            writeFileSync(
+                join(project, "tsconfig.json"),
+                JSON.stringify({ compilerOptions: { module: badModule, strict: true } }),
+            )
+            expect(
+                inspectProject(project, sdkRoot, "26.13.1").checks.find((item) => item.id === "tsconfig-module")
+                    ?.status,
+                badModule,
+            ).toBe("fail")
+        }
+
+        const missingVerbatim = temporaryDir()
+        writeFileSync(
+            join(missingVerbatim, "package.json"),
+            JSON.stringify({
+                type: "module",
+                devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+            }),
+        )
+        writeFileSync(
+            join(missingVerbatim, "tsconfig.json"),
+            JSON.stringify({
+                compilerOptions: {
+                    module: "NodeNext",
+                    strict: true,
+                    noEmit: true,
+                    erasableSyntaxOnly: true,
+                },
+            }),
+        )
+        expect(
+            inspectProject(missingVerbatim, sdkRoot, "26.13.1").checks.find(
+                (item) => item.id === "tsconfig-verbatim-module-syntax",
+            )?.status,
+        ).toBe("warn")
+
+        // With "extends", omitted strict/erasableSyntaxOnly/verbatimModuleSyntax do not false-warn
+        const extendedOk = temporaryDir()
+        writeFileSync(
+            join(extendedOk, "package.json"),
+            JSON.stringify({
+                type: "module",
+                devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+            }),
+        )
+        writeFileSync(
+            join(extendedOk, "tsconfig.json"),
+            JSON.stringify({
+                extends: "@tsconfig/node24/tsconfig.json",
+                compilerOptions: { noEmit: true },
+            }),
+        )
+        const extendedReport = inspectProject(extendedOk, sdkRoot, "26.13.1")
+        const extendedTs = extendedReport.checks.find((item) => item.id === "tsconfig")
+        expect(extendedTs?.status).toBe("pass")
+        expect(extendedTs?.message).toContain("extends")
+        expect(extendedReport.checks.find((item) => item.id === "tsconfig-strict")).toBeUndefined()
+        expect(extendedReport.checks.find((item) => item.id === "tsconfig-verbatim-module-syntax")).toBeUndefined()
+
+        // Explicit misconfiguration under "extends" is still caught
+        writeFileSync(
+            join(extendedOk, "tsconfig.json"),
+            JSON.stringify({
+                extends: "@tsconfig/node24/tsconfig.json",
+                compilerOptions: { strict: false, noEmit: true, verbatimModuleSyntax: false },
+            }),
+        )
+        const extendedBad = inspectProject(extendedOk, sdkRoot, "26.13.1")
+        expect(extendedBad.checks.find((item) => item.id === "tsconfig-strict")?.status).toBe("warn")
+        expect(extendedBad.checks.find((item) => item.id === "tsconfig-verbatim-module-syntax")?.status).toBe("warn")
+    })
+
+    test("compares agent files against installed SDK, flags CLI/SDK drift, unlinked CLAUDE/GEMINI and stale cursor/skill files", () => {
+        const project = temporaryDir()
+        writeFileSync(join(project, "pnpm-lock.yaml"), "")
+        writeFileSync(
+            join(project, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": "1002.0.0" },
+            }),
+        )
+        const installedSdkDir = createFakeInstalledSdk(project, "1002.0.0")
+        const syncStreams = captureStreams()
+        expect(
+            runAgentsCommand(["--target", "all"], {
+                project,
+                packageRoot: installedSdkDir,
+                ...syncStreams,
+            }),
+        ).toBe(0)
+
+        // Running a newer CLI (sdkRoot) against a project on installed 1002.0.0 does NOT false-warn AGENTS/cursor/skill
+        const report = inspectProject(project, sdkRoot, "26.13.1")
+        expect(report.checks.find((item) => item.id === "agents")?.status).toBe("pass")
+        expect(report.checks.find((item) => item.id === "agents-claude")).toBeUndefined()
+        expect(report.checks.find((item) => item.id === "agents-gemini")).toBeUndefined()
+        expect(report.checks.find((item) => item.id === "agents-skill")).toBeUndefined()
+        expect(report.checks.find((item) => item.id === "agents-cursor")).toBeUndefined()
+        const driftCheck = report.checks.find((item) => item.id === "sdk-version-drift")
+        expect(driftCheck?.status).toBe("warn")
+        expect(driftCheck?.message).toContain(sdkVersion)
+        expect(driftCheck?.message).toContain("1002.0.0")
+
+        // Unlinked CLAUDE.md/GEMINI.md and stale cursor/skill files are flagged
+        writeFileSync(join(project, "CLAUDE.md"), "# Local Claude rules\n")
+        writeFileSync(join(project, "GEMINI.md"), "# Local Gemini rules\n")
+        writeFileSync(join(project, ".cursor/rules/fluxerly.mdc"), "stale cursor rule\n")
+        writeFileSync(join(project, ".agents/skills/fluxerly/SKILL.md"), "stale skill\n")
+
+        const staleReport = inspectProject(project, sdkRoot, "26.13.1")
+        expect(staleReport.checks.find((item) => item.id === "agents-claude")?.status).toBe("warn")
+        expect(staleReport.checks.find((item) => item.id === "agents-gemini")?.status).toBe("warn")
+        expect(staleReport.checks.find((item) => item.id === "agents-cursor")?.status).toBe("warn")
+        expect(staleReport.checks.find((item) => item.id === "agents-skill")?.status).toBe("warn")
+    })
+
+    test("ignores comments/strings in source import scan and flags @neontechspace/fluxerly/effect without effect peer", () => {
+        const cleanProject = temporaryDir()
+        writeFileSync(
+            join(cleanProject, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` },
+            }),
+        )
+        writeFileSync(
+            join(cleanProject, "bot.js"),
+            [
+                '// Never use require("@neontechspace/fluxerly") or "@neontechspace/fluxerly/dist/internal.js"',
+                '/* require("@neontechspace/fluxerly/effect") */',
+                'const pattern = /"require(\\"@neontechspace/fluxerly\\")"/',
+                'const note = \'Avoid require("@neontechspace/fluxerly") and "@neontechspace/fluxerly/src/index.ts"\'',
+                'const from = "label"',
+                "const msg = `import ${from}@neontechspace/fluxerly/dist/client.js`",
+                'import { runBot } from "@neontechspace/fluxerly"',
+                "export { pattern, note, msg, runBot }",
+            ].join("\n"),
+        )
+        const cleanReport = inspectProject(cleanProject, sdkRoot, "26.13.1")
+        expect(cleanReport.checks.find((item) => item.id === "source-require")).toBeUndefined()
+        expect(cleanReport.checks.find((item) => item.id === "source-deep-import")).toBeUndefined()
+        expect(cleanReport.checks.find((item) => item.id === "source-effect-peer")).toBeUndefined()
+
+        // Importing /effect without effect in package.json fails source-effect-peer (even after a quote regex)
+        const effectMissing = temporaryDir()
+        writeFileSync(
+            join(effectMissing, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` },
+            }),
+        )
+        writeFileSync(
+            join(effectMissing, "bot.js"),
+            'const quote = /"/\nimport { createClient } from "@neontechspace/fluxerly/effect"\nexport { quote, createClient }\n',
+        )
+        const missingPeerReport = inspectProject(effectMissing, sdkRoot, "26.13.1")
+        const peerFail = missingPeerReport.checks.find((item) => item.id === "source-effect-peer")
+        expect(peerFail?.status).toBe("fail")
+        expect(peerFail?.message).toContain("bot.js")
+
+        // Declaring effect clears source-effect-peer
+        writeFileSync(
+            join(effectMissing, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}`, effect: "^4.1.5" },
+            }),
+        )
+        expect(
+            inspectProject(effectMissing, sdkRoot, "26.13.1").checks.find((item) => item.id === "source-effect-peer"),
+        ).toBeUndefined()
+    })
+})
+
+describe("fluxerly doctor --strict, enriched --json, plain footer and TTY layout", () => {
+    test("--strict exits 1 on warnings, exits 0 on fully clean projects and sets JSON ok accordingly", () => {
+        const cleanProject = createHealthyProject({ token: "clean-bot-token", mode: 0o600 })
+        const cleanStreams = captureStreams()
+        expect(
+            runDoctor(["--strict", "--json"], {
+                project: cleanProject,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: {},
+                platform: "linux",
+                ...cleanStreams,
+            }),
+        ).toBe(0)
+        const cleanJson = JSON.parse(cleanStreams.stdout()) as DoctorJsonReport
+        expect(cleanJson.schemaVersion).toBe(1)
+        expect(cleanJson.ok).toBe(true)
+        expect(cleanJson.summary.fail).toBe(0)
+        expect(cleanJson.summary.warn).toBe(0)
+        expect(cleanJson.summary.pass).toBeGreaterThan(0)
+        expect(cleanJson.versions).toEqual({
+            cli: sdkVersion,
+            installedSdk: sdkVersion,
+            node: "26.13.1",
+            pinnedFluxerCommit,
+        })
+
+        // Remove .env so there is 1 warning and 0 failures
+        rmSync(join(cleanProject, ".env"))
+        const nonStrictStreams = captureStreams()
+        expect(
+            runDoctor(["--json"], {
+                project: cleanProject,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: {},
+                platform: "linux",
+                ...nonStrictStreams,
+            }),
+        ).toBe(0)
+        const nonStrictJson = JSON.parse(nonStrictStreams.stdout()) as DoctorJsonReport
+        expect(nonStrictJson.ok).toBe(true)
+        expect(nonStrictJson.summary.warn).toBe(1)
+        expect(nonStrictJson.summary.fail).toBe(0)
+
+        const strictStreams = captureStreams()
+        expect(
+            runDoctor(["--strict", "--json"], {
+                project: cleanProject,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: {},
+                platform: "linux",
+                ...strictStreams,
+            }),
+        ).toBe(1)
+        const strictJson = JSON.parse(strictStreams.stdout()) as DoctorJsonReport
+        expect(strictJson.ok).toBe(false)
+        expect(strictJson.summary.warn).toBe(1)
+        expect(strictJson.summary.fail).toBe(0)
+    })
+
+    test("plain/NO_COLOR output includes summary footer and triage pointer on failures", () => {
+        const project = temporaryDir()
+        writeFileSync(join(project, "package.json"), JSON.stringify({ name: "cjs-bot" }))
+
+        const plainStreams = captureStreams()
+        expect(
+            runDoctor([], {
+                project,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: { NO_COLOR: "1" },
+                platform: "linux",
+                ...plainStreams,
+            }),
+        ).toBe(1)
+        const out = plainStreams.stdout()
+        expect(out).not.toContain("\x1b[")
+        expect(out).toMatch(/\d+ passed, \d+ warnings?, \d+ failed/)
+        expect(out).toContain("fluxerly triage")
+    })
+
+    test("TTY output redacts home directory, groups checks into sections with IDs and points to triage on failure", () => {
+        const fakeHome = temporaryDir("fluxerly-home-")
+        const botDir = join(fakeHome, "my-bot")
+        mkdirSync(botDir, { recursive: true })
+        writeFileSync(
+            join(botDir, "package.json"),
+            JSON.stringify({
+                name: "broken-bot",
+                devDependencies: { typescript: "^5" },
+            }),
+        )
+        writeFileSync(join(botDir, "bot.ts"), "export const x = 1\n")
+
+        const ttyStreams = captureStreams({ isTTY: true, columns: 100, rows: 30, depth: 24 })
+        expect(
+            runDoctor([], {
+                project: botDir,
+                packageRoot: sdkRoot,
+                nodeVersion: "26.13.1",
+                env: { COLORTERM: "truecolor" },
+                platform: "linux",
+                homedir: fakeHome,
+                ...ttyStreams,
+            }),
+        ).toBe(1)
+        const stripped = stripAnsi(ttyStreams.stdout())
+        expect(stripped).toContain("~/my-bot")
+        expect(stripped).not.toContain(fakeHome)
+        expect(stripped).toContain("Runtime and packages")
+        expect(stripped).toContain("TypeScript and imports")
+        expect(stripped).toContain("Project hygiene")
+        expect(stripped).toContain("typescript")
+        expect(stripped).toContain("fluxerly triage")
+
+        // Every emitted check message and fix follows repository prose rules
+        const report = inspectProject(botDir, sdkRoot, "26.13.1")
+        for (const check of report.checks) {
+            expect(check.message, check.id).toMatch(/^[A-Z]/)
+            expect(check.message, check.id).not.toMatch(/\.$/)
+            expect(check.message, check.id).not.toContain("\u2014")
+            if (check.fix) {
+                expect(check.fix, `${check.id} fix`).toMatch(/^[A-Z]/)
+                expect(check.fix, `${check.id} fix`).not.toMatch(/\.$/)
+                expect(check.fix, `${check.id} fix`).not.toContain("\u2014")
+            }
+        }
+    })
+})

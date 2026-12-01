@@ -139,8 +139,8 @@ test("fluxerly doctor validates a healthy starter project and flags broken setti
 test("fluxerly doctor recognizes common .gitignore patterns and string-safe JSONC in tsconfig.json", () => {
     for (const content of [
         "node_modules/\n.env*\n",
-        "/node_modules\n.env.*\n",
-        "/node_modules/\n.env.local\n",
+        "/node_modules\n.env\n",
+        "/node_modules/\n*.env\n",
         "**/node_modules/\n/.env\n!.env.example\n",
     ]) {
         const project = temporary()
@@ -150,12 +150,20 @@ test("fluxerly doctor recognizes common .gitignore patterns and string-safe JSON
         expect(report.checks.find((check) => check.id === "gitignore")?.status, content).toBe("pass")
     }
 
-    const uncovered = temporary()
-    writeFileSync(join(uncovered, "package.json"), JSON.stringify({ type: "module" }))
-    writeFileSync(join(uncovered, ".gitignore"), "# node_modules\n!.env\n.env.example\n")
-    expect(inspectProject(uncovered, sdk, "26.13.1").checks.find((check) => check.id === "gitignore")?.status).toBe(
-        "warn",
-    )
+    for (const content of [
+        "# node_modules\n!.env\n.env.example\n",
+        "/node_modules/\n.env.local\n",
+        "/node_modules\n.env.*\n",
+        "node_modules\n.env\n!.env\n",
+    ]) {
+        const uncovered = temporary()
+        writeFileSync(join(uncovered, "package.json"), JSON.stringify({ type: "module" }))
+        writeFileSync(join(uncovered, ".gitignore"), content)
+        expect(
+            inspectProject(uncovered, sdk, "26.13.1").checks.find((check) => check.id === "gitignore")?.status,
+            content,
+        ).toBe("warn")
+    }
 
     // String literals containing //, /* */, ,} and ,] must not be corrupted when stripping JSONC comments and trailing commas
     const jsoncProject = temporary()

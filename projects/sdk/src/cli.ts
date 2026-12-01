@@ -9,11 +9,25 @@
  * `fluxerly invite` builds a Fluxer bot installation URL offline
  */
 
-import "./internal/node-version.js"
 import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { CliStreamLike } from "./internal/cli-theme.js"
+
+const deferNodeVersionCheckKey = Symbol.for("fluxerly.internal.deferNodeVersionCheck")
+
+async function withDeferredNodeVersionCheck<T>(load: () => Promise<T>): Promise<T> {
+    const store = globalThis as Record<symbol, unknown>
+    const previous = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 0
+    store[deferNodeVersionCheckKey] = previous + 1
+    try {
+        return await load()
+    } finally {
+        const current = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 1
+        if (current <= 1) delete store[deferNodeVersionCheckKey]
+        else store[deferNodeVersionCheckKey] = current - 1
+    }
+}
 
 const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
@@ -75,6 +89,7 @@ const commands: readonly CommandMetadata[] = [
         rows: [
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             { flag: "--json", description: "Prints structured JSON check results" },
+            { flag: "--strict", description: "Exits non-zero when warnings or failures are found" },
         ],
     },
     {
@@ -94,16 +109,32 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--model <id>", description: "Passes a model identifier through to the chosen agent CLI" },
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             {
-                flag: "--log <file>",
-                description: "Includes a redacted tail (up to 16 KB) of a local log file in triage context",
+                flag: "--log <file|->",
+                description: "Includes a redacted tail (up to 16 KB) of a local log file or standard input",
             },
             {
                 flag: "--run <command>",
                 description: "Runs <command> once with FLUXERLY_DEBUG=rest,gateway and attaches redacted output",
             },
             {
+                flag: "--timeout <duration>",
+                description: "Sets the timeout for --run (for example 45s, 60000 or 2m)",
+            },
+            {
+                flag: "--debug <categories>",
+                description: "Overrides FLUXERLY_DEBUG categories used by --run",
+            },
+            {
                 flag: "--print",
                 description: "Prints the triage playbook and redacted context without starting an agent",
+            },
+            {
+                flag: "--out <file>",
+                description: "Writes the redacted Markdown triage brief to a file without starting an agent",
+            },
+            {
+                flag: "--json",
+                description: "Prints structured JSON triage facts, doctor checks and detected SDK codes",
             },
         ],
     },
@@ -265,6 +296,19 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
 
     const [command, ...rest] = argv
     if (command === "init") {
+        const { isHelpFlag } = await import("./internal/cli-args.js")
+        if (!rest.some(isHelpFlag)) {
+            const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
+                () => import("./internal/node-version.js"),
+            )
+            try {
+                assertSupportedNodeVersion({ node: environment.nodeVersion ?? process.versions.node })
+            } catch (error) {
+                const message = error instanceof Error ? error.message : "Unsupported Node.js version"
+                await writeCliError(errorOutput, message, { env, platform })
+                return 1
+            }
+        }
         const { runInit } = await import("./internal/init-command.js")
         const outcome = await runInit(rest, {
             input,
@@ -291,7 +335,7 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
         return finishSubcommand("agents", outcome)
     }
     if (command === "doctor") {
-        const { runDoctor } = await import("./internal/doctor-command.js")
+        const { runDoctor } = await withDeferredNodeVersionCheck(() => import("./internal/doctor-command.js"))
         const outcome = runDoctor(rest, {
             project,
             packageRoot,
@@ -304,7 +348,7 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
         return finishSubcommand("doctor", outcome)
     }
     if (command === "triage") {
-        const { runTriage } = await import("./internal/triage-command.js")
+        const { runTriage } = await withDeferredNodeVersionCheck(() => import("./internal/triage-command.js"))
         const outcome = await runTriage(rest, {
             project,
             packageRoot,

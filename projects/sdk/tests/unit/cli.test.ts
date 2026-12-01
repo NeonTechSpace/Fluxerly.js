@@ -3,14 +3,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { runCli } from "../../src/cli.js"
 
 const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
 const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string }).version
+const originalProcessVersions = Object.getOwnPropertyDescriptor(process, "versions")!
 const tempDirs: string[] = []
 
 afterEach(() => {
+    Object.defineProperty(process, "versions", originalProcessVersions)
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
@@ -232,6 +234,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ["agents", "--print=1"],
         ["doctor", "--dir="],
         ["doctor", "--json=true"],
+        ["doctor", "--strict=true"],
         ["triage", "--agent="],
         ["triage", "--model="],
         ["triage", "--dir="],
@@ -255,9 +258,10 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(streams.stderr()).toContain(`fluxerly ${argv[0]}`)
     })
 
-    test("doctor --dir fails cleanly when the target folder does not exist", async () => {
+    test("doctor --dir fails cleanly when the target folder does not exist or is a file", async () => {
         const root = temporaryDir()
         mkdirSync(join(root, "existing"))
+        writeFileSync(join(root, "not-a-dir.json"), "{}\n")
         const streams = captureStreams()
         const code = await runCli(["doctor", "--dir", "does-not-exist"], {
             ...streams,
@@ -269,6 +273,133 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(code).toBe(1)
         expect(streams.stdout()).toBe("")
         expect(streams.stderr()).toContain("does-not-exist")
+
+        const fileStreams = captureStreams()
+        const fileCode = await runCli(["doctor", "--dir", "not-a-dir.json"], {
+            ...fileStreams,
+            project: root,
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(fileCode).toBe(1)
+        expect(fileStreams.stdout()).toBe("")
+        expect(fileStreams.stderr()).toContain("not a directory")
+    })
+
+    test("doctor --help documents --strict and CLI diagnostics run on Node.js below 26.13 without crashing", async () => {
+        const root = temporaryDir()
+        writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }))
+
+        const doctorHelp = captureStreams()
+        expect(
+            await runCli(["doctor", "--help"], {
+                ...doctorHelp,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(doctorHelp.stdout()).toContain("--strict")
+
+        // Simulate a live older Node.js runtime and freshly import cli.js to confirm no eager top-level throw occurs
+        Object.defineProperty(process, "versions", {
+            ...originalProcessVersions,
+            value: { ...process.versions, node: "22.12.0" },
+        })
+        vi.resetModules()
+        const { runCli: runCliOnOldNode } = await import("../../src/cli.js")
+
+        const helpStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["--help"], {
+                ...helpStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(helpStreams.stdout()).toContain("fluxerly <command>")
+
+        const versionStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["--version"], {
+                ...versionStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(versionStreams.stdout().trim()).toBe(sdkVersion)
+
+        const inviteStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["invite", "123456789012345678"], {
+                ...inviteStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(inviteStreams.stdout().trim()).toBe(
+            "https://fluxer.com/oauth2/authorize?client_id=123456789012345678&scope=bot",
+        )
+
+        const doctorStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["doctor"], {
+                ...doctorStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(1)
+        expect(doctorStreams.stderr()).toBe("")
+        expect(doctorStreams.stdout()).toContain("[FAIL] (node)")
+        expect(doctorStreams.stdout()).toContain("22.12.0")
+        expect(doctorStreams.stdout()).toContain("26.13.0")
+
+        const triageStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["triage", "--print"], {
+                ...triageStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(triageStreams.stdout()).toContain("[FAIL] (node)")
+
+        const initHelpStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["init", "--help"], {
+                ...initHelpStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(initHelpStreams.stdout()).toContain("fluxerly init")
+
+        const initStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["init", "--template=js", "--no-install"], {
+                ...initStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(1)
+        expect(initStreams.stderr()).toContain("Node.js 26.13 or newer")
+        expect(initStreams.stderr()).toContain("22.12.0")
     })
 
     test("invite --instance rejects URLs with credentials without echoing the raw URL or password", async () => {
