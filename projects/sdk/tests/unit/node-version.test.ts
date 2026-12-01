@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { checkNodeVersion } from "../../src/internal/node-version.js"
+import { assertSupportedNodeVersion } from "../../src/internal/node-version.js"
 // Load the graphs before timed cases. Each case still resets evaluation before reporting its own runtime version
 import "../../src/index.js"
 import "../../src/effect.js"
@@ -24,19 +24,19 @@ function reportNode(node: string) {
 test.each(["22.12.0", "24.15.0", "26.12.1"])(
     "Node.js %s is rejected with the minimum and the found version",
     (node) => {
-        expect(() => checkNodeVersion({ node })).toThrow(
+        expect(() => assertSupportedNodeVersion({ node })).toThrow(
             `Fluxerly needs Node.js 26.13 or newer, but this is Node.js ${node}`,
         )
     },
 )
 
 test.each(["26.13.0", "26.13.1", "27.0.0"])("Node.js %s is accepted", (node) => {
-    expect(() => checkNodeVersion({ node })).not.toThrow()
+    expect(() => assertSupportedNodeVersion({ node })).not.toThrow()
 })
 
 test("a runtime without a Node.js version is not checked", () => {
-    expect(() => checkNodeVersion(undefined)).not.toThrow()
-    expect(() => checkNodeVersion({})).not.toThrow()
+    expect(() => assertSupportedNodeVersion(undefined)).not.toThrow()
+    expect(() => assertSupportedNodeVersion({})).not.toThrow()
 })
 
 test.each(["../../src/index.js", "../../src/effect.js", "../../src/testing.js", "../../src/effect-testing.js"])(

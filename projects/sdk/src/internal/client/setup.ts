@@ -43,7 +43,7 @@ import { makeLogicalScheduler, type LogicalScheduler, type LogicalTimer } from "
 import { MemberChunkOwner, type MemberRequestGate } from "../member-chunks.js"
 import { PresenceOwner } from "../presence.js"
 import type { ReactionCollector } from "../reaction-collector.js"
-import { omitRejectionScope } from "../rejection-scope.js"
+import { omitRejectionScope, withoutRejectionScope } from "../rejection-scope.js"
 import { RestOwner } from "../rest.js"
 import { ScheduledTasks } from "../scheduled-tasks.js"
 import type { Transport } from "../transport/index.js"
@@ -138,7 +138,8 @@ function createErrorHook(
               })
             : // @effect-diagnostics-next-line unknownInEffectCatch:off
               Effect.tryPromise({
-                  try: () => Promise.resolve(callback(publicReport(report))).then(throwIfErr),
+                  try: () =>
+                      withoutRejectionScope(() => Promise.resolve(callback(publicReport(report))).then(throwIfErr)),
                   catch: (error) => error,
               })
 }

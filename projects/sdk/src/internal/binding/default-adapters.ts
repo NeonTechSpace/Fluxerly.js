@@ -28,6 +28,7 @@ import { defectReason, readCaller, readInput, suspendMarked } from "#sdk/interna
 import { memberChunkIterationOptions } from "#sdk/internal/member-chunks"
 import { operationSignalError } from "#sdk/internal/operation-signal"
 import { collectReactions } from "#sdk/internal/reaction-collector"
+import { withoutRejectionScope } from "#sdk/internal/rejection-scope"
 import { usedAttachmentStream, type AttachmentDownloadSource } from "#sdk/internal/rest"
 import type { RestCallInput as DefaultRestCallInput, RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import type { RestCallArguments, RestRoute, RestRouteResponse } from "#sdk/rest"
@@ -94,19 +95,21 @@ function collectorHandler<A>(handler: (item: A, signal: AbortSignal) => unknown)
             const controller = new AbortController()
             let settled: Promise<void> = Promise.resolve()
             return Effect.callback<void, unknown>((resume) => {
-                settled = Promise.resolve()
-                    .then(() => handler(item, controller.signal))
-                    // An Err result from the callback fails collection like a throw of its error
-                    .then(throwIfErr)
-                    .then(
-                        () => {
-                            resume(Effect.void)
-                        },
-                        (error: unknown) => {
-                            // The collector keeps this value as its CollectorError cause
-                            resume(Effect.fail(error))
-                        },
-                    )
+                settled = withoutRejectionScope(() =>
+                    Promise.resolve()
+                        .then(() => handler(item, controller.signal))
+                        // An Err result from the callback fails collection like a throw of its error
+                        .then(throwIfErr)
+                        .then(
+                            () => {
+                                resume(Effect.void)
+                            },
+                            (error: unknown) => {
+                                // The collector keeps this value as its CollectorError cause
+                                resume(Effect.fail(error))
+                            },
+                        ),
+                )
             }).pipe(
                 Effect.ensuring(
                     Effect.promise(async () => {

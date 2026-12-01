@@ -2,7 +2,13 @@ import { setImmediate as turn } from "node:timers/promises"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, References, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
-import type { Client, FailureReport, LogRecord, TypingStart } from "../../src/index.js"
+import {
+    commands as defaultCommands,
+    type Client,
+    type FailureReport,
+    type LogRecord,
+    type TypingStart,
+} from "../../src/index.js"
 import type { EventContext, EventInvocation } from "../../src/events.js"
 import {
     commands as nativeCommands,
@@ -10,12 +16,20 @@ import {
     type Client as NativeClient,
     type FailureReport as NativeFailureReport,
 } from "../../src/effect.js"
+import { createTestClient as createDefaultTestClient } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import type { ClientOwner } from "../../src/internal/client.js"
 import { currentOwnedWorker, type OwnedWorker } from "../../src/internal/client/ownership.js"
 import { clientServices } from "../../src/internal/client-registry.js"
 import { makeOAuthOwner } from "../../src/internal/oauth.js"
-import { fiberRejectionScope, type RejectionScope } from "../../src/internal/rejection-scope.js"
+import {
+    currentCallbackRun,
+    currentRejectionScope,
+    fiberRejectionScope,
+    inRejectionScope,
+    RejectionScope,
+    withoutRejectionScope,
+} from "../../src/internal/rejection-scope.js"
 import { createSupervisor } from "../../src/internal/supervisor.js"
 import { makeWebhookClient } from "../../src/internal/webhooks.js"
 import { platformSocketFactory } from "../../src/internal/transport/index.js"
@@ -1137,4 +1151,233 @@ test("native webhook and OAuth clients created inside a handler drop RejectionSc
             }),
         ).pipe(Effect.withLogger(effectLogger)),
     )
+})
+
+test("withoutRejectionScope and inRejectionScope(undefined) exit an active ambient RejectionScope", async () => {
+    const outer = new RejectionScope()
+    const seen = await inRejectionScope(outer, async () => {
+        const before = currentRejectionScope()
+        const exitedSync = withoutRejectionScope(() => ({
+            rejection: currentRejectionScope(),
+            run: currentCallbackRun(),
+        }))
+        const exitedAsync = await withoutRejectionScope(async () => {
+            await Promise.resolve()
+            return { rejection: currentRejectionScope(), run: currentCallbackRun() }
+        })
+        const clearedSync = inRejectionScope(undefined, () => ({
+            rejection: currentRejectionScope(),
+            run: currentCallbackRun(),
+        }))
+        const clearedAsync = await inRejectionScope(undefined, async () => {
+            await Promise.resolve()
+            return { rejection: currentRejectionScope(), run: currentCallbackRun() }
+        })
+        const after = currentRejectionScope()
+        return { before, exitedSync, exitedAsync, clearedSync, clearedAsync, after }
+    })
+    outer.end()
+
+    expect(seen.before).toBe(outer)
+    expect(seen.after).toBe(outer)
+    expect(seen.exitedSync).toEqual({ rejection: undefined, run: undefined })
+    expect(seen.exitedAsync).toEqual({ rejection: undefined, run: undefined })
+    expect(seen.clearedSync).toEqual({ rejection: undefined, run: undefined })
+    expect(seen.clearedAsync).toEqual({ rejection: undefined, run: undefined })
+})
+
+test("independent default-API callbacks do not inherit an active handler RejectionScope or have 403 rest.rejected warnings suppressed or claimed", async () => {
+    const forbidden = () => ({ status: 403, body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" } })
+    const records: LogRecord[] = []
+    const test = createDefaultTestClient({
+        gateway: { ignoredEvents: [] },
+        cache: { messages: true },
+        logging: { dedupe: false, sink: (record) => void records.push(record) },
+    })
+    onTestFinished(() => test.shutdown())
+
+    const clientErrorDone = Promise.withResolvers<void>()
+    const stateDone = Promise.withResolvers<void>()
+    const readyDone = Promise.withResolvers<void>()
+    const subErrorDone = Promise.withResolvers<void>()
+    const routerErrorDone = Promise.withResolvers<void>()
+    const msgCollectorDone = Promise.withResolvers<void>()
+    const reactCollectorDone = Promise.withResolvers<void>()
+    const cacheChangeDone = Promise.withResolvers<void>()
+    const allTriggered = Promise.withResolvers<void>()
+    const releaseOuter = Promise.withResolvers<void>()
+
+    const channelId = test.fixtures.ids.channel
+    const registerChannelId = test.fixtures.nextId()
+    const subTargetChannelId = test.fixtures.nextId()
+    const targetMessageId = test.fixtures.nextId()
+
+    let outerScope: RejectionScope | undefined
+    const observed = new Map<
+        string,
+        {
+            readonly rejection: RejectionScope | undefined
+            readonly callbackRun: ReturnType<typeof currentCallbackRun>
+        }
+    >()
+    const capturedErrors = new Map<string, unknown>()
+
+    const labels = [
+        "partitionReady",
+        "subscriptionOnError",
+        "routerOnError",
+        "clientOnError",
+        "messageCollector",
+        "reactionCollector",
+        "observeState",
+        "cacheOnChange",
+    ] as const
+    const triggerForbidden = async (label: string, done: PromiseWithResolvers<void>) => {
+        observed.set(label, {
+            rejection: currentRejectionScope(),
+            callbackRun: currentCallbackRun(),
+        })
+        const result = await test.client.messages.send(channelId, { content: label })
+        if (result.isErr()) capturedErrors.set(label, result.error)
+        done.resolve()
+    }
+
+    const hookTest = createDefaultTestClient({
+        gateway: { ignoredEvents: [] },
+        onError: () => triggerForbidden("clientOnError", clientErrorDone),
+    })
+    onTestFinished(() => hookTest.shutdown())
+    const stateTest = createDefaultTestClient({ gateway: { ignoredEvents: [] } })
+    onTestFinished(() => stateTest.shutdown())
+
+    test.rest.respond("POST /channels/:id/messages", forbidden)
+    await test.ready()
+    await hookTest.ready()
+    await stateTest.ready()
+
+    const hookOwner = clientServices(hookTest.client) as unknown as ClientOwner
+    let stateTriggered = false
+    stateTest.client.observeState((state) => {
+        if ((state === "Closing" || state === "Closed") && !stateTriggered) {
+            stateTriggered = true
+            return triggerForbidden("observeState", stateDone)
+        }
+        return undefined
+    })
+    // Let the initial "Connected" delivery settle before triggering shutdown from inside the handler
+    await turn()
+
+    let cacheTriggered = false
+    test.client.cache.onChange((change) => {
+        if (change.kind !== "messages" || cacheTriggered) return
+        cacheTriggered = true
+        return triggerForbidden("cacheOnChange", cacheChangeDone)
+    })
+
+    const subErrorChannelId = test.fixtures.nextId()
+
+    test.client.on("typingStart", async (event) => {
+        if (event.channelId !== registerChannelId) return
+        outerScope = currentRejectionScope()
+
+        // Register and trigger independent callbacks while this handler's AsyncLocalStorage RejectionScope is active
+        test.client.on("typingStart", () => undefined, {
+            partition: (inner) => inner.channelId,
+            partitionReady: (key) =>
+                key === subTargetChannelId ? triggerForbidden("partitionReady", readyDone) : undefined,
+        })
+        test.client.on(
+            "typingStart",
+            (inner) => {
+                if (inner.channelId === subErrorChannelId) throw new Error("sub-failure")
+            },
+            {
+                onError: () => triggerForbidden("subscriptionOnError", subErrorDone),
+            },
+        )
+        defaultCommands
+            .create({ prefix: "!" })
+            .register({
+                name: "boom",
+                execute: () => {
+                    throw new Error("cmd-failure")
+                },
+            })
+            .attach(test.client, {
+                onError: () => triggerForbidden("routerOnError", routerErrorDone),
+            })
+        test.client.messages.collect(channelId, {
+            maxMessages: 1,
+            filter: (message) => message.content === "collect-msg",
+            onMessage: () => triggerForbidden("messageCollector", msgCollectorDone),
+        })
+        test.client.messages.collectReactions(
+            { id: targetMessageId, channelId },
+            {
+                maxReactions: 1,
+                onReaction: () => triggerForbidden("reactionCollector", reactCollectorDone),
+            },
+        )
+
+        test.emit("TYPING_START", typingWire(subTargetChannelId))
+        test.emit("TYPING_START", typingWire(subErrorChannelId))
+        test.emit(
+            "MESSAGE_CREATE",
+            test.fixtures.message({ id: test.fixtures.nextId(), channel_id: channelId, content: "!boom" }),
+        )
+        test.emit(
+            "MESSAGE_CREATE",
+            test.fixtures.message({
+                id: test.fixtures.nextId(),
+                channel_id: channelId,
+                content: "collect-msg",
+            }),
+        )
+        test.emit("MESSAGE_REACTION_ADD", {
+            channel_id: channelId,
+            message_id: targetMessageId,
+            user_id: test.fixtures.ids.user,
+            emoji: { name: "👍" },
+        })
+        hookOwner.failures.report({ kind: "observer", error: new Error("client-error") })
+        void stateTest.client.shutdown()
+
+        allTriggered.resolve()
+        // Keep this handler's RejectionScope open while every callback runs, then fail with one of their 403 errors
+        await releaseOuter.promise
+        throw capturedErrors.get("cacheOnChange")
+    })
+
+    test.emit("TYPING_START", typingWire(registerChannelId))
+    await allTriggered.promise
+    await Promise.all([
+        readyDone.promise,
+        subErrorDone.promise,
+        routerErrorDone.promise,
+        clientErrorDone.promise,
+        msgCollectorDone.promise,
+        reactCollectorDone.promise,
+        stateDone.promise,
+        cacheChangeDone.promise,
+    ])
+
+    expect(outerScope).toBeDefined()
+    const leakedRejection = labels.filter((label) => observed.get(label)?.rejection !== undefined)
+    const leakedRun = labels.filter((label) => observed.get(label)?.callbackRun !== undefined)
+    expect(leakedRejection).toEqual([])
+    expect(leakedRun).toEqual([])
+    for (const label of labels) {
+        const entry = observed.get(label)
+        expect(entry, label).toBeDefined()
+        expect(capturedErrors.get(label), `${label} must observe 403 error`).toBeDefined()
+    }
+
+    // Every 403 rest.rejected Warn must already be logged while the unrelated outer handler is still running
+    expect(records.filter((record) => record.code === "rest.rejected")).toHaveLength(labels.length)
+
+    // Failing the outer handler with a callback's 403 error must not claim or suppress the callback's warning
+    releaseOuter.resolve()
+    await test.idle()
+    expect(records.filter((record) => record.code === "rest.rejected")).toHaveLength(labels.length)
+    expect(test.failures()).toHaveLength(1)
 })

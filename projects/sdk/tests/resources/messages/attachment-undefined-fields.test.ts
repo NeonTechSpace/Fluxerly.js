@@ -1,6 +1,6 @@
 import { Effect, Exit, Scope } from "effect"
 import { expect, onTestFinished, test } from "vitest"
-import type { EditMessageInput, MessageInput } from "../../../src/index.js"
+import type { EditMessageInput } from "../../../src/index.js"
 import { createTestClient as createDefaultTestClient } from "../../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../../src/effect-testing.js"
 import { encodeAttachments } from "../../../src/internal/attachments.js"
@@ -38,10 +38,6 @@ async function open(mode: Mode) {
     return {
         fixtures: test.fixtures,
         rest: test.rest,
-        send: (channelId: string, input: MessageInput) =>
-            defaultTest
-                ? settle(defaultTest.client.messages.send(channelId, input))
-                : settle(nativeTest!.client.messages.send(channelId, input)),
         edit: (target: { readonly id: string; readonly channelId: string }, input: EditMessageInput) =>
             defaultTest
                 ? settle(defaultTest.client.messages.edit(target, input))

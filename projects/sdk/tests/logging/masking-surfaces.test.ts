@@ -2,7 +2,7 @@ import { parse as parseQuery } from "node:querystring"
 import { inspect } from "node:util"
 import { Cause, Effect, Exit, Logger, Scope } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
-import { ApplicationError, ConfigurationError } from "../../src/errors.js"
+import { ApplicationError, ConfigurationError, FluxerlyError } from "../../src/errors.js"
 import { describeError, type FailureReport, type LogRecord } from "../../src/index.js"
 import { createTestBot as createDefaultTestBot } from "../../src/testing.js"
 import { createTestBot as createNativeTestBot } from "../../src/effect-testing.js"
@@ -1137,6 +1137,370 @@ test("oauthFormCode and maskJsonKeys mask accurately and stay linear on long non
     expect(masking.maskText(longSpaces)).toBe(longSpaces)
     expect(masking.maskText(longWordThenSpaces)).toBe(longWordThenSpaces)
     expect(performance.now() - start).toBeLessThan(500)
+})
+
+test("maskPayload, maskDetails and FluxerlyError.toJSON strip own enumerable toJSON and keep __proto__ as an own property", () => {
+    const secret = "tojson-proto-canary-98765"
+    let calls = 0
+    const literal = {
+        token: secret,
+        note: "literal ok",
+        toJSON() {
+            calls++
+            return { leaked: secret }
+        },
+    }
+    class FieldToJson {
+        token = secret
+        note = "class field ok"
+        toJSON = () => {
+            calls++
+            return { leaked: secret }
+        }
+    }
+    const nested = {
+        wrap: {
+            password: secret,
+            toJSON() {
+                calls++
+                return { leaked: secret }
+            },
+        },
+        list: [
+            {
+                apiKey: secret,
+                toJSON() {
+                    calls++
+                    return { leaked: secret }
+                },
+            },
+        ],
+    }
+
+    const literalPayload = masking.maskPayload(literal)
+    expect(literalPayload).toBe('{"token":"[redacted]","note":"literal ok"}')
+    expect(literalPayload).not.toContain(secret)
+
+    const fieldPayload = masking.maskPayload(new FieldToJson())
+    expect(fieldPayload).toBe('{"token":"[redacted]","note":"class field ok"}')
+    expect(fieldPayload).not.toContain(secret)
+
+    const nestedPayload = masking.maskPayload(nested)
+    expect(nestedPayload).toBe('{"wrap":{"password":"[redacted]"},"list":[{"apiKey":"[redacted]"}]}')
+    expect(nestedPayload).not.toContain(secret)
+
+    const literalDetails = masking.maskDetails(literal)
+    expect(literalDetails).toEqual({ token: "[redacted]", note: "literal ok" })
+    expect(JSON.stringify(literalDetails)).not.toContain(secret)
+    expect(Object.isFrozen(literalDetails)).toBe(true)
+
+    const fieldDetails = masking.maskDetails(new FieldToJson() as unknown as Record<string, unknown>)
+    expect(fieldDetails).toEqual({ token: "[redacted]", note: "class field ok" })
+    expect(JSON.stringify(fieldDetails)).not.toContain(secret)
+
+    class DetailsError extends FluxerlyError {
+        readonly _tag = "DetailsError"
+    }
+    const error = new DetailsError("failed", {
+        code: "test.tojson",
+        details: {
+            token: secret,
+            nested: new FieldToJson(),
+            toJSON() {
+                calls++
+                return { leaked: secret }
+            },
+        },
+    })
+    const serializedError = JSON.stringify(error)
+    expect(serializedError).not.toContain(secret)
+    expect(JSON.parse(serializedError)).toMatchObject({
+        _tag: "DetailsError",
+        details: { token: "[redacted]", nested: { token: "[redacted]", note: "class field ok" } },
+    })
+    expect(calls).toBe(0)
+
+    const protoNested = {
+        token: secret,
+        toJSON() {
+            calls++
+            return { leaked: secret }
+        },
+    }
+    const withProto = Object.defineProperty({ note: "kept" } as Record<string, unknown>, "__proto__", {
+        value: protoNested,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+    })
+    const protoPayload = masking.maskPayload(withProto)
+    expect(protoPayload).toBe('{"note":"kept","__proto__":{"token":"[redacted]"}}')
+    expect(protoPayload).not.toContain(secret)
+
+    const protoDetails = masking.maskDetails(withProto)
+    expect(Object.getPrototypeOf(protoDetails)).toBe(Object.prototype)
+    expect(Object.hasOwn(protoDetails, "__proto__")).toBe(true)
+    expect((protoDetails as Record<string, unknown>)["__proto__"]).toEqual({ token: "[redacted]" })
+    expect(Object.isFrozen((protoDetails as Record<string, unknown>)["__proto__"])).toBe(true)
+    expect(JSON.stringify(protoDetails)).not.toContain(secret)
+
+    const protoInspected = masking.maskValue(withProto)
+    expect(protoInspected).toContain("__proto__")
+    expect(protoInspected).not.toContain(secret)
+    expect(calls).toBe(0)
+})
+
+test("maskJsonKeys guards escaped quotes against O(N^2) backtracking while masking escaped-backslash keys and values", () => {
+    expect(masking.maskText('{"path":"C:\\\\","token":"escaped-path-canary"}')).toBe(
+        '{"path":"C:\\\\","token":"[redacted]"}',
+    )
+    expect(masking.maskText('{"dir\\\\":"ok","token":"escaped-key-canary"}')).toBe(
+        '{"dir\\\\":"ok","token":"[redacted]"}',
+    )
+    expect(masking.maskText('{"token":"slash-end-canary\\\\","note":"kept"}')).toBe(
+        '{"token":"[redacted]","note":"kept"}',
+    )
+    expect(masking.maskText('prefix\\\\"token":"even-slash-canary"')).toBe('prefix\\\\"token":"[redacted]"')
+    expect(masking.maskText('{\\"token\\":\\"escaped-json-canary\\",\\"note\\":\\"kept\\"}')).toBe(
+        '{\\"token\\":\\"[redacted]\\",\\"note\\":\\"kept\\"}',
+    )
+    expect(masking.maskText("{\\'token\\':\\'escaped-single-canary\\',\\'note\\':\\'kept\\'}")).toBe(
+        "{\\'token\\':\\'[redacted]\\',\\'note\\':\\'kept\\'}",
+    )
+
+    const escapedDouble = `{${Array.from({ length: 7_800 }, (_, index) => `\\"k${index}\\":\\"v${index}\\"`).join(",")}}`
+    const escapedSingle = `{${Array.from({ length: 7_800 }, (_, index) => `\\'k${index}\\':\\'v${index}\\'`).join(",")}}`
+    expect(escapedDouble.length).toBeGreaterThan(150_000)
+
+    const start = performance.now()
+    expect(masking.maskText(escapedDouble)).toBe(escapedDouble)
+    expect(masking.maskText(escapedSingle)).toBe(escapedSingle)
+    expect(performance.now() - start).toBeLessThan(500)
+})
+
+test("arrayValue masks truncated quoted array elements, keeps multi-line arrays intact and stays linear on ReDoS input", () => {
+    expect(masking.maskText('token: ["superSecretCanary12345')).toBe("token: [redacted]")
+    expect(masking.maskText('Authorization: ["superSecretCanary12345')).toBe("Authorization: [redacted]")
+    expect(masking.maskText('password=["superSecretCanary12345')).toBe("password=[redacted]")
+    expect(masking.maskText("token: ['singleSecretCanary12345")).toBe("token: [redacted]")
+    expect(masking.maskText("token: [`backtickSecretCanary12345")).toBe("token: [redacted]")
+    expect(masking.maskText('token: ["superSecretCanary12345\nnext line kept')).toBe(
+        "token: [redacted]\nnext line kept",
+    )
+    expect(masking.maskText('token: ["superSecretCanary12345\\')).toBe("token: [redacted]")
+    expect(masking.maskText('token: ["superSecretCanary12345\\\nnext line kept')).toBe(
+        "token: [redacted]\nnext line kept",
+    )
+    expect(masking.maskText('token: ["superSecretCanary12345\\\r\nnext line kept')).toBe(
+        "token: [redacted]\nnext line kept",
+    )
+    expect(masking.maskText('token: [\n  "firstCanary",\n  "secondCanary"\n]\nafter array kept')).toBe(
+        "token: [redacted]\nafter array kept",
+    )
+    expect(masking.maskText('token: [\n  "firstCanary",\n  "truncatedCanary\nafter truncated kept')).toBe(
+        "token: [redacted]\nafter truncated kept",
+    )
+
+    const longTruncated = `${"token: [".repeat(30_000)}"`
+    const longTruncatedCrlf = `${"token: [".repeat(30_000)}"a\\\r\nb`
+    expect(longTruncated.length).toBeGreaterThan(240_000)
+
+    const start = performance.now()
+    expect(masking.maskText(longTruncated)).toBe("token: [redacted]")
+    expect(masking.maskText(longTruncatedCrlf)).toBe("token: [redacted]\nb")
+    expect(performance.now() - start).toBeLessThan(500)
+})
+
+test("oauthFormCode masks parenthesized OAuth bodies and stays linear on repeated (code=x& input", () => {
+    expect(masking.maskText("body=(code=oauthParenSecret&grant_type=authorization_code)")).toBe(
+        "body=(code=[redacted]&grant_type=authorization_code)",
+    )
+    expect(masking.maskText("code=oauthParenSecret(1)&state=public-state")).toBe("code=[redacted]&state=public-state")
+    expect(masking.maskText("body=(code=oauthParenSecret&scope=identify&redirect_uri=https://bot.example/cb)")).toBe(
+        "body=(code=[redacted]&scope=identify&redirect_uri=https://bot.example/cb)",
+    )
+
+    const repeatedParenCode = "(code=x&".repeat(30_000)
+    expect(repeatedParenCode.length).toBe(240_000)
+
+    const start = performance.now()
+    expect(masking.maskText(repeatedParenCode)).toBe(repeatedParenCode)
+    expect(performance.now() - start).toBeLessThan(500)
+})
+
+test("maskDetails preserves sibling context and companion redaction across throwing getters, hostile proxies and nested failures", () => {
+    const withThrowingGetter = <T extends Record<string, unknown>>(target: T): T =>
+        Object.defineProperty(target, "boom", {
+            get() {
+                throw new Error("boom")
+            },
+            enumerable: true,
+            configurable: true,
+        })
+
+    // Top-level throwing getter: snapshot path preserves sibling context
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                code: "oauth-sibling-canary",
+                state: "public-state",
+            }),
+        ),
+    ).toEqual({ code: "[redacted]", state: "public-state" })
+
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                sv: "2024-01-01",
+                sig: "sas-sibling-canary",
+                Signature: "cf-sibling-canary",
+            }),
+        ),
+    ).toEqual({ sv: "2024-01-01", sig: "[redacted]", Signature: "[redacted]" })
+
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                inviter: { id: "10" },
+                code: "invite-sibling-canary",
+            }),
+        ),
+    ).toEqual({ inviter: { id: "10" }, code: "[redacted]" })
+
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                action_type: 40,
+                target_id: "audit-target-canary",
+                changes: [{ key: "code", old_value: "old-invite-canary", new_value: "new-invite-canary" }],
+            }),
+        ),
+    ).toEqual({
+        action_type: 40,
+        target_id: "[redacted]",
+        changes: [{ key: "code", old_value: "[redacted]", new_value: "[redacted]" }],
+    })
+
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                t: "INVITE_CREATE",
+                d: { code: "dispatch-invite-canary" },
+            }),
+        ),
+    ).toEqual({ t: "INVITE_CREATE", d: { code: "[redacted]" } })
+
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                key: "token",
+                old_value: "old-token-canary",
+                new_value: "new-token-canary",
+            }),
+        ),
+    ).toEqual({ key: "token", old_value: "[redacted]", new_value: "[redacted]" })
+
+    // Accessor companion key alongside a throwing getter still masks companion credentials
+    expect(
+        masking.maskDetails(
+            withThrowingGetter({
+                code: "oauth-accessor-canary",
+                get state() {
+                    return "public-state"
+                },
+            }),
+        ),
+    ).toEqual({ code: "[redacted]" })
+
+    // Hostile proxies throwing in get or getOwnPropertyDescriptor still preserve sibling redaction
+    const hostileTarget = { code: "proxy-oauth-canary", state: "public-state", bad: "x" }
+    const hostileGetProxy = new Proxy(hostileTarget, {
+        get(target, prop, receiver) {
+            if (prop === "bad") throw new Error("hostile get")
+            return Reflect.get(target, prop, receiver)
+        },
+    })
+    expect(masking.maskDetails(hostileGetProxy)).toEqual({ code: "[redacted]", state: "public-state", bad: "x" })
+
+    const hostileDescriptorProxy = new Proxy(hostileTarget, {
+        get(target, prop, receiver) {
+            if (prop === "bad") throw new Error("hostile get")
+            return Reflect.get(target, prop, receiver)
+        },
+        getOwnPropertyDescriptor(target, prop) {
+            if (prop === "bad") throw new Error("hostile descriptor")
+            return Reflect.getOwnPropertyDescriptor(target, prop)
+        },
+    })
+    expect(masking.maskDetails(hostileDescriptorProxy)).toEqual({ code: "[redacted]", state: "public-state" })
+
+    // Nested unserializable object: per-entry fallback honors keyFacts and child contexts
+    const nestedOauth = masking.maskDetails({
+        code: "nested-oauth-canary",
+        state: "public-state",
+        broken: withThrowingGetter({}),
+    })
+    expect(nestedOauth).toEqual({ code: "[redacted]", state: "public-state", broken: "{ boom: [Getter] }" })
+
+    const nestedSigned = masking.maskDetails({
+        sv: "2024-01-01",
+        sig: "nested-sas-canary",
+        broken: withThrowingGetter({}),
+    })
+    expect(nestedSigned).toEqual({ sv: "2024-01-01", sig: "[redacted]", broken: "{ boom: [Getter] }" })
+
+    const nestedAudit = masking.maskDetails({
+        action_type: 40,
+        target_id: "nested-target-canary",
+        changes: [{ key: "code", old_value: "nested-old-canary", new_value: "nested-new-canary" }],
+        broken: withThrowingGetter({}),
+    })
+    expect(nestedAudit).toEqual({
+        action_type: 40,
+        target_id: "[redacted]",
+        changes: [{ key: "code", old_value: "[redacted]", new_value: "[redacted]" }],
+        broken: "{ boom: [Getter] }",
+    })
+
+    const brokenChangeAudit = masking.maskDetails({
+        action_type: 40,
+        target_id: "inside-target-canary",
+        changes: [withThrowingGetter({ key: "code", old_value: "inside-old-canary", new_value: "inside-new-canary" })],
+    })
+    expect(brokenChangeAudit.target_id).toBe("[redacted]")
+    expect(JSON.stringify(brokenChangeAudit)).not.toContain("inside-target-canary")
+    expect(JSON.stringify(brokenChangeAudit)).not.toContain("inside-old-canary")
+    expect(JSON.stringify(brokenChangeAudit)).not.toContain("inside-new-canary")
+    expect(String(brokenChangeAudit.changes)).toContain("[redacted]")
+
+    const brokenDispatch = masking.maskDetails({
+        t: "INVITE_CREATE",
+        d: withThrowingGetter({ code: "inside-dispatch-canary" }),
+    })
+    expect(JSON.stringify(brokenDispatch)).not.toContain("inside-dispatch-canary")
+    expect(String(brokenDispatch.d)).toContain("[redacted]")
+
+    // Ordinary non-companion code remains readable across fallback
+    expect(masking.maskDetails({ code: "ECONNRESET", broken: withThrowingGetter({}) })).toEqual({
+        code: "ECONNRESET",
+        broken: "{ boom: [Getter] }",
+    })
+
+    // Own __proto__ stays a safe own data property across fallback
+    const protoFallback = Object.defineProperty(
+        withThrowingGetter({ note: "ok" } as Record<string, unknown>),
+        "__proto__",
+        {
+            value: { token: "proto-fallback-canary" },
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        },
+    )
+    const maskedProtoFallback = masking.maskDetails(protoFallback)
+    expect(Object.getPrototypeOf(maskedProtoFallback)).toBe(Object.prototype)
+    expect(Object.hasOwn(maskedProtoFallback, "__proto__")).toBe(true)
+    expect((maskedProtoFallback as Record<string, unknown>)["__proto__"]).toEqual({ token: "[redacted]" })
 })
 
 /** Whether a found conversion, file:line kind expression, is the allowed file, kind and expression start */

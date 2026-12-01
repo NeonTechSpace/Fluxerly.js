@@ -191,11 +191,11 @@ function headerProse(after: string): boolean {
  * off. The group numbered `open` is the opening quote and the next group the closing one, empty when it is cut off
  */
 const quotedValue = (open: number) => `(["'\`])(?:\\\\.|(?!\\${open})[^\\\\\\n])*(\\${open}|(?=\\n)|$)`
-/** An array value, hidden whole up to its closing bracket or the end of a cut off text. The group numbered `open` holds
- * the bracket and the next group the quote of a string inside it
+/** An array value, hidden whole up to its closing bracket, a cut off quoted element at the end of a line or the end of
+ * cut off text. The group numbered `open` holds the bracket and the next group the quote of a string inside it
  */
 const arrayValue = (open: number) =>
-    `(\\[)(?:(["'\`])(?:\\\\.|(?!\\${open + 1})[^\\\\\\n])*\\${open + 1}|[^\\]"'\`])*(?:\\]|$)`
+    `(\\[)(?:(["'\`])(?:\\\\[^\\n]|(?!\\${open + 1})[^\\\\\\n])*\\${open + 1}|[^\\]"'\`])*(?:\\]|["'\`](?:\\\\[^\\n]|[^\\\\\\n])*\\\\?(?=\\n|$)|$)`
 /** An unquoted value. It never starts with a backslash, which belongs to an escaped quote that the JSON string pass
  * below has already masked, so masking it again would only hide the readable quote
  */
@@ -339,7 +339,7 @@ const signedToken = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){
  * an OAuth field. A code after ? or & is hidden by the query rule
  */
 const oauthFormCode =
-    /(?<![^\s"'(])(code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+(?=&(?:[^\s"'#]*&)?(?:state|redirect_uri|code_verifier|grant_type)=)/g
+    /(?<![^\s"'(])(code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+(?=&(?:[^\s"'#(]*&)?(?:state|redirect_uri|code_verifier|grant_type)=)/g
 
 // A standalone scheme word, in any letter case as HTTP allows, is masked only before a token-shaped value: 20 or more
 // token characters including at least one digit or a mark other than a dot. Ordinary prose such as "Bot processSignals",
@@ -527,7 +527,8 @@ function maskPayloadText(text: string, secrets: readonly string[], inviteBody = 
  */
 function maskJsonKeys(text: string, inviteBody = false): string {
     if (!text.includes(":") && !text.includes("=>")) return text
-    const keys = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w$])[A-Za-z_$][\w$]*)(\s*(?::|=>)\s*)/g
+    const keys =
+        /((?<!(?<!\\)(?:\\\\)*\\)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?<![\w$])[A-Za-z_$][\w$]*)(\s*(?::|=>)\s*)/g
     const ranges: PayloadRange[] = []
     const objects: PayloadObject[] = []
     // The object is removed from the stack first, so the top of the stack is the object that contains it
@@ -760,6 +761,27 @@ function keyFacts(source: object, keys: readonly string[], context: CopyContext)
     return { codes, signed: signedLinkShape(keys), inviteAudit, maskedChange, inviteData }
 }
 
+/** Define an own enumerable data property without triggering an inherited __proto__ setter */
+function defineDataProperty(target: Record<string, unknown>, key: string, value: unknown) {
+    Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+    })
+}
+
+/** The masking context carried into a nested property from its parent object's facts */
+function childContext(key: string, inviteAudit: boolean, inviteData: boolean): CopyContext {
+    return inviteAudit && key === "changes"
+        ? "inviteChange"
+        : inviteData && key === "d"
+          ? "invite"
+          : headerNameListKey(key)
+            ? "headerNames"
+            : undefined
+}
+
 /** Own keys of an Error that its masked copy writes itself rather than copying */
 const errorOwnKeys = new Set(["stack", "message"])
 
@@ -774,7 +796,14 @@ const errorOwnKeys = new Set(["stack", "message"])
  * description. The route context marks the code of a vanity URL body as an invite code. A payload that rejects reading
  * throws
  */
-function maskedCopy(value: unknown, secrets: readonly string[], json: boolean, inviteBody = false): unknown {
+function maskedCopy(
+    value: unknown,
+    secrets: readonly string[],
+    json: boolean,
+    options: { readonly inviteBody?: boolean; readonly context?: CopyContext } = {},
+): unknown {
+    const inviteBody = options.inviteBody ?? false
+    const initialContext = options.context ?? (inviteBody ? "invite" : undefined)
     // A payload is a tree, so a repeat is a cycle. Inspection tracks only the current path, so an object shown twice,
     // such as the same details under request and response, is shown both times
     const seen = new WeakSet<object>()
@@ -804,23 +833,16 @@ function maskedCopy(value: unknown, secrets: readonly string[], json: boolean, i
                 }
                 entry = descriptor.value
             }
-            copy[key] =
+            defineDataProperty(
+                copy,
+                key,
                 hiddenEntry(key, entry) ||
-                (typeof entry === "string" && companionCredential(key, codes, signed)) ||
-                (policyKey(key) === "targetid" && inviteAudit) ||
-                (maskedChange && changeValueKeys.has(policyKey(key)))
+                    (typeof entry === "string" && companionCredential(key, codes, signed)) ||
+                    (policyKey(key) === "targetid" && inviteAudit) ||
+                    (maskedChange && changeValueKeys.has(policyKey(key)))
                     ? redacted
-                    : visit(
-                          entry,
-                          depth + 1,
-                          inviteAudit && key === "changes"
-                              ? "inviteChange"
-                              : inviteData && key === "d"
-                                ? "invite"
-                                : headerNameListKey(key)
-                                  ? "headerNames"
-                                  : undefined,
-                      )
+                    : visit(entry, depth + 1, childContext(key, inviteAudit, inviteData)),
+            )
         }
     }
 
@@ -1010,11 +1032,11 @@ function maskedCopy(value: unknown, secrets: readonly string[], json: boolean, i
         // Only a body that is itself text, such as a cut off response, is the vanity body
         if (typeof item === "string") return maskPayloadText(item, secrets, inviteBody && depth === 0)
         if (typeof item === "bigint") return json ? item.toString() : item
-        if (typeof item === "function" && !json) return visitObject(item, depth, context, true)
+        if (typeof item === "function") return json ? undefined : visitObject(item, depth, context, true)
         if (typeof item !== "object" || item === null) return item
         return visitObject(item, depth, context, true)
     }
-    return visit(value, 0, inviteBody ? "invite" : undefined)
+    return visit(value, 0, initialContext)
 }
 
 /** Copy a payload with credential, secret and invite-code values masked, then render it as bounded JSON. The route is
@@ -1024,12 +1046,26 @@ export function maskPayload(value: unknown, secrets: readonly string[] = [], lim
     const inviteBody = route !== undefined && inviteCodeRoutes.has(route)
     let text: string
     try {
-        text = JSON.stringify(maskedCopy(value, secrets, true, inviteBody)) ?? maskValue(value, secrets)
+        text = JSON.stringify(maskedCopy(value, secrets, true, { inviteBody })) ?? maskValue(value, secrets)
     } catch {
         // allow-silent: An unserializable payload is replaced by its guarded masked description in the same record
         text = maskValue(value, secrets)
     }
     return text.length > limit ? `${text.slice(0, limit)}… (${text.length - limit} more characters)` : text
+}
+
+/** Masked text for any value under an optional structural context such as invite or inviteChange. Never throws */
+function maskValueWithContext(value: unknown, secrets: readonly string[], context: CopyContext): string {
+    if (typeof value === "string") return maskText(value, secrets)
+    let copy: unknown
+    try {
+        copy = maskedCopy(value, secrets, false, { context })
+    } catch {
+        // allow-silent: A value whose properties reject reading cannot be checked key by key, so only its type tag is shown
+        return maskText(typeTag(value), secrets)
+    }
+    // Every string in the copy was masked before inspection quoted it, so the escaped text pass would only reread them
+    return maskAt(inspected(copy, value), secrets, 0, false)
 }
 
 /**
@@ -1040,16 +1076,7 @@ export function maskPayload(value: unknown, secrets: readonly string[] = [], lim
  * and getters, symbols and bigints: An object whose properties reject reading is named by its type tag
  */
 export function maskValue(value: unknown, secrets: readonly string[] = []): string {
-    if (typeof value === "string") return maskText(value, secrets)
-    let copy: unknown
-    try {
-        copy = maskedCopy(value, secrets, false)
-    } catch {
-        // allow-silent: A value whose properties reject reading cannot be checked key by key, so only its type tag is shown
-        return maskText(typeTag(value), secrets)
-    }
-    // Every string in the copy was masked before inspection quoted it, so the escaped text pass would only reread them
-    return maskAt(inspected(copy, value), secrets, 0, false)
+    return maskValueWithContext(value, secrets, undefined)
 }
 
 /** The masked code of an application Error, such as ECONNRESET. An Error shaped like an invite, with own invite fields
@@ -1098,27 +1125,33 @@ function freezeDeep<T>(value: T): T {
     return Object.freeze(value)
 }
 
-/** Return a frozen masked JSON-safe copy of a details record using masking key, header and text rules. Never throws */
-export function maskDetails(
-    details: Readonly<Record<string, unknown>>,
-    secrets: readonly string[] = [],
-): Readonly<Record<string, unknown>> {
-    if (!isRecord(details)) return Object.freeze({})
-    let keys: string[]
+type DetailsFacts = ReturnType<typeof keyFacts>
+
+/** Read own string keys from a details record, falling back to Reflect.ownKeys when one property's descriptor throws */
+function readDetailsKeys(details: Record<string, unknown>): { keys: string[]; enumerableKeys: boolean } | undefined {
     try {
-        keys = Object.keys(details)
+        return { keys: Object.keys(details), enumerableKeys: true }
     } catch {
-        // allow-silent: A hostile proxy whose ownKeys trap throws returns an empty details record
-        return Object.freeze({})
+        // allow-silent: A hostile proxy may throw in getOwnPropertyDescriptor for one key while ownKeys still lists the rest
+        try {
+            return {
+                keys: Reflect.ownKeys(details).filter((key): key is string => typeof key === "string"),
+                enumerableKeys: false,
+            }
+        } catch {
+            // allow-silent: A hostile proxy whose ownKeys trap throws returns an empty details record
+            return undefined
+        }
     }
-    if (keys.length === 0) return Object.freeze({})
-    try {
-        const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
-        if (isRecord(parsed)) return freezeDeep(parsed)
-    } catch {
-        // allow-silent: Fall back to per-entry masking when details holds a hostile proxy or throwing getter
-    }
-    const masked: Record<string, unknown> = {}
+}
+
+/** Build a plain snapshot of readable own data descriptors and compute sibling-aware masking facts */
+function snapshotDetails(
+    details: Record<string, unknown>,
+    keys: readonly string[],
+): { snapshot: Record<string, unknown>; snapshotKeys: string[]; facts: DetailsFacts } | undefined {
+    const knownKeys: string[] = []
+    const snapshot: Record<string, unknown> = {}
     for (const key of keys) {
         let descriptor: PropertyDescriptor | undefined
         try {
@@ -1127,29 +1160,97 @@ export function maskDetails(
             // allow-silent: Skip a property whose descriptor cannot be read on a hostile proxy
             continue
         }
-        if (descriptor === undefined || !("value" in descriptor)) continue
-        const entry = descriptor.value
+        if (descriptor === undefined || !descriptor.enumerable) continue
+        knownKeys.push(key)
+        if (!("value" in descriptor)) continue
+        defineDataProperty(snapshot, key, descriptor.value)
+    }
+    const snapshotKeys = Object.keys(snapshot)
+    if (snapshotKeys.length === 0) return undefined
+    const keySet = new Set(knownKeys)
+    const hasKey = (key: string) => {
+        if (keySet.has(key)) return true
         try {
-            const parsed = JSON.parse(maskPayload({ [key]: entry }, secrets, Number.POSITIVE_INFINITY)) as unknown
-            if (isRecord(parsed) && Object.hasOwn(parsed, key)) {
-                Object.defineProperty(masked, key, {
-                    value: freezeDeep(parsed[key]),
-                    enumerable: true,
-                    writable: true,
-                    configurable: true,
-                })
+            return key in details
+        } catch {
+            // allow-silent: A hostile proxy whose has trap throws still uses the own keys already read
+            return false
+        }
+    }
+    const snapshotFacts = keyFacts(snapshot, snapshotKeys, undefined)
+    const facts: DetailsFacts = {
+        ...snapshotFacts,
+        codes:
+            snapshotFacts.codes ||
+            inviteShapeKeys.some(hasKey) ||
+            (hasKey("channel") && hasKey("guild")) ||
+            oauthShape(knownKeys),
+        signed: snapshotFacts.signed || signedLinkShape(knownKeys),
+    }
+    for (const key of snapshotKeys)
+        if (typeof snapshot[key] === "string" && companionCredential(key, facts.codes, facts.signed))
+            defineDataProperty(snapshot, key, redacted)
+    return { snapshot, snapshotKeys, facts }
+}
+
+/** Mask each entry of a snapshot individually while honoring the snapshot's sibling facts and child contexts */
+function maskDetailsEntries(
+    snapshot: Record<string, unknown>,
+    snapshotKeys: readonly string[],
+    facts: DetailsFacts,
+    secrets: readonly string[],
+): Readonly<Record<string, unknown>> {
+    const { codes, signed, inviteAudit, maskedChange, inviteData } = facts
+    const masked: Record<string, unknown> = {}
+    for (const key of snapshotKeys) {
+        const entry = snapshot[key]
+        if (
+            hiddenEntry(key, entry) ||
+            (typeof entry === "string" && companionCredential(key, codes, signed)) ||
+            (policyKey(key) === "targetid" && inviteAudit) ||
+            (maskedChange && changeValueKeys.has(policyKey(key)))
+        ) {
+            defineDataProperty(masked, key, redacted)
+            continue
+        }
+        if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") continue
+        const context = childContext(key, inviteAudit, inviteData)
+        try {
+            const serialized = JSON.stringify(maskedCopy(entry, secrets, true, { context }))
+            if (serialized !== undefined) {
+                defineDataProperty(masked, key, freezeDeep(JSON.parse(serialized) as unknown))
                 continue
             }
         } catch {
-            // allow-silent: Fall back to guarded text masking for an unserializable entry
+            // allow-silent: Fall back to guarded text masking for an unserializable nested entry
         }
-        if (entry !== undefined)
-            Object.defineProperty(masked, key, {
-                value: maskValue(entry, secrets),
-                enumerable: true,
-                writable: true,
-                configurable: true,
-            })
+        defineDataProperty(masked, key, maskValueWithContext(entry, secrets, context))
     }
     return Object.freeze(masked)
+}
+
+/** Return a frozen masked JSON-safe copy of a details record using masking key, header and text rules. Never throws */
+export function maskDetails(
+    details: Readonly<Record<string, unknown>>,
+    secrets: readonly string[] = [],
+): Readonly<Record<string, unknown>> {
+    if (!isRecord(details)) return Object.freeze({})
+    const read = readDetailsKeys(details)
+    if (read === undefined || read.keys.length === 0) return Object.freeze({})
+    if (read.enumerableKeys)
+        try {
+            const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
+            if (isRecord(parsed)) return freezeDeep(parsed)
+        } catch {
+            // allow-silent: Fall back to snapshot and per-entry masking when details holds a hostile proxy or throwing getter
+        }
+    const snap = snapshotDetails(details, read.keys)
+    if (snap === undefined) return Object.freeze({})
+    try {
+        const parsed = JSON.parse(maskPayload(snap.snapshot, secrets, Number.POSITIVE_INFINITY)) as unknown
+        if (isRecord(parsed)) return freezeDeep(parsed)
+    } catch {
+        // allow-silent: Fall back to per-entry masking when a nested value in snapshot cannot be serialized
+    }
+    return maskDetailsEntries(snap.snapshot, snap.snapshotKeys, snap.facts, secrets)
 }

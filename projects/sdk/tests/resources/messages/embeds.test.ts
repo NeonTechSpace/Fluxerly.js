@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest"
 import { type EmbedInput, type Message, type MessageInput } from "../../../src/index.js"
+import { InputValidationFailure } from "../../../src/input-validation.js"
+import { encodeEmbeds } from "../../../src/internal/embeds.js"
 import { modes } from "../../support/both-apis.js"
 import { driver, fixture, input, inputWire, media, rejectsInput, rejectsResponse, wire } from "./content-fixture.js"
 
@@ -374,4 +376,256 @@ test.each(modes)("%s rejects malformed embed updates through the existing protoc
     expect(await api.closed()).toMatchObject({ _tag: "ConnectionError", reason: "protocol" })
     expect(received).toEqual([])
     expect(original.embeds[0]?.type).toBe("future-preview")
+})
+
+const embedWithUndefinedReadOnlyKeys = {
+    ...input,
+    type: undefined,
+    provider: undefined,
+    video: undefined,
+    audio: undefined,
+    html: undefined,
+    htmlWidth: undefined,
+    htmlHeight: undefined,
+    nsfw: undefined,
+    children: undefined,
+    author: { ...input.author!, proxyIconUrl: undefined },
+    footer: { ...input.footer!, proxyIconUrl: undefined },
+    image: {
+        ...input.image!,
+        proxyUrl: undefined,
+        contentType: undefined,
+        contentHash: undefined,
+        width: undefined,
+        height: undefined,
+        placeholder: undefined,
+        duration: undefined,
+        flags: undefined,
+    },
+    thumbnail: {
+        ...input.thumbnail!,
+        proxyUrl: undefined,
+        contentType: undefined,
+        contentHash: undefined,
+        width: undefined,
+        height: undefined,
+        placeholder: undefined,
+        duration: undefined,
+        flags: undefined,
+    },
+}
+
+test("encodeEmbeds accepts explicit undefined for server-only read-only keys across embed inputs", () => {
+    const encoded = encodeEmbeds([embedWithUndefinedReadOnlyKeys])
+    expect(encoded).not.toBeInstanceOf(InputValidationFailure)
+    expect(encoded).toEqual([inputWire])
+})
+
+test("encodeEmbeds rejects defined server-only keys and unknown keys even when undefined", () => {
+    const embedSupported =
+        "Supported fields are title, description, url, color, timestamp, author, footer, image, thumbnail, fields"
+    const authorSupported = "Supported fields are name, url, iconUrl"
+    const footerSupported = "Supported fields are text, iconUrl"
+    const mediaSupported = "Supported fields are url, description"
+    const fieldSupported = "Supported fields are name, value, inline"
+
+    const definedTopLevelCases = [
+        ["type", "rich"],
+        ["provider", null],
+        ["video", { url: "https://example.com/v.mp4" }],
+        ["audio", { url: "https://example.com/a.mp3" }],
+        ["html", ""],
+        ["htmlWidth", 0],
+        ["htmlHeight", 0],
+        ["nsfw", false],
+        ["children", []],
+    ] as const
+    for (const [key, value] of definedTopLevelCases) {
+        const failure = encodeEmbeds([{ title: "Kept", [key]: value }])
+        expect(failure).toBeInstanceOf(InputValidationFailure)
+        expect((failure as InputValidationFailure).detail).toMatchObject({
+            path: "embeds[]",
+            constraint: "allowedFields",
+        })
+        expect((failure as InputValidationFailure).detail.explanation).toContain(
+            `Unsupported field "${key}" in an embed.`,
+        )
+        expect((failure as InputValidationFailure).detail.explanation).toContain(embedSupported)
+    }
+
+    for (const value of ["https://example.com/p.png", "", null]) {
+        const authorFailure = encodeEmbeds([{ author: { name: "Author", proxyIconUrl: value } }])
+        expect(authorFailure).toBeInstanceOf(InputValidationFailure)
+        expect((authorFailure as InputValidationFailure).detail).toMatchObject({
+            path: "embeds[].author",
+            constraint: "allowedFields",
+        })
+        expect((authorFailure as InputValidationFailure).detail.explanation).toContain(
+            'Unsupported field "proxyIconUrl" in the embed author.',
+        )
+        expect((authorFailure as InputValidationFailure).detail.explanation).toContain(authorSupported)
+
+        const footerFailure = encodeEmbeds([{ footer: { text: "Footer", proxyIconUrl: value } }])
+        expect(footerFailure).toBeInstanceOf(InputValidationFailure)
+        expect((footerFailure as InputValidationFailure).detail).toMatchObject({
+            path: "embeds[].footer",
+            constraint: "allowedFields",
+        })
+        expect((footerFailure as InputValidationFailure).detail.explanation).toContain(
+            'Unsupported field "proxyIconUrl" in the embed footer.',
+        )
+        expect((footerFailure as InputValidationFailure).detail.explanation).toContain(footerSupported)
+    }
+
+    const definedMediaCases = [
+        ["proxyUrl", ""],
+        ["contentType", "image/png"],
+        ["contentHash", "hash"],
+        ["width", 0],
+        ["height", 0],
+        ["placeholder", ""],
+        ["duration", 0],
+        ["flags", 0],
+        ["flags", null],
+    ] as const
+    for (const slot of ["image", "thumbnail"] as const) {
+        for (const [key, value] of definedMediaCases) {
+            const failure = encodeEmbeds([{ [slot]: { url: "https://example.com/a.png", [key]: value } }])
+            expect(failure).toBeInstanceOf(InputValidationFailure)
+            expect((failure as InputValidationFailure).detail).toMatchObject({
+                path: `embeds[].${slot}`,
+                constraint: "allowedFields",
+            })
+            expect((failure as InputValidationFailure).detail.explanation).toContain(
+                `Unsupported field "${key}" in the embed ${slot}.`,
+            )
+            expect((failure as InputValidationFailure).detail.explanation).toContain(mediaSupported)
+        }
+    }
+
+    const protoUndefined: Record<string, unknown> = { title: "Kept" }
+    Object.defineProperty(protoUndefined, "__proto__", { value: undefined, enumerable: true })
+    const unknownUndefinedCases = [
+        [{ title: "Kept", bogus: undefined }, "embeds[]", "bogus", embedSupported],
+        [{ title: "Kept", typo: undefined }, "embeds[]", "typo", embedSupported],
+        [{ title: "Kept", colour: undefined }, "embeds[]", "colour", embedSupported],
+        [protoUndefined, "embeds[]", "__proto__", embedSupported],
+        [{ author: { name: "Author", bogus: undefined } }, "embeds[].author", "bogus", authorSupported],
+        [{ author: { name: "Author", proxyUrl: undefined } }, "embeds[].author", "proxyUrl", authorSupported],
+        [{ footer: { text: "Footer", bogus: undefined } }, "embeds[].footer", "bogus", footerSupported],
+        [{ footer: { text: "Footer", url: undefined } }, "embeds[].footer", "url", footerSupported],
+        [{ image: { url: "https://example.com/a.png", bogus: undefined } }, "embeds[].image", "bogus", mediaSupported],
+        [
+            { thumbnail: { url: "https://example.com/t.png", proxyIconUrl: undefined } },
+            "embeds[].thumbnail",
+            "proxyIconUrl",
+            mediaSupported,
+        ],
+        [{ fields: [{ name: "n", value: "v", bogus: undefined }] }, "embeds[].fields[]", "bogus", fieldSupported],
+        [{ fields: [{ name: "n", value: "v", type: undefined }] }, "embeds[].fields[]", "type", fieldSupported],
+    ] as const
+    for (const [embed, path, key, supported] of unknownUndefinedCases) {
+        const failure = encodeEmbeds([embed])
+        expect(failure).toBeInstanceOf(InputValidationFailure)
+        expect((failure as InputValidationFailure).detail).toMatchObject({ path, constraint: "allowedFields" })
+        expect((failure as InputValidationFailure).detail.explanation).toContain(`"${key}"`)
+        expect((failure as InputValidationFailure).detail.explanation).toContain(supported)
+    }
+
+    const typoFailure = encodeEmbeds([{ title: "Kept", typo: undefined }]) as InputValidationFailure
+    expect(typoFailure.detail.explanation).not.toContain('Did you mean "type"?')
+    const colourFailure = encodeEmbeds([{ title: "Kept", colour: undefined }]) as InputValidationFailure
+    expect(colourFailure.detail.explanation).toContain('Did you mean "color"?')
+})
+
+test("encodeEmbeds reads getter-backed read-only and writable embed fields at most once", () => {
+    const flipping = (fields: Record<string, readonly [first: unknown, later: unknown]>) => {
+        const target: Record<string, unknown> = {}
+        const reads: Record<string, number> = {}
+        for (const [key, [first, later]] of Object.entries(fields)) {
+            reads[key] = 0
+            Object.defineProperty(target, key, {
+                enumerable: true,
+                get() {
+                    reads[key] = (reads[key] ?? 0) + 1
+                    return reads[key] === 1 ? first : later
+                },
+            })
+        }
+        return { target, reads }
+    }
+
+    const author = flipping({
+        name: ["Author", "Changed"],
+        proxyIconUrl: [undefined, "https://example.com/proxy-author.png"],
+    })
+    const footer = flipping({
+        text: ["Footer", "Changed"],
+        proxyIconUrl: [undefined, "https://example.com/proxy-footer.png"],
+    })
+    const image = flipping({
+        url: ["https://example.com/image.png", "https://example.com/changed.png"],
+        proxyUrl: [undefined, "https://example.com/proxy-image.png"],
+        flags: [undefined, 32],
+    })
+    const thumbnail = flipping({
+        url: ["https://example.com/thumb.png", "https://example.com/changed.png"],
+        width: [undefined, 128],
+        height: [undefined, 128],
+    })
+    const embed = flipping({
+        title: ["Kept", "Changed"],
+        type: [undefined, "rich"],
+        nsfw: [undefined, true],
+        video: [undefined, { url: "https://example.com/video.mp4" }],
+        author: [author.target, { name: "Later" }],
+        footer: [footer.target, { text: "Later" }],
+        image: [image.target, { url: "https://example.com/later.png" }],
+        thumbnail: [thumbnail.target, { url: "https://example.com/later.png" }],
+    })
+
+    const encoded = encodeEmbeds([embed.target])
+    expect(encoded).toEqual([
+        {
+            title: "Kept",
+            author: { name: "Author" },
+            footer: { text: "Footer" },
+            image: { url: "https://example.com/image.png" },
+            thumbnail: { url: "https://example.com/thumb.png" },
+        },
+    ])
+    expect(embed.reads).toEqual({
+        title: 1,
+        type: 1,
+        nsfw: 1,
+        video: 1,
+        author: 1,
+        footer: 1,
+        image: 1,
+        thumbnail: 1,
+    })
+    expect(author.reads).toEqual({ name: 1, proxyIconUrl: 1 })
+    expect(footer.reads).toEqual({ text: 1, proxyIconUrl: 1 })
+    expect(image.reads).toEqual({ url: 1, proxyUrl: 1, flags: 1 })
+    expect(thumbnail.reads).toEqual({ url: 1, width: 1, height: 1 })
+
+    const rejected = flipping({
+        type: ["rich", undefined],
+        title: ["Kept", "Changed"],
+    })
+    const failure = encodeEmbeds([rejected.target])
+    expect(failure).toBeInstanceOf(InputValidationFailure)
+    expect((failure as InputValidationFailure).detail).toMatchObject({
+        path: "embeds[]",
+        constraint: "allowedFields",
+    })
+    expect(rejected.reads).toEqual({ type: 1, title: 0 })
+})
+
+test.each(modes)("%s sends and edits embeds with explicit undefined on server-only read-only keys", async (mode) => {
+    const server = await fixture()
+    const api = await driver(mode)
+    await api.send({ embeds: [embedWithUndefinedReadOnlyKeys as unknown as EmbedInput] })
+    await api.edit({ embeds: [embedWithUndefinedReadOnlyKeys as unknown as EmbedInput] })
+    expect(server.requests.map((request) => request.body.embeds)).toEqual([[inputWire], [inputWire]])
 })

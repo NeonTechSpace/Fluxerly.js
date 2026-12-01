@@ -11,7 +11,7 @@ import {
     type DoctorJsonReport,
 } from "../../src/internal/doctor-command.js"
 import { pinnedFluxerCommit } from "../../src/internal/fluxer-pin.js"
-import { assertSupportedNodeVersion, isSupportedNodeVersion, minimumNode } from "../../src/internal/node-version.js"
+import { isSupportedNodeVersion, minimumNode } from "../../src/internal/node-version.js"
 import { writeStarterProject } from "../../src/internal/starter-project.js"
 import { captureCliStreams, createFakeInstalledSdk, sdkRoot, sdkVersion, useTempDirs } from "../support/cli-harness.js"
 
@@ -57,7 +57,7 @@ function inspectTsConfig(tsConfigContent: string | Record<string, unknown>) {
 }
 
 describe("node-version helpers shared by doctor and CLI", () => {
-    test("exports minimumNode, isSupportedNodeVersion and assertSupportedNodeVersion", () => {
+    test("exports minimumNode and isSupportedNodeVersion", () => {
         expect(minimumNode).toEqual({ major: 26, minor: 13 })
         expect(isSupportedNodeVersion("26.13.0")).toBe(true)
         expect(isSupportedNodeVersion("v26.13.1")).toBe(true)
@@ -66,8 +66,6 @@ describe("node-version helpers shared by doctor and CLI", () => {
         expect(isSupportedNodeVersion("22.12.0")).toBe(false)
         expect(isSupportedNodeVersion("not-a-version")).toBeUndefined()
         expect(isSupportedNodeVersion(undefined)).toBeUndefined()
-        expect(() => assertSupportedNodeVersion({ node: "26.13.0" })).not.toThrow()
-        expect(() => assertSupportedNodeVersion({ node: "22.12.0" })).toThrow("Node.js 26.13 or newer")
     })
 })
 
@@ -170,6 +168,9 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             "*.*",
             "x.x.x",
             "X.X",
+            "",
+            "   ",
+            "npm:typescript@",
         ]) {
             const project = temporaryDir()
             writeFileSync(
@@ -282,6 +283,9 @@ describe("fluxerly doctor version-range and Effect peer checks", () => {
             ">=4.1.2 <4.1.2-0",
             ">=4.1.2 <5.1.0-0",
             "<5.0.0-0",
+            "",
+            "   ",
+            "npm:effect@",
         ]) {
             const project = temporaryDir()
             writeFileSync(
@@ -714,6 +718,40 @@ describe("fluxerly doctor monorepo, src/, tsconfig, agents, drift and import sca
         expect(
             inspectProject(badImports, sdkRoot, "26.13.1").checks.find((item) => item.id === "source-effect-peer"),
         ).toBeUndefined()
+    })
+
+    test("skips oversized source files by byte size before reading while still scanning normal files", () => {
+        const project = temporaryDir()
+        writeFileSync(
+            join(project, "package.json"),
+            JSON.stringify({
+                type: "module",
+                dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` },
+            }),
+        )
+        // Oversized ASCII bundle (> 256_000 bytes and chars) is skipped cleanly
+        writeFileSync(
+            join(project, "vendored.js"),
+            `// ${"a".repeat(256_000)}\nconst sdk = require("@neontechspace/fluxerly")\nexport { sdk }\n`,
+        )
+        // Multibyte UTF-8 file (> 256_000 bytes on disk, < 256_000 UTF-16 code units) proves byte-size pre-check runs
+        writeFileSync(
+            join(project, "multibyte.js"),
+            `// ${"中".repeat(100_000)}\nimport "@neontechspace/fluxerly/dist/internal/client.js"\n`,
+        )
+
+        const skippedReport = inspectProject(project, sdkRoot, "26.13.1")
+        expect(skippedReport.checks.find((item) => item.id === "source-require")).toBeUndefined()
+        expect(skippedReport.checks.find((item) => item.id === "source-deep-import")).toBeUndefined()
+        expect(skippedReport.checks.find((item) => item.id === "source-effect-peer")).toBeUndefined()
+
+        // Normal-sized files in the same project are still scanned
+        writeFileSync(join(project, "bot.js"), 'const sdk = require("@neontechspace/fluxerly")\nexport { sdk }\n')
+        const normalReport = inspectProject(project, sdkRoot, "26.13.1")
+        const requireFail = normalReport.checks.find((item) => item.id === "source-require")
+        expect(requireFail?.status).toBe("fail")
+        expect(requireFail?.message).toContain("bot.js")
+        expect(requireFail?.message).not.toContain("vendored.js")
     })
 })
 

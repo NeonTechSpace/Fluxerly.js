@@ -128,7 +128,7 @@ function parseConcreteSemver(raw: string): SemverVersion | undefined {
 
 function normalizeSpecifierRange(raw: string): string | undefined {
     const trimmed = raw.trim()
-    if (!trimmed) return undefined
+    if (!trimmed) return "*"
     if (/^(?:workspace|catalog|file|link|portal|patch|git|git\+|https?|github):/i.test(trimmed)) return undefined
     if (/^(?:latest|next|canary|beta|alpha)$/i.test(trimmed)) return undefined
     if (trimmed.startsWith("npm:")) {
@@ -1251,6 +1251,7 @@ function checkSourceImports(
     for (const file of sourceFiles) {
         let content: string
         try {
+            if (statSync(file).size > 256_000) continue
             content = readFileSync(file, "utf8")
         } catch {
             // allow-silent: Unreadable files are skipped during best-effort static import scan

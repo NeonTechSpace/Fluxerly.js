@@ -23,7 +23,7 @@ import { errorInfo, errorText, otherFailures, type ClientLogger, type LogInput }
 import { maskedMessage, maskText } from "./masking.js"
 import { applicationMarked } from "./defects.js"
 import type { LogCode } from "./code-catalogue.js"
-import { fiberRejectionScope } from "./rejection-scope.js"
+import { fiberRejectionScope, withoutRejectionScope } from "./rejection-scope.js"
 
 /** A failure report with the native Cause retained for Effect hooks */
 export interface InternalReport extends FailureReport {
@@ -609,7 +609,7 @@ export function promiseHook(
     return (report) =>
         // @effect-diagnostics-next-line unknownInEffectCatch:off
         Effect.tryPromise({
-            try: () => Promise.resolve(hook(publicReport(report))).then(throwIfErr),
+            try: () => withoutRejectionScope(() => Promise.resolve(hook(publicReport(report))).then(throwIfErr)),
             // Keep the thrown or rejected value itself for the hook failure record
             catch: (error) => error,
         })

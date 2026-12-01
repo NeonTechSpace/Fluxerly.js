@@ -28,7 +28,7 @@ import { record as isRecord } from "./decode/primitives.js"
 import { suspendInput } from "./defects.js"
 import { throwIfErr } from "./failures.js"
 import type { ClientLogger } from "./logging.js"
-import { omitRejectionScope } from "./rejection-scope.js"
+import { omitRejectionScope, withoutRejectionScope } from "./rejection-scope.js"
 import { unsupportedKeyHint } from "./suggest.js"
 
 /** One registered listener in either entry point's form */
@@ -270,21 +270,23 @@ export const defaultCacheOnChange =
         const id = hub.nextId()
         const report = (error: unknown) => reportFailure(owner, id, { error })
         const queue = new ListenerQueue(id, bounds, owner.logging, (change, done) => {
-            let settled: Promise<unknown> | undefined
-            try {
-                const result = listener(change)
-                if (
-                    typeof result === "object" &&
-                    result !== null &&
-                    typeof (result as { then?: unknown }).then === "function"
-                )
-                    settled = Promise.resolve(result).then(throwIfErr)
-                else throwIfErr(result)
-            } catch (error) {
-                report(error)
-            }
-            if (settled === undefined) done()
-            else void settled.catch(report).then(done)
+            withoutRejectionScope(() => {
+                let settled: Promise<unknown> | undefined
+                try {
+                    const result = listener(change)
+                    if (
+                        typeof result === "object" &&
+                        result !== null &&
+                        typeof (result as { then?: unknown }).then === "function"
+                    )
+                        settled = Promise.resolve(result).then(throwIfErr)
+                    else throwIfErr(result)
+                } catch (error) {
+                    report(error)
+                }
+                if (settled === undefined) done()
+                else void settled.catch(report).then(done)
+            })
         })
         let open = true
         const observer = hub.add((since) => ({

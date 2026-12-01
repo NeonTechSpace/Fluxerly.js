@@ -21,6 +21,7 @@ import { maximumTimerMs } from "../clock.js"
 import { record } from "../decode/primitives.js"
 import { throwIfErr } from "../failures.js"
 import type { ClientLogger } from "../logging.js"
+import { withoutRejectionScope } from "../rejection-scope.js"
 import { editDistance, unsupportedKeyHint } from "../suggest.js"
 
 /** Where and when the client received an event, fixed when it accepted the event */
@@ -325,11 +326,12 @@ export function defaultPartitionReady(hook: (key: string, signal: AbortSignal) =
     return (key, signal) =>
         // @effect-diagnostics-next-line unknownInEffectCatch:off
         Effect.try({
-            try: () => {
-                const result = hook(key, signal)
-                throwIfErr(result)
-                return result
-            },
+            try: () =>
+                withoutRejectionScope(() => {
+                    const result = hook(key, signal)
+                    throwIfErr(result)
+                    return result
+                }),
             // Keep the thrown value itself for the failure report
             catch: (error) => error,
         }).pipe(
@@ -337,7 +339,10 @@ export function defaultPartitionReady(hook: (key: string, signal: AbortSignal) =
                 typeof (result as PromiseLike<unknown> | null | undefined)?.then === "function"
                     ? // @effect-diagnostics-next-line unknownInEffectCatch:off
                       Effect.tryPromise({
-                          try: () => Promise.resolve(result as PromiseLike<unknown>).then(throwIfErr),
+                          try: () =>
+                              withoutRejectionScope(() =>
+                                  Promise.resolve(result as PromiseLike<unknown>).then(throwIfErr),
+                              ),
                           catch: (error) => error,
                       })
                     : Effect.void,

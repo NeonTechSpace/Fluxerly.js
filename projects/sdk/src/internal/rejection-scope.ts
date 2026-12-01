@@ -144,12 +144,17 @@ const CurrentRejectionScope = Context.Reference<RejectionScope | undefined>("@ne
 /** The run of the default-API callback whose code is running, read when an operation starts */
 const storage = new AsyncLocalStorage<CallbackRun>()
 
+/** Run default-API callback code outside any ambient handler rejection scope or callback run */
+export function withoutRejectionScope<A>(run: () => A): A {
+    return storage.exit(run)
+}
+
 /**
  * Run default-API callback code so that the operations it starts count as its SDK calls and, for a rejection scope,
  * hold their rejection records in scope
  */
 export function inRejectionScope<A>(scope: CallbackRun | undefined, run: () => A): A {
-    return scope === undefined ? run() : storage.run(scope, run)
+    return scope === undefined ? storage.exit(run) : storage.run(scope, run)
 }
 
 /** The run of the running default-API callback code, if any */

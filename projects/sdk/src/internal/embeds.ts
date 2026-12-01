@@ -135,6 +135,12 @@ const subjects: Readonly<Record<string, string>> = {
     "embeds[].fields[]": "Each embed field",
 }
 
+type ProjectInputOptions = {
+    readonly emptyIsAbsent?: boolean
+    readonly omitWhenRequiredEmpty?: boolean
+    readonly readOnlyKeys?: readonly string[]
+}
+
 /** On all message routes, Fluxer drops an embed author, footer or media object whose required field is an empty string
  * without reading its other values (omitEmbedObjectWithoutRequiredField in
  * packages/schema/src/domains/message/MessageRequestSchemas.ts:39-89 at 75781bf9), so omitWhenRequiredEmpty sends that
@@ -148,18 +154,28 @@ function projectInput(
     value: unknown,
     shape: Shape,
     path: string,
-    emptyIsAbsent = false,
-    omitWhenRequiredEmpty = false,
+    { emptyIsAbsent = false, omitWhenRequiredEmpty = false, readOnlyKeys = [] }: ProjectInputOptions = {},
 ): Record<string, unknown> | InputValidationFailure {
     const subject = subjects[path] ?? "Embed input"
     if (!object(value)) return inputValidationFailure(path, "type", `${subject} must be an object`)
-    const unsupported = unsupportedKeyFailure(
-        value,
-        Object.keys(shape),
-        path,
-        path.endsWith("[]") ? `an ${subject.slice("Each ".length).toLowerCase()}` : `the ${subject.toLowerCase()}`,
+    const supportedKeys = Object.keys(shape)
+    const container = path.endsWith("[]")
+        ? `an ${subject.slice("Each ".length).toLowerCase()}`
+        : `the ${subject.toLowerCase()}`
+    const unknownKey = Object.keys(value).find(
+        (candidate) => !supportedKeys.includes(candidate) && !readOnlyKeys.includes(candidate),
     )
-    if (unsupported) return unsupported
+    if (unknownKey !== undefined) {
+        const failure = unsupportedKeyFailure({ [unknownKey]: undefined }, supportedKeys, path, container)
+        if (failure) return failure
+    }
+    // Read-only keys declared as ?: never compile with explicit undefined without exactOptionalPropertyTypes,
+    // so read each once and reject it only when its value is defined
+    const disallowed = readOnlyKeys.find((key) => value[key] !== undefined)
+    if (disallowed !== undefined) {
+        const failure = unsupportedKeyFailure({ [disallowed]: undefined }, supportedKeys, path, container)
+        if (failure) return failure
+    }
     // Each property is read once, so the value validated is the value sent
     const items = Object.entries(shape).map(([key, property]) => [key, property, value[key]] as const)
     const dropped =
@@ -232,6 +248,30 @@ function inputList(
     }
     return Object.freeze(result)
 }
+
+const authorReadOnlyKeys = ["proxyIconUrl"] as const
+const footerReadOnlyKeys = ["proxyIconUrl"] as const
+const mediaReadOnlyKeys = [
+    "proxyUrl",
+    "contentType",
+    "contentHash",
+    "width",
+    "height",
+    "placeholder",
+    "duration",
+    "flags",
+] as const
+const embedReadOnlyKeys = [
+    "type",
+    "provider",
+    "video",
+    "audio",
+    "html",
+    "htmlWidth",
+    "htmlHeight",
+    "nsfw",
+    "children",
+] as const
 
 const inputAuthor: Shape = {
     name: [
@@ -352,15 +392,41 @@ const inputEmbed = (uploadedFilenames: EmbedAttachmentFiles, emptyIsAbsent: bool
         false,
         ["format", "Embed timestamp must be an ISO 8601 timestamp with timezone"],
     ],
-    author: ["author", (value) => projectInput(value, inputAuthor, "embeds[].author", emptyIsAbsent, true)],
-    footer: ["footer", (value) => projectInput(value, inputFooter, "embeds[].footer", emptyIsAbsent, true)],
+    author: [
+        "author",
+        (value) =>
+            projectInput(value, inputAuthor, "embeds[].author", {
+                emptyIsAbsent,
+                omitWhenRequiredEmpty: true,
+                readOnlyKeys: authorReadOnlyKeys,
+            }),
+    ],
+    footer: [
+        "footer",
+        (value) =>
+            projectInput(value, inputFooter, "embeds[].footer", {
+                emptyIsAbsent,
+                omitWhenRequiredEmpty: true,
+                readOnlyKeys: footerReadOnlyKeys,
+            }),
+    ],
     image: [
         "image",
-        (value) => projectInput(value, inputMedia(uploadedFilenames), "embeds[].image", emptyIsAbsent, true),
+        (value) =>
+            projectInput(value, inputMedia(uploadedFilenames), "embeds[].image", {
+                emptyIsAbsent,
+                omitWhenRequiredEmpty: true,
+                readOnlyKeys: mediaReadOnlyKeys,
+            }),
     ],
     thumbnail: [
         "thumbnail",
-        (value) => projectInput(value, inputMedia(uploadedFilenames), "embeds[].thumbnail", emptyIsAbsent, true),
+        (value) =>
+            projectInput(value, inputMedia(uploadedFilenames), "embeds[].thumbnail", {
+                emptyIsAbsent,
+                omitWhenRequiredEmpty: true,
+                readOnlyKeys: mediaReadOnlyKeys,
+            }),
     ],
     fields: [
         "fields",
@@ -448,12 +514,10 @@ export const encodeEmbeds = (value: unknown, uploadedFilenames?: EmbedAttachment
     inputList(
         value,
         (embed) => {
-            const projected = projectInput(
-                embed,
-                inputEmbed(uploadedFilenames, emptyIsAbsent),
-                "embeds[]",
+            const projected = projectInput(embed, inputEmbed(uploadedFilenames, emptyIsAbsent), "embeds[]", {
                 emptyIsAbsent,
-            )
+                readOnlyKeys: embedReadOnlyKeys,
+            })
             return emptyIsAbsent ? keptEmbed(projected) : projected
         },
         Infinity,

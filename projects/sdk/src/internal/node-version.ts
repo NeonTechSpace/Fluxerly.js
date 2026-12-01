@@ -31,11 +31,6 @@ export function assertSupportedNodeVersion(versions: { readonly node?: string | 
     )
 }
 
-/** Backwards-compatible wrapper around `assertSupportedNodeVersion` */
-export function checkNodeVersion(versions: { readonly node?: string | undefined } | undefined): void {
-    assertSupportedNodeVersion(versions)
-}
-
 const deferredDepth = (globalThis as Record<symbol, unknown>)[deferNodeVersionCheckKey]
 if (!(typeof deferredDepth === "number" && deferredDepth > 0)) {
     assertSupportedNodeVersion(globalThis.process?.versions)
