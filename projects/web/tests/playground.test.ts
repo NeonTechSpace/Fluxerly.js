@@ -67,6 +67,7 @@ async function startSandboxVm() {
         Response,
         Request,
         Headers,
+        ReadableStream,
         FormData,
         Blob,
         File,
@@ -649,6 +650,76 @@ export default bot`,
             fastReq?.requestId,
             fastLog.requestId,
             `Fast request linked to wrong #requestId: ${JSON.stringify({ sendReqs, restLogs })}`,
+        )
+
+        // Streaming HTTP 200 responses whose bodies finish out of order must still keep exact #requestId pairing
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { setTimeout as delay } from "node:timers/promises"
+import { createTestBot } from "@neontechspace/fluxerly/testing"
+
+const bot = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            streamRace: {
+                execute: async ({ reply }) => {
+                    await Promise.all([reply("StreamSlow"), reply("StreamFast")])
+                },
+            },
+        },
+    },
+})
+
+bot.rest.respond("POST /channels/:id/messages", (request) => {
+    const body = request.body as { content?: string } | undefined
+    const text = body?.content ?? ""
+    const payload = JSON.stringify(bot.fixtures.message({ content: text }))
+    const bytes = new TextEncoder().encode(payload)
+    if (text === "StreamSlow") {
+        const stream = new ReadableStream({
+            async start(controller) {
+                await delay(45)
+                controller.enqueue(bytes)
+                controller.close()
+            },
+        })
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response(payload, { status: 200, headers: { "content-type": "application/json" } })
+})
+
+export default bot`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!streamRace" })
+        const streamSay = await sandbox.nextMessage("sayResult")
+        assert.equal(streamSay.ok, true, `streamRace say failed: ${JSON.stringify(streamSay.error)}`)
+        const streamTelemetry = streamSay.telemetry as {
+            requests: { method: string; path: string; status?: number; requestId?: number; body?: string }[]
+            logs: { code: string; status?: number; requestId?: number }[]
+        }
+        const streamSendReqs = streamTelemetry.requests.filter(
+            (req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path),
+        )
+        assert.equal(streamSendReqs.length, 2)
+        const streamSlowReq = streamSendReqs.find((req) => req.body?.includes('"StreamSlow"'))
+        const streamFastReq = streamSendReqs.find((req) => req.body?.includes('"StreamFast"'))
+        const streamRestLogs = streamTelemetry.logs.filter((entry) => entry.code === "rest.request")
+        assert.equal(streamRestLogs.length, 2, `Expected 2 rest.request logs: ${JSON.stringify(streamRestLogs)}`)
+        // Fast body finished first -> first log belongs to StreamFast; Slow body finished second -> second log belongs to StreamSlow
+        assert.equal(
+            streamFastReq?.requestId,
+            streamRestLogs[0]?.requestId,
+            `StreamFast swapped #requestId: ${JSON.stringify({ streamSendReqs, streamRestLogs })}`,
+        )
+        assert.equal(
+            streamSlowReq?.requestId,
+            streamRestLogs[1]?.requestId,
+            `StreamSlow swapped #requestId: ${JSON.stringify({ streamSendReqs, streamRestLogs })}`,
         )
 
         // Re-load the interactive reaction/edit/delete bot for confirm/paginate tests

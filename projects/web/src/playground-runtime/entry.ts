@@ -801,6 +801,46 @@ function buildPersonas(fixtures: DefaultTestBot["fixtures"]): {
     }
 }
 
+function trackResponseBody(response: Response, onBodyDone: () => void): Response {
+    const originalBody = response.body
+    if (!originalBody || typeof ReadableStream !== "function") {
+        onBodyDone()
+        return response
+    }
+    let done = false
+    const finish = () => {
+        if (done) return
+        done = true
+        onBodyDone()
+    }
+    const reader = originalBody.getReader()
+    const trackedBody = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            try {
+                const { done: streamDone, value } = await reader.read()
+                if (streamDone) {
+                    finish()
+                    controller.close()
+                    return
+                }
+                if (value !== undefined) controller.enqueue(value)
+            } catch (error) {
+                finish()
+                controller.error(error)
+            }
+        },
+        cancel(reason) {
+            finish()
+            return reader.cancel(reason)
+        },
+    })
+    return new Response(trackedBody, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+    })
+}
+
 function wrapSandboxRest(
     rest: SandboxTestRest,
     getLogs: () => readonly unknown[],
@@ -821,8 +861,16 @@ function wrapSandboxRest(
                             resolvedStatus = result.status
                         } else if (typeof result === "object" && result !== null) {
                             const desc = result as { readonly status?: unknown; readonly body?: unknown }
-                            resolvedStatus =
-                                typeof desc.status === "number" ? desc.status : desc.body === undefined ? 204 : 200
+                            if (
+                                typeof desc.status === "number" &&
+                                Number.isSafeInteger(desc.status) &&
+                                desc.status >= 200 &&
+                                desc.status <= 599
+                            ) {
+                                resolvedStatus = desc.status
+                            } else if (desc.status === undefined) {
+                                resolvedStatus = desc.body === undefined ? 204 : 200
+                            }
                         }
                     }
                     state.requestMeta.set(request, {
@@ -831,6 +879,17 @@ function wrapSandboxRest(
                         minLogIndex: getLogs().length,
                         completedSeq: ++state.completedSeq,
                     })
+                }
+                const finalize = (resolved: fluxerlyTesting.TestResponse): fluxerlyTesting.TestResponse => {
+                    if (resolved instanceof Response) {
+                        if (resolved.bodyUsed) {
+                            recordCompletion(resolved)
+                            return resolved
+                        }
+                        return trackResponseBody(resolved, () => recordCompletion(resolved))
+                    }
+                    recordCompletion(resolved)
+                    return resolved
                 }
                 try {
                     const out = response(request)
@@ -841,18 +900,14 @@ function wrapSandboxRest(
                         typeof (out as PromiseLike<unknown>).then === "function"
                     ) {
                         return (out as Promise<fluxerlyTesting.TestResponse>).then(
-                            (resolved) => {
-                                recordCompletion(resolved)
-                                return resolved
-                            },
+                            (resolved) => finalize(resolved),
                             (error) => {
                                 recordCompletion()
                                 throw error
                             },
                         )
                     }
-                    recordCompletion(out)
-                    return out
+                    return finalize(out as fluxerlyTesting.TestResponse)
                 } catch (error) {
                     recordCompletion()
                     throw error
