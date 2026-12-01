@@ -19,6 +19,7 @@ import type { MessageCore } from "#sdk/messages"
 import type { SessionSnapshot } from "#sdk/sharding"
 import type { MessageCollector } from "../collector.js"
 import type { EventBus } from "../events.js"
+import { ownsReadinessFiber } from "../events/managed.js"
 import type { FailureReporter } from "../failures.js"
 import { resumableSession } from "../gateway.js"
 import type { InstanceResolver } from "../instance.js"
@@ -445,19 +446,30 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
  * the state and REST admission stay as they were
  */
 export function shutdownClient<M extends MessageCore>(host: LifecycleHost<M>, drainMs = 0): Effect.Effect<void> {
-    return Effect.withFiber((fiber) =>
-        host.events.ownsHandler(fiber.id) ||
-        host.failures.owns(fiber.id) ||
-        host.tasks.owns(fiber.id) ||
-        [...host.messageCollectors].some((collector) => collector.owns(fiber.id)) ||
-        [...host.reactionCollectors].some((collector) => collector.owns(fiber.id))
-            ? // A native handler cannot join its own cleanup: The client scope owns shutdown and interrupts this caller.
-              // A drain would wait for this handler, so the handler ends at once instead of when the drain ends
-              Effect.forkIn(performClientShutdown(host, drainMs), host.scope).pipe(
-                  Effect.andThen(drainMs > 0 ? Effect.interrupt : Effect.never),
-              )
-            : performClientShutdown(host, drainMs),
-    )
+    return Effect.withFiber((fiber) => {
+        const collector =
+            [...host.messageCollectors].find((entry) => entry.owns(fiber.id)) ??
+            [...host.reactionCollectors].find((entry) => entry.owns(fiber.id))
+        if (
+            collector !== undefined ||
+            host.events.ownsHandler(fiber.id) ||
+            ownsReadinessFiber(host.events.callbackRuns, fiber.id) ||
+            host.failures.owns(fiber.id) ||
+            host.tasks.owns(fiber.id)
+        ) {
+            // A native handler cannot join its own cleanup: The client scope owns shutdown and interrupts this caller
+            // directly so uninterruptible finalizers never deadlock and an active drain never waits for this caller.
+            // Starting immediate shutdown eagerly marks services closing before the caller's cleanup runs, and a
+            // collector callback ends with ClientClosedError after the fork so interruption never skips the fork or
+            // misclassifies shutdown as a collector handler failure
+            return Effect.uninterruptible(
+                Effect.forkIn(performClientShutdown(host, drainMs), host.scope, {
+                    startImmediately: drainMs === 0,
+                }).pipe(Effect.tap(() => Effect.sync(() => collector?.fail(new ClientClosedError())))),
+            ).pipe(Effect.andThen(Effect.interrupt))
+        }
+        return performClientShutdown(host, drainMs)
+    })
 }
 
 /** Run the client until permanent closure or interruption, shutting down on exit */

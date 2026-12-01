@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Scope } from "effect"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { runBot, type FailureReport, type LogRecord, type ScheduleOptions } from "../../src/index.js"
 import { runBot as runNativeBot } from "../../src/effect.js"
@@ -6,7 +6,7 @@ import { createTestBot as createDefaultTestBot, type TestRequest, type TestRespo
 import { createTestBot as createNativeTestBot } from "../../src/effect-testing.js"
 import { TestHarness } from "../../src/internal/testing/harness.js"
 import { fixtureToken, modes, type Mode } from "../support/both-apis.js"
-import { sdkClock, type SdkClock } from "../support/client-clock.js"
+import { fakeHostTime, hostTurnsUntil, sdkClock, type SdkClock } from "../support/client-clock.js"
 
 afterEach(() => {
     vi.restoreAllMocks()
@@ -433,6 +433,70 @@ test("a native task that shuts its client down ends at once and the shutdown com
     await Effect.runPromise(bot.ready())
     await Effect.runPromise(bot.client.schedule(bot.client.shutdown()))
     await Effect.runPromise(bot.client.waitForClose())
+    expect(bot.client.state).toBe("Closed")
+})
+
+test("a native task calling immediate shutdown inside ensuring completes without deadlocking", async () => {
+    let continued = false
+    const state = await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const bot = yield* createNativeTestBot({})
+                yield* bot.ready()
+                yield* bot.client.schedule(
+                    Effect.void.pipe(
+                        Effect.ensuring(
+                            bot.client.shutdown().pipe(
+                                Effect.andThen(
+                                    Effect.sync(() => {
+                                        continued = true
+                                    }),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                yield* bot.client.waitForClose()
+                yield* bot.client.shutdown()
+                return bot.client.state
+            }),
+        ),
+    )
+    expect(state).toBe("Closed")
+    expect(continued).toBe(false)
+})
+
+test("a native task calling immediate shutdown during an active drain ends at once without stalling the drain", async () => {
+    const scope = Scope.makeUnsafe()
+    onTestFinished(() => {
+        vi.useRealTimers()
+        return Effect.runPromise(Scope.close(scope, Exit.void))
+    })
+    const bot = await Effect.runPromise(createNativeTestBot({}).pipe(Scope.provide(scope)))
+    await Effect.runPromise(bot.ready())
+    const started = Deferred.makeUnsafe<void>()
+    const gate = Deferred.makeUnsafe<void>()
+    await Effect.runPromise(
+        bot.client.schedule(
+            Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(gate)),
+                Effect.andThen(bot.client.shutdown()),
+            ),
+        ),
+    )
+    await Effect.runPromise(Deferred.await(started))
+    const stopping = Effect.runPromise(bot.client.shutdown({ drainMs: 10_000 }))
+    await vi.waitFor(() => expect(codes(bot.logs())).toContain("lifecycle.draining"))
+    fakeHostTime()
+    let completed = false
+    const finished = stopping.finally(() => {
+        completed = true
+    })
+    Deferred.doneUnsafe(gate, Effect.void)
+    await hostTurnsUntil(() => completed)
+    await finished
+    expect(performance.now()).toBe(0)
+    expect(codes(bot.logs())).not.toContain("lifecycle.drainTimedOut")
     expect(bot.client.state).toBe("Closed")
 })
 

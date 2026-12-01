@@ -72,6 +72,27 @@ interface Readiness {
     started: boolean
 }
 
+/** Running partitionReady fibers per EventBus, keyed by its CallbackRuns so shutdown never joins them */
+const readinessFibers = new WeakMap<CallbackRuns, Set<number>>()
+
+function addReadinessFiber(runs: CallbackRuns, fiberId: number) {
+    let fibers = readinessFibers.get(runs)
+    if (!fibers) readinessFibers.set(runs, (fibers = new Set()))
+    fibers.add(fiberId)
+}
+
+function deleteReadinessFiber(runs: CallbackRuns, fiberId: number) {
+    const fibers = readinessFibers.get(runs)
+    if (!fibers) return
+    fibers.delete(fiberId)
+    if (fibers.size === 0) readinessFibers.delete(runs)
+}
+
+/** Whether fiberId runs a partitionReady hook owned by the EventBus with the given CallbackRuns */
+export function ownsReadinessFiber(runs: CallbackRuns, fiberId: number): boolean {
+    return readinessFibers.get(runs)?.has(fiberId) === true
+}
+
 /** Attach the managed worker loop, middleware, failure reporting and partition scheduling to an opened source */
 export function runManagedSubscription<K extends EventName, M extends MessageCore, E, R, E2, R2>(
     host: ManagedBusHost,
@@ -295,45 +316,49 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
          * A defect in the cleanup of an interrupted hook joins the subscription's outcome, like a handler's
          */
         const settle = (key: string, entry: Readiness) =>
-            Effect.suspend((): Effect.Effect<unknown, unknown> => {
-                const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
-                return Effect.isEffect(result)
-                    ? result
-                    : Effect.fail(
-                          new ConfigurationError("partitionReady", 'The option "partitionReady" must return an Effect'),
-                      )
-            }).pipe(
-                Effect.scoped,
-                Effect.provideContext(context!),
-                Effect.onExit((exit) =>
-                    Effect.sync(() => {
-                        source.recordCleanup(exit)
+            Effect.withFiber((fiber) => {
+                addReadinessFiber(host.callbackRuns, fiber.id)
+                return Effect.suspend((): Effect.Effect<unknown, unknown> => {
+                    const result = (partitionReady as PartitionReady<unknown>)(key, closing.signal)
+                    return Effect.isEffect(result)
+                        ? result
+                        : Effect.fail(
+                              new ConfigurationError(
+                                  "partitionReady",
+                                  'The option "partitionReady" must return an Effect',
+                              ),
+                          )
+                }).pipe(
+                    Effect.scoped,
+                    Effect.provideContext(context!),
+                    Effect.onExit((exit) =>
+                        Effect.sync(() => {
+                            source.recordCleanup(exit)
+                        }),
+                    ),
+                    Effect.exit,
+                    Effect.flatMap((exit) => {
+                        if (!source.active || readiness!.get(key) !== entry) return Effect.void
+                        if (Exit.isSuccess(exit)) {
+                            entry.ready = true
+                            forgetIdle(key)
+                            wake()
+                            return Effect.void
+                        }
+                        readiness!.delete(key)
+                        const held = source.takeKey(key)
+                        const notify = Effect.sync(() => {
+                            host.signalProgress()
+                            wake()
+                        })
+                        if (Cause.hasInterrupts(exit.cause)) return notify
+                        return Effect.forEach(held, (item) => report("handler", exit.cause, item.event, item.message), {
+                            discard: true,
+                        }).pipe(Effect.andThen(notify))
                     }),
-                ),
-                Effect.exit,
-                Effect.flatMap((exit) => {
-                    if (!source.active || readiness!.get(key) !== entry) return Effect.void
-                    if (Exit.isSuccess(exit)) {
-                        entry.ready = true
-                        forgetIdle(key)
-                        wake()
-                        return Effect.void
-                    }
-                    readiness!.delete(key)
-                    return Effect.forEach(
-                        source.takeKey(key),
-                        (held) => report("handler", exit.cause, held.event, held.message),
-                        { discard: true },
-                    ).pipe(
-                        Effect.andThen(
-                            Effect.sync(() => {
-                                host.signalProgress()
-                                wake()
-                            }),
-                        ),
-                    )
-                }),
-            )
+                    Effect.ensuring(Effect.sync(() => deleteReadinessFiber(host.callbackRuns, fiber.id))),
+                )
+            })
         /** Start the hook of every key that has none yet, including keys that a hook admits while it runs */
         const startReadiness = () =>
             Effect.gen(function* () {

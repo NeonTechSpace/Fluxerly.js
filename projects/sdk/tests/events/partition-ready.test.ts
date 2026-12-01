@@ -1,9 +1,10 @@
 import { Deferred, Effect, Exit, Scope } from "effect"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { ConfigurationError, type FailureReport } from "../../src/index.js"
 import { snapshotBotEvents } from "../../src/internal/bot-runner.js"
 import { createTestBot, createTestClient } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
+import { fakeHostTime, hostTurnsUntil } from "../support/client-clock.js"
 import { waitUntil } from "../support/clock.js"
 
 /** A message whose content is "<key>:<label>", keyed by the part before the colon */
@@ -341,5 +342,81 @@ describe("native API partitionReady", () => {
         await waitUntil(() => reports.length === 1)
         expect(reports[0]).toMatchObject({ kind: "handler", event: "messageCreate", error: "not ready" })
         expect(handled).toEqual([])
+    })
+
+    test.each(["direct", "ensuring"] as const)(
+        "a hook calling client shutdown (%s) shuts down cleanly without deadlocking",
+        async (mode) => {
+            const reports: FailureReport[] = []
+            const handled: string[] = []
+            let continued = false
+            const state = await Effect.runPromise(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const test = yield* createNativeTestClient()
+                        const stop = test.client.shutdown().pipe(
+                            Effect.andThen(
+                                Effect.sync(() => {
+                                    continued = true
+                                }),
+                            ),
+                        )
+                        yield* test.client.on(
+                            "messageCreate",
+                            (message) => Effect.sync(() => void handled.push(message.content)),
+                            {
+                                partition: keyOf,
+                                partitionReady: () =>
+                                    mode === "direct" ? stop : Effect.void.pipe(Effect.ensuring(stop)),
+                                onError: (report) => Effect.sync(() => void reports.push(report)),
+                            },
+                        )
+                        yield* test.ready()
+                        yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "a:1" }))
+                        yield* test.client.waitForClose()
+                        yield* test.client.shutdown()
+                        return test.client.state
+                    }),
+                ),
+            )
+            expect(state).toBe("Closed")
+            expect(handled).toEqual([])
+            expect(reports).toEqual([])
+            expect(continued).toBe(false)
+        },
+    )
+
+    test("a hook calling draining shutdown drops its held events and finishes without stalling or reporting a failure", async () => {
+        const scope = Scope.makeUnsafe()
+        onTestFinished(() => {
+            vi.useRealTimers()
+            return Effect.runPromise(Scope.close(scope, Exit.void))
+        })
+        const test = await Effect.runPromise(createNativeTestClient().pipe(Scope.provide(scope)))
+        const reports: FailureReport[] = []
+        const handled: string[] = []
+        await Effect.runPromise(
+            test.client
+                .on("messageCreate", (message) => Effect.sync(() => void handled.push(message.content)), {
+                    partition: keyOf,
+                    partitionReady: () => test.client.shutdown({ drainMs: 60_000 }),
+                    onError: (report) => Effect.sync(() => void reports.push(report)),
+                })
+                .pipe(Scope.provide(scope)),
+        )
+        await Effect.runPromise(test.ready())
+        fakeHostTime()
+        await Effect.runPromise(test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "a:1" })))
+        let completed = false
+        const closed = Effect.runPromise(test.client.waitForClose()).finally(() => {
+            completed = true
+        })
+        await hostTurnsUntil(() => completed)
+        await closed
+        expect(performance.now()).toBe(0)
+        expect(test.logs().map((record) => record.code)).not.toContain("lifecycle.drainTimedOut")
+        expect(test.client.state).toBe("Closed")
+        expect(handled).toEqual([])
+        expect(reports).toEqual([])
     })
 })

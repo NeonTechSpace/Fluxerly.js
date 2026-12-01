@@ -150,6 +150,7 @@ export class CollectorEngine<
 > {
     readonly closed = Deferred.makeUnsafe<Result, CollectorFailure>()
     #active = true
+    #closedByClient = false
     #pending: { payload: Payload; bytes: number; event: EventName }[] = []
     #pendingBytes = 0
     #current: readonly Item[] = []
@@ -199,12 +200,14 @@ export class CollectorEngine<
                     engine.#next = Deferred.makeUnsafe<Item>()
                     yield* Effect.scoped(Effect.suspend(() => handler(item))).pipe(
                         Effect.catchCause((cause) =>
-                            !engine.#active && Cause.hasDies(cause)
-                                ? Effect.failCause(
-                                      Cause.fromReasons<never>(
-                                          cause.reasons.filter((reason) => reason._tag !== "Fail"),
-                                      ),
-                                  )
+                            !engine.#active
+                                ? Cause.hasDies(cause)
+                                    ? Effect.failCause(
+                                          Cause.fromReasons<never>(
+                                              cause.reasons.filter((reason) => reason._tag !== "Fail"),
+                                          ),
+                                      )
+                                    : Effect.void
                                 : Effect.sync(() => engine.fail(engine.#handlerFailure(cause), { cause, item })),
                         ),
                     )
@@ -261,6 +264,7 @@ export class CollectorEngine<
      * value through the client's onError, or logged at Error, while waitForClose still returns the CollectorError
      */
     fail(error: CollectorFailure, source?: { readonly cause?: Cause.Cause<unknown>; readonly item?: Item }) {
+        if (this.#active && error instanceof ClientClosedError) this.#closedByClient = true
         if (this.#active && error instanceof CollectorError && error.reason !== "connectionLost") {
             const adapter = this.#adapter
             if ((error.reason === "handler" || error.reason === "filter") && this.#failures) {
@@ -475,7 +479,8 @@ export class CollectorEngine<
     }
 
     #complete() {
-        this.#untrack?.()
+        // A collector closed by client shutdown stays tracked until shutdown collects its cleanup outcome
+        if (!this.#closedByClient) this.#untrack?.()
         this.#untrack = undefined
         this.#logger = undefined
         this.#failures = undefined

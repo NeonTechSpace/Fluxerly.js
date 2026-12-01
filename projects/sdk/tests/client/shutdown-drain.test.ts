@@ -1,7 +1,7 @@
-import { Deferred, Effect, Exit, Fiber, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { fakeHostTime, hostTurnsUntil, sdkClock } from "../support/client-clock.js"
-import { ConfigurationError, runBot, type LogRecord } from "../../src/index.js"
+import { ConfigurationError, runBot, type FailureReport, type LogRecord } from "../../src/index.js"
 import { runBot as runNativeBot } from "../../src/effect.js"
 import { createTestClient } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
@@ -422,6 +422,192 @@ describe("native API drain", () => {
         await closed
         expect(performance.now()).toBe(0)
         expect(codes(test.logs())).not.toContain("lifecycle.drainTimedOut")
+    })
+
+    test.each(["ensuring", "uninterruptible"] as const)(
+        "a handler calling immediate shutdown inside %s completes without deadlocking",
+        async (region) => {
+            let continued = false
+            const observed = await Effect.runPromise(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const test = yield* createNativeTestClient()
+                        const stop = test.client.shutdown().pipe(
+                            Effect.andThen(
+                                Effect.sync(() => {
+                                    continued = true
+                                }),
+                            ),
+                        )
+                        yield* test.client.on("typingStart", () =>
+                            region === "ensuring"
+                                ? Effect.void.pipe(Effect.ensuring(stop))
+                                : Effect.uninterruptible(stop),
+                        )
+                        yield* test.ready()
+                        yield* test.emit("TYPING_START", { channel_id: "20", user_id: "30", timestamp: 1 })
+                        yield* test.client.waitForClose()
+                        yield* test.client.shutdown()
+                        return {
+                            state: test.client.state,
+                            activeHandlers: test.client.diagnostics().events.activeHandlers,
+                        }
+                    }),
+                ),
+            )
+            expect(observed).toEqual({ state: "Closed", activeHandlers: 0 })
+            expect(continued).toBe(false)
+        },
+    )
+
+    test("a handler calling immediate shutdown during an active drain exits at once without stalling the drain", async () => {
+        const { test, scope } = await openNative()
+        const gate = Deferred.makeUnsafe<void>()
+        let continued = false
+        await Effect.runPromise(
+            test.client
+                .on("typingStart", () =>
+                    Deferred.await(gate).pipe(
+                        Effect.andThen(test.client.shutdown()),
+                        Effect.andThen(
+                            Effect.sync(() => {
+                                continued = true
+                            }),
+                        ),
+                    ),
+                )
+                .pipe(Scope.provide(scope)),
+        )
+        await Effect.runPromise(test.ready())
+        await Effect.runPromise(test.emit("TYPING_START", { channel_id: "20", user_id: "30", timestamp: 1 }))
+        await vi.waitFor(() => expect(test.client.diagnostics().events.activeHandlers).toBe(1))
+        const stopping = Effect.runPromise(test.client.shutdown({ drainMs: 10_000 }))
+        await vi.waitFor(() => expect(codes(test.logs())).toContain("lifecycle.draining"))
+        fakeHostTime()
+        let completed = false
+        const finished = stopping.finally(() => {
+            completed = true
+        })
+        Deferred.doneUnsafe(gate, Effect.void)
+        await hostTurnsUntil(() => completed)
+        await finished
+        expect(performance.now()).toBe(0)
+        expect(codes(test.logs())).not.toContain("lifecycle.drainTimedOut")
+        expect(test.client.state).toBe("Closed")
+        expect(test.client.diagnostics().events.activeHandlers).toBe(0)
+        expect(continued).toBe(false)
+    })
+
+    test.each(["message", "reaction"] as const)(
+        "a %s collector callback calling draining shutdown fails with ClientClosedError without reporting a handler failure",
+        async (kind) => {
+            const scope = Scope.makeUnsafe()
+            onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+            const reports: FailureReport[] = []
+            const test = await Effect.runPromise(
+                createNativeTestClient({
+                    gateway: { ignoredEvents: [] },
+                    onError: (report) => Effect.sync(() => void reports.push(report)),
+                }).pipe(Scope.provide(scope)),
+            )
+            const gate = Deferred.makeUnsafe<void>()
+            let continued = false
+            await Effect.runPromise(
+                test.client.on("typingStart", () => Deferred.await(gate)).pipe(Scope.provide(scope)),
+            )
+            await Effect.runPromise(test.ready())
+            const channelId = test.fixtures.ids.channel
+            const target = { channelId, id: test.fixtures.nextId() }
+            await Effect.runPromise(
+                test.emit("TYPING_START", { channel_id: channelId, user_id: test.fixtures.ids.user, timestamp: 1 }),
+            )
+            await vi.waitFor(() => expect(test.client.diagnostics().events.activeHandlers).toBe(1))
+            const stop = () =>
+                test.client.shutdown({ drainMs: 500 }).pipe(
+                    Effect.andThen(
+                        Effect.sync(() => {
+                            continued = true
+                        }),
+                    ),
+                )
+            const result =
+                kind === "message"
+                    ? await Effect.runPromise(
+                          test.client.messages.collect(channelId, { maxMessages: 2, onMessage: stop }).pipe(
+                              Effect.map((collector) => Effect.asVoid(collector.result())),
+                              Scope.provide(scope),
+                          ),
+                      )
+                    : await Effect.runPromise(
+                          test.client.messages.collectReactions(target, { maxReactions: 2, onReaction: stop }).pipe(
+                              Effect.map((collector) => Effect.asVoid(collector.result())),
+                              Scope.provide(scope),
+                          ),
+                      )
+            if (kind === "message")
+                await Effect.runPromise(test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "trigger" })))
+            else
+                await Effect.runPromise(
+                    test.emit("MESSAGE_REACTION_ADD", {
+                        message_id: target.id,
+                        channel_id: channelId,
+                        guild_id: test.fixtures.ids.guild,
+                        user_id: test.fixtures.ids.user,
+                        emoji: { name: "👍" },
+                    }),
+                )
+            const collectorExit = await Effect.runPromise(Effect.exit(result))
+            expect(Exit.isFailure(collectorExit)).toBe(true)
+            if (Exit.isFailure(collectorExit))
+                expect(collectorExit.cause.reasons).toMatchObject([
+                    { _tag: "Fail", error: { _tag: "ClientClosedError" } },
+                ])
+            await vi.waitFor(() => expect(codes(test.logs())).toContain("lifecycle.draining"))
+            expect(test.client.state).toBe("Connected")
+            Deferred.doneUnsafe(gate, Effect.void)
+            await Effect.runPromise(test.client.waitForClose())
+            expect(test.client.state).toBe("Closed")
+            expect(continued).toBe(false)
+            expect(reports).toEqual([])
+            expect(codes(test.logs())).not.toContain("collectors.callbackFailed")
+            expect(codes(test.logs())).not.toContain("collectors.failed")
+        },
+    )
+
+    test("a collector callback calling draining shutdown preserves its cleanup defect on both collector and shutdown", async () => {
+        const fault = new Error("collector-drain-cleanup-sentinel")
+        const reports: FailureReport[] = []
+        let observed: { collectorExit: Exit.Exit<unknown, unknown>; shutdownExit: Exit.Exit<void> } | undefined
+        await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const test = yield* createNativeTestClient({
+                        gateway: { ignoredEvents: [] },
+                        onError: (report) => Effect.sync(() => void reports.push(report)),
+                    })
+                    yield* test.ready()
+                    const collector = yield* test.client.messages.collect(test.fixtures.ids.channel, {
+                        maxMessages: 2,
+                        onMessage: () =>
+                            test.client.shutdown({ drainMs: 500 }).pipe(Effect.ensuring(Effect.die(fault))),
+                    })
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "trigger" }))
+                    const collectorExit = yield* Effect.exit(collector.result())
+                    yield* Effect.exit(test.client.waitForClose())
+                    const shutdownExit = yield* Effect.exit(test.client.shutdown())
+                    observed = { collectorExit, shutdownExit }
+                }),
+            ),
+        )
+        if (!observed) throw new Error("The scenario did not finish")
+        expect(reports).toEqual([])
+        for (const exit of [observed.collectorExit, observed.shutdownExit] as readonly Exit.Exit<unknown, unknown>[]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            const defects = Exit.isFailure(exit)
+                ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)
+                : []
+            expect(defects).toContain(fault)
+        }
     })
 
     test("invalid shutdown options are a defect carrying ConfigurationError", async () => {
