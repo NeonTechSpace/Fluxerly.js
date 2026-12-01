@@ -68,8 +68,10 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Scope from "effect/Scope"
 import { clientServices } from "#sdk/internal/client-registry"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { makeReport, messageReference, primaryError, type InternalReport } from "#sdk/internal/failures"
 import type { ClientLogger } from "#sdk/internal/logging"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { recordCommandFailure } from "#sdk/internal/events"
 import type { Client, EventHandlerOptions, Subscription } from "./effect.js"
 import type { RequestOptions } from "./client.js"
@@ -1019,7 +1021,7 @@ class NativePrefixCommandRouterOwner<R = never, M extends MessageCore = Message>
                 services && onError !== undefined
                     ? services.failures.subscriptionQueue(
                           onError as (report: InternalReport) => Effect.Effect<unknown, unknown>,
-                          (yield* Effect.context<R2>()) as Context.Context<never>,
+                          omitRejectionScope(omitOwnedWorker((yield* Effect.context<R2>()) as Context.Context<never>)),
                       )
                     : undefined
             let subscriptionId: string | undefined

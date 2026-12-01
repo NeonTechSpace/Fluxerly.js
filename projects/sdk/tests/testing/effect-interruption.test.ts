@@ -9,7 +9,7 @@ import { EventBus } from "../../src/internal/events.js"
 import { EventSource } from "../../src/internal/events/source.js"
 import { InstanceResolver, instanceConfiguration, type InstanceEndpointContext } from "../../src/internal/instance.js"
 import { loggingConfiguration } from "../../src/internal/logging.js"
-import { makeLogicalScheduler } from "../../src/internal/logical-scheduler.js"
+import { makeLogicalScheduler, type LogicalScheduler } from "../../src/internal/logical-scheduler.js"
 import { OAuthOwner } from "../../src/internal/oauth.js"
 import { RestAdmission } from "../../src/internal/rest/admission.js"
 import { AttachmentDownloadSource, downloadAttachment, openAttachmentStream } from "../../src/internal/rest/download.js"
@@ -91,12 +91,7 @@ test("timing out an in-flight REST fetch via Effect.timeout aborts cleanly and k
                     yield* TestClock.adjust(25)
                     const exit = yield* Fiber.join(fiber)
 
-                    expect(Exit.isFailure(exit)).toBe(true)
-                    expect(
-                        Exit.isFailure(exit) && exit.cause.reasons[0]?._tag === "Fail"
-                            ? Cause.isTimeoutError(exit.cause.reasons[0].error)
-                            : false,
-                    ).toBe(true)
+                    expectFailedWith(exit, Cause.isTimeoutError)
                     expect(test.client.diagnostics().rest.activeRequests).toBe(0)
                     expect(test.client.diagnostics().rest.queuedRequests).toBe(0)
 
@@ -461,6 +456,101 @@ const testMediaInstance: InstanceEndpointContext = {
     allowInsecure: false,
 }
 
+const testMediaAttachment = {
+    id: "1",
+    filename: "file.bin",
+    size: 4,
+    flags: 0,
+    url: "https://media.fluxer.test/attachments/1/file.bin",
+} as const
+
+function expectFailedWith(exit: Exit.Exit<unknown, unknown>, match: (error: unknown) => boolean): void {
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit)) return
+    const fail = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+    expect(fail?._tag).toBe("Fail")
+    if (fail?._tag === "Fail") expect(match(fail.error)).toBe(true)
+}
+
+function yieldAndInterrupt(fiber: Fiber.Fiber<unknown, unknown>, yields: number): Effect.Effect<void> {
+    return Effect.gen(function* () {
+        for (let step = 0; step < yields; step++) yield* Effect.yieldNow
+        yield* Fiber.interrupt(fiber)
+    })
+}
+
+function interruptAcrossYields<A, E, R>(
+    count: number,
+    work: () => Effect.Effect<A, E, R>,
+    afterInterrupt?: () => void,
+): Effect.Effect<void, never, R> {
+    return Effect.gen(function* () {
+        for (let yields = 0; yields < count; yields++) {
+            const fiber = yield* Effect.forkChild(work().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)))
+            yield* yieldAndInterrupt(fiber, yields)
+            afterInterrupt?.()
+        }
+    })
+}
+
+function makeTestMediaRuntime(
+    logical: LogicalScheduler,
+    http: () => Promise<Response> = async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
+) {
+    const runtime = new RestRuntime({
+        uploadMaxBytes: 1024,
+        resolveInstance: () => Effect.succeed(testMediaInstance),
+        decodeMessage: () => undefined,
+        logical,
+        settings: { ...defaultRestConfiguration, mediaConcurrency: 1 },
+        http,
+    })
+    runtime.instance = testMediaInstance
+    return runtime
+}
+
+function assertConcurrentShutdownDefect<A, E>(
+    fixture: {
+        readonly reading: PromiseWithResolvers<void>
+        readonly cancelStarted: PromiseWithResolvers<void>
+        readonly releaseCancel: PromiseWithResolvers<void>
+    },
+    defect: Error,
+    startPending: Effect.Effect<A, E>,
+    shutdown: () => Effect.Effect<void>,
+): Effect.Effect<void> {
+    return Effect.gen(function* () {
+        const pending = yield* Effect.forkChild(Effect.exit(startPending))
+        yield* Effect.promise(() => fixture.reading.promise)
+
+        let firstDone = false
+        let secondDone = false
+        const first = yield* Effect.forkChild(
+            Effect.exit(shutdown()).pipe(Effect.tap(() => Effect.sync(() => (firstDone = true)))),
+        )
+        const second = yield* Effect.forkChild(
+            Effect.exit(shutdown()).pipe(Effect.tap(() => Effect.sync(() => (secondDone = true)))),
+        )
+        yield* Effect.promise(() => fixture.cancelStarted.promise)
+        for (let step = 0; step < 5; step++) yield* Effect.yieldNow
+        expect(firstDone).toBe(false)
+        expect(secondDone).toBe(false)
+
+        fixture.releaseCancel.resolve()
+        const [exit1, exit2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
+        const late = yield* Effect.exit(shutdown())
+        yield* Fiber.join(pending)
+        for (const exit of [exit1, exit2, late]) {
+            expect(Exit.isFailure(exit)).toBe(true)
+            if (Exit.isFailure(exit)) {
+                expect(Cause.hasDies(exit.cause)).toBe(true)
+                const die = exit.cause.reasons.find((reason) => reason._tag === "Die")
+                expect(die?._tag === "Die" && die.defect).toBe(defect)
+            }
+        }
+    })
+}
+
 test("EventSource.next interrupted at every op boundary never leaks its reading guard", async () => {
     const source = new EventSource<string>(
         { maxPendingMessages: 8, maxPendingBytes: 1024, overflow: "stop", concurrency: 1, partition: undefined },
@@ -468,13 +558,7 @@ test("EventSource.next interrupted at every op boundary never leaks its reading 
     )
     await Effect.runPromise(
         Effect.gen(function* () {
-            for (let yields = 0; yields < 8; yields++) {
-                const fiber = yield* Effect.forkChild(
-                    source.next().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                )
-                for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                yield* Fiber.interrupt(fiber)
-            }
+            yield* interruptAcrossYields(8, () => source.next())
             source.offer("after-interrupts", 16, { shardId: 0, sessionEpoch: 1, receipt: 1 })
             const next = yield* source.next()
             expect(next).toBe("after-interrupts")
@@ -492,18 +576,12 @@ test("REST sends with upload bytes interrupted at every op boundary never leak u
                     body: test.fixtures.message({ content: "ok" }),
                 })
                 const channelId = test.fixtures.ids.channel
-                for (let yields = 0; yields < 12; yields++) {
-                    const fiber = yield* Effect.forkChild(
-                        test.client.messages
-                            .send(channelId, {
-                                content: "upload",
-                                attachments: [{ filename: "note.txt", data: new Uint8Array(64) }],
-                            })
-                            .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                }
+                yield* interruptAcrossYields(12, () =>
+                    test.client.messages.send(channelId, {
+                        content: "upload",
+                        attachments: [{ filename: "note.txt", data: new Uint8Array(64) }],
+                    }),
+                )
                 expect(test.client.diagnostics().uploads.reservedBytes).toBe(0)
                 expect(test.client.diagnostics().rest.activeRequests).toBe(0)
                 expect(test.client.diagnostics().rest.queuedRequests).toBe(0)
@@ -582,8 +660,7 @@ test("AttachmentDownloadSource.next interrupted across op boundaries never leaks
                     const fiber = yield* Effect.forkChild(
                         source.next.pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
                     )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
+                    yield* yieldAndInterrupt(fiber, yields)
                     gate.resolve()
                     const after = yield* Effect.exit(source.next)
                     expect(Exit.isSuccess(after)).toBe(true)
@@ -610,78 +687,68 @@ test("RestAdmission.withSlot never leaks slots or probe ownership on interruptio
 
                 // 1. Queued request whose slot is handed off by #pump right as its fiber is interrupted across op boundaries
                 for (const media of [false, true] as const) {
+                    const slot = {
+                        route: media ? "media:download" : "GET /channels/:id/messages",
+                        bytes: 0,
+                        rateLimited: !media,
+                        media,
+                    }
                     for (let yields = 0; yields < 8; yields++) {
-                        const holder = yield* admission.acquire({
-                            route: media ? "media:download" : "GET /channels/:id/messages",
-                            bytes: 0,
-                            rateLimited: !media,
-                            media,
-                        })
+                        const holder = yield* admission.acquire(slot)
                         const waiter = yield* Effect.forkChild(
                             admission
-                                .withSlot(
-                                    {
-                                        route: media ? "media:download" : "GET /channels/:id/messages",
-                                        bytes: 0,
-                                        rateLimited: !media,
-                                        media,
-                                    },
-                                    () => Effect.never,
-                                )
+                                .withSlot(slot, () => Effect.never)
                                 .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
                         )
                         yield* Effect.promise(() =>
                             vi.waitFor(() => expect(admission.diagnostics().queuedRequests).toBe(1)),
                         )
                         holder()
-                        for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                        yield* Fiber.interrupt(waiter)
+                        yield* yieldAndInterrupt(waiter, yields)
                         expect(admission.diagnostics().activeRequests).toBe(0)
                         expect(admission.diagnostics().queuedRequests).toBe(0)
                     }
                 }
 
                 // 2. Immediate sync-granted request interrupted across op boundaries
-                for (let yields = 0; yields < 12; yields++) {
-                    const fiber = yield* Effect.forkChild(
-                        admission
-                            .withSlot(
-                                { route: "GET /channels/:id/messages", bytes: 0, rateLimited: true },
-                                () => Effect.never,
-                            )
-                            .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                    expect(admission.diagnostics().activeRequests).toBe(0)
-                    expect(admission.diagnostics().queuedRequests).toBe(0)
-                }
+                yield* interruptAcrossYields(
+                    12,
+                    () =>
+                        admission.withSlot(
+                            { route: "GET /channels/:id/messages", bytes: 0, rateLimited: true },
+                            () => Effect.never,
+                        ),
+                    () => {
+                        expect(admission.diagnostics().activeRequests).toBe(0)
+                        expect(admission.diagnostics().queuedRequests).toBe(0)
+                    },
+                )
 
                 // 3. Unidentified-limit probe interrupted on handoff passes probe back to needed across op boundaries
+                const probeSlot = { route: "GET /probe", bytes: 0, rateLimited: true }
                 for (let yields = 0; yields < 8; yields++) {
-                    const holder = yield* admission.acquire({ route: "GET /probe", bytes: 0, rateLimited: true })
+                    const holder = yield* admission.acquire(probeSlot)
                     admission.pauseClient(logical.now(), 0)
                     const probeWaiter = yield* Effect.forkChild(
                         admission
-                            .withSlot({ route: "GET /probe", bytes: 0, rateLimited: true }, () => Effect.never)
+                            .withSlot(probeSlot, () => Effect.never)
                             .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
                     )
                     yield* Effect.promise(() =>
                         vi.waitFor(() => expect(admission.diagnostics().queuedRequests).toBe(1)),
                     )
                     holder()
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(probeWaiter)
+                    yield* yieldAndInterrupt(probeWaiter, yields)
                     expect(admission.diagnostics().activeRequests).toBe(0)
                     expect(admission.probeState.kind).toBe("needed")
                     // Reset probe state back to none before the next iteration
-                    const resetProbe = yield* admission.acquire({ route: "GET /probe", bytes: 0, rateLimited: true })
+                    const resetProbe = yield* admission.acquire(probeSlot)
                     admission.responded(resetProbe)
                     resetProbe()
                 }
 
                 // A fresh acquire still obtains the single slot immediately
-                const finalRelease = yield* admission.acquire({ route: "GET /probe", bytes: 0, rateLimited: true })
+                const finalRelease = yield* admission.acquire(probeSlot)
                 expect(admission.diagnostics().activeRequests).toBe(1)
                 finalRelease()
                 expect(admission.diagnostics().activeRequests).toBe(0)
@@ -692,45 +759,29 @@ test("RestAdmission.withSlot never leaks slots or probe ownership on interruptio
 
 test("downloadAttachment and openAttachmentStream never leak media slots on interruption or start after runtime.closed", async () => {
     const token = Redacted.make("fixture-token")
-    const attachment = {
-        id: "1",
-        filename: "file.bin",
-        size: 4,
-        flags: 0,
-        url: "https://media.fluxer.test/attachments/1/file.bin",
-    }
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const scope = yield* Effect.scope
                 const logical = yield* makeLogicalScheduler(scope)
                 let fetches = 0
-                const runtime = new RestRuntime({
-                    uploadMaxBytes: 1024,
-                    resolveInstance: () => Effect.succeed(testMediaInstance),
-                    decodeMessage: () => undefined,
-                    logical,
-                    settings: { ...defaultRestConfiguration, mediaConcurrency: 1 },
-                    http: async () => {
-                        fetches++
-                        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
-                    },
-                })
-                runtime.instance = testMediaInstance
+                const countingHttp = async () => {
+                    fetches++
+                    return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
+                }
+                const runtime = makeTestMediaRuntime(logical, countingHttp)
+                const mediaSlot = { route: "media:download", bytes: 0, rateLimited: false, media: true }
 
                 // 1. Interruption right as a queued media slot is granted
                 for (const kind of ["buffered", "stream"] as const) {
                     for (let yields = 0; yields < 8; yields++) {
-                        const holdSlot = yield* runtime.admission.acquire({
-                            route: "media:download",
-                            bytes: 0,
-                            rateLimited: false,
-                            media: true,
-                        })
+                        const holdSlot = yield* runtime.admission.acquire(mediaSlot)
                         const work =
                             kind === "buffered"
-                                ? downloadAttachment(runtime, token, attachment, { maxBytes: 1024 }).pipe(Effect.asVoid)
-                                : openAttachmentStream(runtime, token, attachment, { maxBytes: 1024 }).pipe(
+                                ? downloadAttachment(runtime, token, testMediaAttachment, { maxBytes: 1024 }).pipe(
+                                      Effect.asVoid,
+                                  )
+                                : openAttachmentStream(runtime, token, testMediaAttachment, { maxBytes: 1024 }).pipe(
                                       Effect.flatMap((source) => source.closeEffect),
                                   )
                         const fiber = yield* Effect.forkChild(
@@ -740,8 +791,7 @@ test("downloadAttachment and openAttachmentStream never leak media slots on inte
                             vi.waitFor(() => expect(runtime.admission.diagnostics().queuedRequests).toBe(1)),
                         )
                         holdSlot()
-                        for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                        yield* Fiber.interrupt(fiber)
+                        yield* yieldAndInterrupt(fiber, yields)
                         expect(runtime.admission.diagnostics().activeRequests).toBe(0)
                         expect(runtime.admission.diagnostics().queuedRequests).toBe(0)
                         expect(runtime.operations.size).toBe(0)
@@ -750,34 +800,18 @@ test("downloadAttachment and openAttachmentStream never leak media slots on inte
                 }
 
                 // Follow-up download still succeeds with the recovered single media slot
-                const bytes = yield* downloadAttachment(runtime, token, attachment, { maxBytes: 1024 })
+                const bytes = yield* downloadAttachment(runtime, token, testMediaAttachment, { maxBytes: 1024 })
                 expect([...bytes]).toEqual([1, 2, 3, 4])
 
                 // 2. Closing runtime right as a queued media slot is granted fails with ClientClosedError without starting HTTP
                 for (const kind of ["buffered", "stream"] as const) {
-                    const closingRuntime = new RestRuntime({
-                        uploadMaxBytes: 1024,
-                        resolveInstance: () => Effect.succeed(testMediaInstance),
-                        decodeMessage: () => undefined,
-                        logical,
-                        settings: { ...defaultRestConfiguration, mediaConcurrency: 1 },
-                        http: async () => {
-                            fetches++
-                            return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
-                        },
-                    })
-                    closingRuntime.instance = testMediaInstance
+                    const closingRuntime = makeTestMediaRuntime(logical, countingHttp)
                     const beforeFetches = fetches
-                    const holdSlot = yield* closingRuntime.admission.acquire({
-                        route: "media:download",
-                        bytes: 0,
-                        rateLimited: false,
-                        media: true,
-                    })
+                    const holdSlot = yield* closingRuntime.admission.acquire(mediaSlot)
                     const fiber = yield* Effect.forkChild(
                         kind === "buffered"
-                            ? downloadAttachment(closingRuntime, token, attachment, { maxBytes: 1024 })
-                            : openAttachmentStream(closingRuntime, token, attachment, { maxBytes: 1024 }),
+                            ? downloadAttachment(closingRuntime, token, testMediaAttachment, { maxBytes: 1024 })
+                            : openAttachmentStream(closingRuntime, token, testMediaAttachment, { maxBytes: 1024 }),
                     )
                     yield* Effect.promise(() =>
                         vi.waitFor(() => expect(closingRuntime.admission.diagnostics().queuedRequests).toBe(1)),
@@ -786,12 +820,7 @@ test("downloadAttachment and openAttachmentStream never leak media slots on inte
                     closingRuntime.closed = true
                     holdSlot()
                     const exit = yield* Fiber.await(fiber)
-                    expect(Exit.isFailure(exit)).toBe(true)
-                    if (Exit.isFailure(exit)) {
-                        const fail = exit.cause.reasons.find((reason) => reason._tag === "Fail")
-                        expect(fail?._tag).toBe("Fail")
-                        if (fail?._tag === "Fail") expect(fail.error).toBeInstanceOf(ClientClosedError)
-                    }
+                    expectFailedWith(exit, (error) => error instanceof ClientClosedError)
                     expect(fetches).toBe(beforeFetches)
                     expect(closingRuntime.admission.diagnostics().activeRequests).toBe(0)
                     expect(closingRuntime.operations.size).toBe(0)
@@ -827,13 +856,7 @@ test("InstanceResolver recovers from pre-start interruption, closed scopes and s
                 const resolver = new InstanceResolver(config, scope, {
                     http: async () => Response.json(testDiscoveryDocument),
                 })
-                for (let yields = 0; yields < 12; yields++) {
-                    const fiber = yield* Effect.forkChild(
-                        resolver.resolve().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                }
+                yield* interruptAcrossYields(12, () => resolver.resolve())
                 const resolved = yield* resolver.resolve()
                 expect(resolved.apiPublic).toBe("https://api.fluxer.test/v1")
                 yield* resolver.shutdown()
@@ -854,11 +877,7 @@ test("InstanceResolver recovers from pre-start interruption, closed scopes and s
                 },
             })
             const exit = yield* Effect.exit(resolver.resolve())
-            expect(Exit.isFailure(exit)).toBe(true)
-            if (Exit.isFailure(exit)) {
-                const fail = exit.cause.reasons.find((reason) => reason._tag === "Fail")
-                expect(fail?._tag === "Fail" && fail.error).toBeInstanceOf(ClientClosedError)
-            }
+            expectFailedWith(exit, (error) => error instanceof ClientClosedError)
             expect(calls).toBe(0)
         }),
     )
@@ -894,11 +913,7 @@ test("InstanceResolver recovers from pre-start interruption, closed scopes and s
                 yield* Fiber.join(interrupting)
                 yield* Fiber.join(shuttingDown)
                 const exit2 = yield* Fiber.join(waiter2)
-                expect(Exit.isFailure(exit2)).toBe(true)
-                if (Exit.isFailure(exit2)) {
-                    const fail = exit2.cause.reasons.find((reason) => reason._tag === "Fail")
-                    expect(fail?._tag === "Fail" && fail.error).toBeInstanceOf(ClientClosedError)
-                }
+                expectFailedWith(exit2, (error) => error instanceof ClientClosedError)
             }),
         ),
     )
@@ -916,14 +931,11 @@ test("client.connect interrupted before its worker starts resets to Disconnected
                         return { body: { url: "wss://gateway.fluxer.com", shards: 1 } }
                     })
 
-                    for (let yields = 0; yields < 12; yields++) {
-                        const fiber = yield* Effect.forkChild(
-                            test.client.connect().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                        )
-                        for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                        yield* Fiber.interrupt(fiber)
-                        expect(test.client.state).toBe("Disconnected")
-                    }
+                    yield* interruptAcrossYields(
+                        12,
+                        () => test.client.connect(),
+                        () => expect(test.client.state).toBe("Disconnected"),
+                    )
 
                     held.remove()
                     yield* test.client.connect()
@@ -965,13 +977,7 @@ test("OAuthOwner.#exchange interrupted at every op boundary never deadlocks rele
                 const initial = yield* owner.fetchIdentity("access-token")
                 expect(initial.id).toBe("10")
 
-                for (let yields = 0; yields < 24; yields++) {
-                    const fiber = yield* Effect.forkChild(
-                        owner.fetchIdentity("access-token").pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                }
+                yield* interruptAcrossYields(24, () => owner.fetchIdentity("access-token"))
 
                 const followUp = yield* owner.fetchIdentity("access-token")
                 expect(followUp.id).toBe("10")
@@ -983,13 +989,6 @@ test("OAuthOwner.#exchange interrupted at every op boundary never deadlocks rele
 
 test("nativeAttachmentStream and scoped openAttachmentStream never leak media slots or streams on interruption", async () => {
     const token = Redacted.make("fixture-token")
-    const attachment = {
-        id: "1",
-        filename: "file.bin",
-        size: 4,
-        flags: 0,
-        url: "https://media.fluxer.test/attachments/1/file.bin",
-    }
 
     // 1. Direct scoped openAttachmentStream interrupted across every op boundary (immediate and queued)
     await Effect.runPromise(
@@ -997,40 +996,32 @@ test("nativeAttachmentStream and scoped openAttachmentStream never leak media sl
             Effect.gen(function* () {
                 const scope = yield* Effect.scope
                 const logical = yield* makeLogicalScheduler(scope)
-                const runtime = new RestRuntime({
-                    uploadMaxBytes: 1024,
-                    resolveInstance: () => Effect.succeed(testMediaInstance),
-                    decodeMessage: () => undefined,
-                    logical,
-                    settings: { ...defaultRestConfiguration, mediaConcurrency: 1 },
-                    http: async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
-                })
-                runtime.instance = testMediaInstance
+                const runtime = makeTestMediaRuntime(logical)
 
-                for (let yields = 0; yields < 20; yields++) {
-                    const fiber = yield* Effect.forkChild(
+                yield* interruptAcrossYields(
+                    20,
+                    () =>
                         Effect.scoped(
                             Effect.gen(function* () {
                                 const streamScope = yield* Effect.scope
                                 const source = yield* openAttachmentStream(
                                     runtime,
                                     token,
-                                    attachment,
+                                    testMediaAttachment,
                                     { maxBytes: 1024 },
                                     streamScope,
                                 )
                                 return yield* source.next
                             }),
-                        ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                    expect(runtime.admission.diagnostics().activeRequests).toBe(0)
-                    expect(runtime.admission.diagnostics().queuedRequests).toBe(0)
-                    expect(runtime.operations.size).toBe(0)
-                    expect(runtime.downloads.size).toBe(0)
-                    expect(runtime.controllers.size).toBe(0)
-                }
+                        ),
+                    () => {
+                        expect(runtime.admission.diagnostics().activeRequests).toBe(0)
+                        expect(runtime.admission.diagnostics().queuedRequests).toBe(0)
+                        expect(runtime.operations.size).toBe(0)
+                        expect(runtime.downloads.size).toBe(0)
+                        expect(runtime.controllers.size).toBe(0)
+                    },
+                )
             }),
         ),
     )
@@ -1041,10 +1032,7 @@ test("nativeAttachmentStream and scoped openAttachmentStream never leak media sl
             Effect.gen(function* () {
                 const test = yield* createTestClient()
                 const mediaAttachment = {
-                    id: "1",
-                    filename: "file.bin",
-                    size: 4,
-                    flags: 0,
+                    ...testMediaAttachment,
                     url: "https://fluxerusercontent.com/attachments/1/file.bin",
                 }
                 test.rest.respond(
@@ -1052,17 +1040,14 @@ test("nativeAttachmentStream and scoped openAttachmentStream never leak media sl
                     () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
                 )
 
-                for (let yields = 0; yields < 24; yields++) {
-                    const fiber = yield* Effect.forkChild(
-                        test.client.attachments
-                            .stream(mediaAttachment, { maxBytes: 1024 })
-                            .pipe(Stream.runDrain, Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
-                    )
-                    for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                    yield* Fiber.interrupt(fiber)
-                    expect(test.client.diagnostics().rest.activeRequests).toBe(0)
-                    expect(test.client.diagnostics().rest.queuedRequests).toBe(0)
-                }
+                yield* interruptAcrossYields(
+                    24,
+                    () => test.client.attachments.stream(mediaAttachment, { maxBytes: 1024 }).pipe(Stream.runDrain),
+                    () => {
+                        expect(test.client.diagnostics().rest.activeRequests).toBe(0)
+                        expect(test.client.diagnostics().rest.queuedRequests).toBe(0)
+                    },
+                )
 
                 const chunks = yield* test.client.attachments
                     .stream(mediaAttachment, { maxBytes: 1024 })
@@ -1101,16 +1086,11 @@ test("keepTypingOperation never leaks host.typing entries when tasks finish befo
             expect(typing.size).toBe(0)
 
             // 3. Interrupted task across op boundaries
-            for (let yields = 0; yields < 8; yields++) {
-                const fiber = yield* Effect.forkChild(
-                    keepTypingOperation(host, sendTyping, "20", Effect.never).pipe(
-                        Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
-                    ),
-                )
-                for (let step = 0; step < yields; step++) yield* Effect.yieldNow
-                yield* Fiber.interrupt(fiber)
-                expect(typing.size).toBe(0)
-            }
+            yield* interruptAcrossYields(
+                8,
+                () => keepTypingOperation(host, sendTyping, "20", Effect.never),
+                () => expect(typing.size).toBe(0),
+            )
         }),
     )
 })
@@ -1143,15 +1123,6 @@ test("concurrent and repeated shutdown on InstanceResolver, OAuthOwner and Webho
         return { http, reading, cancelStarted, releaseCancel }
     }
 
-    const expectDieDefect = (exit: Exit.Exit<void, never>, defect: Error) => {
-        expect(Exit.isFailure(exit)).toBe(true)
-        if (Exit.isFailure(exit)) {
-            expect(Cause.hasDies(exit.cause)).toBe(true)
-            const die = exit.cause.reasons.find((reason) => reason._tag === "Die")
-            expect(die?._tag === "Die" && die.defect).toBe(defect)
-        }
-    }
-
     // 1. InstanceResolver
     await Effect.runPromise(
         Effect.scoped(
@@ -1160,27 +1131,7 @@ test("concurrent and repeated shutdown on InstanceResolver, OAuthOwner and Webho
                 const defect = new Error("instance-discovery-cleanup-defect")
                 const fixture = makeDefectingDiscovery(defect)
                 const resolver = new InstanceResolver(config, scope, { http: fixture.http })
-                const resolving = yield* Effect.forkChild(Effect.exit(resolver.resolve()))
-                yield* Effect.promise(() => fixture.reading.promise)
-
-                let firstDone = false
-                let secondDone = false
-                const first = yield* Effect.forkChild(
-                    Effect.exit(resolver.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (firstDone = true)))),
-                )
-                const second = yield* Effect.forkChild(
-                    Effect.exit(resolver.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (secondDone = true)))),
-                )
-                yield* Effect.promise(() => fixture.cancelStarted.promise)
-                for (let step = 0; step < 5; step++) yield* Effect.yieldNow
-                expect(firstDone).toBe(false)
-                expect(secondDone).toBe(false)
-
-                fixture.releaseCancel.resolve()
-                const [exit1, exit2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
-                const late = yield* Effect.exit(resolver.shutdown())
-                yield* Fiber.join(resolving)
-                for (const exit of [exit1, exit2, late]) expectDieDefect(exit, defect)
+                yield* assertConcurrentShutdownDefect(fixture, defect, resolver.resolve(), () => resolver.shutdown())
             }),
         ),
     )
@@ -1193,27 +1144,9 @@ test("concurrent and repeated shutdown on InstanceResolver, OAuthOwner and Webho
                 const defect = new Error("oauth-discovery-cleanup-defect")
                 const fixture = makeDefectingDiscovery(defect)
                 const owner = new OAuthOwner("1", "secret", config, scope, logging, fixture.http)
-                const pending = yield* Effect.forkChild(Effect.exit(owner.fetchIdentity("access-token")))
-                yield* Effect.promise(() => fixture.reading.promise)
-
-                let firstDone = false
-                let secondDone = false
-                const first = yield* Effect.forkChild(
-                    Effect.exit(owner.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (firstDone = true)))),
+                yield* assertConcurrentShutdownDefect(fixture, defect, owner.fetchIdentity("access-token"), () =>
+                    owner.shutdown(),
                 )
-                const second = yield* Effect.forkChild(
-                    Effect.exit(owner.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (secondDone = true)))),
-                )
-                yield* Effect.promise(() => fixture.cancelStarted.promise)
-                for (let step = 0; step < 5; step++) yield* Effect.yieldNow
-                expect(firstDone).toBe(false)
-                expect(secondDone).toBe(false)
-
-                fixture.releaseCancel.resolve()
-                const [exit1, exit2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
-                const late = yield* Effect.exit(owner.shutdown())
-                yield* Fiber.join(pending)
-                for (const exit of [exit1, exit2, late]) expectDieDefect(exit, defect)
             }),
         ),
     )
@@ -1229,27 +1162,7 @@ test("concurrent and repeated shutdown on InstanceResolver, OAuthOwner and Webho
                     { id: "100", token: "webhook-token", instance: { url: "https://fluxer.test" } },
                     true,
                 )
-                const pending = yield* Effect.forkChild(Effect.exit(owner.instance.resolve()))
-                yield* Effect.promise(() => fixture.reading.promise)
-
-                let firstDone = false
-                let secondDone = false
-                const first = yield* Effect.forkChild(
-                    Effect.exit(owner.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (firstDone = true)))),
-                )
-                const second = yield* Effect.forkChild(
-                    Effect.exit(owner.shutdown()).pipe(Effect.tap(() => Effect.sync(() => (secondDone = true)))),
-                )
-                yield* Effect.promise(() => fixture.cancelStarted.promise)
-                for (let step = 0; step < 5; step++) yield* Effect.yieldNow
-                expect(firstDone).toBe(false)
-                expect(secondDone).toBe(false)
-
-                fixture.releaseCancel.resolve()
-                const [exit1, exit2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)])
-                const late = yield* Effect.exit(owner.shutdown())
-                yield* Fiber.join(pending)
-                for (const exit of [exit1, exit2, late]) expectDieDefect(exit, defect)
+                yield* assertConcurrentShutdownDefect(fixture, defect, owner.instance.resolve(), () => owner.shutdown())
             }),
         )
     } finally {

@@ -1052,3 +1052,69 @@ test("prettyLine renders hint and payload rails, distinct styles, deduped handle
     expect(adversarial).not.toMatch(/\x1b\[/)
     expect(adversarial).toContain("Line1\\nSPOOFED\\rOverwrite")
 })
+
+test("errorText sanitizes CR, OSC and non-CSI escapes and keeps multiline bold styling scoped per line", () => {
+    vi.stubEnv("TERM", "xterm-256color")
+    const adversarialMessage =
+        "Line 1\u001b]0;spoofed-title\u0007\r\nLine 2\rFakeOverwrite\n\u001b]8;;https://evil.test\u001b\\Click\u001b]8;;\u001b\\ \u001bc\u001b(B\u001b7clean"
+    const entry: LogRecord = {
+        time: "2026-12-01T00:00:00.000Z",
+        level: "error",
+        category: "events",
+        code: "events.handlerFailed",
+        message: "The messageCreate handler failed",
+        error: { origin: "application", name: "Error", message: adversarialMessage },
+    }
+
+    const plain = prettyLine(entry, false)
+    expect(plain).not.toContain("\r")
+    expect(plain).not.toContain("\u001b")
+    expect(plain).not.toContain("spoofed-title")
+    expect(plain).not.toContain("evil.test")
+    const plainLines = plain.split("\n")
+    expect(plainLines).toHaveLength(4)
+    expect(plainLines[1]).toBe("    Error: Line 1")
+    expect(plainLines[2]).toBe("      Line 2\\rFakeOverwrite")
+    expect(plainLines[3]).toBe("      Click clean")
+
+    const colored = prettyLine(entry, true)
+    expect(colored).not.toContain("\r")
+    expect(colored).not.toContain("spoofed-title")
+    expect(colored).not.toContain("evil.test")
+    const coloredLines = colored.split("\n")
+    expect(coloredLines).toHaveLength(4)
+    // Each error line has its own gutter rail and opens and closes bold styling on that line so prefixing never bleeds
+    for (const line of coloredLines.slice(1)) {
+        expect(line).toMatch(/[│|]/)
+        // oxlint-disable-next-line no-control-regex -- Verifies bold styling opens and closes on each line
+        expect(line).toMatch(/\u001b\[1m[^\n]+\u001b\[0m$/)
+    }
+    expect(coloredLines[2]).toContain("Line 2\\rFakeOverwrite")
+    expect(coloredLines[3]).toContain("Click clean")
+})
+
+test("FLUXERLY_LOG_COLOR ignores Object.prototype property names with sdk.unknownEnvironmentValue", () => {
+    const stdoutTerminal = Object.getOwnPropertyDescriptor(process.stdout, "isTTY")
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true })
+    try {
+        vi.stubEnv("FLUXERLY_LOG_FORMAT", "pretty")
+        vi.stubEnv("NO_COLOR", undefined)
+        vi.stubEnv("FORCE_COLOR", undefined)
+        for (const value of ["constructor", "__proto__", "toString", "valueOf"]) {
+            vi.stubEnv("FLUXERLY_LOG_COLOR", value)
+            const captured = collect()
+            captured.logger.banners()
+            expect(captured.records).toEqual([
+                expect.objectContaining({
+                    level: "warn",
+                    code: "sdk.unknownEnvironmentValue",
+                    fields: expect.objectContaining({ variable: "FLUXERLY_LOG_COLOR" }),
+                }),
+            ])
+            expect(captured.logger.consoleFormat("stdout")).toEqual({ format: "pretty", color: false })
+        }
+    } finally {
+        if (stdoutTerminal) Object.defineProperty(process.stdout, "isTTY", stdoutTerminal)
+        else delete (process.stdout as { isTTY?: boolean }).isTTY
+    }
+})

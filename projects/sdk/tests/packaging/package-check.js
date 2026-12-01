@@ -1225,13 +1225,12 @@ try {
     const stagedFiles = JSON.parse(readFileSync(staged.manifestPath, "utf8")).npm
     const files = stagedFiles.map((file) => file.path)
     // A ceiling about a fifth above the current size catches accidental duplication, such as embedded map sources.
-    // Raise it deliberately when the SDK itself grows. It last grew from about 12.0 MB to 12.7 MB with the types
-    // generated from Fluxer's documents: The REST routes client.rest.call checks (src/rest-routes.ts, about 0.37 MB
-    // with its declarations and map) and the gateway payload types of the raw event (about 0.29 MB)
+    // Raise it deliberately when the SDK itself grows. In 1004.0.0 it grew with gateway voice signaling, multi-event
+    // ordered queues, command guards and confirmation prompts, structured logging upgrades and expanded CLI diagnostics
     const unpackedBytes = stagedFiles.reduce((total, file) => total + file.size, 0)
     assert.ok(
-        unpackedBytes <= 15_200_000,
-        `The npm package unpacks to ${unpackedBytes} bytes, above the 15.2 MB ceiling`,
+        unpackedBytes <= 18_000_000,
+        `The npm package unpacks to ${unpackedBytes} bytes, above the 18.0 MB ceiling`,
     )
     for (const entry of ["index", "effect", "testing", "effect-testing", "cache", "application", "sharding"]) {
         for (const extension of ["js", "js.map", "d.ts", "d.ts.map"]) {

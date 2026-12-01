@@ -2,6 +2,7 @@ import { setImmediate as turn } from "node:timers/promises"
 import { Cause, Deferred, Effect, Exit, Scope } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { Client, FailureReport, LogRecord } from "../../src/index.js"
+import { FluxerlyError } from "../../src/errors.js"
 import { createTestClient } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import type { Client as NativeClient } from "../../src/effect.js"
@@ -493,4 +494,56 @@ test('FailureReport.describe supports { color: true } and { color: "auto" } whil
         if (stderrTerminal) Object.defineProperty(process.stderr, "isTTY", stderrTerminal)
         else delete (process.stderr as { isTTY?: boolean }).isTTY
     }
+})
+
+test("FailureReport.describe({ color: true }) masks before ANSI styling so prose and resets stay intact", async () => {
+    class DetailSecretError extends FluxerlyError {
+        readonly _tag = "DetailSecretError"
+    }
+    const clientSecret = "customClientCanarySecretValue99"
+    const webhookSecret = "webhookSecretCanaryValue88"
+    const signedSecret = "signedHashCanaryValue77"
+    const seen: FailureReport[] = []
+    const stub = createTestClient({
+        token: clientSecret,
+        onError: (report) => {
+            seen.push(report)
+        },
+    })
+    onTestFinished(() => stub.shutdown())
+    const errors = [
+        new Error("Invalid token: missing"),
+        new Error(`Webhook failed at https://fluxer.com/api/v1/webhooks/123/${webhookSecret}`),
+        new Error(`Signed link failed at https://media.fluxer.test/a.png?ex=1&hm=${signedSecret}`),
+        new DetailSecretError("Detail check failed", {
+            code: "test.detailSecret",
+            details: { note: `carried ${clientSecret}` },
+        }),
+    ]
+    stub.client.on("typingStart", (event) => {
+        throw errors[event.timestamp - 1]
+    })
+    await stub.ready()
+    for (let index = 1; index <= errors.length; index++) stub.emit("TYPING_START", typing(index))
+    await stub.idle()
+    await vi.waitFor(() => expect(seen).toHaveLength(errors.length))
+
+    // Prose like "Invalid token: missing" must stay readable rather than matching the trailing ANSI reset as a digit
+    const proseColored = seen[0]!.describe({ color: true })
+    expect(proseColored).toContain("\u001b[1mInvalid token: missing\u001b[0m")
+    expect(proseColored).not.toContain("[redacted]")
+
+    // Webhook and signed URL errors redact secrets while keeping closing ANSI resets intact
+    const webhookColored = seen[1]!.describe({ color: true })
+    expect(webhookColored).not.toContain(webhookSecret)
+    expect(webhookColored).toContain("[redacted]\u001b[0m")
+
+    const signedColored = seen[2]!.describe({ color: true })
+    expect(signedColored).not.toContain(signedSecret)
+    expect(signedColored).toContain("hm=[redacted]\u001b[0m")
+
+    // SDK error details also mask client secrets before ANSI wrapping
+    const detailColored = seen[3]!.describe({ color: true })
+    expect(detailColored).not.toContain(clientSecret)
+    expect(detailColored).toContain(`note=${"\u001b[0m"}carried [redacted]`)
 })

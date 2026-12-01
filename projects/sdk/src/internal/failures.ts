@@ -150,16 +150,13 @@ export function makeReport(input: ReportInput, secrets: readonly string[] = []):
         ...(input.message === undefined ? {} : { message: input.message }),
         describe: (options?: { readonly color?: boolean | "auto" }) => {
             const color = options?.color === "auto" ? supportsTerminalColor(process.stderr) : options?.color === true
-            return maskText(
-                [
-                    `${subject(input)}${context(input)}`,
-                    errorText(errorInfo(error, origin, secrets), "  ", true, "", color),
-                    ...otherFailures(cause, error).map((other) =>
-                        errorText(errorInfo(other, origin, secrets), "  ", true, "Also failed: ", color),
-                    ),
-                ].join("\n"),
-                secrets,
-            )
+            return [
+                maskText(`${subject(input)}${context(input)}`, secrets),
+                errorText(errorInfo(error, origin, secrets), "  ", true, "", color, secrets),
+                ...otherFailures(cause, error).map((other) =>
+                    errorText(errorInfo(other, origin, secrets), "  ", true, "Also failed: ", color, secrets),
+                ),
+            ].join("\n")
         },
     })
 }

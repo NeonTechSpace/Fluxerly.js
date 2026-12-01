@@ -558,7 +558,7 @@ export function createTestBot<
         /** Skip bot-authored messageCreate and messageUpdate events in the handlers, as in runBot. Defaults to true */
         readonly ignoreBots?: boolean
         /** Prefix commands, as in runBot */
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown, G>
+        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, unknown, unknown, G>
         /** Startup work that ready runs before connecting, as in runBot */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
         /** Token passed to the client, never sent anywhere. Omit it or pass undefined to use the fixture token */

@@ -124,8 +124,9 @@ export type BotCommandEntries<S> = Readonly<
 
 /**
  * The services required by the router-level callbacks of a runBot commands option O: A prefix resolver, onReject,
- * each use middleware, onUnmatched and onError. runBot, defineBot and createTestBot add them to their own requirements.
- * A text prefix, a reply setting such as onReject "reply", and a callback that returns no Effect require nothing
+ * each use middleware, onUnmatched, onError and partitionReady. The functions runBot, defineBot and createTestBot add
+ * them to their own requirements. A text prefix, a reply setting such as onReject "reply", and a callback that returns
+ * no Effect require nothing
  *
  * @category Commands
  */
@@ -133,7 +134,7 @@ export type BotCommandCallbackServices<O> =
     // Each member of a union of options is read on its own, so a callback that only some members have still counts
     O extends unknown
         ?
-              | O[keyof O & ("prefix" | "onReject" | "onUnmatched" | "onError")]
+              | O[keyof O & ("prefix" | "onReject" | "onUnmatched" | "onError" | "partitionReady")]
               | (O[keyof O & "use"] & readonly unknown[])[number] extends infer Callback
             ? Callback extends (...args: never[]) => infer Returned
                 ? Returned extends Effect.Effect<unknown, unknown, infer R>
@@ -514,7 +515,15 @@ export function defineBot<
         /** Event handlers, as in runBot */
         readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
         /** Prefix commands, as in runBot */
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown, G>
+        readonly commands?: BotCommandsOptions<
+            SelectedMessage<F>,
+            S,
+            C,
+            RouterServices,
+            [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
+            unknown,
+            G
+        >
         /** Startup work before the gateway connects, as in runBot */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
@@ -612,7 +621,7 @@ export function runBot<
 >(
     options: Omit<BotOptions<unknown, unknown, OptionsError, OptionsServices, F>, "events" | "commands" | "setup"> & {
         readonly events?: Events & Record<Exclude<keyof Events, EventName>, never>
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, ReadyServices, unknown, G>
+        readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, C, RouterServices, unknown, unknown, G>
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
     } & {
         /**

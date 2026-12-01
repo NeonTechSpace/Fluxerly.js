@@ -100,7 +100,7 @@ if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot
 
 - Guards and stages: `guards.guildOnly()`, `dmOnly()`, `ownerOnly(ids?)`, `guildOwnerOnly()`, `requirePermissions(names)`, `requireBotPermissions(names)`, `requireRoles(roleIds, options?)` and post-parse `canManage(argumentName, options?)` in `afterParse`. Community guards narrow `context.message.guildId` to `string` across `afterParse`, `cooldown.key` and `execute`
 - Arguments and command context: Argument schemas support `default` (`text`, `boolean`, `choice`, `custom`), `minLength`/`maxLength` (`text`) and `caseInsensitive` (`choice`). Cooldowns use `{ durationMs, per: "user" | "channel" | "guild" }`. Context provides `help()` (including focused `help({ command })`), `sendHelp()`, `confirm(prompt, options?)`, `paginate(pages)`, `client` and `signal`
-- Lifecycle and multi-event queues: `runBot` skips bot messages (`ignoreBots: false` disables), stops cleanly on SIGINT and SIGTERM (`processSignals: false` disables), logs fatal failures once and sets exit code 1. Use `client.onMany(events, handler, { partition })` for shared per-key ordered queues (including `threadMemberUpdate`) and `using` (`Symbol.dispose`) or `close()` on `ScheduledTask`
+- Lifecycle and multi-event queues: The `runBot` function skips bot messages (`ignoreBots: false` disables), stops cleanly on SIGINT and SIGTERM (`processSignals: false` disables), logs fatal failures once and sets exit code 1. Use `client.onMany(events, handler, { partition })` for shared per-key ordered queues (including `threadMemberUpdate`) and `using` (`Symbol.dispose`) or `close()` on `ScheduledTask`
 - Builders and helpers: Pass `MessageBuilder` (`.tts()`, `.nonce()`, `.suppressEmbeds()`, `.suppressNotifications()`, dynamic `addEmbeds`) directly to sends and replies, and use `EmbedBuilder.from`, `.clone()` and `.image(url)` / `.thumbnail(url)` / `.footer(text)`. Helpers include `permissionBits.overwrite`, `format`, `links`, `snowflakes`, `display`, `assets`, `text` and `colors` (keep IDs as decimal strings)
 - Attachments, collectors and lookups: Use `client.attachments.download(attachment, { maxBytes })` or `client.attachments.stream(attachment, { maxBytes })`, `client.messages.collect`, `collectReactions` (emoji arrays and opt-in `includeRemovals`), `confirm`, `client.roles.fetchCanManage` and `client.members.fetchCanManage` (with `preferCache`), `client.gateway.fetchBot`, `client.application.fetchPublic`, `oauth.createState()` and `oauthClient.request`
 
@@ -184,13 +184,13 @@ First codes to search for in logs:
 
 | Code                        | Meaning                                                                           | First place to check                                             |
 | --------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `lifecycle.botFailed`       | `runBot` stopped on an unreported failure and set exit code 1                     | `error.code`, `error.hint`, `error.retryable`                    |
+| `lifecycle.botFailed`       | The `runBot` function stopped on an unreported failure and set exit code 1        | `error.code`, `error.hint`, `error.retryable`                    |
 | `lifecycle.connectionEnded` | A shard stopped permanently                                                       | `closeCode`, `shardId`, `error.hint`                             |
 | `rest.rejected`             | Fluxer rejected a token or permission (HTTP 401/403 or invalid webhook token 404) | `requestId`, `route`, `status`, `hint`, `fields.apiError`        |
 | `rest.responseRejected`     | A 2xx Fluxer response did not match the expected shape                            | `requestId`, `route`, `status`, `fields.field`                   |
 | `rest.busy`                 | Local REST queue or upload byte budget is full                                    | `fields.budget`, `fields.queuedRequests`, `hint`                 |
 | `ratelimit.wait`            | A 429 response paused a route or the whole client                                 | `requestId`, `route`, `delayMs`, `fields.pause`, `fields.global` |
-| `gateway.dispatchRejected`  | A gateway dispatch failed validation and was skipped                              | `shardId`, `fields.field`, `fields.type`                         |
+| `gateway.dispatchRejected`  | A gateway dispatch failed validation and was skipped                              | `shardId`, `fields.field`, `fields.dispatch`                     |
 | `events.handlerFailed`      | An event handler failed without `onError`                                         | `event`, `subscriptionId`, `error.code`, `error.hint`            |
 | `events.dropped`            | A full subscription queue dropped an event                                        | `event`, `subscriptionId`, `hint`                                |
 | `commands.failed`           | A prefix command failed without `onError`                                         | `command`, `error.code`, `error.hint`, `error.validationErrors`  |
@@ -199,7 +199,7 @@ Offline diagnostics and catalogues:
 
 - CLI: `fluxerly doctor --json --strict`, `fluxerly triage --print`, `fluxerly triage --json`, `fluxerly triage --log - --print` and `fluxerly triage --run "..." --timeout 60s`
 - Local catalogue: `node_modules/@neontechspace/fluxerly/src/internal/code-catalogue.ts`
-- Online catalogue: https://fluxerly.neontechspace.com/docs/codes.md
+- Online catalogue: https://fluxerly.neontechspace.com/docs/codes/
 
 ## Effect entry point
 
@@ -227,7 +227,7 @@ export function sendWithEffect(token: string, channelId: string, content: string
 Read installed declarations first under `node_modules/@neontechspace/fluxerly/agents/AGENTS.md`, `dist/api/default/*.d.ts`, `dist/api/effect/*.d.ts`, `dist/testing.d.ts` and `dist/effect-testing.d.ts`. Online AI docs live at:
 
 - [Task index](https://fluxerly.neontechspace.com/docs/where-do-i.md)
-- [Error and log codes](https://fluxerly.neontechspace.com/docs/codes.md)
+- [Error and log codes](https://fluxerly.neontechspace.com/docs/codes/)
 - [JS/TS client methods by task](https://fluxerly.neontechspace.com/docs/api/tasks-js.md)
 - [Effect client methods by task](https://fluxerly.neontechspace.com/docs/api/tasks-effect.md)
 - [Every client method by task](https://fluxerly.neontechspace.com/docs/api/tasks.md)

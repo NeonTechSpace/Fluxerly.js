@@ -15,7 +15,7 @@ import type * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
-import { withOwnedWorker } from "../client/ownership.js"
+import { omitOwnedWorker, withOwnedWorker } from "../client/ownership.js"
 import {
     logHandlerReport,
     makeReport,
@@ -29,7 +29,7 @@ import {
 import type { ClientLogger } from "../logging.js"
 import { metrics } from "../metrics.js"
 import { emitObservation, failureFacts, observing } from "../observer.js"
-import { RejectionScope, withRejectionScope, type CallbackRuns } from "../rejection-scope.js"
+import { omitRejectionScope, RejectionScope, withRejectionScope, type CallbackRuns } from "../rejection-scope.js"
 import {
     invocationOutcomes,
     invokeWithMiddleware,
@@ -111,7 +111,7 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
         let hooks: HookQueue | undefined
         const context =
             onError !== undefined || partitionReady !== undefined
-                ? ((yield* Effect.context<R2>()) as Context.Context<never>)
+                ? omitRejectionScope(omitOwnedWorker((yield* Effect.context<R2>()) as Context.Context<never>))
                 : undefined
         if (reports !== undefined) hooks = reports
         else if (onError !== undefined) {
@@ -488,9 +488,14 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
             source.finish(Exit.interrupt())
             return source
         }
-        // Effect.forkIn retains the registration caller's context, with no hidden native runPromise or detached runtime
+        // Effect.forkIn retains the registration caller's services while dropping any live handler worker/rejection state
         // Install closure before enabling interruption, including cancellation before the first fiber turn
-        const fiber = yield* Effect.forkIn(program, scope, { uninterruptible: true })
+        const fiber = yield* Effect.forkIn(program, scope, { uninterruptible: true }).pipe(
+            Effect.updateContext(
+                (current: Context.Context<R | R2>) =>
+                    omitRejectionScope(omitOwnedWorker(current as Context.Context<never>)) as Context.Context<R | R2>,
+            ),
+        )
         source.manage(() => fiber.interruptUnsafe())
         return source
     })

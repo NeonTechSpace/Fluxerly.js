@@ -6,6 +6,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -16,13 +17,14 @@ import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { EventName } from "#sdk/events"
 import type { MessageCore, MessageReference } from "#sdk/messages"
 import type { ClientOwner } from "./client.js"
-import { withOwnedWorker } from "./client/ownership.js"
+import { omitOwnedWorker, withOwnedWorker } from "./client/ownership.js"
 import { inputGatewayId, record } from "./decode/primitives.js"
 import { readCaller, readInput, thrownCause } from "./defects.js"
 import { messageIds, primaryError, type FailureReporter } from "./failures.js"
 import { discardInvalidCallbackReturn } from "./invalid-callback-return.js"
 import type { ClientLogger } from "./logging.js"
 import type { LogicalScheduler, LogicalTimer } from "./logical-scheduler.js"
+import { omitRejectionScope } from "./rejection-scope.js"
 
 /** Successful stop condition shared by message and reaction collectors */
 type CollectorEndReason = "limit" | "timeout" | "idle" | "stopped"
@@ -229,7 +231,13 @@ export class CollectorEngine<
                 Effect.interruptible,
                 Effect.onExit((exit) => Effect.sync(() => engine.#workerFinished(exit))),
             )
-            engine.#worker = yield* Effect.forkIn(work, owner.scope, { uninterruptible: true })
+            // Drop any live handler worker/rejection state at fork time so callbacks neither inherit nor pin it
+            engine.#worker = yield* Effect.forkIn(work, owner.scope, { uninterruptible: true }).pipe(
+                Effect.updateContext(
+                    (current: Context.Context<R>) =>
+                        omitRejectionScope(omitOwnedWorker(current as Context.Context<never>)) as Context.Context<R>,
+                ),
+            )
         })
     }
 

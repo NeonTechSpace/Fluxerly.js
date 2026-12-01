@@ -385,10 +385,14 @@ export function otherFailures(cause: Cause.Cause<unknown> | undefined, error: un
  * only the stack and cause, its stack also lists each member with its cause chain and nested members right after its
  * first line
  */
-function maskedError(info: ErrorInfo): Error {
-    const options = info.cause ? { cause: maskedError(info.cause) } : undefined
+function maskedError(info: ErrorInfo, secrets: readonly string[] = []): Error {
+    const options = info.cause ? { cause: maskedError(info.cause, secrets) } : undefined
     const error = info.errors
-        ? new AggregateError(info.errors.map(maskedError), info.message, options)
+        ? new AggregateError(
+              info.errors.map((member) => maskedError(member, secrets)),
+              info.message,
+              options,
+          )
         : new Error(info.message, options)
     Object.defineProperty(error, "name", { value: info.name, configurable: true, writable: true, enumerable: false })
     if (info.code !== undefined) Object.defineProperty(error, "code", { value: info.code, enumerable: true })
@@ -396,7 +400,8 @@ function maskedError(info: ErrorInfo): Error {
     const stack = info.stack ?? first
     // Each member prints with its code, hint, cause chain and nested members, as the readable description shows them
     const members = info.errors?.map(
-        (member, index) => `    [errors][${index}]: ${errorText(member, "", false).replaceAll("\n", "\n      ")}`,
+        (member, index) =>
+            `    [errors][${index}]: ${errorText(member, "", false, "", false, secrets).replaceAll("\n", "\n      ")}`,
     )
     // Effect's printer keeps the lines after the first one up to the first Effect frame, so the members come first
     error.stack = members?.length
@@ -408,7 +413,7 @@ function maskedError(info: ErrorInfo): Error {
 /** The value a native log record shows in place of a failure or defect: Masked text or a masked Error copy */
 function maskedValue(value: unknown, secrets: readonly string[]): unknown {
     if (typeof value === "string") return maskText(value, secrets)
-    return maskedError(errorInfo(value, "sdk", secrets))
+    return maskedError(errorInfo(value, "sdk", secrets), secrets)
 }
 
 /** A Cause with every failure and defect replaced by its masked copy, keeping interruptions and annotations */
@@ -467,12 +472,13 @@ function internalStack(info: ErrorInfo): boolean {
 }
 
 /** Details are SDK facts without credentials, and they are masked like any other value on their way to text */
-function detailText(value: unknown): string {
-    return typeof value === "string" ? maskText(value) : maskPayload(value)
+function detailText(value: unknown, secrets: readonly string[] = []): string {
+    return typeof value === "string" ? maskText(value, secrets) : maskPayload(value, secrets)
 }
 
-// oxlint-disable-next-line no-control-regex -- Strips ANSI CSI/OSC escapes and stray ESC so untrusted strings cannot spoof terminal styling
-const terminalEscapePattern = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x1b/g
+const terminalEscapePattern =
+    // oxlint-disable-next-line no-control-regex -- Strips ANSI CSI, OSC, string and non-CSI escapes and stray ESC so untrusted text cannot spoof terminal styling
+    /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]+[0-~]|[0-~])|\x1b/g
 
 /** Strip raw ANSI escape sequences so untrusted text cannot inject terminal styling */
 function stripTerminalEscapes(text: string): string {
@@ -482,6 +488,32 @@ function stripTerminalEscapes(text: string): string {
 /** Sanitize text for a single log line by stripping ANSI escapes and escaping carriage returns and newlines */
 function sanitizeSingleLine(text: string): string {
     return stripTerminalEscapes(text).replace(/\r\n/g, "\\n").replace(/\r/g, "\\r").replace(/\n/g, "\\n")
+}
+
+/** Sanitize multi-line text by stripping ANSI escapes, normalizing CRLF and escaping lone CR before splitting on LF */
+function sanitizeMultiLine(text: string): readonly string[] {
+    return stripTerminalEscapes(text).replaceAll("\r\n", "\n").replaceAll("\r", "\\r").split("\n")
+}
+
+/** Format stack frames for display, collapsing consecutive SDK and Effect frames into summary lines */
+function collapsedStackLines(stack: string): readonly string[] {
+    const output: string[] = []
+    let hidden = 0
+    const flush = () => {
+        if (hidden > 0) output.push(`... ${hidden} SDK and Effect frame${hidden === 1 ? "" : "s"} hidden`)
+        hidden = 0
+    }
+    for (const frame of stack.split("\n")) {
+        if (!/^\s+at /.test(frame)) continue
+        if (internalFrame(frame)) {
+            hidden++
+            continue
+        }
+        flush()
+        output.push(sanitizeSingleLine(frame.trim()))
+    }
+    flush()
+    return output
 }
 
 const ansi = {
@@ -536,11 +568,43 @@ function styledValidationEntry(item: string): string {
     return `${ansi.yellow}${item.slice(0, colon + 1)}${ansi.reset}${item.slice(colon + 1)}`
 }
 
+function errorTheme(color: boolean, at: string, prefix: string, symbols: ReturnType<typeof logSymbols> | undefined) {
+    const nested = prefix.length > 0
+    const rail = color ? `${nested ? ansi.yellow : ansi.red}${symbols!.rail}${ansi.reset}` : ""
+    return {
+        lead: color ? `${at}${rail} ` : at,
+        blank: color ? `${at}${rail}` : at,
+        prefixText: nested ? (color ? `${ansi.boldYellow}${symbols!.cause} ${prefix}${ansi.reset}` : prefix) : "",
+        name: (safeName: string) =>
+            color ? `${ansi.boldRed}${nested ? "" : `${symbols!.error} `}${safeName}${ansi.reset}` : safeName,
+        code: (safeCode: string | undefined) =>
+            safeCode === undefined ? "" : color ? ` ${ansi.dim}[${safeCode}]${ansi.reset}` : ` [${safeCode}]`,
+        message: (line: string) => (color ? `${ansi.bold}${line}${ansi.reset}` : line),
+        hintLabel: color ? `${ansi.boldCyan}${symbols!.hint} Hint:${ansi.reset}` : "Hint:",
+        detailsLabel: color ? `${ansi.dim}Details:${ansi.reset}` : "Details:",
+        pair: (key: string, value: string) => (color ? `${ansi.dim}${key}=${ansi.reset}${value}` : `${key}=${value}`),
+        retryLabel: (safeRetry: string) =>
+            color
+                ? `${safeRetry.startsWith("Safe to retry") ? ansi.boldGreen : ansi.boldYellow}${symbols!.retry} Retry:${ansi.reset}`
+                : "Retry:",
+        validationHeading: color ? `${ansi.boldYellow}Validation:${ansi.reset}` : "Validation:",
+        validationItem: (item: string) => (color ? styledValidationEntry(item) : item),
+        frame: (frameLine: string) => (color ? `${ansi.dim}${frameLine}${ansi.reset}` : frameLine),
+    }
+}
+
 /** Readable multi-line text for an ErrorInfo, indented for console output: Title, hint, safe details and stack frames
  * for each error in the cause chain. Consecutive frames inside the SDK and Effect collapse into one line, and SDK
  * errors other than SdkDefect and ConfigurationError print no frames. JSON output keeps the full stack
  */
-export function errorText(info: ErrorInfo, indent = "    ", stack = true, label = "", color = false): string {
+export function errorText(
+    info: ErrorInfo,
+    indent = "    ",
+    stack = true,
+    label = "",
+    color = false,
+    secrets: readonly string[] = [],
+): string {
     const lines: string[] = []
     const symbols = color ? logSymbols(supportsTerminalUnicode()) : undefined
     const add = (start: ErrorInfo, at: string, startLabel: string) => {
@@ -549,7 +613,7 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
         while (current) {
             const safeName = sanitizeSingleLine(current.name)
             const safeCode = current.code === undefined ? undefined : sanitizeSingleLine(current.code)
-            const safeMessage = stripTerminalEscapes(current.message)
+            const messageLines = sanitizeMultiLine(current.message)
             const safeHint = current.hint ? sanitizeSingleLine(current.hint) : undefined
             const retry = retryLineFor(current)
             const safeRetry = retry === undefined ? undefined : sanitizeSingleLine(retry)
@@ -558,84 +622,33 @@ export function errorText(info: ErrorInfo, indent = "    ", stack = true, label 
                       .map((item) => formatValidationEntry(item))
                       .filter((line): line is string => line !== undefined)
                 : []
-            if (!color) {
-                const title = `${safeName}${safeCode === undefined ? "" : ` [${safeCode}]`}: ${safeMessage}`
-                lines.push(`${at}${prefix}${title}`)
-                if (safeHint) lines.push(`${at}  Hint: ${safeHint}`)
-                const details = Object.entries(current.details ?? {})
-                if (details.length)
-                    lines.push(
-                        `${at}  Details: ${details.map(([key, value]) => `${sanitizeSingleLine(key)}=${sanitizeSingleLine(detailText(value))}`).join(" ")}`,
+            const theme = errorTheme(color, at, prefix, symbols)
+
+            lines.push(
+                `${theme.lead}${theme.prefixText}${theme.name(safeName)}${theme.code(safeCode)}: ${theme.message(messageLines[0]!)}`,
+            )
+            for (let index = 1; index < messageLines.length; index++) {
+                const continuation = messageLines[index]!
+                lines.push(continuation.length > 0 ? `${theme.lead}  ${theme.message(continuation)}` : theme.blank)
+            }
+            if (safeHint) lines.push(`${theme.lead}  ${theme.hintLabel} ${safeHint}`)
+            const details = Object.entries(current.details ?? {})
+            if (details.length) {
+                const pairs = details
+                    .map(([key, value]) =>
+                        theme.pair(sanitizeSingleLine(key), sanitizeSingleLine(detailText(value, secrets))),
                     )
-                if (safeRetry) lines.push(`${at}  Retry: ${safeRetry}`)
-                if (validation.length > 0) {
-                    lines.push(`${at}  Validation:`)
-                    for (const item of validation) lines.push(`${at}    ${item}`)
-                }
-                if (stack && current.stack && !internalStack(current)) {
-                    let hidden = 0
-                    const flush = () => {
-                        if (hidden > 0)
-                            lines.push(`${at}  ... ${hidden} SDK and Effect frame${hidden === 1 ? "" : "s"} hidden`)
-                        hidden = 0
-                    }
-                    for (const frame of current.stack.split("\n").filter((line) => /^\s+at /.test(line))) {
-                        if (internalFrame(frame)) {
-                            hidden++
-                            continue
-                        }
-                        flush()
-                        lines.push(`${at}  ${sanitizeSingleLine(frame.trim())}`)
-                    }
-                    flush()
-                }
-            } else {
-                const sym = symbols!
-                const nested = prefix.length > 0
-                const rail = `${nested ? ansi.yellow : ansi.red}${sym.rail}${ansi.reset}`
-                const lead = `${at}${rail} `
-                const prefixText = nested ? `${ansi.boldYellow}${sym.cause} ${prefix}${ansi.reset}` : ""
-                const codeText = safeCode === undefined ? "" : ` ${ansi.dim}[${safeCode}]${ansi.reset}`
-                const nameText = `${ansi.boldRed}${nested ? "" : `${sym.error} `}${safeName}${ansi.reset}`
-                lines.push(`${lead}${prefixText}${nameText}${codeText}: ${ansi.bold}${safeMessage}${ansi.reset}`)
-                if (safeHint) lines.push(`${lead}  ${ansi.boldCyan}${sym.hint} Hint:${ansi.reset} ${safeHint}`)
-                const details = Object.entries(current.details ?? {})
-                if (details.length) {
-                    const pairs = details
-                        .map(
-                            ([key, value]) =>
-                                `${ansi.dim}${sanitizeSingleLine(key)}=${ansi.reset}${sanitizeSingleLine(detailText(value))}`,
-                        )
-                        .join(" ")
-                    lines.push(`${lead}  ${ansi.dim}Details:${ansi.reset} ${pairs}`)
-                }
-                if (safeRetry) {
-                    const retryTone = safeRetry.startsWith("Safe to retry") ? ansi.boldGreen : ansi.boldYellow
-                    lines.push(`${lead}  ${retryTone}${sym.retry} Retry:${ansi.reset} ${safeRetry}`)
-                }
-                if (validation.length > 0) {
-                    lines.push(`${lead}  ${ansi.boldYellow}Validation:${ansi.reset}`)
-                    for (const item of validation) lines.push(`${lead}    ${styledValidationEntry(item)}`)
-                }
-                if (stack && current.stack && !internalStack(current)) {
-                    let hidden = 0
-                    const flush = () => {
-                        if (hidden > 0)
-                            lines.push(
-                                `${lead}  ${ansi.dim}... ${hidden} SDK and Effect frame${hidden === 1 ? "" : "s"} hidden${ansi.reset}`,
-                            )
-                        hidden = 0
-                    }
-                    for (const frame of current.stack.split("\n").filter((line) => /^\s+at /.test(line))) {
-                        if (internalFrame(frame)) {
-                            hidden++
-                            continue
-                        }
-                        flush()
-                        lines.push(`${lead}  ${ansi.dim}${sanitizeSingleLine(frame.trim())}${ansi.reset}`)
-                    }
-                    flush()
-                }
+                    .join(" ")
+                lines.push(`${theme.lead}  ${theme.detailsLabel} ${pairs}`)
+            }
+            if (safeRetry) lines.push(`${theme.lead}  ${theme.retryLabel(safeRetry)} ${safeRetry}`)
+            if (validation.length > 0) {
+                lines.push(`${theme.lead}  ${theme.validationHeading}`)
+                for (const item of validation) lines.push(`${theme.lead}    ${theme.validationItem(item)}`)
+            }
+            if (stack && current.stack && !internalStack(current)) {
+                for (const frameLine of collapsedStackLines(current.stack))
+                    lines.push(`${theme.lead}  ${theme.frame(frameLine)}`)
             }
             // The members of an AggregateError print under it, one level deeper
             for (const member of current.errors ?? []) add(member, `${at}  `, "Contains: ")
@@ -811,7 +824,7 @@ function prettyHeader(entry: LogRecord, color: boolean, sym: ReturnType<typeof l
 }
 
 /** One readable line per record, with key facts and indented hint, payload and error rails */
-export function prettyLine(entry: LogRecord, color: boolean): string {
+export function prettyLine(entry: LogRecord, color: boolean, secrets: readonly string[] = []): string {
     const topHint =
         typeof entry.hint === "string" && entry.hint.length > 0
             ? entry.hint
@@ -833,8 +846,9 @@ export function prettyLine(entry: LogRecord, color: boolean): string {
         )
     }
     if (entry.error) {
-        lines.push(errorText(entry.error, "    ", true, "", color))
-        for (const other of entry.otherErrors ?? []) lines.push(errorText(other, "    ", true, "Also failed: ", color))
+        lines.push(errorText(entry.error, "    ", true, "", color, secrets))
+        for (const other of entry.otherErrors ?? [])
+            lines.push(errorText(other, "    ", true, "Also failed: ", color, secrets))
     }
     return lines.join("\n")
 }
@@ -1271,7 +1285,7 @@ export class ClientLogger {
         try {
             const error = rank[entry.level] >= rank.warn
             const { format, color } = this.consoleFormat(error ? "stderr" : "stdout")
-            const text = format === "pretty" ? prettyLine(entry, color) : jsonLine(entry)
+            const text = format === "pretty" ? prettyLine(entry, color, this.#secrets) : jsonLine(entry)
             if (error) console.error(text)
             else console.log(text)
         } catch (error) {
@@ -1299,7 +1313,7 @@ export class ClientLogger {
                     annotations[`${prefix}validationErrors`] = JSON.stringify(error.validationErrors)
                 for (const [key, value] of Object.entries(error.details ?? {}))
                     annotations[`${prefix}${key}`] =
-                        typeof value === "object" && value !== null ? detailText(value) : value
+                        typeof value === "object" && value !== null ? detailText(value, this.#secrets) : value
             }
         }
         annotateError(entry.error, "fluxerly.error.")
@@ -1614,7 +1628,9 @@ export function loggingConfiguration(value: unknown, native: boolean): ClientLog
     const colorVariable = process.env.FLUXERLY_LOG_COLOR?.trim().toLowerCase()
     const environmentFormat = formatVariable === "pretty" || formatVariable === "json" ? formatVariable : undefined
     const environmentColor =
-        colorVariable === undefined ? undefined : colorValues[colorVariable as keyof typeof colorValues]
+        colorVariable !== undefined && Object.hasOwn(colorValues, colorVariable)
+            ? colorValues[colorVariable as keyof typeof colorValues]
+            : undefined
     // An empty variable counts as unset, and any other value that is not recognized gets one startup Warn
     const unknownEnvironment = [
         ...(formatVariable && environmentFormat === undefined

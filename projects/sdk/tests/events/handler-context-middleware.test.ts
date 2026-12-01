@@ -2,9 +2,14 @@ import { setImmediate as turn } from "node:timers/promises"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
-import type { Client, FailureReport, TypingStart } from "../../src/index.js"
+import type { Client, FailureReport, LogRecord, TypingStart } from "../../src/index.js"
 import type { EventContext, EventInvocation } from "../../src/events.js"
-import type { Client as NativeClient, FailureReport as NativeFailureReport } from "../../src/effect.js"
+import {
+    commands as nativeCommands,
+    type Client as NativeClient,
+    type FailureReport as NativeFailureReport,
+} from "../../src/effect.js"
+import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import type { ClientOwner } from "../../src/internal/client.js"
 import { currentOwnedWorker, type OwnedWorker } from "../../src/internal/client/ownership.js"
 import { clientServices } from "../../src/internal/client-registry.js"
@@ -649,4 +654,172 @@ test("native middleware registered inside a handler preserves registration servi
     offer(client, "3")
     await Effect.runPromise(Deferred.await(shutdownEntered))
     await vi.waitFor(() => expect(client.state).toBe("Closed"))
+})
+
+test("callbacks registered from inside a live native handler drop the registering handler's RejectionScope and emit 403 rest.rejected immediately", async () => {
+    const forbidden = () => ({ status: 403, body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" } })
+    const records: LogRecord[] = []
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const registrationScope = yield* Scope.make()
+                const test = yield* createNativeTestClient({
+                    gateway: { ignoredEvents: [] },
+                    logging: { dedupe: false, sink: (record) => void records.push(record) },
+                })
+                test.rest.respond("POST /channels/:id/messages", forbidden)
+
+                const channelId = test.fixtures.ids.channel
+                const registerChannelId = test.fixtures.nextId()
+                const subTargetChannelId = test.fixtures.nextId()
+                const targetMessageId = test.fixtures.nextId()
+                const registered = yield* Deferred.make<void>()
+                const releaseOuter = yield* Deferred.make<void>()
+                const taskDone = yield* Deferred.make<void>()
+                const readyDone = yield* Deferred.make<void>()
+                const subErrorDone = yield* Deferred.make<void>()
+                const routerErrorDone = yield* Deferred.make<void>()
+                const msgCollectorDone = yield* Deferred.make<void>()
+                const reactCollectorDone = yield* Deferred.make<void>()
+
+                let outerWorker: OwnedWorker | undefined
+                let outerRejection: RejectionScope | undefined
+                const observed = new Map<
+                    string,
+                    { readonly worker: OwnedWorker | undefined; readonly rejection: RejectionScope | undefined }
+                >()
+
+                const triggerForbidden = (label: string, done: Deferred.Deferred<void>) =>
+                    Effect.withFiber((fiber) =>
+                        Effect.gen(function* () {
+                            observed.set(label, {
+                                worker: currentOwnedWorker(fiber.context),
+                                rejection: fiberRejectionScope(fiber.context),
+                            })
+                            yield* Effect.exit(test.client.messages.send(channelId, { content: label }))
+                            yield* Deferred.succeed(done, undefined)
+                        }),
+                    )
+
+                yield* test.client.on("typingStart", (event) =>
+                    Effect.withFiber((fiber) =>
+                        Effect.gen(function* () {
+                            if (event.channelId !== registerChannelId) return
+                            outerWorker = currentOwnedWorker(fiber.context)
+                            outerRejection = fiberRejectionScope(fiber.context)
+
+                            yield* test.client.schedule(triggerForbidden("schedule", taskDone), { delayMs: 0 })
+
+                            yield* test.client
+                                .on(
+                                    "typingStart",
+                                    (inner) =>
+                                        inner.channelId === subTargetChannelId
+                                            ? Effect.fail(new Error("sub-failure"))
+                                            : Effect.void,
+                                    {
+                                        partition: (inner) => inner.channelId,
+                                        partitionReady: (key) =>
+                                            key === subTargetChannelId
+                                                ? triggerForbidden("partitionReady", readyDone)
+                                                : Effect.void,
+                                        onError: () => triggerForbidden("subscriptionOnError", subErrorDone),
+                                    },
+                                )
+                                .pipe(Scope.provide(registrationScope))
+
+                            const router = nativeCommands
+                                .create({ prefix: "!" })
+                                .register({ name: "boom", execute: () => Effect.fail(new Error("cmd-failure")) })
+                            yield* router
+                                .attach(test.client, {
+                                    onError: () => triggerForbidden("routerOnError", routerErrorDone),
+                                })
+                                .pipe(Scope.provide(registrationScope))
+
+                            yield* test.client.messages
+                                .collect(channelId, {
+                                    maxMessages: 1,
+                                    filter: (message) => message.content === "collect-msg",
+                                    onMessage: () => triggerForbidden("messageCollector", msgCollectorDone),
+                                })
+                                .pipe(Scope.provide(registrationScope))
+
+                            yield* test.client.messages
+                                .collectReactions(
+                                    { id: targetMessageId, channelId },
+                                    {
+                                        maxReactions: 1,
+                                        onReaction: () => triggerForbidden("reactionCollector", reactCollectorDone),
+                                    },
+                                )
+                                .pipe(Scope.provide(registrationScope))
+
+                            yield* Deferred.succeed(registered, undefined)
+                            // Keep the registering handler and its RejectionScope open while every registered callback runs
+                            yield* Deferred.await(releaseOuter)
+                        }),
+                    ),
+                )
+
+                yield* test.ready()
+                yield* test.emit("TYPING_START", typingWire(registerChannelId))
+                yield* Deferred.await(registered)
+                expect(outerWorker).toBeDefined()
+                expect(outerRejection).toBeDefined()
+
+                // Trigger every registered callback while the registering handler is still active
+                yield* test.emit("TYPING_START", typingWire(subTargetChannelId))
+                yield* test.emit(
+                    "MESSAGE_CREATE",
+                    test.fixtures.message({ id: test.fixtures.nextId(), channel_id: channelId, content: "!boom" }),
+                )
+                yield* test.emit(
+                    "MESSAGE_CREATE",
+                    test.fixtures.message({
+                        id: test.fixtures.nextId(),
+                        channel_id: channelId,
+                        content: "collect-msg",
+                    }),
+                )
+                yield* test.emit("MESSAGE_REACTION_ADD", {
+                    channel_id: channelId,
+                    message_id: targetMessageId,
+                    user_id: test.fixtures.ids.user,
+                    emoji: { name: "👍" },
+                })
+
+                yield* Effect.all([
+                    Deferred.await(taskDone),
+                    Deferred.await(readyDone),
+                    Deferred.await(subErrorDone),
+                    Deferred.await(routerErrorDone),
+                    Deferred.await(msgCollectorDone),
+                    Deferred.await(reactCollectorDone),
+                ])
+
+                // Every 403 rest.rejected Warn must already be emitted while the registering handler is still open
+                const rejectedBeforeOuterEnds = records.filter((record) => record.code === "rest.rejected")
+                expect(rejectedBeforeOuterEnds).toHaveLength(6)
+
+                for (const label of [
+                    "schedule",
+                    "partitionReady",
+                    "subscriptionOnError",
+                    "routerOnError",
+                    "messageCollector",
+                    "reactionCollector",
+                ]) {
+                    const entry = observed.get(label)
+                    expect(entry, label).toBeDefined()
+                    expect(entry!.rejection, `${label} must not inherit RejectionScope`).toBeUndefined()
+                    expect(entry!.worker, `${label} must not inherit registering OwnedWorker`).not.toBe(outerWorker)
+                }
+
+                yield* Deferred.succeed(releaseOuter, undefined)
+                yield* Scope.close(registrationScope, Exit.void)
+                expect(test.failures()).toEqual([])
+            }),
+        ),
+    )
 })

@@ -102,6 +102,48 @@ const defined = defineBot({ commands: unionOptions })
 export const definedRun = runBot({ token: undefined, ...defined })
 export const definedRequires: Assert<Equal<Requirements<typeof definedRun>, Database | Metrics>> = true
 
+// A union of command options whose members require distinct partitionReady services keeps every member's services
+type UnionPartitionReadyOptions =
+    | {
+          readonly prefix: string
+          readonly commands: typeof definitions
+          readonly partition: "channel"
+          readonly partitionReady: (key: string) => Effect.Effect<void, never, Database>
+      }
+    | {
+          readonly prefix: string
+          readonly commands: typeof definitions
+          readonly partition: "guild"
+          readonly partitionReady: (key: string) => Effect.Effect<void, never, Metrics>
+      }
+declare const unionReadyOptions: UnionPartitionReadyOptions
+
+export const directReady = runBot({ token: undefined, commands: unionReadyOptions })
+export const directReadyRequires: Assert<Equal<Requirements<typeof directReady>, Database | Metrics>> = true
+export const testedReady = createTestBot({ commands: unionReadyOptions })
+export const testedReadyRequires: Assert<Equal<Requirements<typeof testedReady>, Database | Metrics>> = true
+const definedReady = defineBot({ commands: unionReadyOptions })
+export const definedReadyRun = runBot({ token: undefined, ...definedReady })
+export const definedReadyRunRequires: Assert<Equal<Requirements<typeof definedReadyRun>, Database | Metrics>> = true
+export const definedReadyTest = createTestBot(definedReady)
+export const definedReadyTestRequires: Assert<Equal<Requirements<typeof definedReadyTest>, Database | Metrics>> = true
+
+// Inline partitionReady still contextually types key as string and adds its services
+export const inlineReady = runBot({
+    token: undefined,
+    commands: {
+        prefix: "!",
+        partition: "channel",
+        partitionReady: (key) => {
+            const checkKey: Assert<Equal<typeof key, string>> = true
+            void checkKey
+            return Database.use((database) => database.prefix)
+        },
+        commands: definitions,
+    },
+})
+export const inlineReadyRequires: Assert<Equal<Requirements<typeof inlineReady>, Database>> = true
+
 // One registered command whose guard, onReject, cooldown store and execute need different services makes a router that
 // requires all of them, without type arguments
 class Auth extends Context.Service<Auth, { readonly allowed: Effect.Effect<boolean> }>()("Auth") {}

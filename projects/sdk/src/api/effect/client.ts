@@ -19,6 +19,8 @@ import type { MessageCacheOptions } from "#sdk/cache"
 import { ClientClosedError, ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
 import { makeClient } from "#sdk/internal/client"
 import { shutdownDrainMs } from "#sdk/internal/client/drain"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { scheduleTiming } from "#sdk/internal/scheduled-tasks"
 import { suspendInput } from "#sdk/internal/defects"
 import { nativeMiddleware, waitForEvent } from "#sdk/internal/events"
@@ -873,9 +875,11 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                             const timing = scheduleTiming(options)
                             return timing instanceof ConfigurationError ? Effect.die(timing) : Effect.succeed(timing)
                         })
-                        // The task keeps the services of this Effect, and each run gets a Scope of its own instead
-                        const services = Context.omit(Scope.Scope)(
-                            (yield* Effect.context<R>()) as Context.Context<never>,
+                        // The task keeps the services of this Effect, gets a Scope of its own per run and drops registration-time worker/rejection state
+                        const services = omitRejectionScope(
+                            omitOwnedWorker(
+                                Context.omit(Scope.Scope)((yield* Effect.context<R>()) as Context.Context<never>),
+                            ),
                         )
                         // Scheduling after shutdown began throws ClientClosedError, which becomes a defect here
                         const close = yield* Effect.sync(() =>

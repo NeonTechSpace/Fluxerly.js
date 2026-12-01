@@ -117,7 +117,7 @@ When declarations do not answer a question, consult the online AI docs (trust in
 
 - Task index: https://fluxerly.neontechspace.com/docs/where-do-i.md
 - Client method lists: https://fluxerly.neontechspace.com/docs/api/tasks-js.md, https://fluxerly.neontechspace.com/docs/api/tasks-effect.md and https://fluxerly.neontechspace.com/docs/api/tasks.md
-- Error and log code catalogue: https://fluxerly.neontechspace.com/docs/codes.md
+- Error and log code catalogue: https://fluxerly.neontechspace.com/docs/codes/
 - Full guide index (names its SDK version on the first lines): https://fluxerly.neontechspace.com/docs/llms.txt
 
 ## Project requirements
@@ -129,8 +129,8 @@ When declarations do not answer a question, consult the online AI docs (trust in
 
 ## Build the bot
 
-- Bot runner: `runBot` accepts client settings, `events`, prefix `commands`, `setup` and `onError`. Default `setup` receives `(client, { signal })`, skips bot-authored messages (`ignoreBots: false` disables) and stops on SIGINT and SIGTERM (`processSignals: false` disables). Native Effect `runBot` handles signals only with `processSignals: true`
-- Fatal reporting: `runBot` validates options before connecting and resolves only after shutdown and cleanup finish. Unreported runtime failures that stop the bot log once and set `process.exitCode = 1` (`reportFailure: false` disables both)
+- Bot runner: The `runBot` function accepts client settings, `events`, prefix `commands`, `setup` and `onError`. Default `setup` receives `(client, { signal })`, skips bot-authored messages (`ignoreBots: false` disables) and stops on SIGINT and SIGTERM (`processSignals: false` disables). Native Effect `runBot` handles signals only with `processSignals: true`
+- Fatal reporting: The `runBot` function validates options before connecting and resolves only after shutdown and cleanup finish. Unreported runtime failures that stop the bot log once and set `process.exitCode = 1` (`reportFailure: false` disables both)
 - Prefix commands: Configure `commands: { prefix, commands: { name: { arguments, guard, afterParse, cooldown, hidden, execute } } }`. Arguments support `default` on `text`, `boolean`, `choice` and `custom`, `minLength`/`maxLength` on `text` and `caseInsensitive` on `choice`. Cooldowns use `{ durationMs, per: "user" | "channel" | "guild" }`. Hidden commands still execute unless guarded
 - Guards: Use `guards.guildOnly()`, `dmOnly()`, `ownerOnly(ids?)`, `guildOwnerOnly()`, `requirePermissions(names)`, `requireBotPermissions(names)`, `requireRoles(roleIds, options?)` and post-parse `canManage(argumentName, options?)` in `afterParse`. Built-in community guards narrow `context.message.guildId` to `string` across `afterParse`, `cooldown.key` and `execute`
 - Manual clients: Register `client.on`, `client.onMany` (shared bounded per-key ordered queue across multiple event types via `{ partition }`) or `client.subscribe` before `connect()` or `run()`. The `run()` method stays pending until close, and `shutdown()` closes permanently
@@ -167,13 +167,13 @@ First codes to search for in logs:
 
 | Code                        | Meaning                                                                           | First place to check                                             |
 | --------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `lifecycle.botFailed`       | `runBot` stopped on an unreported failure and set exit code 1                     | `error.code`, `error.hint`, `error.retryable`                    |
+| `lifecycle.botFailed`       | The `runBot` function stopped on an unreported failure and set exit code 1        | `error.code`, `error.hint`, `error.retryable`                    |
 | `lifecycle.connectionEnded` | A shard stopped permanently (bad token, shard close code or exhausted recovery)   | `closeCode`, `shardId`, `error.hint`                             |
 | `rest.rejected`             | Fluxer rejected a token or permission (HTTP 401/403 or invalid webhook token 404) | `requestId`, `route`, `status`, `hint`, `fields.apiError`        |
 | `rest.responseRejected`     | A 2xx Fluxer response did not match the SDK's expected shape                      | `requestId`, `route`, `status`, `fields.field`                   |
 | `rest.busy`                 | Local REST queue or upload byte budget is full                                    | `fields.budget`, `fields.queuedRequests`, `hint`                 |
 | `ratelimit.wait`            | A 429 response paused a route or the whole client                                 | `requestId`, `route`, `delayMs`, `fields.pause`, `fields.global` |
-| `gateway.dispatchRejected`  | A gateway dispatch failed schema validation and was skipped                       | `shardId`, `fields.field`, `fields.type`                         |
+| `gateway.dispatchRejected`  | A gateway dispatch failed schema validation and was skipped                       | `shardId`, `fields.field`, `fields.dispatch`                     |
 | `events.handlerFailed`      | An event handler threw, rejected or returned `Err` without `onError`              | `event`, `subscriptionId`, `error.code`, `error.hint`            |
 | `events.dropped`            | A full subscription queue dropped an event under its overflow policy              | `event`, `subscriptionId`, `hint`                                |
 | `commands.failed`           | A prefix command threw, rejected or returned `Err` without `onError`              | `command`, `error.code`, `error.hint`, `error.validationErrors`  |
@@ -189,7 +189,7 @@ pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 ```
 
 - Local code catalogue: `node_modules/@neontechspace/fluxerly/src/internal/code-catalogue.ts`
-- Online code catalogue: https://fluxerly.neontechspace.com/docs/codes.md
+- Online code catalogue: https://fluxerly.neontechspace.com/docs/codes/
 
 ## Tests
 
@@ -242,7 +242,7 @@ export function sendOnce(token: string, channelId: string, content: string) {
 
 ## Advanced
 
-- Command routers: Create standalone routers with `commands.create` and call `attach` on a client. Routers support `use` middleware, `onReject: "reply"`, `mentionPrefix`, `cooldowns: { maxEntries }`, `help()` (including focused `help({ command })`), `sendHelp()`, `confirm(prompt, options?)` and `paginate(pages)`
+- Command routers: Create standalone routers with `commands.create` and call `attach` on a client. Router options and methods support `use` middleware, `onReject: "reply"`, `mentionPrefix`, `cooldowns: { maxEntries }` and `router.help({ prefix, maxLength })` (with optional `command`), while command execution contexts provide `help()` (including focused `help({ command })`), `sendHelp()`, `confirm(prompt, options?)` and `paginate(pages)`
 - Event middleware: Call `client.use(middleware)` to wrap later `on` and `onMany` handlers
 - Voice signaling: Use `client.voice` (`join`, `leave`, `updateState`) with `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` events while keeping `gateway.ignoredEvents: "auto"`. Built-in audio transport is planned for Fluxer's own voice engine, and bots needing audio today pass the typed `voiceServerUpdate` grant to their own media client
 - Raw REST and gateway: Check dedicated SDK methods first because raw helpers do not validate response shapes at runtime. Use `client.rest.call("METHOD /path/{param}", { params, query, body })` for typed Fluxer routes, `client.rest.request({ method, path })` for unlisted routes, `client.gateway.send(shardId, op, d)` for raw gateway opcodes and `client.on("raw", (dispatch) => ...)` (narrowing on `dispatch.documented` and `dispatch.t`) for raw dispatches
@@ -256,5 +256,5 @@ Installed `fluxerly` CLI commands:
 - `fluxerly init` (`--template js|ts|effect`, `--dir <folder>`, `--pm npm|pnpm|bun`, `--no-install`): Scaffold a runnable starter bot project without replacing existing files
 - `fluxerly agents` (`--target agents|skill|cursor|claude|gemini|all`, `--check`, `--print`): Sync, check or print agent rules and tool-specific instruction files
 - `fluxerly doctor` (`--dir <folder>`, `--json`, `--strict`): Run offline static checks on Node.js, ESM, `tsconfig.json`, TypeScript 7, `@types/node`, Effect, `node_modules` drift, `AGENTS.md`, `.gitignore` and `.env` without printing secrets
-- `fluxerly triage` (`[problem]`, `--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--timeout <duration>`, `--print`, `--json`): Investigate a bot or SDK issue with a coding agent or emit a redacted triage brief
+- `fluxerly triage` (`[problem]`, `--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`): Investigate a bot or SDK issue with a coding agent or emit a redacted triage brief
 - `fluxerly invite <applicationId>` (`--permissions <value>`, `--instance <url>`): Build a Fluxer bot installation URL offline from permission names or a decimal bitfield, optionally targeting a self-hosted instance origin
