@@ -12,8 +12,8 @@ import { createSweepRuntime, parseSweepFlags } from "./sweep/runtime.mjs"
 // changed.mjs works them out, and --base=<commit> makes those the files changed since that commit. Reads the built site,
 // so run it after a build
 //
-// The parts run side by side in one browser. Together they keep at most WORKERS pages busy, the same as one part alone
-// did when they ran in turn, and a part that works one page at a time holds one of those places while it runs
+// The parts run side by side across a browser pool with a priority lane scheduler. Together they keep at most WORKERS pages
+// busy, handing slots to the heaviest checks first so long checks never wait behind pools of short ones
 const parsed = parseSweepFlags(process.argv.slice(2))
 const runtime = createSweepRuntime(parsed)
 

@@ -1,12 +1,9 @@
 // Verifies SDK-derived permissions.json parity, InviteBuilder offline calculation/validation/formatting and clean Markdown fallback
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
-import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
-import vm from "node:vm"
-import { build } from "esbuild"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { guideAsMarkdown } from "../scripts/docs/remark-guides.mjs"
@@ -24,6 +21,8 @@ import {
 } from "../src/lib/invite-builder.ts"
 import type { PermissionsData } from "../src/lib/permissions-data.ts"
 import { titleCase } from "../src/lib/title-case.ts"
+import { attrValue, hasBoolAttr, hasClass } from "./support/html-markup.ts"
+import { bundleIslandCjs, createReactHooksHarness, findElement, loadIslandModule } from "./support/island-harness.ts"
 
 const webRoot = resolve(import.meta.dirname, "..")
 const sdkRoot = resolve(webRoot, "../sdk")
@@ -274,19 +273,6 @@ test("create-a-bot.md expands {{invite-builder}} to clean Markdown without raw H
     assert.match(markdown, /links\.installation\("1234567890123456789", \{ permissions \}\)/)
 })
 
-function hasClass(tag: string, className: string): boolean {
-    const match = /\bclass="([^"]*)"/.exec(tag)
-    return match ? match[1]!.split(/\s+/).includes(className) : false
-}
-
-function attrValue(tag: string, name: string): string | undefined {
-    return new RegExp(`\\b${name}="([^"]*)"`, "i").exec(tag)?.[1]
-}
-
-function hasBoolAttr(tag: string, name: string): boolean {
-    return new RegExp(`\\b${name}(?:="[^"]*")?(?=[\\s/>])`, "i").test(tag)
-}
-
 function assertInviteBuilderMarkup(html: string, source: string) {
     const spans = [...html.matchAll(/<span\b[^>]*>/g)].map((match) => match[0])
     const buttons = [...html.matchAll(/<button\b[^>]*>/g)].map((match) => match[0])
@@ -330,36 +316,19 @@ function verifyBuiltInviteBuilderInDist(distDir: string) {
     }
 }
 
-let cachedInviteBuilderCjs: Promise<string> | undefined
 function bundleInviteBuilderCjs(): Promise<string> {
-    if (!cachedInviteBuilderCjs) {
-        cachedInviteBuilderCjs = build({
-            entryPoints: [join(webRoot, "src/islands/InviteBuilder.tsx")],
-            bundle: true,
-            format: "cjs",
-            platform: "node",
-            packages: "external",
-            jsx: "automatic",
-            define: { "import.meta.env": "{}" },
-            loader: { ".css": "empty" },
-            write: false,
-        }).then((result) => result.outputFiles[0]!.text)
-    }
-    return cachedInviteBuilderCjs
+    return bundleIslandCjs(join(webRoot, "src/islands/InviteBuilder.tsx"))
 }
 
-const phosphorStub = new Proxy({}, { get: () => () => null })
-
 function loadInviteBuilder(cjsSource: string, reactOverride?: Record<string, unknown>) {
-    const localRequire = createRequire(import.meta.url)
-    const moduleRequire = (id: string) => {
-        if (id === "@phosphor-icons/react") return phosphorStub
-        if (reactOverride && id === "react") return reactOverride
-        return localRequire(id)
-    }
-    const mod: { exports: Record<string, unknown> } = { exports: {} }
-    vm.runInNewContext(cjsSource, { require: moduleRequire, exports: mod.exports, module: mod, URL, URLSearchParams })
-    return mod.exports.default as (props: { data: PermissionsData }) => ReturnType<typeof createElement>
+    const mod = loadIslandModule<{ default: (props: { data: PermissionsData }) => ReturnType<typeof createElement> }>(
+        cjsSource,
+        {
+            resolveFrom: import.meta.url,
+            ...(reactOverride ? { mocks: { react: reactOverride } } : {}),
+        },
+    )
+    return mod.default
 }
 
 test("InviteBuilder SSR and built pages render a disabled button instead of aria-disabled on a span and mount a polite status region", async () => {
@@ -372,53 +341,9 @@ test("InviteBuilder SSR and built pages render a disabled button instead of aria
 
 test("InviteBuilder Clear Filter resets the filter text and restores focus to the filter input", async () => {
     const generated = JSON.parse(readFileSync(permissionsJsonPath, "utf8")) as PermissionsData
-    const states: unknown[] = []
-    const refs: { current: unknown }[] = []
-    let stateCursor = 0
-    let refCursor = 0
-    const reactHarness = {
-        Fragment: Symbol.for("react.fragment"),
-        useId: () => "ib-test",
-        useEffect: () => {},
-        useMemo: <T,>(factory: () => T) => factory(),
-        useState: <T,>(initial: T | (() => T)) => {
-            const index = stateCursor++
-            if (!(index in states)) states[index] = typeof initial === "function" ? (initial as () => T)() : initial
-            const setState = (next: T | ((prev: T) => T)) => {
-                states[index] = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
-            }
-            return [states[index] as T, setState] as const
-        },
-        useRef: <T,>(initial: T) => {
-            const index = refCursor++
-            if (!(index in refs)) refs[index] = { current: initial }
-            return refs[index]!
-        },
-    }
-    const InviteBuilder = loadInviteBuilder(await bundleInviteBuilderCjs(), reactHarness)
-    const render = () => {
-        stateCursor = 0
-        refCursor = 0
-        return InviteBuilder({ data: generated }) as unknown
-    }
-    interface ElementNode {
-        type?: unknown
-        props?: Record<string, unknown>
-        ref?: { current: unknown }
-    }
-    const findElement = (node: unknown, predicate: (el: ElementNode) => boolean): ElementNode | undefined => {
-        if (!node || typeof node !== "object") return undefined
-        if (Array.isArray(node)) {
-            for (const item of node) {
-                const found = findElement(item, predicate)
-                if (found) return found
-            }
-            return undefined
-        }
-        const el = node as ElementNode
-        if (predicate(el)) return el
-        return findElement(el.props?.children, predicate)
-    }
+    const hooks = createReactHooksHarness({ id: "ib-test", runEffects: false })
+    const InviteBuilder = loadInviteBuilder(await bundleInviteBuilderCjs(), hooks.react)
+    const render = () => hooks.render(() => InviteBuilder({ data: generated }) as unknown)
 
     const initialTree = render()
     const filterInput = findElement(initialTree, (el) => el.type === "input" && el.props?.className === "ib-filter-input")

@@ -3,11 +3,8 @@
 // word of a query, each word as typed or as the start of a longer word, as Pagefind does
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
-import { createRequire } from "node:module"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import vm from "node:vm"
-import { build } from "esbuild"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
@@ -27,6 +24,7 @@ import {
 import { EnterIntent } from "../src/lib/search-enter.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
 import { titleCase } from "../src/lib/title-case.ts"
+import { bundleIslandCjs, createReactHooksHarness, findElement, findElements, loadIslandModule } from "./support/island-harness.ts"
 
 interface Page {
     url: string
@@ -351,23 +349,12 @@ test("the built docs search combobox input has an accessible name", () => {
     assert.ok(ariaLabel && ariaLabel[1]!.trim().length > 0, `Combobox input must declare a non-empty aria-label: ${combobox}`)
 })
 
-let cachedDocsSearchCjs: Promise<string> | undefined
 function bundleDocsSearchCjs(): Promise<string> {
-    if (!cachedDocsSearchCjs) {
-        const entry = fileURLToPath(new URL("../src/islands/DocsSearch.tsx", import.meta.url))
-        cachedDocsSearchCjs = build({
-            entryPoints: [entry],
-            bundle: true,
-            format: "cjs",
-            platform: "node",
-            packages: "external",
-            external: ["../lib/docs-search"],
-            jsx: "automatic",
-            define: { "import.meta.env.PUBLIC_DOCS_BASE": "undefined" },
-            write: false,
-        }).then((result) => result.outputFiles[0]!.text)
-    }
-    return cachedDocsSearchCjs
+    const entry = fileURLToPath(new URL("../src/islands/DocsSearch.tsx", import.meta.url))
+    return bundleIslandCjs(entry, {
+        external: ["../lib/docs-search"],
+        define: { "import.meta.env.PUBLIC_DOCS_BASE": "undefined" },
+    })
 }
 
 interface DocsSearchModule {
@@ -381,119 +368,33 @@ async function loadDocsSearch(overrides?: {
     docsSearch?: Partial<{ answer: typeof answer; pagefindOptions: typeof pagefindOptions; searchable: typeof searchable; warmIndex: typeof warmIndex }>
 }): Promise<DocsSearchModule> {
     const cjs = await bundleDocsSearchCjs()
-    const localRequire = createRequire(import.meta.url)
     const docsSearchApi = { answer, pagefindOptions, searchable, warmIndex, ...overrides?.docsSearch }
-    const moduleRequire = (id: string) => {
-        if (id === "@phosphor-icons/react") return { MagnifyingGlassIcon: () => null, XIcon: () => null }
-        if (id === "../lib/docs-search") return docsSearchApi
-        if (overrides?.react && id === "react") return overrides.react
-        return localRequire(id)
-    }
-    const mod: { exports: Record<string, unknown> } = { exports: {} }
     const noop = () => {}
-    vm.runInNewContext(cjs, {
-        require: moduleRequire,
-        exports: mod.exports,
-        module: mod,
-        console,
-        URL,
-        navigator: { platform: "", userAgent: "" },
-        window: {
-            addEventListener: noop,
-            removeEventListener: noop,
-            dispatchEvent: noop,
-            location: { href: "https://example.test/docs/", origin: "https://example.test", pathname: "/docs/", assign: noop },
+    return loadIslandModule<DocsSearchModule>(cjs, {
+        resolveFrom: import.meta.url,
+        mocks: {
+            "../lib/docs-search": docsSearchApi,
+            ...(overrides?.react ? { react: overrides.react } : {}),
+        },
+        globals: {
+            console,
+            navigator: { platform: "", userAgent: "" },
+            window: {
+                addEventListener: noop,
+                removeEventListener: noop,
+                dispatchEvent: noop,
+                location: { href: "https://example.test/docs/", origin: "https://example.test", pathname: "/docs/", assign: noop },
+            },
         },
     })
-    return mod.exports as unknown as DocsSearchModule
-}
-
-interface HarnessElement {
-    type?: unknown
-    props?: Record<string, unknown>
-}
-
-function findElement(node: unknown, predicate: (el: HarnessElement) => boolean): HarnessElement | undefined {
-    if (!node || typeof node !== "object") return undefined
-    if (Array.isArray(node)) {
-        for (const item of node) {
-            const found = findElement(item, predicate)
-            if (found) return found
-        }
-        return undefined
-    }
-    const el = node as HarnessElement
-    if (predicate(el)) return el
-    return findElement(el.props?.children, predicate)
-}
-
-function findAllElements(node: unknown, predicate: (el: HarnessElement) => boolean, out: HarnessElement[] = []): HarnessElement[] {
-    if (!node || typeof node !== "object") return out
-    if (Array.isArray(node)) {
-        for (const item of node) findAllElements(item, predicate, out)
-        return out
-    }
-    const el = node as HarnessElement
-    if (predicate(el)) out.push(el)
-    return findAllElements(el.props?.children, predicate, out)
 }
 
 function createDocsSearchHarness() {
-    const states: unknown[] = []
-    const refs: { current: unknown }[] = []
-    const effects: { deps?: readonly unknown[]; cleanup?: () => void }[] = []
-    let pendingEffects: (() => void)[] = []
-    let stateCursor = 0
-    let refCursor = 0
-    let effectCursor = 0
-
-    const react = {
-        Fragment: Symbol.for("react.fragment"),
-        useId: () => "docs-search-test",
-        useState: <T,>(initial: T | (() => T)) => {
-            const index = stateCursor++
-            if (!(index in states)) {
-                const value = typeof initial === "function" ? (initial as () => T)() : initial
-                // Start the search island ready so effect-driven queries run without loading Pagefind in Node
-                states[index] = value === "idle" ? "ready" : value
-            }
-            const setState = (next: T | ((prev: T) => T)) => {
-                states[index] = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
-            }
-            return [states[index] as T, setState] as const
-        },
-        useRef: <T,>(initial: T) => {
-            const index = refCursor++
-            if (!(index in refs)) refs[index] = { current: initial }
-            return refs[index]!
-        },
-        useEffect: (callback: () => void | (() => void), deps?: readonly unknown[]) => {
-            const index = effectCursor++
-            const prev = effects[index]
-            const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((dep, i) => !Object.is(dep, prev.deps![i]))
-            if (changed) {
-                pendingEffects.push(() => {
-                    prev?.cleanup?.()
-                    const cleanup = callback()
-                    effects[index] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined }
-                })
-            }
-        },
-    }
-
-    const render = (Component: () => unknown) => {
-        stateCursor = 0
-        refCursor = 0
-        effectCursor = 0
-        pendingEffects = []
-        const tree = Component()
-        const toRun = pendingEffects
-        pendingEffects = []
-        for (const run of toRun) run()
-        return tree
-    }
-
-    return { react, render }
+    return createReactHooksHarness({
+        id: "docs-search-test",
+        // Start the search island ready so effect-driven queries run without loading Pagefind in Node
+        transformInitialState: (value) => (value === "idle" ? "ready" : value),
+    })
 }
 
 test("search results place role=\"option\" on the link inside a presentational li with no nested interactive descendants", async () => {
@@ -936,7 +837,7 @@ test("DocsSearch keeps Title-Case Popular Topic labels, searches lowercase queri
     })
 
     const initialTree = harness.render(DocsSearch)
-    const picks = findAllElements(initialTree, (el) => el.type === "button" && el.props?.className === "search-pick")
+    const picks = findElements(initialTree, (el) => el.type === "button" && el.props?.className === "search-pick")
     assert.ok(picks.length > 0, "Expected at least one Popular Topic button")
     const labels = picks.map((pick) => {
         const label = pick.props?.children
@@ -951,7 +852,7 @@ test("DocsSearch keeps Title-Case Popular Topic labels, searches lowercase queri
         const input = findElement(tree, (el) => el.type === "input" && el.props?.type === "search")
         ;(input!.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: "" } })
         const emptyTree = harness.render(DocsSearch)
-        const button = findAllElements(emptyTree, (el) => el.type === "button" && el.props?.className === "search-pick").find(
+        const button = findElements(emptyTree, (el) => el.type === "button" && el.props?.className === "search-pick").find(
             (el) => el.props?.children === label,
         )
         assert.ok(button, `Expected Popular Topic button "${label}"`)

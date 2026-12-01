@@ -75,6 +75,8 @@ const directoryFiles = new Map<string, Set<string>>()
 
 let activeFileName = defaultFileName
 let projectVersion = 1
+let libraryGeneration = 1
+let latestChannelSeq = 0
 let effectTypesUrl = ""
 let effectLoaded = false
 let effectLoadingPromise: Promise<void> | undefined
@@ -143,6 +145,7 @@ function setVirtualFile(filePath: string, text: string, version?: number): boole
 }
 
 function resetLibraryFiles(): void {
+    libraryGeneration += 1
     const kept = new Map<string, VirtualFile>()
     for (const [path, entry] of files) {
         if (path.startsWith(`${rootDir}/`)) kept.set(path, entry)
@@ -163,7 +166,7 @@ function loadFilesMap(record: Record<string, string>): number {
     for (const [rawPath, text] of Object.entries(record)) {
         const normalized = normalizePath(rawPath)
         if (!files.has(normalized)) added += 1
-        setVirtualFile(normalized, text, 1)
+        setVirtualFile(normalized, text, libraryGeneration)
     }
     return added
 }
@@ -239,12 +242,17 @@ async function fetchTypesJson(url: string): Promise<Record<string, string>> {
     return payload.files
 }
 
-async function ensureEffectTypesLoaded(code: string): Promise<boolean> {
-    if (effectLoaded || !effectTypesUrl || !importsEffect(code)) return false
+async function ensureEffectTypesLoaded(code: string, channelSeq = latestChannelSeq): Promise<boolean> {
+    if (effectLoaded || !effectTypesUrl || !importsEffect(code) || channelSeq !== latestChannelSeq) return false
+    const generation = libraryGeneration
     if (!effectLoadingPromise) {
         const start = performance.now()
-        effectLoadingPromise = fetchTypesJson(effectTypesUrl)
+        const pending = fetchTypesJson(effectTypesUrl)
             .then((effectFiles) => {
+                if (generation !== libraryGeneration || channelSeq !== latestChannelSeq) {
+                    if (effectLoadingPromise === pending) effectLoadingPromise = undefined
+                    return
+                }
                 const count = loadFilesMap(effectFiles)
                 effectLoaded = true
                 resetModuleResolutionCache()
@@ -256,12 +264,14 @@ async function ensureEffectTypesLoaded(code: string): Promise<boolean> {
                 })
             })
             .catch((error: unknown) => {
-                effectLoadingPromise = undefined
+                if (effectLoadingPromise === pending) effectLoadingPromise = undefined
+                if (generation !== libraryGeneration || channelSeq !== latestChannelSeq) return
                 throw error
             })
+        effectLoadingPromise = pending
     }
     await effectLoadingPromise
-    return true
+    return effectLoaded && generation === libraryGeneration && channelSeq === latestChannelSeq
 }
 
 const kindMap = new Map<ts.ScriptElementKind, string>([
@@ -518,7 +528,7 @@ let latestDetailsId = 0
 let latestHoverId = 0
 let latestDiagnosticsId = 0
 
-async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
+async function processMessage(message: MainToTsWorkerMessage, channelSeq: number): Promise<void> {
     if (message.type === "init") {
         const start = performance.now()
         effectTypesUrl = message.effectTypesUrl
@@ -528,7 +538,7 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
         const initVersion = message.version ?? 1
         setVirtualFile(activeFileName, message.code, initVersion)
         if (importsEffect(message.code)) {
-            await ensureEffectTypesLoaded(message.code)
+            await ensureEffectTypesLoaded(message.code, channelSeq)
         }
         languageService = createService()
         // Pre-warm TypeChecker and reuse its diagnostics in the ready payload so boot needs no second pass
@@ -547,15 +557,18 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
     }
 
     if (message.type === "switchChannel") {
+        if (channelSeq !== latestChannelSeq) return
         const start = performance.now()
-        effectTypesUrl = message.effectTypesUrl
         const coreFiles = message.coreBuffer ? parseTypesBuffer(message.coreBuffer) : await fetchTypesJson(message.coreTypesUrl)
+        if (channelSeq !== latestChannelSeq) return
+        effectTypesUrl = message.effectTypesUrl
         resetLibraryFiles()
         loadFilesMap(coreFiles)
         activeFileName = toPlaygroundFile(message.fileName)
         setVirtualFile(activeFileName, message.code, message.version)
         if (importsEffect(message.code)) {
-            await ensureEffectTypesLoaded(message.code)
+            await ensureEffectTypesLoaded(message.code, channelSeq)
+            if (channelSeq !== latestChannelSeq) return
         }
         resetModuleResolutionCache()
         projectVersion += 1
@@ -582,7 +595,7 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
         if (changed || fileSwitched) projectVersion += 1
         if (fileSwitched) resetModuleResolutionCache()
         if (importsEffect(message.code) && !effectLoaded) {
-            await ensureEffectTypesLoaded(message.code)
+            await ensureEffectTypesLoaded(message.code, channelSeq)
         }
         return
     }
@@ -591,7 +604,7 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
         if (message.id !== latestCompleteId) return
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
-            await ensureEffectTypesLoaded(entry.text)
+            await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
         if (message.id !== latestCompleteId) return
         handleComplete(message.id, message.fileName, message.offset, message.triggerCharacter, message.explicit)
@@ -608,7 +621,7 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
         if (message.id !== latestHoverId) return
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
-            await ensureEffectTypesLoaded(entry.text)
+            await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
         if (message.id !== latestHoverId) return
         handleHover(message.id, message.fileName, message.offset)
@@ -619,7 +632,7 @@ async function processMessage(message: MainToTsWorkerMessage): Promise<void> {
         if (message.id !== latestDiagnosticsId) return
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
-            await ensureEffectTypesLoaded(entry.text)
+            await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
         if (message.id !== latestDiagnosticsId) return
         handleDiagnostics(message.id, message.fileName, message.version)
@@ -634,9 +647,11 @@ globalThis.addEventListener("message", (event: MessageEvent<MainToTsWorkerMessag
     else if (data.type === "completionDetails") latestDetailsId = data.id
     else if (data.type === "hover") latestHoverId = data.id
     else if (data.type === "diagnostics") latestDiagnosticsId = data.id
+    else if (data.type === "switchChannel") latestChannelSeq += 1
 
+    const channelSeq = latestChannelSeq
     pendingQueue = pendingQueue
-        .then(() => processMessage(data))
+        .then(() => processMessage(data, channelSeq))
         .catch((error: unknown) => {
             post({
                 type: "error",

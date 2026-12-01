@@ -11,7 +11,6 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const site = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const sdk = resolve(site, "../sdk")
-const output = join(resolve(process.env.DOCS_CONTENT ?? join(site, "content")), "reference")
 
 // Public entry points in landing and sidebar order. `old` is the segment the previous docs site used
 const entryPoints = [
@@ -34,6 +33,12 @@ const declarationKinds = { [Kind.Function]: "function", [Kind.Variable]: "variab
 
 // TypeDoc's anchors: lowercased names without punctuation, so links into the previous site keep their targets
 export const anchorOf = (name) => name.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9_-]/g, "")
+// The first sentence of a summary's first paragraph, even when source wrapping splits it across lines
+export function firstSentence(markdown) {
+    const paragraph = (markdown ?? "").split(/\n\s*\n/)[0].replace(/\s+/g, " ").trim()
+    const end = paragraph.search(/\.(?=\s+[A-Z])/)
+    return (end < 0 ? paragraph : paragraph.slice(0, end)).replace(/\.$/, "")
+}
 const slugOf = (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 const fail = (heading, lines) => {
@@ -112,16 +117,30 @@ function repairReadonlyTupleType(converted, tsType, checker, seen = new Set()) {
     return converted
 }
 
+// Temporary tsconfig for TypeDoc over the built SDK declarations. Strict declaration checking without skipLibCheck
+// already runs in the SDK build, typecheck and package checks
+export function buildTypeDocTsconfig(files) {
+    return {
+        compilerOptions: {
+            target: "ES2024",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            skipLibCheck: true,
+            lib: ["ES2024", "DOM", "ESNext.Disposable"],
+            noEmit: true,
+        },
+        files,
+    }
+}
+
 async function convert() {
     const files = entryPoints.map((entry) => join(sdk, "dist", `${entry.module}.d.ts`).replaceAll("\\", "/"))
     const missing = files.filter((file) => !existsSync(file))
     if (missing.length) fail("The SDK build is missing declarations. Build the SDK first", missing)
     const temporary = await mkdtemp(join(tmpdir(), "fluxerly-reference-"))
     const tsconfig = join(temporary, "tsconfig.json")
-    await writeFile(tsconfig, JSON.stringify({
-        compilerOptions: { target: "ES2024", module: "NodeNext", moduleResolution: "NodeNext", strict: true, lib: ["ES2024", "DOM", "ESNext.Disposable"], noEmit: true },
-        files,
-    }))
+    await writeFile(tsconfig, JSON.stringify(buildTypeDocTsconfig(files)))
     try {
         const app = await Application.bootstrap({
             entryPoints: files,
@@ -168,6 +187,8 @@ async function convert() {
     }
 }
 
+async function main() {
+const output = join(resolve(process.env.DOCS_CONTENT ?? join(site, "content")), "reference")
 const project = await convert()
 
 // Index every reflection by ID, with its parent
@@ -343,13 +364,6 @@ function docOf(comment, where) {
         else if (section.tag !== "@category") unresolved.push(`${where}: unsupported block tag ${section.tag}`)
     }
     return Object.keys(doc).length ? doc : undefined
-}
-
-// The first sentence of a summary's first paragraph, even when source wrapping splits it across lines
-export function firstSentence(markdown) {
-    const paragraph = (markdown ?? "").split(/\n\s*\n/)[0].replace(/\s+/g, " ").trim()
-    const end = paragraph.search(/\.(?=\s+[A-Z])/)
-    return (end < 0 ? paragraph : paragraph.slice(0, end)).replace(/\.$/, "")
 }
 
 // Types to a compact tree. Intrinsic and literal types are plain strings, a reference is { r: name, h?: url, a?: arguments }
@@ -842,3 +856,6 @@ await writeFile(join(output, "permissions.json"), JSON.stringify(permissionCatal
 const size = (Buffer.byteLength(json(model)) / 1024).toFixed(0)
 const counts = model.entries.map((entry) => `${entry.key} ${entry.categories.reduce((sum, category) => sum + category.items.length, 0) + entry.uncategorized.length}`)
 console.log(`Reference extracted: ${counts.join(", ")} symbols, ${permissionCatalogue.permissions.length} permissions, model.json ${size} KB`)
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main()

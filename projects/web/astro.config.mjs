@@ -36,7 +36,8 @@ const peekDigest = createHash("sha256")
 export default defineConfig({
     site: siteOrigin,
     output: "static",
-    integrations: [react(), sitemap(), playgroundRuntime()],
+    publicDir: process.env.DOCS_PUBLIC_DIR || "./public",
+    integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap()]), playgroundRuntime()],
     markdown: {
         // The guides keep their straight quotes, as code and prose in them are written. Tables of sentences become
         // entries, the names, codes and terms in the prose are marked for their peeks, and inline code wraps only at

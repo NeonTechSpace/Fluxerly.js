@@ -18,8 +18,36 @@ const mime = {
     ".wasm": "application/wasm",
 }
 
+const blankImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64")
+const blankImageExtensions = new Set([".webp", ".png", ".jpg"])
+
 export function serveSite(root = resolve("dist")) {
     return new Promise((done) => {
+        const notFound = join(root, "404.html")
+        const pathCache = new Map()
+        const fileCache = new Map()
+        const readCachedFile = (target) => {
+            let pending = fileCache.get(target)
+            if (!pending) {
+                pending = readFile(target).then(
+                    (body) => ({ contentType: mime[extname(target)] ?? "application/octet-stream", body }),
+                    () => null,
+                )
+                fileCache.set(target, pending)
+            }
+            return pending
+        }
+        const resolveTarget = (file) => {
+            let pending = pathCache.get(file)
+            if (!pending) {
+                pending = stat(file).then(
+                    (info) => ({ status: 200, target: info.isDirectory() ? join(file, "index.html") : file }),
+                    () => ({ status: 404, target: notFound }),
+                )
+                pathCache.set(file, pending)
+            }
+            return pending
+        }
         const server = createServer(async (request, response) => {
             let path
             try {
@@ -30,34 +58,47 @@ export function serveSite(root = resolve("dist")) {
                 return
             }
             // An encoded slash survives URL parsing, so `..%2f` only becomes a step out of the site after decoding
-            let file = resolve(root, `.${path}`)
+            const file = resolve(root, `.${path}`)
             const inside = relative(root, file)
             if (inside.split(sep)[0] === ".." || isAbsolute(inside)) {
                 response.statusCode = 404
                 response.end()
                 return
             }
-            try {
-                if ((await stat(file)).isDirectory()) file = join(file, "index.html")
-            } catch {
-                file = join(root, "404.html")
-                response.statusCode = 404
+            if (request.headers["x-check-blank-images"] === "1" && blankImageExtensions.has(extname(file).toLowerCase())) {
+                response.setHeader("content-type", "image/png")
+                response.end(blankImage)
+                return
             }
-            try {
-                response.setHeader("content-type", mime[extname(file)] ?? "application/octet-stream")
-                response.end(await readFile(file))
-            } catch {
+            const { status, target } = await resolveTarget(file)
+            const entry = await readCachedFile(target)
+            if (!entry) {
                 response.statusCode = 404
                 response.end()
+                return
             }
+            if (status !== 200) response.statusCode = status
+            response.setHeader("content-type", entry.contentType)
+            response.end(entry.body)
         })
-        server.listen(0, "127.0.0.1", () => done({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }))
+        server.listen(0, "127.0.0.1", () =>
+            done({
+                url: `http://127.0.0.1:${server.address().port}`,
+                close: () => {
+                    pathCache.clear()
+                    fileCache.clear()
+                    server.close()
+                },
+            }),
+        )
     })
 }
 
-export async function launchBrowser(siteUrl) {
+export async function launchBrowser(siteUrl, { rasterThreads } = {}) {
     const executablePath = process.env.CHECK_BROWSER || undefined
-    const args = executablePath ? ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] : ["--enable-unsafe-swiftshader"]
+    const args = executablePath
+        ? ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"]
+        : ["--enable-unsafe-swiftshader", ...(rasterThreads ? [`--num-raster-threads=${rasterThreads}`] : [])]
     const browser = await chromium.launch({ executablePath, headless: true, args })
     // Some browsers reload their first page a few seconds after starting, so that first page is one nobody measures
     if (executablePath) {

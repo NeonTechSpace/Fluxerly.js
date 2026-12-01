@@ -12,18 +12,37 @@ import { peekData } from "./peek-data"
 import rehypePeek from "./rehype-peek"
 
 let processor: Promise<MarkdownRenderer> | undefined
+const rendered = new Map<string, Promise<string>>()
 
 /** Markdown as HTML, with what its prose names marked for peeks. Each comment is read on its own, so it is its own
  * section, and its glossary terms are quiet. A comment names the symbol it documents as self, so it does not mark
  * itself, and its page's entry point, so a name it mentions leads to that entry point first */
-export async function renderMarkdown(markdown: string, options: { self?: string; entry?: string } = {}): Promise<string> {
+export function renderMarkdown(markdown: string, options: { self?: string; entry?: string } = {}): Promise<string> {
+    const key = `${options.self ?? ""}\0${options.entry ?? ""}\0${markdown}`
+    const cached = rendered.get(key)
+    if (cached) return cached
     processor ??= createMarkdownProcessor({
         shikiConfig: { theme: fluxerlyTheme as never, langs: [gitignoreGrammar as never], transformers: [collapseLongCode] },
         remarkPlugins: [remarkExampleAddresses, remarkBareNames, remarkGuides, remarkLongCode, remarkFrameBars, remarkEntries],
         rehypePlugins: [[rehypePeek, { terms: peekData().terms, comment: true }], rehypeCodeBreaks, rehypeExternalLinks],
         smartypants: false,
+    }).catch((error) => {
+        processor = undefined
+        throw error
     })
-    return (await (await processor).render(markdown, { frontmatter: { ...(options.self && { peekSelf: options.self }), ...(options.entry && { peekEntry: options.entry }) } })).code
+    const pending = processor
+        .then((instance) =>
+            instance.render(markdown, {
+                frontmatter: { ...(options.self && { peekSelf: options.self }), ...(options.entry && { peekEntry: options.entry }) },
+            }),
+        )
+        .then((result) => result.code)
+        .catch((error) => {
+            rendered.delete(key)
+            throw error
+        })
+    rendered.set(key, pending)
+    return pending
 }
 
 // Names in comment prose

@@ -54,9 +54,21 @@ const slugify = (title: string) =>
 
 const holdsCurrent = (items: NavItem[]): boolean => items.some((item) => item.current || holdsCurrent(item.items ?? []))
 
+let guideTitlesPromise: Promise<Map<string, string>> | undefined
+
+async function guideTitles(): Promise<Map<string, string>> {
+    const load = () => getCollection("guides").then((entries) => new Map(entries.map((entry) => [entry.id, entry.data.navTitle ?? entry.data.title])))
+    if (import.meta.env?.DEV) return load()
+    guideTitlesPromise ??= load().catch((error) => {
+        guideTitlesPromise = undefined
+        throw error
+    })
+    return guideTitlesPromise
+}
+
 // The guide groups in inventory order, titled by each guide's navTitle
 export async function guideNav(current: string): Promise<NavGroup[]> {
-    const titles = new Map((await getCollection("guides")).map((entry) => [entry.id, entry.data.navTitle ?? entry.data.title]))
+    const titles = await guideTitles()
     return inventory.groups.map((group) => ({
         title: titleCase(group.title),
         items: (group.items as InventoryItem[]).map((item) => {

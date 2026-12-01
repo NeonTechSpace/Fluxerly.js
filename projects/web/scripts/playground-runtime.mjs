@@ -195,8 +195,8 @@ export default function playgroundRuntime() {
                 })
             },
             "astro:build:done": async ({ dir }) => {
-                // Versioned docs-only builds under /docs/<version>/ do not serve /playground/
-                if (process.env.PUBLIC_DOCS_BASE) return
+                // Versioned docs-only builds under /docs/<version>/ do not serve /playground/, and targeted build checks may opt out
+                if (process.env.PUBLIC_DOCS_BASE || process.env.DOCS_SKIP_PLAYGROUND === "1") return
                 const outDir = join(fileURLToPath(dir), "playground")
                 const nightlySdkRoot = nightlyDir()
                 const [code, nightlyCode, tsAssets] = await Promise.all([

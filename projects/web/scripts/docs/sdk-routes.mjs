@@ -59,6 +59,7 @@ const isFunctionLike = (node) =>
     ts.isGetAccessorDeclaration(node)
 
 const dedupe = (values) => {
+    if (values.length <= 1) return values
     const seen = new Set()
     const out = []
     for (const value of values) {
@@ -105,6 +106,14 @@ export class RouteAnalyzer {
         this.sinks = sinks
         this.isSource = isSource ?? ((file) => !file.endsWith(".d.ts") && !/[\\/]node_modules[\\/]/.test(file))
         this.memo = new Map()
+        this.symbolCache = new Map()
+        this.typeCache = new Map()
+        this.unknownCache = new Map()
+        this.narrowInfoCache = new Map()
+        this.symbolTargetsCache = new Map()
+        this.sinkCache = new Map()
+        this.nodeIds = new Map()
+        this.nextNodeId = 0
         this.active = new Set()
         this.stack = []
         this.depth = 0
@@ -180,6 +189,8 @@ export class RouteAnalyzer {
         const name = ts.isPropertyAccessExpression(expression) ? expression.name : expression
         const symbol = this.symbolOf(name)
         if (!symbol) return []
+        const cached = this.symbolTargetsCache.get(symbol)
+        if (cached) return cached
         const targets = []
         for (const declaration of symbol.declarations ?? []) {
             const fn = isFunctionLike(declaration)
@@ -191,19 +202,39 @@ export class RouteAnalyzer {
                   : undefined
             if (fn && fn.body && this.isSource(fn.getSourceFile().fileName)) targets.push({ node: fn, env: undefined })
         }
+        this.symbolTargetsCache.set(symbol, targets)
         return targets
     }
 
     sinkOf(target) {
-        const name = functionName(target.node)
-        if (!name) return undefined
-        const file = target.node.getSourceFile().fileName.replaceAll("\\", "/")
-        return this.sinks.find((sink) => sink.name === name && sink.file.test(file))
+        const node = target.node
+        if (this.sinkCache.has(node)) return this.sinkCache.get(node)
+        const name = functionName(node)
+        let sink
+        if (name) {
+            const file = node.getSourceFile().fileName.replaceAll("\\", "/")
+            sink = this.sinks.find((candidate) => candidate.name === name && candidate.file.test(file))
+        }
+        this.sinkCache.set(node, sink)
+        return sink
+    }
+
+    nodeIdOf(node) {
+        let id = this.nodeIds.get(node)
+        if (id === undefined) {
+            id = ++this.nextNodeId
+            this.nodeIds.set(node, id)
+        }
+        return id
     }
 
     call(node, env) {
         const callee = unwrap(node.expression)
-        const text = ts.isPropertyAccessExpression(callee) ? `${callee.expression.getText()}.${callee.name.text}` : callee.getText()
+        const text = ts.isIdentifier(callee)
+            ? callee.text
+            : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+              ? `${callee.expression.text}.${callee.name.text}`
+              : ""
         if (text === "Object.freeze" && node.arguments[0]) return this.eval(node.arguments[0], env)
         if (text === "encodeURIComponent") return [top(true, true)]
         // Enough of Effect to follow a value handed from one step to the next, as in
@@ -217,7 +248,11 @@ export class RouteAnalyzer {
         }
         const targets = this.targetsOf(callee, env)
         if (!targets.length) return [TOP]
-        const sink = targets.map((target) => this.sinkOf(target)).find(Boolean)
+        let sink
+        for (const target of targets) {
+            sink = this.sinkOf(target)
+            if (sink) break
+        }
         if (sink) {
             this.record(sink, node, env)
             return [TOP]
@@ -232,8 +267,12 @@ export class RouteAnalyzer {
         for (const step of steps) {
             const call = unwrap(step)
             if (!ts.isCallExpression(call) || !call.arguments[0]) continue
-            const name = call.expression.getText()
-            if (!["Effect.flatMap", "Effect.andThen", "Effect.map", "Effect.tap"].includes(name)) continue
+            const expr = call.expression
+            const name =
+                ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)
+                    ? `${expr.expression.text}.${expr.name.text}`
+                    : ""
+            if (name !== "Effect.flatMap" && name !== "Effect.andThen" && name !== "Effect.map" && name !== "Effect.tap") continue
             const functions = this.eval(call.arguments[0], env).filter((value) => value.k === "fn")
             if (!functions.length) {
                 current = name === "Effect.tap" ? current : [TOP]
@@ -266,7 +305,7 @@ export class RouteAnalyzer {
     }
 
     invoke(target, args) {
-        const key = `${target.node.pos}:${target.node.getSourceFile().fileName}:${target.env?.id ?? 0}:${args.map(keyOf).join("|")}`
+        const key = `${this.nodeIdOf(target.node)}:${target.env?.id ?? 0}:${args.map(keyOf).join("|")}`
         const remembered = this.memo.get(key)
         if (remembered) {
             for (const route of remembered.routes) this.collector.routes.add(route)
@@ -349,12 +388,21 @@ export class RouteAnalyzer {
     // Evaluation
 
     symbolOf(node) {
+        if (this.symbolCache.has(node)) return this.symbolCache.get(node)
         let symbol =
             node.parent && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
                 ? this.checker.getShorthandAssignmentValueSymbol(node.parent)
                 : this.checker.getSymbolAtLocation(node)
         if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol)
+        this.symbolCache.set(node, symbol)
         return symbol
+    }
+
+    typeOf(node) {
+        if (this.typeCache.has(node)) return this.typeCache.get(node)
+        const type = this.checker.getTypeAtLocation(node)
+        this.typeCache.set(node, type)
+        return type
     }
 
     eval(node, env) {
@@ -392,7 +440,7 @@ export class RouteAnalyzer {
         if (ts.isObjectLiteralExpression(node)) return [{ k: "obj", node, env }]
         if (ts.isArrayLiteralExpression(node)) return [{ k: "arr", items: node.elements.map((element) => (ts.isSpreadElement(element) ? [TOP] : this.eval(element, env))) }]
         if (isFunctionLike(node)) return [{ k: "fn", node, env }]
-        if (ts.isNewExpression(node)) return [{ k: "inst", symbol: this.checker.getTypeAtLocation(node).getSymbol() }]
+        if (ts.isNewExpression(node)) return [{ k: "inst", symbol: this.typeOf(node).getSymbol() }]
         if (ts.isAwaitExpression(node)) return this.eval(node.expression, env)
         return [TOP]
     }
@@ -454,24 +502,33 @@ export class RouteAnalyzer {
     // An unknown value that the type checker says can be neither undefined nor null is still known to be defined. A
     // named value, such as channelId or ref.id, fills one path segment unless its name says it may hold more
     unknownOf(node) {
-        const type = this.checker.getTypeAtLocation(node)
+        if (this.unknownCache.has(node)) return this.unknownCache.get(node)
+        const type = this.typeOf(node)
         const parts = type.isUnion() ? type.types : [type]
         const maybeAbsent = parts.some((part) => part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Any | ts.TypeFlags.Unknown))
         const name = ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : undefined
-        return top(!maybeAbsent, name !== undefined && !multiSegmentName.test(name))
+        const result = top(!maybeAbsent, name !== undefined && !multiSegmentName.test(name))
+        this.unknownCache.set(node, result)
+        return result
     }
 
-    // The checker's narrowing at a reference removes alternatives an earlier guard ruled out, such as a validation
-    // failure after `if (input instanceof InputValidationFailure) return`, or undefined after `if (x === undefined) return`
-    narrow(node, values) {
-        const type = this.checker.getTypeAtLocation(node)
-        if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return values
+    narrowInfo(node) {
+        if (this.narrowInfoCache.has(node)) return this.narrowInfoCache.get(node)
+        const type = this.typeOf(node)
+        if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+            const info = { skip: true }
+            this.narrowInfoCache.set(node, info)
+            return info
+        }
         const parts = type.isUnion() ? type.types : [type]
         // An unknown value whose type allows only a few strings, such as scope after its check, is one of them
         const literals = parts.every((part) => part.isStringLiteral() || part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-        if (literals && values.some((value) => value.k === "top"))
-            values = dedupe(values.flatMap((value) => (value.k === "top" ? parts.map((part) => (part.isStringLiteral() ? str(part.value) : part.flags & ts.TypeFlags.Null ? NULL : UNDEF)) : [value])))
-        if (parts.some((part) => part.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return values
+        const literalValues = literals ? parts.map((part) => (part.isStringLiteral() ? str(part.value) : part.flags & ts.TypeFlags.Null ? NULL : UNDEF)) : null
+        if (parts.some((part) => part.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Unknown))) {
+            const info = { skip: false, literalValues, keepAll: true }
+            this.narrowInfoCache.set(node, info)
+            return info
+        }
         const canBeUndefined = parts.some((part) => part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void))
         const canBeNull = parts.some((part) => part.flags & ts.TypeFlags.Null)
         // Only an object of a class, such as a validation failure, or a primitive rules an object literal out
@@ -479,11 +536,44 @@ export class RouteAnalyzer {
         const canBeObject = parts.some((part) => !(part.flags & primitive) && !(part.getSymbol()?.flags & ts.SymbolFlags.Class))
         // A reference narrowed to class instances alone, such as a returned validation failure, is never a request
         const classOnly = parts.every((part) => part.getSymbol()?.flags & ts.SymbolFlags.Class || part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void))
+        const partSymbols = new Set()
+        let hasClassSymbol = false
+        for (const part of parts) {
+            const symbol = part.getSymbol()
+            if (symbol) {
+                partSymbols.add(symbol)
+                if (symbol.flags & ts.SymbolFlags.Class) hasClassSymbol = true
+            }
+        }
+        const info = { skip: false, literalValues, keepAll: false, canBeUndefined, canBeNull, canBeObject, classOnly, partSymbols, hasClassSymbol }
+        this.narrowInfoCache.set(node, info)
+        return info
+    }
+
+    // The checker's narrowing at a reference removes alternatives an earlier guard ruled out, such as a validation
+    // failure after `if (input instanceof InputValidationFailure) return`, or undefined after `if (x === undefined) return`
+    narrow(node, values) {
+        const info = this.narrowInfo(node)
+        if (info.skip) return values
+        if (info.literalValues && values.some((value) => value.k === "top"))
+            values = dedupe(values.flatMap((value) => (value.k === "top" ? info.literalValues : [value])))
+        if (info.keepAll) return values
+        const { canBeUndefined, canBeNull, canBeObject, classOnly, partSymbols, hasClassSymbol } = info
         // An instance stays when the reference can still be of its class
-        const canBeInstance = (value) => parts.some((part) => (value.symbol ? part.getSymbol() === value.symbol : part.getSymbol()?.flags & ts.SymbolFlags.Class))
-        const kept = values
-            .filter((value) => (value.k === "undef" ? canBeUndefined : value.k === "null" ? canBeNull : value.k === "obj" ? canBeObject : value.k === "inst" ? canBeInstance(value) : true))
-            .map((value) => (classOnly && value.k !== "undef" && value.k !== "null" && value.k !== "none" ? INSTANCE : value))
+        const kept = []
+        for (const value of values) {
+            const k = value.k
+            if (k === "undef") {
+                if (!canBeUndefined) continue
+            } else if (k === "null") {
+                if (!canBeNull) continue
+            } else if (k === "obj") {
+                if (!canBeObject) continue
+            } else if (k === "inst") {
+                if (!(value.symbol ? partSymbols.has(value.symbol) : hasClassSymbol)) continue
+            }
+            kept.push(classOnly && k !== "undef" && k !== "null" && k !== "none" ? INSTANCE : value)
+        }
         return kept.length ? kept : [NONE]
     }
 

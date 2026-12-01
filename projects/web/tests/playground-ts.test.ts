@@ -20,13 +20,30 @@ interface WorkerHarness {
     send(message: MainToTsWorkerMessage): void
     next<T extends Record<string, unknown>>(predicate: (msg: Record<string, unknown>) => boolean, timeoutMs?: number): Promise<T>
     readonly fetchedUrls: string[]
+    readonly allMessages: Record<string, unknown>[]
 }
 
-async function startTsWorkerVm(initialFile: string, initialCode: string): Promise<WorkerHarness> {
-    const assets = await buildPlaygroundTsAssets({ minify: true })
+interface StartWorkerOptions {
+    readonly effectTypesUrl?: string
+    readonly fetch?: (url: string) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>
+}
+
+let cachedAssets: ReturnType<typeof buildPlaygroundTsAssets> | undefined
+function getPlaygroundTsAssets() {
+    cachedAssets ??= buildPlaygroundTsAssets({ minify: true })
+    return cachedAssets
+}
+
+async function startTsWorkerVm(
+    initialFile: string,
+    initialCode: string,
+    options: StartWorkerOptions = {},
+): Promise<WorkerHarness> {
+    const assets = await getPlaygroundTsAssets()
     const fetchedUrls: string[] = []
     const listeners: ((event: { data: unknown }) => void)[] = []
     const messages: Record<string, unknown>[] = []
+    const allMessages: Record<string, unknown>[] = []
     let wake: (() => void) | undefined
 
     const next = <T extends Record<string, unknown>>(
@@ -57,6 +74,7 @@ async function startTsWorkerVm(initialFile: string, initialCode: string): Promis
 
     const mockFetch = async (url: string) => {
         fetchedUrls.push(url)
+        if (options.fetch) return options.fetch(url)
         if (url === assets.manifest.coreTypesUrl) {
             return { ok: true, status: 200, json: async () => JSON.parse(assets.coreJson) }
         }
@@ -79,7 +97,9 @@ async function startTsWorkerVm(initialFile: string, initialCode: string): Promis
             if (event === "message") listeners.push(listener)
         },
         postMessage: (message: Record<string, unknown>) => {
-            messages.push(structuredClone(message))
+            const cloned = structuredClone(message)
+            messages.push(cloned)
+            allMessages.push(cloned)
             wake?.()
         },
     })
@@ -96,7 +116,7 @@ async function startTsWorkerVm(initialFile: string, initialCode: string): Promis
     send({
         type: "init",
         coreTypesUrl: assets.manifest.coreTypesUrl,
-        effectTypesUrl: assets.manifest.effectTypesUrl,
+        effectTypesUrl: options.effectTypesUrl ?? assets.manifest.effectTypesUrl,
         coreBuffer: coreBytes.buffer.slice(coreBytes.byteOffset, coreBytes.byteOffset + coreBytes.byteLength),
         fileName: initialFile,
         code: initialCode,
@@ -112,7 +132,7 @@ async function startTsWorkerVm(initialFile: string, initialCode: string): Promis
         diagnostics: TsDiagnostic[]
     }>((msg) => msg.type === "ready" || msg.type === "error")
     assert.equal(ready.type, "ready", `TS worker failed to boot: ${JSON.stringify(ready)}`)
-    return { assets, ready, send, next, fetchedUrls }
+    return { assets, ready, send, next, fetchedUrls, allMessages }
 }
 
 test("static TypeScript 6.0 Web Worker provides zero-error presets, member autocomplete, hover docs, squiggles and lazy Effect loading", async () => {
@@ -355,6 +375,210 @@ export { note, badColor, badCard }
     })
     const switchedReady = await harness.next<{ type: "ready"; diagnostics: TsDiagnostic[] }>((msg) => msg.type === "ready")
     assert.deepEqual(switchedReady.diagnostics, [], "Switched channel types should resolve nightly-only exports cleanly")
+})
+
+test("switching channel invalidates cached .d.ts files in DocumentRegistry for diagnostics and completions", async () => {
+    const probeCode = `import { defineBot, nightlyApi } from "@neontechspace/fluxerly"
+export const bot = defineBot({ commands: { prefix: "!", commands: {} } })
+export const probe = nightlyApi.nightlyMethod()`
+    const dotOffset = probeCode.indexOf("nightlyApi.") + "nightlyApi.".length
+
+    // Boot on Stable while bot.ts actively imports @neontechspace/fluxerly so index.d.ts stays pinned in DocumentRegistry
+    const harness = await startTsWorkerVm("bot.ts", probeCode)
+    assert.ok(
+        harness.ready.diagnostics.some((diag) => diag.message.includes("nightlyApi")),
+        `Expected Stable diagnostics to reject nightlyApi: ${JSON.stringify(harness.ready.diagnostics)}`,
+    )
+
+    // Switch to Nightly with the same bot.ts code and an updated index.d.ts snapshot
+    const nightlyCore = JSON.parse(harness.assets.coreJson) as { files: Record<string, string> }
+    nightlyCore.files["/node_modules/@neontechspace/fluxerly/dist/index.d.ts"] +=
+        "\nexport declare const nightlyApi: { readonly nightlyMethod: () => number }\n"
+    const nightlyBytes = new TextEncoder().encode(JSON.stringify(nightlyCore))
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: harness.assets.manifest.coreTypesUrl,
+        effectTypesUrl: harness.assets.manifest.effectTypesUrl,
+        coreBuffer: nightlyBytes.buffer.slice(nightlyBytes.byteOffset, nightlyBytes.byteOffset + nightlyBytes.byteLength),
+        fileName: "bot.ts",
+        code: probeCode,
+        version: 1,
+    })
+    const nightlyReady = await harness.next<{ type: "ready"; diagnostics: TsDiagnostic[] }>((msg) => msg.type === "ready")
+    assert.deepEqual(
+        nightlyReady.diagnostics,
+        [],
+        `Expected Nightly .d.ts snapshot to clear diagnostics without stale DocumentRegistry cache: ${JSON.stringify(nightlyReady.diagnostics)}`,
+    )
+
+    harness.send({
+        type: "complete",
+        id: 1,
+        fileName: "bot.ts",
+        offset: dotOffset,
+        triggerCharacter: ".",
+        explicit: false,
+    })
+    const nightlyComp = await harness.next<{ type: "completeResult"; id: number; items: TsCompletionItem[] }>(
+        (msg) => msg.type === "completeResult" && msg.id === 1,
+    )
+    assert.ok(
+        nightlyComp.items.some((item) => item.label === "nightlyMethod"),
+        `Expected Nightly completions to include nightlyMethod: ${JSON.stringify(nightlyComp.items.map((i) => i.label))}`,
+    )
+
+    // Switch back to Stable and verify cached Nightly types do not linger
+    const stableBytes = new TextEncoder().encode(harness.assets.coreJson)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: harness.assets.manifest.coreTypesUrl,
+        effectTypesUrl: harness.assets.manifest.effectTypesUrl,
+        coreBuffer: stableBytes.buffer.slice(stableBytes.byteOffset, stableBytes.byteOffset + stableBytes.byteLength),
+        fileName: "bot.ts",
+        code: probeCode,
+        version: 1,
+    })
+    const stableAgainReady = await harness.next<{ type: "ready"; diagnostics: TsDiagnostic[] }>((msg) => msg.type === "ready")
+    assert.ok(
+        stableAgainReady.diagnostics.some((diag) => diag.message.includes("nightlyApi")),
+        `Expected switching back to Stable to drop Nightly exports: ${JSON.stringify(stableAgainReady.diagnostics)}`,
+    )
+
+    harness.send({
+        type: "complete",
+        id: 2,
+        fileName: "bot.ts",
+        offset: dotOffset,
+        triggerCharacter: ".",
+        explicit: false,
+    })
+    const stableComp = await harness.next<{ type: "completeResult"; id: number; items: TsCompletionItem[] }>(
+        (msg) => msg.type === "completeResult" && msg.id === 2,
+    )
+    assert.equal(
+        stableComp.items.some((item) => item.label === "nightlyMethod"),
+        false,
+        "Stable completions must not retain Nightly-only members",
+    )
+})
+
+test("stale in-flight Effect type fetches from a prior channel are ignored after switchChannel", async () => {
+    const assets = await getPlaygroundTsAssets()
+    const stableEffectUrl = "/playground/types-effect-stable.json"
+    const nightlyEffectUrl = "/playground/types-effect-nightly.json"
+    const stableRejectEffectUrl = "/playground/types-effect-stable-reject.json"
+
+    let resolveStableEffect: ((value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void) | undefined
+    let stableFetchStarted: (() => void) | undefined
+    const stableFetchPromise = new Promise<void>((resolve) => {
+        stableFetchStarted = resolve
+    })
+
+    let rejectNightlyEffect: ((reason: Error) => void) | undefined
+    let rejectFetchStarted: (() => void) | undefined
+    const rejectFetchPromise = new Promise<void>((resolve) => {
+        rejectFetchStarted = resolve
+    })
+
+    const nonEffectCode = `import { defineBot } from "@neontechspace/fluxerly"\nexport default defineBot({ commands: { prefix: "!", commands: {} } })`
+    const effectCode = `import { Effect } from "effect"\nexport const prog = Effect.succeed(1)`
+
+    const harness = await startTsWorkerVm("bot.ts", nonEffectCode, {
+        effectTypesUrl: stableEffectUrl,
+        fetch: (url) => {
+            if (url === stableEffectUrl) {
+                stableFetchStarted?.()
+                return new Promise((resolve) => {
+                    resolveStableEffect = resolve
+                })
+            }
+            if (url === nightlyEffectUrl) {
+                return Promise.resolve({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+            }
+            if (url === stableRejectEffectUrl) {
+                rejectFetchStarted?.()
+                return new Promise((_resolve, reject) => {
+                    rejectNightlyEffect = reject
+                })
+            }
+            return Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+        },
+    })
+
+    // Trigger an Effect fetch on Stable, then switch to Nightly before Stable's Effect fetch resolves
+    harness.send({ type: "update", fileName: "bot-effect.ts", code: effectCode, version: 2 })
+    await stableFetchPromise
+    assert.ok(resolveStableEffect, "Expected Stable Effect fetch to start")
+
+    const coreBytes = new TextEncoder().encode(assets.coreJson)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: coreBytes.buffer.slice(coreBytes.byteOffset, coreBytes.byteOffset + coreBytes.byteLength),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 3,
+    })
+
+    // Resolve the superseded Stable Effect fetch now so we verify it is ignored and does not emit effectLoaded
+    resolveStableEffect({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+
+    const nightlyReady = await harness.next<{ type: "ready"; hasEffect: boolean; diagnostics: TsDiagnostic[] }>(
+        (msg) => msg.type === "ready",
+    )
+    assert.equal(nightlyReady.hasEffect, false, "Stale Stable Effect fetch must not mark Nightly as effectLoaded")
+    assert.deepEqual(nightlyReady.diagnostics, [])
+    assert.equal(
+        harness.allMessages.filter((msg) => msg.type === "effectLoaded").length,
+        0,
+        "Stale Stable Effect fetch must not post effectLoaded",
+    )
+
+    // Importing Effect on Nightly now fetches Nightly's own Effect bundle cleanly
+    harness.send({ type: "update", fileName: "bot-effect.ts", code: effectCode, version: 4 })
+    const nightlyEffectLoaded = await harness.next<{ type: "effectLoaded"; fileCount: number }>(
+        (msg) => msg.type === "effectLoaded",
+    )
+    assert.ok(nightlyEffectLoaded.fileCount > 0)
+    assert.deepEqual(harness.fetchedUrls, [stableEffectUrl, nightlyEffectUrl])
+
+    // A superseded Effect fetch that rejects after switchChannel must not emit a worker error
+    const coreBytes2 = new TextEncoder().encode(assets.coreJson)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: stableRejectEffectUrl,
+        coreBuffer: coreBytes2.buffer.slice(coreBytes2.byteOffset, coreBytes2.byteOffset + coreBytes2.byteLength),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 5,
+    })
+    await harness.next((msg) => msg.type === "ready")
+
+    harness.send({ type: "update", fileName: "bot-effect.ts", code: effectCode, version: 6 })
+    await rejectFetchPromise
+    assert.ok(rejectNightlyEffect)
+
+    const coreBytes3 = new TextEncoder().encode(assets.coreJson)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: coreBytes3.buffer.slice(coreBytes3.byteOffset, coreBytes3.byteOffset + coreBytes3.byteLength),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 7,
+    })
+    rejectNightlyEffect(new Error("abandoned channel fetch failed"))
+
+    const recoveredReady = await harness.next<{ type: "ready"; hasEffect: boolean }>((msg) => msg.type === "ready")
+    assert.equal(recoveredReady.hasEffect, false)
+    assert.equal(
+        harness.allMessages.filter((msg) => msg.type === "error").length,
+        0,
+        "Abandoned Effect fetch failure must not post a worker error after switchChannel",
+    )
 })
 
 test("selectPlaygroundNightly enables Nightly only when strictly newer than Stable with valid npm integrity", () => {

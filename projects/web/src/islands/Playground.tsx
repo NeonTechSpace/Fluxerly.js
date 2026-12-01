@@ -514,11 +514,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click)
     useEffect(() => {
         let cancelled = false
+        activeSayIdRef.current = 0
+        activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
+        setIframeSrcDoc(null)
         setBootState("loading")
         setBootError(null)
         setInteractive(false)
         setRunning(false)
+        setSending(false)
         setArmedFault(null)
         setFaultMenuOpen(false)
         loadRuntimeScript(sdkChannel)

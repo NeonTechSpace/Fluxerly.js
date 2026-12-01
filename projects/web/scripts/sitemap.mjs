@@ -101,16 +101,10 @@ export function routeLastmodResolver(siteDates, fallback, docsDates = siteDates)
     }
 }
 
-// Writes sitemap.xml after every build from the pages that were actually built, so no page is ever listed by hand.
+// Writes sitemap.xml after every build from the pages that were actually built, so no page is ever listed by hand
 // Public snapshot builds anchor /docs/* dates to DOCS_SNAPSHOT_COMMIT so website-only deploys never bump published docs dates
 export default function sitemap() {
     let site = ""
-    const forcedDate = isoDate.test(process.env.DOCS_BUILD_DATE ?? "") ? process.env.DOCS_BUILD_DATE : undefined
-    const fallback = forcedDate ?? new Date().toISOString().slice(0, 10)
-    const snapshotRef = commitHash.test(process.env.DOCS_SNAPSHOT_COMMIT ?? "") ? process.env.DOCS_SNAPSHOT_COMMIT : undefined
-    const siteDates = forcedDate ? null : readGitFileDates("HEAD", sitePaths)
-    const docsDates = forcedDate ? null : readGitFileDates(snapshotRef ?? "HEAD", docsPaths)
-    const resolveLastmod = routeLastmodResolver(siteDates, fallback, docsDates)
     return {
         name: "fluxerly-sitemap",
         hooks: {
@@ -119,6 +113,12 @@ export default function sitemap() {
             },
             "astro:build:done": async ({ dir, pages }) => {
                 if (!site) throw new Error("The sitemap needs `site` in astro.config.mjs")
+                const forcedDate = isoDate.test(process.env.DOCS_BUILD_DATE ?? "") ? process.env.DOCS_BUILD_DATE : undefined
+                const fallback = forcedDate ?? new Date().toISOString().slice(0, 10)
+                const snapshotRef = commitHash.test(process.env.DOCS_SNAPSHOT_COMMIT ?? "") ? process.env.DOCS_SNAPSHOT_COMMIT : undefined
+                const siteDates = forcedDate ? null : readGitFileDates("HEAD", sitePaths)
+                const docsDates = forcedDate ? null : readGitFileDates(snapshotRef ?? "HEAD", docsPaths)
+                const resolveLastmod = routeLastmodResolver(siteDates, fallback, docsDates)
                 const xml = buildSitemap(
                     site,
                     pages.map((page) => page.pathname),

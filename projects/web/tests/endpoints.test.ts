@@ -12,6 +12,7 @@ import { coverageParts, endpointView } from "../src/lib/endpoint-view.ts"
 import { botSurface, docsPage, docsPagePath, endpointMap, fallbackOf, readDocs, referenceResolver, routeCallers, routeKey, sidebarPages, specOperations, typedRestRoutes } from "../scripts/docs/endpoints.mjs"
 import { download, fluxerSource } from "../scripts/docs/fluxer-source.mjs"
 import { RouteAnalyzer, objectMembers, returnedObject, routeTemplate, tableEntries, HOLE_ANY, HOLE_SEGMENT } from "../scripts/docs/sdk-routes.mjs"
+import { attrValue, hasBoolAttr, hasClass } from "./support/html-markup.ts"
 
 const spec = {
     security: [],
@@ -609,13 +610,12 @@ test("coverage headline parts always sum to counts.routes and built output mount
     const builtPath = new URL("../dist/docs/api/endpoints/index.html", import.meta.url)
     assert.ok(existsSync(builtPath), "Build the site first: the check reads the built endpoints page in dist")
     const html = readFileSync(builtPath, "utf8")
-    const coverage = /<p\b[^>]*\bclass="[^"]*\bep-coverage\b[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)
-    assert.ok(coverage, "Expected an ep-coverage headline paragraph in dist/docs/api/endpoints/index.html")
-    const totalMatch = /of\s+(\d+)\s+routes\s+have a Fluxerly method/.exec(coverage[1]!)
-    assert.ok(totalMatch, `Could not read total route count from headline: ${coverage[1]}`)
-    const headlineTotal = Number(totalMatch[1])
-    const buckets = [...coverage[1]!.matchAll(/<strong[^>]*>(\d+)<\/strong>/g)].map((match) => Number(match[1]))
-    assert.ok(buckets.length >= 1 && headlineTotal > 0)
+    const coverageMatch = [...html.matchAll(/(<p\b[^>]*>)([\s\S]*?)<\/p>/g)].find((match) => hasClass(match[1]!, "ep-coverage"))
+    assert.ok(coverageMatch, "Expected an ep-coverage headline paragraph in dist/docs/api/endpoints/index.html")
+    const headlineTotal = Number(attrValue(coverageMatch[1]!, "data-ep-total"))
+    assert.ok(Number.isInteger(headlineTotal) && headlineTotal > 0, `Could not read data-ep-total from headline: ${coverageMatch[1]}`)
+    const buckets = [...coverageMatch[2]!.matchAll(/<strong[^>]*>(\d+)<\/strong>/g)].map((match) => Number(match[1]))
+    assert.ok(buckets.length >= 1)
     assert.equal(
         buckets.reduce((sum, count) => sum + count, 0),
         headlineTotal,
@@ -623,9 +623,9 @@ test("coverage headline parts always sum to counts.routes and built output mount
     )
 
     const paragraphs = [...html.matchAll(/<p\b[^>]*>/g)].map((match) => match[0])
-    const statusTag = paragraphs.find((tag) => /\bclass="([^"]*)"/.exec(tag)?.[1]?.split(/\s+/).includes("ep-status"))
+    const statusTag = paragraphs.find((tag) => hasClass(tag, "ep-status"))
     assert.ok(statusTag, "Expected .ep-status live region paragraph in dist/docs/api/endpoints/index.html")
-    assert.equal(/\brole="([^"]*)"/i.exec(statusTag)?.[1], "status")
-    assert.equal(/\baria-live="([^"]*)"/i.exec(statusTag)?.[1], "polite")
-    assert.match(statusTag, /\bdata-ep-status(?:="[^"]*")?(?=[\s/>])/i)
+    assert.equal(attrValue(statusTag, "role"), "status")
+    assert.equal(attrValue(statusTag, "aria-live"), "polite")
+    assert.equal(hasBoolAttr(statusTag, "data-ep-status"), true)
 })

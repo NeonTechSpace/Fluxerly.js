@@ -63,7 +63,7 @@ const searchText = (route: EndpointRoute) =>
     crumbs={[{ title: "Reference", href: referenceUrl }]}
 >
     <div class="ref ep">
-        <p class="ep-coverage">
+        <p class="ep-coverage" data-ep-total={counts.routes}>
             <strong>{counts.withMethod}</strong> of {counts.routes} routes have a Fluxerly method{extraParts.length > 0 && ". "}
             {extraParts.map((part, index) => {
                 const separator = index === 0 ? "" : index === extraParts.length - 1 ? ", and " : ", "

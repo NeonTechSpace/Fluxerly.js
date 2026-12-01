@@ -1,0 +1,852 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { registerHooks } from "node:module"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { pathToFileURL } from "node:url"
+import vm from "node:vm"
+import { experienceKey, screens, tourKey } from "../scripts/checks/lib.mjs"
+import { checkScreensInMenu, deviceKind, planScreenGroups } from "../scripts/checks/versions.mjs"
+import { rewriteVersionDocs, runPublicPipeline } from "../scripts/docs/build-public.mjs"
+import playgroundRuntime from "../scripts/playground-runtime.mjs"
+
+function createFakePageEnv(initialViewport, cutAtWidth) {
+    const state = {
+        viewport: { ...initialViewport },
+        sideOpen: false,
+        menuOpen: false,
+        menuListScrollTop: 0,
+        courseScrollTop: 0,
+        windowScrollY: 0,
+        focused: false,
+        initStorage: {},
+        gotos: [],
+        resizes: [],
+        checkedViewports: [],
+        leaks: [],
+    }
+
+    class FakeElement {
+        blur() {
+            state.focused = false
+        }
+    }
+
+    const activeButton = new FakeElement()
+    const makeRect = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top })
+    const summaryLabel = { matches: () => false, getBoundingClientRect: () => makeRect(12, 12, 140, 28) }
+    const caret = { matches: (selector) => selector === ".version-caret", getBoundingClientRect: () => makeRect(190, 14, 204, 28) }
+    const summary = {
+        children: [summaryLabel, caret],
+        getBoundingClientRect: () => makeRect(10, 10, 210, 44),
+        querySelector: (selector) => (selector === ".version-caret" ? caret : null),
+    }
+    const numberNode = {
+        textContent: "1000.0.0-nightly.20261101.1",
+        get scrollWidth() {
+            return state.viewport.width === cutAtWidth ? 240 : 160
+        },
+        clientWidth: 160,
+        parentElement: { getBoundingClientRect: () => makeRect(12, 50, 208, 90) },
+        getBoundingClientRect: () => makeRect(16, 54, 176, 70),
+    }
+    const versionList = {
+        get scrollTop() {
+            return state.menuListScrollTop
+        },
+        set scrollTop(value) {
+            state.menuListScrollTop = value
+        },
+        getBoundingClientRect: () => makeRect(10, 48, 210, 180),
+    }
+    const menu = {
+        get open() {
+            return state.menuOpen
+        },
+        set open(value) {
+            state.menuOpen = Boolean(value)
+        },
+        contains: (node) => node === summary || node === versionList,
+        querySelector: (selector) => {
+            if (selector === "summary") return summary
+            if (selector === ".version-list") return versionList
+            return null
+        },
+        querySelectorAll: (selector) => (selector === ".version-number" ? [numberNode] : []),
+    }
+    const sideCloseButton = {
+        click() {
+            state.sideOpen = false
+            state.focused = true
+            state.windowScrollY = 18
+        },
+    }
+    const docsSide = { getBoundingClientRect: () => makeRect(0, 0, 240, 500) }
+    const courseScroll = {
+        get scrollTop() {
+            return state.courseScrollTop
+        },
+        set scrollTop(value) {
+            state.courseScrollTop = value
+        },
+        getBoundingClientRect: () => makeRect(0, 200, 240, 500),
+    }
+    const courseRow = {
+        textContent: "Commands",
+        closest: (selector) => (selector === ".course-scroll" ? courseScroll : null),
+        getBoundingClientRect: () => makeRect(12, 210, 200, 240),
+    }
+
+    const sandbox = vm.createContext({
+        HTMLElement: FakeElement,
+        requestAnimationFrame: (callback) => queueMicrotask(() => callback(0)),
+        window: {
+            scrollTo({ top = 0 } = {}) {
+                state.windowScrollY = top
+            },
+        },
+        document: {
+            fonts: { ready: Promise.resolve() },
+            get activeElement() {
+                return state.focused ? activeButton : null
+            },
+            createRange: () => ({
+                selectNodeContents() {},
+                getClientRects: () => [makeRect(16, 54, 176, 70)],
+            }),
+            querySelector(selector) {
+                if (selector === ".version-menu") return menu
+                if (selector === ".version-list") return versionList
+                if (selector === ".docs-side") return docsSide
+                if (selector === ".course-scroll") return courseScroll
+                if (selector === "[data-side][data-open]") return state.sideOpen ? docsSide : null
+                if (selector === "button[data-side-close]") return sideCloseButton
+                return null
+            },
+            querySelectorAll(selector) {
+                if (selector === ".docs-side :is(a, summary, button, p)") {
+                    state.checkedViewports.push({ ...state.viewport })
+                    // Dirty scroll and focus state so the reset step must clear them before the next screen
+                    state.menuListScrollTop = 42
+                    state.courseScrollTop = 96
+                    state.windowScrollY = 24
+                    state.focused = true
+                    return [courseRow]
+                }
+                return []
+            },
+        },
+    })
+
+    const page = {
+        async addInitScript(script, argument) {
+            const storage = new Map()
+            const runner = vm.runInNewContext(`(${script.toString()})`, {
+                localStorage: { setItem: (key, value) => storage.set(key, value) },
+            })
+            runner(argument)
+            Object.assign(state.initStorage, Object.fromEntries(storage))
+        },
+        async goto(url) {
+            state.gotos.push(url)
+        },
+        async setViewportSize(size) {
+            // Every previous screen's state must already be reset before resizing to the next screen
+            if (state.menuOpen) state.leaks.push(`menu open before ${size.width}x${size.height}`)
+            if (state.sideOpen) state.leaks.push(`sheet open before ${size.width}x${size.height}`)
+            if (state.menuListScrollTop !== 0) state.leaks.push(`menu scroll leaked before ${size.width}x${size.height}`)
+            if (state.courseScrollTop !== 0) state.leaks.push(`course scroll leaked before ${size.width}x${size.height}`)
+            if (state.windowScrollY !== 0) state.leaks.push(`window scroll leaked before ${size.width}x${size.height}`)
+            if (state.focused) state.leaks.push(`focus leaked before ${size.width}x${size.height}`)
+            state.viewport = { ...size }
+            state.resizes.push({ ...size })
+        },
+        locator(selector) {
+            const handle = {
+                first: () => handle,
+                async isVisible() {
+                    if (selector === ".side-open") return state.viewport.width <= 899
+                    return true
+                },
+                async click() {
+                    if (selector === ".side-open") {
+                        state.sideOpen = true
+                        return
+                    }
+                    if (selector === ".version-menu summary") {
+                        if (state.viewport.width <= 899 && !state.sideOpen) {
+                            state.leaks.push(`summary clicked with closed sheet at ${state.viewport.width}x${state.viewport.height}`)
+                        }
+                        if (state.menuOpen) {
+                            state.leaks.push(`summary clicked with open menu at ${state.viewport.width}x${state.viewport.height}`)
+                        }
+                        state.menuOpen = true
+                    }
+                },
+            }
+            return handle
+        },
+        async evaluate(fn, argument) {
+            const runner = vm.runInContext(`(${fn.toString()})`, sandbox)
+            return runner(argument)
+        },
+    }
+
+    return { page, state }
+}
+
+function createFakeBrowser(browserIndex, records, { cutAtWidth = -1, failAtWidth = -1 } = {}) {
+    return {
+        async newContext(options) {
+            const record = { browserIndex, options, closed: false, pages: [] }
+            records.push(record)
+            return {
+                async newPage() {
+                    const env = createFakePageEnv(options.viewport, cutAtWidth)
+                    if (failAtWidth > 0) {
+                        const originalResize = env.page.setViewportSize
+                        env.page.setViewportSize = async (size) => {
+                            if (size.width === failAtWidth) throw new Error(`simulated crash at ${size.width}`)
+                            return originalResize(size)
+                        }
+                    }
+                    record.pages.push(env.state)
+                    return env.page
+                },
+                async close() {
+                    record.closed = true
+                },
+            }
+        },
+    }
+}
+
+test("planScreenGroups partitions all 64 screens by device kind and balances oversized groups across lanes", () => {
+    for (const concurrency of [1, 4, 6]) {
+        const groups = planScreenGroups(screens, concurrency)
+        const flattened = groups.flat()
+        assert.equal(flattened.length, screens.length)
+        assert.deepEqual(new Set(flattened.map((screen) => screen.name)), new Set(screens.map((screen) => screen.name)))
+        assert.ok(groups.length <= Math.max(4, concurrency))
+        assert.ok(groups.length < screens.length / 8)
+        for (const group of groups) {
+            assert.ok(group.length > 0)
+            const expectedKind = deviceKind(group[0])
+            assert.ok(group.every((screen) => deviceKind(screen) === expectedKind))
+        }
+    }
+    // At 6 lanes, the two 26-screen device kinds split so no single lane carries all 26 screens
+    const balanced = planScreenGroups(screens, 6)
+    assert.equal(balanced.length, 6)
+    assert.ok(Math.max(...balanced.map((group) => group.length)) <= 13)
+})
+
+test("checkScreensInMenu reuses one page per device-kind chunk, resets state cleanly and checks all 64 screens", async () => {
+    const records = []
+    const browsers = [createFakeBrowser(0, records), createFakeBrowser(1, records)]
+    const problems = await checkScreensInMenu({ browsers, siteUrl: "http://127.0.0.1:4321", concurrency: 6 })
+    assert.deepEqual(problems, [])
+    // 6 reused contexts instead of 64 cold contexts and navigations
+    assert.equal(records.length, 6)
+    assert.ok(records.every((record) => record.closed))
+    assert.deepEqual(new Set(records.map((record) => record.browserIndex)), new Set([0, 1]))
+    let totalChecked = 0
+    for (const record of records) {
+        assert.equal(record.pages.length, 1)
+        const pageState = record.pages[0]
+        assert.equal(pageState.gotos.length, 1)
+        assert.equal(pageState.initStorage[tourKey], "1")
+        assert.equal(pageState.initStorage[experienceKey], "still")
+        assert.deepEqual(pageState.leaks, [])
+        assert.equal(pageState.resizes.length, pageState.checkedViewports.length - 1)
+        totalChecked += pageState.checkedViewports.length
+    }
+    assert.equal(totalChecked, screens.length)
+})
+
+test("checkScreensInMenu reports a failing screen and closes every context when a page crashes", async () => {
+    const cutRecords = []
+    const cutProblems = await checkScreensInMenu({
+        browsers: [createFakeBrowser(0, cutRecords, { cutAtWidth: 320 })],
+        siteUrl: "http://127.0.0.1:4321",
+        concurrency: 4,
+    })
+    assert.deepEqual(cutProblems, ["phone-320: 1000.0.0-nightly.20261101.1 is cut"])
+    assert.ok(cutRecords.every((record) => record.closed))
+
+    const crashRecords = []
+    await assert.rejects(
+        checkScreensInMenu({
+            browsers: [createFakeBrowser(0, crashRecords, { failAtWidth: 360 })],
+            siteUrl: "http://127.0.0.1:4321",
+            concurrency: 4,
+        }),
+        /simulated crash at 360/,
+    )
+    assert.ok(crashRecords.every((record) => record.closed))
+})
+
+test("runPublicPipeline overlaps post-processing with sequential astro builds, serializes search words and copies last", async () => {
+    const newest = { version: "1000.1.0", label: "Stable", path: "1000.1.0" }
+    const builds = [
+        { version: "1000.0.0-nightly.1", label: "Nightly", path: "nightly" },
+        { version: "1000.0.0", label: "1000.0.0", path: "1000.0.0" },
+    ]
+    const events = []
+    let activeBuilds = 0
+    let maxActiveBuilds = 0
+    let activeSearchWords = 0
+    let maxActiveSearchWords = 0
+    let overlappedPostWithBuild = false
+    const pagefindGates = new Map()
+    const buildGates = new Map()
+    const searchGates = new Map()
+    for (const key of ["out", "nightly", "1000.0.0"]) {
+        pagefindGates.set(key, Promise.withResolvers())
+        searchGates.set(key, Promise.withResolvers())
+    }
+    for (const key of ["1000.1.0", "nightly", "1000.0.0"]) buildGates.set(key, Promise.withResolvers())
+
+    const labelOf = (directory) => (directory === "/out" ? "out" : directory.includes("nightly") ? "nightly" : "1000.0.0")
+    const pendingPagefinds = new Set()
+
+    const pipeline = runPublicPipeline({
+        newest,
+        builds,
+        out: "/out",
+        temporary: "/tmp/public",
+        async buildVersion(target) {
+            activeBuilds++
+            maxActiveBuilds = Math.max(maxActiveBuilds, activeBuilds)
+            if (pendingPagefinds.size > 0) overlappedPostWithBuild = true
+            events.push(`build:start:${target.path}`)
+            await buildGates.get(target.path).promise
+            events.push(`build:end:${target.path}`)
+            activeBuilds--
+        },
+        async rewriteDocs(docs, base) {
+            events.push(`rewrite:${labelOf(docs)}:${base}`)
+        },
+        async runPagefind(directory) {
+            const label = labelOf(directory)
+            pendingPagefinds.add(label)
+            events.push(`pagefind:start:${label}`)
+            await pagefindGates.get(label).promise
+            pendingPagefinds.delete(label)
+            events.push(`pagefind:end:${label}`)
+        },
+        async writeWords(directory) {
+            const label = labelOf(directory)
+            activeSearchWords++
+            maxActiveSearchWords = Math.max(maxActiveSearchWords, activeSearchWords)
+            events.push(`words:start:${label}`)
+            await searchGates.get(label).promise
+            events.push(`words:end:${label}`)
+            activeSearchWords--
+        },
+        async copyVersion({ target }) {
+            events.push(`copy:${target.path}`)
+        },
+        async writeMetadata() {
+            events.push("metadata")
+        },
+        async cleanup(directory) {
+            events.push(`cleanup:${directory}`)
+        },
+    })
+
+    // Finish newest build: its pagefind must start immediately, and nightly's astro build must start while newest's pagefind is still pending
+    buildGates.get("1000.1.0").resolve()
+    await new Promise((done) => setImmediate(done))
+    assert.ok(events.includes("pagefind:start:out"))
+    assert.ok(events.includes("build:start:nightly"))
+    assert.equal(overlappedPostWithBuild, true)
+
+    // Finish nightly build while newest pagefind is still open: older astro build starts while nightly rewrites and runs pagefind
+    buildGates.get("nightly").resolve()
+    await new Promise((done) => setImmediate(done))
+    assert.ok(events.includes("rewrite:nightly:/docs/nightly/"))
+    assert.ok(events.includes("pagefind:start:nightly"))
+    assert.ok(events.includes("build:start:1000.0.0"))
+
+    // Release both pagefinds at once to verify writeSearchWords stays strictly serialized
+    pagefindGates.get("out").resolve()
+    pagefindGates.get("nightly").resolve()
+    await new Promise((done) => setImmediate(done))
+    assert.equal(activeSearchWords, 1)
+
+    // Finish the third astro build and release remaining gates
+    buildGates.get("1000.0.0").resolve()
+    await new Promise((done) => setImmediate(done))
+    assert.ok(!events.some((entry) => entry.startsWith("copy:")))
+    pagefindGates.get("1000.0.0").resolve()
+    searchGates.get("out").resolve()
+    searchGates.get("nightly").resolve()
+    searchGates.get("1000.0.0").resolve()
+
+    await pipeline
+    assert.equal(maxActiveBuilds, 1)
+    assert.equal(maxActiveSearchWords, 1)
+    const lastWordEnd = Math.max(events.indexOf("words:end:out"), events.indexOf("words:end:nightly"), events.indexOf("words:end:1000.0.0"))
+    const firstCopy = events.indexOf("copy:nightly")
+    assert.ok(firstCopy > lastWordEnd)
+    assert.ok(events.indexOf("copy:1000.0.0") > firstCopy)
+    assert.ok(events.indexOf("metadata") > events.indexOf("copy:1000.0.0"))
+    assert.equal(events.at(-1), "cleanup:/tmp/public")
+})
+
+test("runPublicPipeline propagates post-processing and build failures cleanly after settling in-flight post-tasks", async () => {
+    const newest = { version: "1000.1.0", label: "Stable", path: "1000.1.0" }
+    const builds = [
+        { version: "1000.0.0-nightly.1", label: "Nightly", path: "nightly" },
+        { version: "1000.0.0", label: "1000.0.0", path: "1000.0.0" },
+    ]
+
+    // Case 1: Early post-processing failure skips subsequent astro builds and still waits for active post-tasks before cleanup
+    {
+        const events = []
+        const nightlyBuildGate = Promise.withResolvers()
+        const nightlyPagefindGate = Promise.withResolvers()
+        const run = runPublicPipeline({
+            newest,
+            builds,
+            out: "/out",
+            temporary: "/tmp/fail-post",
+            async buildVersion(target) {
+                events.push(`build:${target.path}`)
+                if (target.path === "nightly") await nightlyBuildGate.promise
+            },
+            async rewriteDocs() {},
+            async runPagefind(directory) {
+                if (directory === "/out") throw new Error("pagefind failed on newest")
+                events.push("pagefind:nightly:start")
+                await nightlyPagefindGate.promise
+                events.push("pagefind:nightly:end")
+            },
+            async writeWords() {},
+            async copyVersion() {
+                events.push("copy")
+            },
+            async writeMetadata() {
+                events.push("metadata")
+            },
+            async cleanup(directory) {
+                events.push(`cleanup:${directory}`)
+            },
+        })
+        await new Promise((done) => setImmediate(done))
+        // Nightly build started before newest's pagefind rejected, so once nightly finishes, older build must be skipped
+        nightlyBuildGate.resolve()
+        await new Promise((done) => setImmediate(done))
+        assert.ok(!events.includes("build:1000.0.0"))
+        assert.ok(!events.includes("cleanup:/tmp/fail-post"))
+        nightlyPagefindGate.resolve()
+        await assert.rejects(run, /pagefind failed on newest/)
+        assert.ok(!events.includes("copy"))
+        assert.ok(!events.includes("metadata"))
+        assert.ok(events.indexOf("cleanup:/tmp/fail-post") > events.indexOf("pagefind:nightly:end"))
+    }
+
+    // Case 2: Astro build failure waits for an already-running post-task before deleting the temp directory
+    {
+        const events = []
+        const newestPagefindGate = Promise.withResolvers()
+        const run = runPublicPipeline({
+            newest,
+            builds: [builds[0]],
+            out: "/out",
+            temporary: "/tmp/fail-build",
+            async buildVersion(target) {
+                if (target.path === "nightly") throw new Error("astro failed on nightly")
+            },
+            async rewriteDocs() {},
+            async runPagefind() {
+                events.push("pagefind:newest:start")
+                await newestPagefindGate.promise
+                events.push("pagefind:newest:end")
+            },
+            async writeWords() {},
+            async copyVersion() {
+                events.push("copy")
+            },
+            async writeMetadata() {},
+            async cleanup(directory) {
+                events.push(`cleanup:${directory}`)
+            },
+        })
+        await new Promise((done) => setImmediate(done))
+        assert.ok(events.includes("pagefind:newest:start"))
+        assert.ok(!events.includes("cleanup:/tmp/fail-build"))
+        newestPagefindGate.resolve()
+        await assert.rejects(run, /astro failed on nightly/)
+        assert.ok(!events.includes("copy"))
+        assert.ok(events.indexOf("cleanup:/tmp/fail-build") > events.indexOf("pagefind:newest:end"))
+    }
+})
+
+test("rewriteVersionDocs updates HTML links and peek.json concurrently while keeping version-switch links intact", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "rewrite-docs-"))
+    try {
+        const htmlPath = join(folder, "index.html")
+        const peekPath = join(folder, "peek.json")
+        const notePath = join(folder, "note.txt")
+        await writeFile(
+            htmlPath,
+            [
+                '<link rel="canonical" href="https://fluxerly.neontechspace.com/docs/commands/" />',
+                '<meta property="og:url" content="https://fluxerly.neontechspace.com/docs/commands/" />',
+                '<a href="/docs/quick-start/">Quick Start</a>',
+                '<a href="/docs/" data-docs-version="/docs/">Stable</a>',
+            ].join("\n"),
+        )
+        await writeFile(peekPath, JSON.stringify({ target: "/docs/glossary/#bot" }))
+        await writeFile(notePath, 'href="/docs/untouched/"')
+
+        await rewriteVersionDocs(folder, "/docs/nightly/", 4)
+
+        const html = await readFile(htmlPath, "utf8")
+        assert.ok(html.includes('<meta name="robots" content="noindex" />'))
+        assert.ok(!html.includes('rel="canonical"'))
+        assert.ok(html.includes('content="https://fluxerly.neontechspace.com/docs/nightly/commands/"'))
+        assert.ok(html.includes('<a href="/docs/nightly/quick-start/">Quick Start</a>'))
+        assert.ok(html.includes('<a href="/docs/" data-docs-version="/docs/">Stable</a>'))
+        assert.equal(await readFile(peekPath, "utf8"), JSON.stringify({ target: "/docs/nightly/glossary/#bot" }))
+        assert.equal(await readFile(notePath, "utf8"), 'href="/docs/untouched/"')
+    } finally {
+        await rm(folder, { recursive: true, force: true })
+    }
+})
+
+test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and honors skipSearch", async () => {
+    const newest = { version: "1000.1.0", label: "Stable", path: "1000.1.0" }
+    const builds = [
+        { version: "1000.0.0-nightly.1", label: "Nightly", path: "nightly" },
+        { version: "1000.0.0", label: "1000.0.0", path: "1000.0.0" },
+    ]
+    const expectedEmptyPublic = join("/tmp/public-env", "empty-public")
+
+    // Default mode: passes DOCS_PUBLIC_DIR on non-primary builds only and runs search indexing
+    {
+        const buildCalls = []
+        const pagefindCalls = []
+        const wordCalls = []
+        await runPublicPipeline({
+            newest,
+            builds,
+            out: "/out",
+            temporary: "/tmp/public-env",
+            async buildVersion(target, outDir, options) {
+                buildCalls.push({ path: target.path, outDir, env: options?.env })
+            },
+            async rewriteDocs() {},
+            async runPagefind(directory) {
+                pagefindCalls.push(directory)
+            },
+            async writeWords(directory) {
+                wordCalls.push(directory)
+            },
+            async copyVersion() {},
+            async writeMetadata() {},
+            async cleanup() {},
+        })
+        assert.equal(buildCalls.length, 3)
+        assert.equal(buildCalls[0].path, "1000.1.0")
+        assert.equal("DOCS_PUBLIC_DIR" in (buildCalls[0].env ?? {}), false)
+        assert.equal(buildCalls[1].env?.DOCS_PUBLIC_DIR, expectedEmptyPublic)
+        assert.equal(buildCalls[2].env?.DOCS_PUBLIC_DIR, expectedEmptyPublic)
+        assert.equal(pagefindCalls.length, 3)
+        assert.equal(wordCalls.length, 3)
+    }
+
+    // Opt-in skipSearch: omits pagefind and search-words while preserving rewrites, copies, metadata and cleanup
+    {
+        const buildCalls = []
+        const rewrites = []
+        const copies = []
+        let pagefindCount = 0
+        let wordCount = 0
+        let metadataWritten = false
+        let cleaned = ""
+        await runPublicPipeline({
+            newest,
+            builds: [builds[0]],
+            out: "/out",
+            temporary: "/tmp/public-env",
+            skipSearch: true,
+            async buildVersion(target, outDir, options) {
+                buildCalls.push({ path: target.path, outDir, env: options?.env })
+            },
+            async rewriteDocs(docs, base) {
+                rewrites.push({ docs, base })
+            },
+            async runPagefind() {
+                pagefindCount++
+            },
+            async writeWords() {
+                wordCount++
+            },
+            async copyVersion({ target }) {
+                copies.push(target.path)
+            },
+            async writeMetadata() {
+                metadataWritten = true
+            },
+            async cleanup(directory) {
+                cleaned = directory
+            },
+        })
+        assert.equal("DOCS_PUBLIC_DIR" in (buildCalls[0].env ?? {}), false)
+        assert.equal(buildCalls[1].env?.DOCS_PUBLIC_DIR, expectedEmptyPublic)
+        assert.equal(pagefindCount, 0)
+        assert.equal(wordCount, 0)
+        assert.deepEqual(rewrites, [{ docs: join("/tmp/public-env", "built", "nightly", "docs"), base: "/docs/nightly/" }])
+        assert.deepEqual(copies, ["nightly"])
+        assert.equal(metadataWritten, true)
+        assert.equal(cleaned, "/tmp/public-env")
+    }
+})
+
+test("sitemap defers git lookups until astro:build:done instead of running during config construction", async () => {
+    const gitCalls = []
+    const prevBuildDate = process.env.DOCS_BUILD_DATE
+    const prevSnapshotCommit = process.env.DOCS_SNAPSHOT_COMMIT
+    delete process.env.DOCS_BUILD_DATE
+    delete process.env.DOCS_SNAPSHOT_COMMIT
+
+    const stubUrl = "virtual:test-child-process"
+    globalThis.__testSitemapExecFileSync = (command, args) => {
+        gitCalls.push([command, ...args])
+        if (args.includes("--is-shallow-repository")) return "false\n"
+        if (args.includes("projects/web/src")) return "DATE:2026-11-26\nprojects/web/src/pages/index.astro\n"
+        return "DATE:2026-11-22\nprojects/web/content/guides/quick-start.md\n"
+    }
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            if (specifier === "node:child_process" && context.parentURL?.includes("sitemap.mjs?lazy-git")) {
+                return { shortCircuit: true, url: stubUrl }
+            }
+            return nextResolve(specifier, context)
+        },
+        load(url, context, nextLoad) {
+            if (url === stubUrl) {
+                return {
+                    shortCircuit: true,
+                    format: "module",
+                    source: "export const execFileSync = (...args) => globalThis.__testSitemapExecFileSync(...args)",
+                }
+            }
+            return nextLoad(url, context)
+        },
+    })
+
+    const outDir = await mkdtemp(join(tmpdir(), "sitemap-lazy-"))
+    try {
+        const { default: lazySitemap } = await import("../scripts/sitemap.mjs?lazy-git")
+        const integration = lazySitemap()
+        assert.deepEqual(gitCalls, [])
+        integration.hooks["astro:config:done"]({ config: { site: "https://fluxerly.neontechspace.com" } })
+        assert.deepEqual(gitCalls, [])
+
+        await integration.hooks["astro:build:done"]({
+            dir: pathToFileURL(`${outDir}/`),
+            pages: [{ pathname: "" }, { pathname: "docs/quick-start/" }],
+        })
+        assert.ok(gitCalls.length >= 2)
+        assert.ok(gitCalls.some((call) => call[0] === "git" && call[1] === "log"))
+        const xml = await readFile(join(outDir, "sitemap.xml"), "utf8")
+        assert.match(xml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/docs\/quick-start\/<\/loc><lastmod>2026-11-22<\/lastmod>/)
+    } finally {
+        hooks.deregister()
+        delete globalThis.__testSitemapExecFileSync
+        if (prevBuildDate === undefined) delete process.env.DOCS_BUILD_DATE
+        else process.env.DOCS_BUILD_DATE = prevBuildDate
+        if (prevSnapshotCommit === undefined) delete process.env.DOCS_SNAPSHOT_COMMIT
+        else process.env.DOCS_SNAPSHOT_COMMIT = prevSnapshotCommit
+        await rm(outDir, { recursive: true, force: true })
+    }
+})
+
+test("renderMarkdown memoizes repeated lookups cleanly with identical output", async () => {
+    const { createMarkdownProcessor } = await import("@astrojs/markdown-remark")
+    const themeJson = readFileSync(new URL("../src/styles/shiki-fluxerly.json", import.meta.url), "utf8")
+    const renderCalls = []
+    globalThis.__testCreateMarkdownProcessor = async (config) => {
+        const real = await createMarkdownProcessor(config)
+        return {
+            ...real,
+            render(markdown, opts) {
+                renderCalls.push({ markdown, frontmatter: opts?.frontmatter })
+                return real.render(markdown, opts)
+            },
+        }
+    }
+    globalThis.__testPeekData = () => ({
+        index: { entries: {} },
+        terms: {
+            entries: ["js-ts", "effect"],
+            known: new Set(["/docs/api/js-ts/client/#runbot", "/docs/api/effect/client/#runbot"]),
+            declarations: new Map([
+                [
+                    "runBot",
+                    new Map([
+                        ["js-ts", { kind: "function", key: "/docs/api/js-ts/client/#runbot", members: new Map() }],
+                        ["effect", { kind: "function", key: "/docs/api/effect/client/#runbot", members: new Map() }],
+                    ]),
+                ],
+            ]),
+            options: new Map(),
+            instances: new Map(),
+            byUrl: new Map(),
+            codes: new Map(),
+            http: new Map(),
+            close: new Map(),
+            levels: new Map([["info", "/docs/logging/#levels"]]),
+            glossary: [],
+            hrefs: new Map(),
+        },
+    })
+
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            if (!context.parentURL?.includes("/src/lib/")) return nextResolve(specifier, context)
+            if (specifier === "@astrojs/markdown-remark") return { shortCircuit: true, url: "virtual:test-md-remark" }
+            if (specifier === "./peek-data") return { shortCircuit: true, url: "virtual:test-peek-data" }
+            if (specifier === "../styles/shiki-fluxerly.json") return { shortCircuit: true, url: "virtual:test-shiki-theme" }
+            if (specifier === "./rehype-peek") return nextResolve("./rehype-peek.ts", context)
+            return nextResolve(specifier, context)
+        },
+        load(url, context, nextLoad) {
+            if (url === "virtual:test-md-remark") {
+                return { shortCircuit: true, format: "module", source: "export const createMarkdownProcessor = (...args) => globalThis.__testCreateMarkdownProcessor(...args)" }
+            }
+            if (url === "virtual:test-peek-data") {
+                return { shortCircuit: true, format: "module", source: "export const peekData = () => globalThis.__testPeekData()" }
+            }
+            if (url === "virtual:test-shiki-theme") {
+                return { shortCircuit: true, format: "module", source: `export default ${themeJson}` }
+            }
+            return nextLoad(url, context)
+        },
+    })
+
+    try {
+        const { renderMarkdown } = await import("../src/lib/markdown.ts?memo-test")
+        const [first, second] = await Promise.all([
+            renderMarkdown("Call `runBot` here", { self: "/docs/api/js-ts/other/", entry: "js-ts" }),
+            renderMarkdown("Call `runBot` here", { self: "/docs/api/js-ts/other/", entry: "js-ts" }),
+        ])
+        const third = await renderMarkdown("Call `runBot` here", { self: "/docs/api/js-ts/other/", entry: "js-ts" })
+        assert.equal(first, second)
+        assert.equal(first, third)
+        assert.equal(renderCalls.length, 1)
+        assert.match(first, /href="\/docs\/api\/js-ts\/client\/#runbot"/)
+
+        const effectHtml = await renderMarkdown("Call `runBot` here", { self: "/docs/api/js-ts/other/", entry: "effect" })
+        assert.equal(renderCalls.length, 2)
+        assert.match(effectHtml, /href="\/docs\/api\/effect\/client\/#runbot"/)
+
+        const selfHtml = await renderMarkdown("Call `runBot` here", { self: "/docs/api/js-ts/client/#runbot", entry: "js-ts" })
+        assert.equal(renderCalls.length, 3)
+        assert.doesNotMatch(selfHtml, /href="\/docs\/api\/js-ts\/client\/#runbot"/)
+    } finally {
+        hooks.deregister()
+        delete globalThis.__testCreateMarkdownProcessor
+        delete globalThis.__testPeekData
+    }
+})
+
+test("guideNav memoizes getCollection lookups once while computing per-page current flags", async () => {
+    let collectionCalls = 0
+    globalThis.__testGetCollection = async (name) => {
+        assert.equal(name, "guides")
+        collectionCalls++
+        return [
+            { id: "index", data: { title: "Overview" } },
+            { id: "quick-start", data: { title: "Quick Start Full", navTitle: "Quick Start" } },
+            { id: "commands", data: { title: "Commands" } },
+        ]
+    }
+    const inventoryJson = JSON.stringify({
+        groups: [
+            { title: "start here", items: ["index", "quick-start"] },
+            { title: "build", items: ["commands", { title: "changelog", href: "/docs/changelog/" }] },
+        ],
+    })
+
+    const hooks = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            if (!context.parentURL?.includes("docs-nav.ts")) return nextResolve(specifier, context)
+            if (specifier === "astro:content") return { shortCircuit: true, url: "virtual:test-astro-content" }
+            if (specifier === "@content/guides/meta.json") return { shortCircuit: true, url: "virtual:test-guide-inventory" }
+            if (specifier === "./title-case") return nextResolve("./title-case.ts", context)
+            if (specifier === "./reference") return { shortCircuit: true, url: "virtual:test-reference" }
+            return nextResolve(specifier, context)
+        },
+        load(url, context, nextLoad) {
+            if (url === "virtual:test-astro-content") {
+                return { shortCircuit: true, format: "module", source: "export const getCollection = (...args) => globalThis.__testGetCollection(...args)" }
+            }
+            if (url === "virtual:test-guide-inventory") {
+                return { shortCircuit: true, format: "module", source: `export default ${inventoryJson}` }
+            }
+            if (url === "virtual:test-reference") {
+                return {
+                    shortCircuit: true,
+                    format: "module",
+                    source: 'export const codesUrl = "/docs/codes/"; export const endpointsUrl = "/docs/api/endpoints/"; export const isReexport = () => false; export const model = { entries: [] }; export const referenceUrl = "/docs/api/"; export const tasksUrl = "/docs/api/tasks/"',
+                }
+            }
+            return nextLoad(url, context)
+        },
+    })
+
+    try {
+        const { guideNav } = await import("../src/lib/docs-nav.ts?memo-test")
+        const [first, second] = await Promise.all([guideNav("/docs/quick-start/"), guideNav("/docs/commands/")])
+        const third = await guideNav("/docs/quick-start/")
+        assert.equal(collectionCalls, 1)
+        assert.deepEqual(first, third)
+        assert.deepEqual(first, [
+            {
+                title: "Start Here",
+                items: [
+                    { title: "Overview", href: "/docs/", current: false },
+                    { title: "Quick Start", href: "/docs/quick-start/", current: true },
+                ],
+            },
+            {
+                title: "Build",
+                items: [
+                    { title: "Commands", href: "/docs/commands/", current: false },
+                    { title: "Changelog", href: "/docs/changelog/", current: false },
+                ],
+            },
+        ])
+        assert.equal(second[0].items[1].current, false)
+        assert.equal(second[1].items[0].current, true)
+    } finally {
+        hooks.deregister()
+        delete globalThis.__testGetCollection
+    }
+})
+
+test("playgroundRuntime skips bundling when DOCS_SKIP_PLAYGROUND=1", async () => {
+    const prevSkip = process.env.DOCS_SKIP_PLAYGROUND
+    const prevBase = process.env.PUBLIC_DOCS_BASE
+    process.env.DOCS_SKIP_PLAYGROUND = "1"
+    delete process.env.PUBLIC_DOCS_BASE
+    const outDir = await mkdtemp(join(tmpdir(), "playground-skip-"))
+    try {
+        await playgroundRuntime().hooks["astro:build:done"]({ dir: pathToFileURL(`${outDir}/`) })
+        assert.deepEqual(await readdir(outDir), [])
+    } finally {
+        if (prevSkip === undefined) delete process.env.DOCS_SKIP_PLAYGROUND
+        else process.env.DOCS_SKIP_PLAYGROUND = prevSkip
+        if (prevBase === undefined) delete process.env.PUBLIC_DOCS_BASE
+        else process.env.PUBLIC_DOCS_BASE = prevBase
+        await rm(outDir, { recursive: true, force: true })
+    }
+})

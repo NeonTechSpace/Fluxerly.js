@@ -69,8 +69,8 @@ const maxConsoleEntriesPerRun = 100
 const maxConsoleLineChars = 2_000
 const maxPrettyJsonChars = 16_384
 
-type DefaultTestBot = ReturnType<typeof fluxerlyTesting.createTestBot>
-type DefaultTestClient = ReturnType<typeof fluxerlyTesting.createTestClient>
+type DefaultTestBot = fluxerlyTesting.TestBot
+type DefaultTestClient = fluxerlyTesting.TestClient
 type EchoedWireMessage = Omit<fluxerlyTesting.WireMessage, "guild_id">
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 
@@ -1073,9 +1073,7 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
 }
 
 async function bootDefaultBot(options: Record<string, unknown>, trackedBots: DefaultTestBot[]): Promise<ActiveBotHandle> {
-    const bot = fluxerlyTesting.createTestBot(
-        withDebugLogging(options) as Parameters<typeof fluxerlyTesting.createTestBot>[0],
-    )
+    const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options) as never)
     const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
     trackedBots.push(bot)
     await bot.ready()
@@ -1087,8 +1085,8 @@ async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBo
     try {
         const bot: fluxerlyEffectTesting.TestBot = await Effect.runPromise(
             fluxerlyEffectTesting
-                .createTestBot(withDebugLogging(options) as never)
-                .pipe(Scope.provide(scope)) as Effect.Effect<fluxerlyEffectTesting.TestBot, unknown>,
+                .createTestBot<undefined>(withDebugLogging(options) as never)
+                .pipe(Scope.provide(scope)) as unknown as Effect.Effect<fluxerlyEffectTesting.TestBot, unknown>,
         )
         const state = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
         await Effect.runPromise(bot.ready())
@@ -1108,7 +1106,7 @@ async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBo
     }
 }
 
-function isTestClientLike(value: unknown): value is DefaultTestBot | DefaultTestClient {
+function isTestClientLike(value: unknown): value is DefaultTestClient {
     return (
         typeof value === "object" &&
         value !== null &&
@@ -1218,23 +1216,21 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
 
     const sandboxTesting = Object.freeze({
         ...fluxerlyTesting,
-        createTestBot: ((options: Parameters<typeof fluxerlyTesting.createTestBot>[0]) => {
-            const bot = fluxerlyTesting.createTestBot(
-                withDebugLogging((options ?? {}) as Record<string, unknown>) as Parameters<typeof fluxerlyTesting.createTestBot>[0],
-            )
+        createTestBot: ((options: Record<string, unknown> | undefined) => {
+            const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options ?? {}) as never)
             trackedStates.set(bot, installDefaultSandboxFixtures(bot, { installEchoResponders: false }))
             trackedBots.push(bot)
             return bot
-        }) as typeof fluxerlyTesting.createTestBot,
+        }) as unknown as typeof fluxerlyTesting.createTestBot,
     })
 
     const nodeTestRunner = createNodeTestRunner((level, text) => emitConsole(level, [text], runId))
 
     const moduleMap = new Map<string, unknown>([
-        ["@neontechspace/fluxerly", sandboxFluxerly],
-        ["@neontechspace/fluxerly/testing", sandboxTesting],
-        ["@neontechspace/fluxerly/effect", sandboxFluxerlyEffect],
-        ["@neontechspace/fluxerly/effect/testing", fluxerlyEffectTesting],
+        ["@neontechspace/fluxerly", sandboxFluxerly as unknown],
+        ["@neontechspace/fluxerly/testing", sandboxTesting as unknown],
+        ["@neontechspace/fluxerly/effect", sandboxFluxerlyEffect as unknown],
+        ["@neontechspace/fluxerly/effect/testing", fluxerlyEffectTesting as unknown],
         ["effect", effectNamespace],
         ["effect/Effect", Effect],
         ["effect/Cause", Cause],

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
-import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
-import { build } from "esbuild"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { toRunnableBot } from "../src/lib/playground-export.ts"
+import { attrValue, hasClass } from "./support/html-markup.ts"
+import { bundleIslandCjs, createReactHooksHarness, findElement, findElements, loadIslandModule } from "./support/island-harness.ts"
 
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -457,6 +457,10 @@ export default defineBot({
 export default defineBot({
     commands: {
         prefix: "!",
+        onReject: ({ name, reply }, rejection) =>
+            reply(
+                \`rejected:\${name}:\${rejection._tag}:\${rejection._tag === "CommandGuardRejected" && typeof rejection.reason === "string" && rejection.reason.length > 0}\`,
+            ),
         commands: {
             owner: { guard: guards.guildOwnerOnly(), execute: ({ reply }) => reply("Owner allowed") },
             mod: { guard: guards.requirePermissions(["ManageMessages"]), execute: ({ reply }) => reply("Mod allowed") },
@@ -476,12 +480,13 @@ export default defineBot({
         }
 
         assert.equal(await sayAs("!owner", "owner"), "Owner allowed")
-        assert.match(await sayAs("!owner", "moderator"), /community owner/i)
+        assert.equal(await sayAs("!owner", "moderator"), "rejected:owner:CommandGuardRejected:true")
         assert.equal(await sayAs("!mod", "moderator"), "Mod allowed")
-        assert.match(await sayAs("!mod", "member"), /requires these permissions/i)
-        assert.match(await sayAs("!dm", "owner"), /direct messages/i)
+        assert.equal(await sayAs("!mod", "member"), "rejected:mod:CommandGuardRejected:true")
+        assert.equal(await sayAs("!dm", "owner"), "rejected:dm:CommandGuardRejected:true")
         assert.equal(await sayAs("!dm", "dm"), "DM allowed")
-        assert.match(await sayAs("!guild", "dm"), /works only in a community/i)
+        assert.equal(await sayAs("!guild", "dm"), "rejected:guild:CommandGuardRejected:true")
+        assert.equal(await sayAs("!guild", "member"), "Guild allowed")
 
         // Verify interactive reactions (confirm and paginate) plus in-place message edits and deletes
         sandbox.send({
@@ -764,15 +769,6 @@ test("toRunnableBot converts Default and Effect defineBot configs and leaves sta
     assert.equal(toRunnableBot(testScript, "default"), testScript)
 })
 
-function hasClass(tag: string, className: string): boolean {
-    const match = /\bclass="([^"]*)"/.exec(tag)
-    return match ? match[1]!.split(/\s+/).includes(className) : false
-}
-
-function attrValue(tag: string, name: string): string | undefined {
-    return new RegExp(`\\b${name}="([^"]*)"`, "i").exec(tag)?.[1]
-}
-
 test("built playground and homepage markup keep valid ARIA roles, labels and focusable regions", () => {
     const playgroundPath = new URL("../dist/playground/index.html", import.meta.url)
     assert.ok(existsSync(playgroundPath), "Build the site first: the check reads dist/playground/index.html")
@@ -836,117 +832,22 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
     }
 })
 
-let cachedPlaygroundCjs: Promise<string> | undefined
 function bundlePlaygroundCjs(): Promise<string> {
-    if (!cachedPlaygroundCjs) {
-        cachedPlaygroundCjs = build({
-            entryPoints: [join(webRoot, "src/islands/Playground.tsx")],
-            bundle: true,
-            format: "cjs",
-            platform: "node",
-            packages: "external",
-            external: ["./CodeEditor", "./ts-client"],
-            jsx: "automatic",
-            define: { "import.meta.env": "{}" },
-            loader: { ".css": "empty" },
-            write: false,
-        }).then((result) => result.outputFiles[0]!.text)
-    }
-    return cachedPlaygroundCjs
+    return bundleIslandCjs(join(webRoot, "src/islands/Playground.tsx"), {
+        external: ["./CodeEditor", "./ts-client"],
+    })
 }
 
-interface TestElementNode {
-    type?: unknown
-    props?: Record<string, unknown>
-    ref?: { current: unknown } | ((node: unknown) => void)
+interface PlaygroundHarnessOptions {
+    readonly fetch?: (url: string, init?: unknown) => Promise<{ ok: boolean; status?: number; text: () => Promise<string> }>
 }
 
-function findElement(node: unknown, predicate: (el: TestElementNode) => boolean): TestElementNode | undefined {
-    if (!node || typeof node !== "object") return undefined
-    if (Array.isArray(node)) {
-        for (const item of node) {
-            const found = findElement(item, predicate)
-            if (found) return found
-        }
-        return undefined
-    }
-    const el = node as TestElementNode
-    if (predicate(el)) return el
-    return findElement(el.props?.children, predicate)
-}
-
-function findElements(node: unknown, predicate: (el: TestElementNode) => boolean, out: TestElementNode[] = []): TestElementNode[] {
-    if (!node || typeof node !== "object") return out
-    if (Array.isArray(node)) {
-        for (const item of node) findElements(item, predicate, out)
-        return out
-    }
-    const el = node as TestElementNode
-    if (predicate(el)) out.push(el)
-    return findElements(el.props?.children, predicate, out)
-}
-
-function mountPlaygroundHarness(cjsSource: string, props: { stableVersion?: string; nightlyVersion?: string } = {}) {
-    const states: unknown[] = []
-    const refs: { current: unknown }[] = []
-    const memos: { value: unknown; deps?: readonly unknown[] }[] = []
-    const effects: { deps?: readonly unknown[]; cleanup?: () => void }[] = []
-    let pendingEffects: { index: number; fn: () => void | (() => void); deps?: readonly unknown[] }[] = []
-    let stateCursor = 0
-    let refCursor = 0
-    let memoCursor = 0
-    let effectCursor = 0
-    let dirty = false
-
-    const depsChanged = (prev?: readonly unknown[], next?: readonly unknown[]) =>
-        !prev || !next || prev.length !== next.length || next.some((item, idx) => !Object.is(item, prev[idx]))
-
-    const reactHarness = {
-        Fragment: Symbol.for("react.fragment"),
-        memo: <T,>(component: T) => component,
-        useId: () => "pg-test",
-        useState: <T,>(initial: T | (() => T)) => {
-            const index = stateCursor++
-            if (!(index in states)) states[index] = typeof initial === "function" ? (initial as () => T)() : initial
-            const setState = (next: T | ((prev: T) => T)) => {
-                const value = typeof next === "function" ? (next as (prev: T) => T)(states[index] as T) : next
-                if (!Object.is(states[index], value)) {
-                    states[index] = value
-                    dirty = true
-                }
-            }
-            return [states[index] as T, setState] as const
-        },
-        useRef: <T,>(initial: T) => {
-            const index = refCursor++
-            if (!(index in refs)) refs[index] = { current: initial }
-            return refs[index]!
-        },
-        useMemo: <T,>(factory: () => T, deps?: readonly unknown[]) => {
-            const index = memoCursor++
-            const prev = memos[index]
-            if (!prev || depsChanged(prev.deps, deps)) {
-                memos[index] = { value: factory(), deps }
-            }
-            return memos[index]!.value as T
-        },
-        useCallback: <T,>(fn: T, deps?: readonly unknown[]) => {
-            const index = memoCursor++
-            const prev = memos[index]
-            if (!prev || depsChanged(prev.deps, deps)) {
-                memos[index] = { value: fn, deps }
-            }
-            return memos[index]!.value as T
-        },
-        useEffect: (fn: () => void | (() => void), deps?: readonly unknown[]) => {
-            const index = effectCursor++
-            const prev = effects[index]
-            if (!prev || depsChanged(prev.deps, deps)) {
-                pendingEffects.push({ index, fn, deps })
-            }
-        },
-    }
-
+function mountPlaygroundHarness(
+    cjsSource: string,
+    props: { stableVersion?: string; nightlyVersion?: string } = {},
+    options: PlaygroundHarnessOptions = {},
+) {
+    const hooks = createReactHooksHarness({ id: "pg-test" })
     const narrowListeners = new Set<() => void>()
     const narrowMedia = {
         matches: true,
@@ -959,6 +860,7 @@ function mountPlaygroundHarness(cjsSource: string, props: { stableVersion?: stri
     }
     const windowListeners = new Map<string, Set<(event: unknown) => void>>()
     const postedToSandbox: Record<string, unknown>[] = []
+    const fetchedUrls: string[] = []
     const sandboxWindow = {
         postMessage(message: Record<string, unknown>) {
             postedToSandbox.push(message)
@@ -1001,72 +903,46 @@ function mountPlaygroundHarness(cjsSource: string, props: { stableVersion?: stri
         removeEventListener() {},
     }
 
-    const phosphorStub = new Proxy({}, { get: () => () => null })
-    const localRequire = createRequire(import.meta.url)
-    const moduleRequire = (id: string) => {
-        if (id === "react") return reactHarness
-        if (id === "@phosphor-icons/react") return phosphorStub
-        if (id === "./CodeEditor") return { default: () => null }
-        if (id === "./ts-client") {
-            return {
+    const mockFetch = (url: string, init?: unknown) => {
+        fetchedUrls.push(url)
+        if (options.fetch) return options.fetch(url, init)
+        return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(`// mock runtime ${url}`) })
+    }
+
+    const mod = loadIslandModule<{ default: (p: { stableVersion?: string; nightlyVersion?: string }) => unknown }>(cjsSource, {
+        resolveFrom: import.meta.url,
+        mocks: {
+            react: hooks.react,
+            "./CodeEditor": { default: () => null },
+            "./ts-client": {
                 playgroundTsClient: {
                     subscribeStatus: () => () => {},
                     setChannel: () => Promise.resolve(),
                 },
-            }
-        }
-        return localRequire(id)
-    }
-
-    const mod: { exports: Record<string, unknown> } = { exports: {} }
-    vm.runInNewContext(cjsSource, {
-        require: moduleRequire,
-        exports: mod.exports,
-        module: mod,
-        window: mockWindow,
-        document: mockDocument,
-        navigator: { platform: "Linux", userAgent: "Node" },
-        CustomEvent,
-        URL,
-        URLSearchParams,
-        fetch: () => Promise.resolve({ ok: true, text: () => Promise.resolve("// mock runtime") }),
+            },
+        },
+        globals: {
+            window: mockWindow,
+            document: mockDocument,
+            navigator: { platform: "Linux", userAgent: "Node" },
+            CustomEvent,
+            fetch: mockFetch,
+        },
     })
 
-    const Playground = mod.exports.default as (p: { stableVersion?: string; nightlyVersion?: string }) => unknown
+    const Playground = mod.default
     let tree: unknown
 
-    const renderOnce = () => {
-        stateCursor = 0
-        refCursor = 0
-        memoCursor = 0
-        effectCursor = 0
-        pendingEffects = []
-        dirty = false
-        tree = Playground(props)
-        const iframe = findElement(tree, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+    const attachIframeRef = (rendered: unknown) => {
+        const iframe = findElement(rendered, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
         const iframeRef = (iframe?.props?.ref ?? iframe?.ref) as { current: unknown } | undefined
         if (iframeRef && typeof iframeRef === "object" && !iframeRef.current) {
             iframeRef.current = { contentWindow: sandboxWindow }
         }
-        const batch = pendingEffects
-        pendingEffects = []
-        for (const item of batch) {
-            effects[item.index]?.cleanup?.()
-            const cleanup = item.fn()
-            effects[item.index] = {
-                deps: item.deps,
-                cleanup: typeof cleanup === "function" ? cleanup : undefined,
-            }
-        }
-        return tree
     }
 
     const settle = async () => {
-        for (let pass = 0; pass < 12; pass += 1) {
-            renderOnce()
-            await new Promise((resolve) => setTimeout(resolve, 0))
-            if (!dirty) break
-        }
+        tree = await hooks.settle(() => Playground(props), attachIframeRef)
         return tree
     }
 
@@ -1083,11 +959,15 @@ function mountPlaygroundHarness(cjsSource: string, props: { stableVersion?: stri
         return settle()
     }
 
-    const unmount = () => {
-        for (const effect of effects) effect?.cleanup?.()
+    return {
+        settle,
+        emitSandboxMessage,
+        setNarrow,
+        postedToSandbox,
+        fetchedUrls,
+        getTree: () => tree,
+        unmount: hooks.unmount,
     }
-
-    return { settle, emitSandboxMessage, setNarrow, postedToSandbox, getTree: () => tree, unmount }
 }
 
 test("Playground updates reactions on reaction-only, error and 403 turns, reconciles narrow tabs on resize, and clears armed fault on channel switch", async () => {
@@ -1170,6 +1050,7 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
             telemetry: { ...emptyTel, requests: seedRequests },
         })
         assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.length, 1)
+        const systemCountBeforeReactionOnly = getChat().chat.filter((item) => item.kind === "system").length
 
         const wipeReqId = await sendMessage("!wipe")
         const wipeRequests = [
@@ -1190,12 +1071,12 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         })
         assert.deepEqual(getChat().chat.find((item) => item.messageId === "m1")?.reactions, [])
         assert.equal(
-            getChat().chat.some((item) => item.kind === "system" && item.text.startsWith("No reply sent")),
-            false,
-            "Reaction-only say turn must not append 'No reply sent'",
+            getChat().chat.filter((item) => item.kind === "system").length,
+            systemCountBeforeReactionOnly,
+            "Reaction-only say turn must not append a system message",
         )
 
-        // Reaction-only addReaction turn updates existing message reactions without appending 'No reply sent'
+        // Reaction-only addReaction turn updates existing message reactions without appending a system message
         const starReqId = await sendMessage("!star")
         const starRequests = [
             ...wipeRequests,
@@ -1215,8 +1096,9 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         })
         assert.equal(getChat().chat.find((item) => item.messageId === "m1")?.reactions?.[0]?.emoji, "⭐")
         assert.equal(
-            getChat().chat.some((item) => item.kind === "system" && item.text.startsWith("No reply sent")),
-            false,
+            getChat().chat.filter((item) => item.kind === "system").length,
+            systemCountBeforeReactionOnly,
+            "Reaction-only addReaction turn must not append a system message",
         )
 
         // Armed 403 sayResult still applies reaction updates alongside the 403 error message
@@ -1364,6 +1246,252 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
             findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"),
             undefined,
             "Switching SDK release channel must clear the armedFault banner",
+        )
+    } finally {
+        harness.unmount()
+    }
+})
+
+test("Playground Reset after a failed Nightly runtime load retries Nightly instead of remounting Stable", async () => {
+    let nightlyAttempts = 0
+    const harness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0", nightlyVersion: "0.1.0-nightly.1" },
+        {
+            fetch: (url) => {
+                if (url === "/playground/runtime.js") {
+                    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("// stable-runtime-marker") })
+                }
+                if (url === "/playground/runtime-nightly.js") {
+                    nightlyAttempts += 1
+                    if (nightlyAttempts === 1) {
+                        return Promise.resolve({ ok: false, status: 503, text: () => Promise.resolve("") })
+                    }
+                    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("// nightly-runtime-marker") })
+                }
+                return Promise.resolve({ ok: false, status: 404, text: () => Promise.resolve("") })
+            },
+        },
+    )
+    try {
+        await harness.settle()
+        const stableFrame = findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+        assert.ok(stableFrame, "Expected initial Stable sandbox iframe")
+        assert.ok(String(stableFrame.props?.srcDoc).includes("// stable-runtime-marker"))
+        assert.deepEqual(harness.fetchedUrls, ["/playground/runtime.js"])
+
+        // Switch to Nightly while its first runtime fetch fails: previous Stable iframe must unmount
+        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        assert.ok(nightlyBtn, "Expected Nightly channel button")
+        ;(nightlyBtn.props!.onClick as () => void)()
+        await harness.settle()
+
+        assert.deepEqual(harness.fetchedUrls, ["/playground/runtime.js", "/playground/runtime-nightly.js"])
+        const statusPill = findElement(harness.getTree(), (el) => el.props?.className === "pg-status-pill")
+        assert.equal(statusPill?.props?.["data-tone"], "error")
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame"),
+            undefined,
+            "Failed Nightly load must clear the prior Stable iframeSrcDoc",
+        )
+
+        // Clicking Reset must retry fetching Nightly rather than remounting Stable
+        const resetBtn = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-reset"),
+        )
+        assert.ok(resetBtn, "Expected Reset button")
+        ;(resetBtn.props!.onClick as () => void)()
+        await harness.settle()
+
+        assert.deepEqual(harness.fetchedUrls, [
+            "/playground/runtime.js",
+            "/playground/runtime-nightly.js",
+            "/playground/runtime-nightly.js",
+        ])
+        const nightlyFrame = findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+        assert.ok(nightlyFrame, "Expected Nightly sandbox iframe after Reset retry succeeds")
+        assert.ok(
+            String(nightlyFrame.props?.srcDoc).includes("// nightly-runtime-marker"),
+            "Reset after failed Nightly load must mount the retried Nightly runtime",
+        )
+        assert.equal(
+            String(nightlyFrame.props?.srcDoc).includes("// stable-runtime-marker"),
+            false,
+            "Reset after failed Nightly load must not remount the prior Stable runtime",
+        )
+    } finally {
+        harness.unmount()
+    }
+})
+
+test("Playground ignores stale sayResult and reactResult from a previous channel without mutating chat or re-arming faults", async () => {
+    const harness = mountPlaygroundHarness(await bundlePlaygroundCjs(), {
+        stableVersion: "0.1.0",
+        nightlyVersion: "0.1.0-nightly.1",
+    })
+    const emptyTel = { logs: [], requests: [], gateway: [], counters: { rateLimitWaits: 0, resumes: 0 } }
+    try {
+        await harness.settle()
+
+        const bootAndConnect = async (sdkVersion: string) => {
+            await harness.emitSandboxMessage({ type: "booted", bootMs: 10, sdkVersion })
+            const latestRun = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "run")
+            assert.ok(latestRun && typeof latestRun.runId === "number")
+            await harness.emitSandboxMessage({
+                type: "runResult",
+                runId: latestRun.runId,
+                ok: true,
+                compileMs: 1,
+                runMs: 2,
+                interactive: true,
+                botName: "fluxerly-bot",
+                telemetry: emptyTel,
+            })
+        }
+
+        const getChatState = () => {
+            const chatList = findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))
+            assert.ok(chatList, "Expected PlaygroundChatList element")
+            return {
+                chat: chatList.props!.chat as {
+                    kind: string
+                    messageId?: string
+                    text: string
+                    reactions?: { emoji: string; count: number; byBot: boolean; byUser: boolean; actors?: string[] }[]
+                }[],
+                sending: chatList.props!.sending as boolean,
+                onToggleReaction: chatList.props!.onToggleReaction as (item: unknown, reaction: unknown) => void,
+            }
+        }
+
+        const sendMessage = async (text: string) => {
+            const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")
+            assert.ok(input, "Expected .pg-input")
+            ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: text } })
+            await harness.settle()
+            const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")
+            assert.ok(form, "Expected .pg-composer form")
+            ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
+            await harness.settle()
+            const say = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "say")
+            assert.ok(say && typeof say.requestId === "number")
+            return say.requestId
+        }
+
+        const clickChannel = async (index: 0 | 1) => {
+            const button = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[index]
+            assert.ok(button, `Expected channel button ${index}`)
+            ;(button.props!.onClick as () => void)()
+            await harness.settle()
+        }
+
+        // 1. Start an in-flight say on Stable, switch to Nightly before sayResult arrives, then emit the stale sayResult
+        await bootAndConnect("0.1.0")
+        const staleSayId = await sendMessage("!slow")
+        assert.equal(getChatState().sending, true)
+
+        await clickChannel(1)
+        assert.equal(getChatState().sending, false, "Channel switch must reset sending state immediately")
+        const chatAfterSaySwitch = structuredClone(getChatState().chat)
+
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: staleSayId,
+            ok: true,
+            durationMs: 15,
+            replies: [
+                {
+                    id: "stale-say-msg",
+                    channelId: "c1",
+                    author: "fluxerly-bot",
+                    content: "Stale Stable reply",
+                    embeds: [],
+                },
+            ],
+            edits: [],
+            deletedIds: [],
+            reactions: {},
+            armedFault: "403",
+            telemetry: emptyTel,
+        })
+        assert.deepEqual(
+            structuredClone(getChatState().chat),
+            chatAfterSaySwitch,
+            "Stale sayResult from prior channel must not mutate chat",
+        )
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"),
+            undefined,
+            "Stale sayResult from prior channel must not re-arm armedFault",
+        )
+
+        // 2. Boot Nightly, seed a bot message, start an in-flight react, switch back to Stable, then emit the stale reactResult
+        await bootAndConnect("0.1.0-nightly.1")
+        const seedId = await sendMessage("!seed")
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: seedId,
+            ok: true,
+            durationMs: 4,
+            replies: [
+                {
+                    id: "m-nightly",
+                    channelId: "c1",
+                    author: "fluxerly-bot",
+                    content: "Nightly message",
+                    embeds: [],
+                    reactions: [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }],
+                },
+            ],
+            edits: [],
+            deletedIds: [],
+            reactions: { "m-nightly": [{ emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] }] },
+            armedFault: null,
+            telemetry: emptyTel,
+        })
+        const seededMsg = getChatState().chat.find((item) => item.messageId === "m-nightly")
+        assert.ok(seededMsg, "Expected seeded Nightly bot message")
+
+        getChatState().onToggleReaction(seededMsg, { emoji: "👍", count: 1, byBot: true, byUser: false, actors: [] })
+        await harness.settle()
+        const staleReact = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "react")
+        assert.ok(staleReact && typeof staleReact.requestId === "number")
+        assert.equal(getChatState().sending, true)
+
+        await clickChannel(0)
+        assert.equal(getChatState().sending, false, "Channel switch must reset sending state after an in-flight reaction")
+        const chatAfterReactSwitch = structuredClone(getChatState().chat)
+
+        await harness.emitSandboxMessage({
+            type: "reactResult",
+            requestId: staleReact.requestId,
+            ok: true,
+            durationMs: 9,
+            replies: [
+                {
+                    id: "stale-react-msg",
+                    channelId: "c1",
+                    author: "fluxerly-bot",
+                    content: "Stale Nightly react reply",
+                    embeds: [],
+                },
+            ],
+            edits: [{ id: "m-nightly", content: "Mutated by stale react" }],
+            deletedIds: [],
+            reactions: { "m-nightly": [{ emoji: "🔥", count: 2, byBot: true, byUser: true, actors: ["owner"] }] },
+            armedFault: "429",
+            telemetry: emptyTel,
+        })
+        assert.deepEqual(
+            structuredClone(getChatState().chat),
+            chatAfterReactSwitch,
+            "Stale reactResult from prior channel must not mutate chat",
+        )
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"),
+            undefined,
+            "Stale reactResult from prior channel must not re-arm armedFault",
         )
     } finally {
         harness.unmount()

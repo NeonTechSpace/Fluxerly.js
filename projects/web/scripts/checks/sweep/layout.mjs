@@ -1,4 +1,4 @@
-import { blankPicture, routes, settle, watchLine } from "./runtime.mjs"
+import { chunkScreens, routes, watchLine } from "./runtime.mjs"
 
 // Runs in the page. Every rule here is one a reader would notice on that screen
 export function auditLayout(touch) {
@@ -285,23 +285,44 @@ export function registerLayoutPart(ctx) {
     const { sizes, covers, report, inParallel, part, openPage } = ctx
 
     part("layout", routes, async () => {
-        // One page for each route and kind of device, resized through every screen, and a blank picture for each picture: they
-        // have their sizes in the markup. Reloading every route for every screen was most of this check's time. The tour part
-        // below still loads the homepage fresh on every screen
-        const kinds = [...new Set(sizes.map((screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}`))].map((kind) => sizes.filter((screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}` === kind))
+        // One page for each route and device-kind chunk (8 to 9 screens), resized through each screen with blank images:
+        // pictures carry their dimensions in markup, and chunking avoids running dozens of serial resizes on a single lane
+        const chunks = chunkScreens(sizes, 9)
+        const pixelArea = (screen) => screen.width * screen.height * (screen.dpr ?? 1) ** 2
+        const jobs = routes
+            .filter(covers)
+            .flatMap((route) => chunks.map((screens) => ({ route, screens })))
+            .sort((a, b) => Math.max(...b.screens.map(pixelArea)) - Math.max(...a.screens.map(pixelArea)))
         await inParallel(
-            routes.filter(covers).flatMap((route) => kinds.map((screens) => ({ route, screens }))),
+            jobs,
             async ({ route, screens }) => {
-                const { context, page } = await openPage(screens[0])
-                await context.route(/\.(webp|png|jpg)(\?|$)/, (request) => request.fulfill({ contentType: "image/png", body: blankPicture }))
-                await page.addInitScript(watchLine)
-                await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                for (const screen of screens) {
-                    await page.setViewportSize({ width: screen.width, height: screen.height })
-                    await settle(page)
-                    for (const problem of await page.evaluate(auditLayout, Boolean(screen.touch))) report(problem, `${screen.name} ${route}`)
+                const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
+                try {
+                    await page.addInitScript(watchLine)
+                    await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
+                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    await page.evaluate(() => document.fonts.ready.then(() => {}))
+                    await page.waitForFunction(() => !document.querySelector("astro-island[ssr]:not([client=visible])"), null, { timeout: 30000 })
+                    for (const screen of screens) {
+                        await page.setViewportSize({ width: screen.width, height: screen.height })
+                        const problems = await page.evaluate(async (touch) => {
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+                            const timed = document.documentElement
+                                .getAnimations({ subtree: true })
+                                .filter((animation) => animation.playState === "running" && animation.timeline instanceof DocumentTimeline && animation.effect?.getTiming().iterations !== Infinity)
+                            if (timed.length) await Promise.allSettled(timed.map((animation) => animation.finished))
+                            const deadline = performance.now() + 30000
+                            while (window.lineDue && performance.now() < deadline) {
+                                await new Promise((done) => requestAnimationFrame(done))
+                            }
+                            if (window.lineDue) throw new Error("Timed out waiting for signal line rebuild")
+                            return window.__auditLayout(touch)
+                        }, Boolean(screen.touch))
+                        for (const problem of problems) report(problem, `${screen.name} ${route}`)
+                    }
+                } finally {
+                    await context.close()
                 }
-                await context.close()
             },
         )
     })

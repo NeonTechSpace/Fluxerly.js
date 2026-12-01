@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { existsSync, globSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import os from "node:os"
 import { resolve } from "node:path"
+import { cpuBudget, parsePositiveInt } from "../../../../scripts/concurrency.mjs"
 import { snapshotContent } from "../../docs/snapshot-content.mjs"
 import { channelTargets, validateSnapshot } from "../../versions.js"
 import { areasForChanges, baseFlag, changedPaths, repositoryRoot } from "../changed.mjs"
@@ -12,9 +12,113 @@ import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "../li
 // in --only would otherwise run nothing and report clean
 export const groups = ["alive", "questions", "scroll", "install", "layout", "docs", "choice", "tour", "menus", "water", "pages", "playground", "titles", "parts", "sky", "noscript"]
 
-export const routes = ["/", "/commands/", "/effect/", "/first-reply/", "/playground/", "/docs/", "/docs/commands/", "/docs/api/", "/docs/api/tasks/", "/docs/api/endpoints/", "/docs/codes/", "/does-not-exist/"]
+// Default scheduling priority per part: heavier checks take lanes ahead of large pools of short jobs
+export const partPriority = {
+    alive: 160,
+    questions: 150,
+    scroll: 140,
+    choice: 130,
+    sky: 125,
+    docs: 120,
+    layout: 110,
+    parts: 100,
+    install: 90,
+    water: 85,
+    menus: 80,
+    pages: 70,
+    playground: 60,
+    tour: 50,
+    titles: 40,
+    noscript: 30,
+}
 
-export const blankPicture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64")
+// Auto-scales SwiftShader browsers on multi-core software runs while keeping 1 browser under explicit GPU checks
+export function resolveBrowserCount({ workers, env = process.env }) {
+    const explicit = parsePositiveInt(env.BROWSERS)
+    if (explicit !== undefined) return explicit
+    if (env.CHECK_BROWSER) return 1
+    return Math.min(4, Math.max(1, Math.floor(workers / 3)))
+}
+
+// Priority lane scheduler: hands out busy-page slots highest priority first (FIFO within equal priority)
+// and caps concurrent WebGL tasks so SwiftShader GPU processes never thrash one another while other lanes stay busy
+export function createLaneScheduler(workers, defaultPriority = () => 0, { webglLimit } = {}) {
+    let free = Math.max(1, Math.floor(workers))
+    let freeWebgl = webglLimit === undefined ? free : Math.max(1, Math.floor(webglLimit))
+    let ticket = 0
+    const waiting = []
+
+    const dispatch = () => {
+        while (free > 0 && waiting.length > 0) {
+            let best = -1
+            for (let index = 0; index < waiting.length; index++) {
+                const candidate = waiting[index]
+                if (candidate.webgl && freeWebgl <= 0) continue
+                if (
+                    best === -1 ||
+                    candidate.rank > waiting[best].rank ||
+                    (candidate.rank === waiting[best].rank && candidate.order < waiting[best].order)
+                ) {
+                    best = index
+                }
+            }
+            if (best === -1) break
+            const [next] = waiting.splice(best, 1)
+            free--
+            if (next.webgl) freeWebgl--
+            next.go()
+        }
+    }
+
+    const lane = async (work, schedule) => {
+        const opts = typeof schedule === "number" ? { priority: schedule } : (schedule ?? {})
+        const rank = opts.priority ?? defaultPriority()
+        const webgl = Boolean(opts.webgl)
+        if (free > 0 && (!webgl || freeWebgl > 0)) {
+            free--
+            if (webgl) freeWebgl--
+        } else {
+            await new Promise((go) => waiting.push({ go, rank, order: ticket++, webgl }))
+        }
+        try {
+            return await work()
+        } finally {
+            free++
+            if (webgl) freeWebgl++
+            dispatch()
+        }
+    }
+    const inParallel = (jobs, work, schedule) =>
+        Promise.all(jobs.map((job) => lane(() => work(job), typeof schedule === "function" ? schedule(job) : schedule)))
+    return { lane, inParallel }
+}
+
+// Splits screens by device kind (touch and pixel ratio) into balanced chunks so no lane runs dozens of serial resizes
+export function chunkScreens(list, maxSize = 9) {
+    const byKind = new Map()
+    for (const screen of list) {
+        const key = `${Boolean(screen.touch)}|${screen.dpr ?? 1}`
+        if (!byKind.has(key)) byKind.set(key, [])
+        byKind.get(key).push(screen)
+    }
+    const chunks = []
+    for (const group of byKind.values()) {
+        const count = Math.ceil(group.length / maxSize)
+        const step = Math.ceil(group.length / count)
+        for (let index = 0; index < group.length; index += step) chunks.push(group.slice(index, index + step))
+    }
+    return chunks
+}
+
+// Disables WebGL contexts for checks that never inspect the 3D sky or black hole shaders
+function disableWebgl() {
+    const getContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+        return typeof kind === "string" && kind.includes("webgl") ? null : getContext.call(this, kind, ...rest)
+    }
+}
+
+export const routes = ["/", "/commands/", "/effect/", "/first-reply/", "/playground/", "/docs/", "/docs/commands/", "/docs/api/", "/docs/api/tasks/", "/docs/api/endpoints/", "/docs/codes/", "/does-not-exist/"]
 
 // Parses CLI flags and rejects any unknown --only check before starting a server or browser
 export function parseSweepFlags(flags) {
@@ -89,6 +193,166 @@ export const settle = async (page) => {
     await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
 }
 
+// Registers the playground layout, focus and split-resize checks
+export function registerPlaygroundPart(ctx) {
+    const { report, inParallel, part, openPage } = ctx
+
+    part("playground", ["/playground/"], async () => {
+        await inParallel(
+            [
+                // Desktop computed-style checks: hover bridge, inset :focus-visible rings, aligned pane headers and split resize
+                async () => {
+                    const { context, page } = await openPage({ width: 1440, height: 900 }, "still", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await settle(page)
+
+                        const desktopChecks = await page.evaluate(() => {
+                            const issues = []
+                            const info = document.querySelector(".pg-channel-info")
+                            if (info) {
+                                const bridge = getComputedStyle(info, "::after")
+                                if (bridge.position !== "absolute") issues.push("nightly tooltip hover bridge is not position: absolute")
+                                if (!(Number.parseFloat(bridge.top) < 0)) issues.push(`nightly tooltip hover bridge top is ${bridge.top}, expected negative`)
+                                if (bridge.left !== "0px" || bridge.right !== "0px") issues.push(`nightly tooltip hover bridge does not span full width (${bridge.left}..${bridge.right})`)
+                            }
+
+                            const editorHead = document.querySelector(".pg-editor-pane .pg-pane-head")?.getBoundingClientRect()
+                            const rightHead = document.querySelector(".pg-right-pane .pg-pane-head")?.getBoundingClientRect()
+                            if (!editorHead || !rightHead) {
+                                issues.push("playground pane headers missing on desktop")
+                            } else if (Math.abs(editorHead.height - rightHead.height) > 2) {
+                                issues.push(`playground pane headers misaligned (${Math.round(editorHead.height)}px vs ${Math.round(rightHead.height)}px)`)
+                            }
+
+                            if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+                                issues.push("playground overflows horizontally on desktop")
+                            }
+                            return issues
+                        })
+                        for (const issue of desktopChecks) report(issue, "desktop /playground/")
+
+                        // Verify real :focus-visible inset cyan outline on .pg-chat-log and .pg-inspector-body via keyboard modality
+                        await page.keyboard.press("Tab")
+                        await page.locator(".pg-chat-log").focus()
+                        const chatFocus = await page.evaluate(() => {
+                            const el = document.querySelector(".pg-chat-log")
+                            if (!el) return { found: false }
+                            const style = getComputedStyle(el)
+                            return {
+                                found: true,
+                                focusVisible: el.matches(":focus-visible"),
+                                outlineStyle: style.outlineStyle,
+                                outlineWidth: style.outlineWidth,
+                                outlineOffset: Number.parseFloat(style.outlineOffset),
+                                outlineColor: style.outlineColor,
+                            }
+                        })
+                        if (!chatFocus.found) report("missing .pg-chat-log on desktop", "desktop /playground/")
+                        else if (!chatFocus.focusVisible || chatFocus.outlineStyle !== "solid" || chatFocus.outlineWidth !== "2px" || !(chatFocus.outlineOffset < 0) || chatFocus.outlineColor !== "rgb(70, 227, 239)") {
+                            report(`chat log :focus-visible inset outline wrong (${JSON.stringify(chatFocus)})`, "desktop /playground/")
+                        }
+
+                        await page.locator('[id$="-tab-channel"]').focus()
+                        await page.keyboard.press("ArrowRight")
+                        await frames(page)
+                        await page.locator('[id$="-panel-logs"]').focus()
+                        const inspectorFocus = await page.evaluate(() => {
+                            const el = document.querySelector('[id$="-panel-logs"]')
+                            if (!el) return { found: false }
+                            const style = getComputedStyle(el)
+                            return {
+                                found: true,
+                                focusVisible: el.matches(":focus-visible"),
+                                outlineStyle: style.outlineStyle,
+                                outlineWidth: style.outlineWidth,
+                                outlineOffset: Number.parseFloat(style.outlineOffset),
+                                outlineColor: style.outlineColor,
+                            }
+                        })
+                        if (!inspectorFocus.found) report("missing logs .pg-inspector-body on desktop", "desktop /playground/")
+                        else if (!inspectorFocus.focusVisible || inspectorFocus.outlineStyle !== "solid" || inspectorFocus.outlineWidth !== "2px" || !(inspectorFocus.outlineOffset < 0) || inspectorFocus.outlineColor !== "rgb(70, 227, 239)") {
+                            report(`inspector :focus-visible inset outline wrong (${JSON.stringify(inspectorFocus)})`, "desktop /playground/")
+                        }
+
+                        // Verify keyboard split resizing and Home reset on desktop separator
+                        const separator = page.locator('.pg-split-handle[role="separator"]')
+                        const beforeSplit = await page.evaluate(() => ({
+                            width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
+                            value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
+                        }))
+                        await separator.focus()
+                        await page.keyboard.press("ArrowRight")
+                        await page.keyboard.press("ArrowRight")
+                        await frames(page)
+                        const afterGrow = await page.evaluate(() => ({
+                            width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
+                            value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
+                        }))
+                        if (!(afterGrow.value > beforeSplit.value) || !(afterGrow.width > beforeSplit.width + 20)) {
+                            report(`desktop split resize did not expand editor (${beforeSplit.value}% -> ${afterGrow.value}%)`, "desktop /playground/")
+                        }
+                        await page.keyboard.press("Home")
+                        await frames(page)
+                        const afterReset = Number(await separator.getAttribute("aria-valuenow"))
+                        if (afterReset !== 54) {
+                            report(`desktop split Home reset expected 54%, got ${afterReset}%`, "desktop /playground/")
+                        }
+                    } finally {
+                        await context.close()
+                    }
+                },
+                // Mobile 3-pane switcher check: single active pane at a time and zero horizontal overflow
+                async () => {
+                    const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "still", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await settle(page)
+
+                        const readMobileState = () =>
+                            page.evaluate(() => ({
+                                switcherVisible: (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect().height ?? 0) > 0,
+                                handleHidden: getComputedStyle(document.querySelector(".pg-split-handle")).display === "none",
+                                editorVisible: (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0) > 0,
+                                rightVisible: (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) > 0,
+                                overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                            }))
+
+                        const initial = await readMobileState()
+                        if (!initial.switcherVisible || !initial.handleHidden || !initial.editorVisible || initial.rightVisible || initial.overflow) {
+                            report(`mobile Code pane state wrong (${JSON.stringify(initial)})`, "mobile /playground/")
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Channel" }).click()
+                        await frames(page)
+                        const onChannel = await readMobileState()
+                        if (onChannel.editorVisible || !onChannel.rightVisible || onChannel.overflow) {
+                            report(`mobile Channel pane state wrong (${JSON.stringify(onChannel)})`, "mobile /playground/")
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Inspector" }).click()
+                        await frames(page)
+                        const onInspector = await readMobileState()
+                        if (onInspector.editorVisible || !onInspector.rightVisible || onInspector.overflow) {
+                            report(`mobile Inspector pane state wrong (${JSON.stringify(onInspector)})`, "mobile /playground/")
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Code" }).click()
+                        await frames(page)
+                        const backToCode = await readMobileState()
+                        if (!backToCode.editorVisible || backToCode.rightVisible || backToCode.overflow) {
+                            report(`mobile switch back to Code failed (${JSON.stringify(backToCode)})`, "mobile /playground/")
+                        }
+                    } finally {
+                        await context.close()
+                    }
+                },
+            ],
+            (task) => task(),
+        )
+    })
+}
+
 // Creates the shared sweep runtime: worker lanes, part registry, browser context tracking and result reporting
 export function createSweepRuntime({ quick, only, changed, base }) {
     const started = Date.now()
@@ -101,8 +365,11 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         }),
         "/404.html",
     ]
-    // WORKERS overrides the default worker count, which is 80% of logical CPUs rounded down, with a minimum of one
-    const workers = Math.max(1, Number(process.env.WORKERS) || Math.floor(os.cpus().length * 0.8))
+    // WORKERS or FLUXERLY_MAX_CONCURRENCY overrides the default worker count from concurrency.mjs
+    const workers = cpuBudget({ envVar: "WORKERS" })
+    const browserCount = resolveBrowserCount({ workers })
+    // Software SwiftShader draws in each browser's single GPU process, so cap concurrent WebGL tasks to 1 per browser
+    const webglLimit = process.env.CHECK_BROWSER ? workers : browserCount
 
     // With --changed, the areas the changed files reach. Without it, or when they reach everything, every page counts
     let reach
@@ -128,21 +395,19 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         found.get(rule).add(where)
     }
 
-    // The places for busy pages that every part shares, handed out in the order asked for
-    let free = workers
-    const waiting = []
-    const lane = async (work) => {
-        if (free > 0) free--
-        else await new Promise((go) => waiting.push(go))
-        try {
-            return await work()
-        } finally {
-            const next = waiting.shift()
-            if (next) next()
-            else free++
-        }
-    }
-    const inParallel = (jobs, work) => Promise.all(jobs.map((job) => lane(() => work(job))))
+    // Every context comes from here. A part that opens a page in an area its list leaves out fails, since --changed would
+    // skip it for a change there
+    const running = new AsyncLocalStorage()
+
+    // The places for busy pages that every part shares, handed out highest priority first so long checks never wait behind small ones
+    const { lane, inParallel } = createLaneScheduler(
+        workers,
+        () => {
+            const owner = running.getStore()
+            return owner ? (partPriority[owner.name] ?? 0) : 0
+        },
+        { webglLimit },
+    )
 
     // Each part with the pages it opens, which say the areas a --changed run picks it for. A part that works one page at a
     // time is serial and holds one place for its whole run
@@ -153,15 +418,37 @@ export function createSweepRuntime({ quick, only, changed, base }) {
     }
     const serial = (name, pages, work) => part(name, pages, (list) => lane(() => work(list)))
 
-    // Every context comes from here. A part that opens a page in an area its list leaves out fails, since --changed would
-    // skip it for a change there
-    const running = new AsyncLocalStorage()
     let site
     let browsers = []
+    let activeWebgl = []
     let opened = 0
 
-    const newContext = async (options) => {
-        const context = await browsers[opened++ % browsers.length].newContext(options)
+    const newContext = async (options, { webgl = true } = {}) => {
+        let pick
+        if (webgl && browsers.length > 1) {
+            pick = 0
+            for (let index = 1; index < browsers.length; index++) {
+                if (activeWebgl[index] < activeWebgl[pick]) pick = index
+            }
+            activeWebgl[pick]++
+        } else {
+            pick = opened++ % browsers.length
+        }
+        let context
+        try {
+            context = await browsers[pick].newContext(options)
+        } catch (error) {
+            if (webgl && browsers.length > 1) activeWebgl[pick]--
+            throw error
+        }
+        if (webgl && browsers.length > 1) {
+            let released = false
+            context.on("close", () => {
+                if (released) return
+                released = true
+                activeWebgl[pick]--
+            })
+        }
         const owner = running.getStore()
         context.on("request", (request) => {
             if (!owner || !request.isNavigationRequest() || request.frame().parentFrame()) return
@@ -171,162 +458,26 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         return context
     }
 
-    const openPage = async ({ width, height, touch, dpr }, mode = "still", tour = false) => {
+    const openPage = async ({ width, height, touch, dpr }, mode = "still", options = {}) => {
+        const { tour = false, webgl = true, blankImages = false } = typeof options === "boolean" ? { tour: options } : options
         // A phone's browser, with a coarse pointer, so the touch rules apply as they do on a device
-        const context = await newContext({ viewport: { width, height }, hasTouch: Boolean(touch), isMobile: Boolean(touch), deviceScaleFactor: dpr ?? 1 })
+        const context = await newContext(
+            {
+                viewport: { width, height },
+                hasTouch: Boolean(touch),
+                isMobile: Boolean(touch),
+                deviceScaleFactor: dpr ?? 1,
+                ...(blankImages ? { extraHTTPHeaders: { "x-check-blank-images": "1" } } : {}),
+            },
+            { webgl },
+        )
         const page = await context.newPage()
         page.on("pageerror", (error) => report(`page error: ${error.message.slice(0, 120)}`, `${width}x${height}`))
         if (mode) await page.addInitScript(([key, value]) => { try { localStorage.setItem(key, value) } catch {} }, [experienceKey, mode])
         if (!tour) await page.addInitScript((key) => { try { localStorage.setItem(key, "1") } catch {} }, tourKey)
+        if (!webgl) await page.addInitScript(disableWebgl)
         return { context, page }
     }
-
-    part("playground", ["/playground/"], async () => {
-        // Desktop computed-style checks: hover bridge, inset :focus-visible rings, aligned pane headers and split resize
-        {
-            const { context, page } = await openPage({ width: 1440, height: 900 })
-            await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
-            await settle(page)
-
-            const desktopChecks = await page.evaluate(() => {
-                const issues = []
-                const info = document.querySelector(".pg-channel-info")
-                if (info) {
-                    const bridge = getComputedStyle(info, "::after")
-                    if (bridge.position !== "absolute") issues.push("nightly tooltip hover bridge is not position: absolute")
-                    if (!(Number.parseFloat(bridge.top) < 0)) issues.push(`nightly tooltip hover bridge top is ${bridge.top}, expected negative`)
-                    if (bridge.left !== "0px" || bridge.right !== "0px") issues.push(`nightly tooltip hover bridge does not span full width (${bridge.left}..${bridge.right})`)
-                }
-
-                const editorHead = document.querySelector(".pg-editor-pane .pg-pane-head")?.getBoundingClientRect()
-                const rightHead = document.querySelector(".pg-right-pane .pg-pane-head")?.getBoundingClientRect()
-                if (!editorHead || !rightHead) {
-                    issues.push("playground pane headers missing on desktop")
-                } else if (Math.abs(editorHead.height - rightHead.height) > 2) {
-                    issues.push(`playground pane headers misaligned (${Math.round(editorHead.height)}px vs ${Math.round(rightHead.height)}px)`)
-                }
-
-                if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
-                    issues.push("playground overflows horizontally on desktop")
-                }
-                return issues
-            })
-            for (const issue of desktopChecks) report(issue, "desktop /playground/")
-
-            // Verify real :focus-visible inset cyan outline on .pg-chat-log and .pg-inspector-body via keyboard modality
-            await page.keyboard.press("Tab")
-            await page.locator(".pg-chat-log").focus()
-            const chatFocus = await page.evaluate(() => {
-                const el = document.querySelector(".pg-chat-log")
-                if (!el) return { found: false }
-                const style = getComputedStyle(el)
-                return {
-                    found: true,
-                    focusVisible: el.matches(":focus-visible"),
-                    outlineStyle: style.outlineStyle,
-                    outlineWidth: style.outlineWidth,
-                    outlineOffset: Number.parseFloat(style.outlineOffset),
-                    outlineColor: style.outlineColor,
-                }
-            })
-            if (!chatFocus.found) report("missing .pg-chat-log on desktop", "desktop /playground/")
-            else if (!chatFocus.focusVisible || chatFocus.outlineStyle !== "solid" || chatFocus.outlineWidth !== "2px" || !(chatFocus.outlineOffset < 0) || chatFocus.outlineColor !== "rgb(70, 227, 239)") {
-                report(`chat log :focus-visible inset outline wrong (${JSON.stringify(chatFocus)})`, "desktop /playground/")
-            }
-
-            await page.locator('[id$="-tab-channel"]').focus()
-            await page.keyboard.press("ArrowRight")
-            await frames(page)
-            await page.locator('[id$="-panel-logs"]').focus()
-            const inspectorFocus = await page.evaluate(() => {
-                const el = document.querySelector('[id$="-panel-logs"]')
-                if (!el) return { found: false }
-                const style = getComputedStyle(el)
-                return {
-                    found: true,
-                    focusVisible: el.matches(":focus-visible"),
-                    outlineStyle: style.outlineStyle,
-                    outlineWidth: style.outlineWidth,
-                    outlineOffset: Number.parseFloat(style.outlineOffset),
-                    outlineColor: style.outlineColor,
-                }
-            })
-            if (!inspectorFocus.found) report("missing logs .pg-inspector-body on desktop", "desktop /playground/")
-            else if (!inspectorFocus.focusVisible || inspectorFocus.outlineStyle !== "solid" || inspectorFocus.outlineWidth !== "2px" || !(inspectorFocus.outlineOffset < 0) || inspectorFocus.outlineColor !== "rgb(70, 227, 239)") {
-                report(`inspector :focus-visible inset outline wrong (${JSON.stringify(inspectorFocus)})`, "desktop /playground/")
-            }
-
-            // Verify keyboard split resizing and Home reset on desktop separator
-            const separator = page.locator('.pg-split-handle[role="separator"]')
-            const beforeSplit = await page.evaluate(() => ({
-                width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
-                value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
-            }))
-            await separator.focus()
-            await page.keyboard.press("ArrowRight")
-            await page.keyboard.press("ArrowRight")
-            await frames(page)
-            const afterGrow = await page.evaluate(() => ({
-                width: document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0,
-                value: Number(document.querySelector('.pg-split-handle[role="separator"]')?.getAttribute("aria-valuenow")),
-            }))
-            if (!(afterGrow.value > beforeSplit.value) || !(afterGrow.width > beforeSplit.width + 20)) {
-                report(`desktop split resize did not expand editor (${beforeSplit.value}% -> ${afterGrow.value}%)`, "desktop /playground/")
-            }
-            await page.keyboard.press("Home")
-            await frames(page)
-            const afterReset = Number(await separator.getAttribute("aria-valuenow"))
-            if (afterReset !== 54) {
-                report(`desktop split Home reset expected 54%, got ${afterReset}%`, "desktop /playground/")
-            }
-
-            await context.close()
-        }
-
-        // Mobile 3-pane switcher check: single active pane at a time and zero horizontal overflow
-        {
-            const { context, page } = await openPage({ width: 390, height: 844, touch: true })
-            await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
-            await settle(page)
-
-            const readMobileState = () =>
-                page.evaluate(() => ({
-                    switcherVisible: (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect().height ?? 0) > 0,
-                    handleHidden: getComputedStyle(document.querySelector(".pg-split-handle")).display === "none",
-                    editorVisible: (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0) > 0,
-                    rightVisible: (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) > 0,
-                    overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-                }))
-
-            const initial = await readMobileState()
-            if (!initial.switcherVisible || !initial.handleHidden || !initial.editorVisible || initial.rightVisible || initial.overflow) {
-                report(`mobile Code pane state wrong (${JSON.stringify(initial)})`, "mobile /playground/")
-            }
-
-            await page.locator(".pg-mobile-seg", { hasText: "Channel" }).click()
-            await frames(page)
-            const onChannel = await readMobileState()
-            if (onChannel.editorVisible || !onChannel.rightVisible || onChannel.overflow) {
-                report(`mobile Channel pane state wrong (${JSON.stringify(onChannel)})`, "mobile /playground/")
-            }
-
-            await page.locator(".pg-mobile-seg", { hasText: "Inspector" }).click()
-            await frames(page)
-            const onInspector = await readMobileState()
-            if (onInspector.editorVisible || !onInspector.rightVisible || onInspector.overflow) {
-                report(`mobile Inspector pane state wrong (${JSON.stringify(onInspector)})`, "mobile /playground/")
-            }
-
-            await page.locator(".pg-mobile-seg", { hasText: "Code" }).click()
-            await frames(page)
-            const backToCode = await readMobileState()
-            if (!backToCode.editorVisible || backToCode.rightVisible || backToCode.overflow) {
-                report(`mobile switch back to Code failed (${JSON.stringify(backToCode)})`, "mobile /playground/")
-            }
-
-            await context.close()
-        }
-    })
 
     async function run() {
         const chosen = groups.map((name) => parts.get(name)).filter((check) => (!only || only.includes(check.name)) && check.pages.some(covers))
@@ -336,8 +487,10 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         }
         site = await serveSite()
         // BROWSERS starts that many browsers and hands out contexts in turn. Software drawing goes through each browser's one GPU
-        // process, so a few browsers can share a machine with many cores better than one
-        browsers = await Promise.all(Array.from({ length: Number(process.env.BROWSERS) || 1 }, () => launchBrowser(site.url)))
+        // process, so a few browsers share a machine with many cores better than one, with raster threads capped to avoid oversubscription
+        const launchOptions = browserCount > 1 ? { rasterThreads: 2 } : {}
+        browsers = await Promise.all(Array.from({ length: browserCount }, () => launchBrowser(site.url, launchOptions)))
+        activeWebgl = Array.from({ length: browsers.length }, () => 0)
         opened = 0
         const seconds = () => Math.round((Date.now() - started) / 1000)
         // Says which parts are on, so a long run is never silent. A part that stops on an error fails the run and the others go on
@@ -371,7 +524,7 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         }
     }
 
-    return {
+    const runtime = {
         quick,
         sizes,
         builtPages,
@@ -388,4 +541,6 @@ export function createSweepRuntime({ quick, only, changed, base }) {
         },
         run,
     }
+    registerPlaygroundPart(runtime)
+    return runtime
 }
