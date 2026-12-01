@@ -12,7 +12,7 @@ function pageInteractionTasks(ctx, screen) {
         ...[["immersive", true], ["still", false]].map(([mode, moves]) => ({
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(wide, mode)
+                const { context, page } = await openPage(wide, mode, { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
                     const night = await page.evaluate(() => {
@@ -35,7 +35,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 180,
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     const reading = () => page.evaluate(() => {
                         const [sway] = document.querySelector(".ray-b").getAnimations()
@@ -60,7 +60,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/docs/create-a-bot/`, { waitUntil: "load" })
                     await page.locator('.docs-side a[href*="/docs/quick-start"]').first().click()
@@ -82,7 +82,7 @@ function pageInteractionTasks(ctx, screen) {
             priority: 175,
             webgl: route === "/",
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: route === "/" })
                 try {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.mouse.move(screen.width / 2, screen.height / 2)
@@ -137,7 +137,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(screen, "still")
+                const { context, page } = await openPage(screen, "still", { webgl: false })
                 try {
                     await context.grantPermissions(["clipboard-read", "clipboard-write"])
                     await page.goto(`${ctx.site.url}/docs/examples/`, { waitUntil: "load" })
@@ -164,7 +164,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(screen, "still")
+                const { context, page } = await openPage(screen, "still", { webgl: false })
                 try {
                     for (const route of ["/docs/examples/", "/docs/logging/", "/docs/api/tasks/"]) {
                         await page.goto(ctx.site.url + route, { waitUntil: "load" })
@@ -186,7 +186,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.addInitScript(() => addEventListener("pagereveal", (event) => (window.revealedWithTransition = Boolean(event.viewTransition))))
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
@@ -203,7 +203,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage(screen, "still")
+                const { context, page } = await openPage(screen, "still", { webgl: false })
                 try {
                     for (const route of ["/docs/api/effect-testing/testing/", "/docs/api/effect/client-and-lifecycle/", "/docs/logging/", "/docs/examples/"]) {
                         await page.goto(ctx.site.url + route, { waitUntil: "load" })
@@ -252,7 +252,7 @@ function pageInteractionTasks(ctx, screen) {
             run: async () => {
                 const loadLimit = 60_000
                 const start = Date.UTC(2026, 0, 1)
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.clock.install({ time: start })
                     await page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load", timeout: loadLimit })
@@ -278,7 +278,7 @@ function pageInteractionTasks(ctx, screen) {
         {
             priority: 170,
             run: async () => {
-                const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "immersive")
+                const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "immersive", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
                     const shrinking = await page.evaluate(() => {
@@ -298,23 +298,15 @@ function pageInteractionTasks(ctx, screen) {
 function endingBlackHoleTasks(ctx, screen, getSharp) {
     const { report, openPage } = ctx
 
-    // Without WebGL the page end's black hole moves as plain layers, as it did before the hero's shader drew it
-    const noWebgl = () => {
-        const get = HTMLCanvasElement.prototype.getContext
-        HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
-            return /webgl/.test(type) ? null : get.call(this, type, ...rest)
-        }
-    }
-
     return [
-        // The light on the page end's black hole stays on the rim that is painted. With its head where the hole has no rim, it adds nothing
+        // Without WebGL the page end's black hole moves as plain layers, as it did before the hero's shader drew it,
+        // and the light stays on the rim that is painted. With its head where the hole has no rim, it adds nothing
         {
             priority: 185,
             run: async () => {
                 const sharp = await getSharp()
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
-                    await page.addInitScript(noWebgl)
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     // Scrolled there as a reader does, a little at a time. One jump straight after loading can land before the page has its final height
                     await page.waitForFunction(

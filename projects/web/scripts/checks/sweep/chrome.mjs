@@ -213,8 +213,8 @@ export function registerChromeParts(ctx) {
         // A press of the switch wins over the system asking for less motion: still with nothing saved, moving after a press and after a reload,
         // on each kind of page, with no moment of the other mode, and still again after a second press
         const { width, height } = sizes.find((candidate) => !candidate.touch && candidate.width >= 1280) ?? sizes[0]
-        const open = async (extra) => {
-            const context = await newContext({ viewport: { width, height }, reducedMotion: "reduce" })
+        const open = async (extra, { webgl = true } = {}) => {
+            const context = await newContext({ viewport: { width, height }, reducedMotion: "reduce" }, { webgl })
             const page = await context.newPage()
             page.on("pageerror", (error) => report(`page error: ${error.message.slice(0, 120)}`, "choice"))
             // Every mode this page load has shown, from the first moment the body exists
@@ -329,7 +329,7 @@ export function registerChromeParts(ctx) {
             {
                 priority: 130,
                 run: async () => {
-                    const pressed = await open()
+                    const pressed = await open(undefined, { webgl: false })
                     try {
                         await pressed.page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load" })
                         await pressed.page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
@@ -345,7 +345,7 @@ export function registerChromeParts(ctx) {
             {
                 priority: 130,
                 run: async () => {
-                    const context = await newContext({ viewport: { width, height } })
+                    const context = await newContext({ viewport: { width, height } }, { webgl: false })
                     try {
                         const page = await context.newPage()
                         await page.goto(`${ctx.site.url}/commands/`, { waitUntil: "load" })
@@ -361,7 +361,7 @@ export function registerChromeParts(ctx) {
                 // The system's setting changes while the page's scripts are still on their way
                 priority: 130,
                 run: async () => {
-                    const context = await newContext({ viewport: { width, height } })
+                    const context = await newContext({ viewport: { width, height } }, { webgl: false })
                     try {
                         const page = await context.newPage()
                         let letThrough = () => {}

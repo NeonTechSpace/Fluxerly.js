@@ -602,39 +602,59 @@ async function processMessage(message: MainToTsWorkerMessage, channelSeq: number
 
     if (message.type === "complete") {
         if (message.id !== latestCompleteId) return
+        if (channelSeq !== latestChannelSeq) {
+            post({ type: "completeResult", id: message.id, from: message.offset, to: message.offset, items: [] })
+            return
+        }
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
             await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
         if (message.id !== latestCompleteId) return
+        if (channelSeq !== latestChannelSeq) {
+            post({ type: "completeResult", id: message.id, from: message.offset, to: message.offset, items: [] })
+            return
+        }
         handleComplete(message.id, message.fileName, message.offset, message.triggerCharacter, message.explicit)
         return
     }
 
     if (message.type === "completionDetails") {
         if (message.id !== latestDetailsId) return
+        if (channelSeq !== latestChannelSeq) {
+            post({ type: "completionDetailsResult", id: message.id, details: null })
+            return
+        }
         handleCompletionDetails(message.id, message.fileName, message.offset, message.name, message.source)
         return
     }
 
     if (message.type === "hover") {
         if (message.id !== latestHoverId) return
+        if (channelSeq !== latestChannelSeq) {
+            post({ type: "hoverResult", id: message.id, info: null })
+            return
+        }
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
             await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
         if (message.id !== latestHoverId) return
+        if (channelSeq !== latestChannelSeq) {
+            post({ type: "hoverResult", id: message.id, info: null })
+            return
+        }
         handleHover(message.id, message.fileName, message.offset)
         return
     }
 
     if (message.type === "diagnostics") {
-        if (message.id !== latestDiagnosticsId) return
+        if (message.id !== latestDiagnosticsId || channelSeq !== latestChannelSeq) return
         const entry = files.get(toPlaygroundFile(message.fileName))
         if (entry && importsEffect(entry.text) && !effectLoaded) {
             await ensureEffectTypesLoaded(entry.text, channelSeq)
         }
-        if (message.id !== latestDiagnosticsId) return
+        if (message.id !== latestDiagnosticsId || channelSeq !== latestChannelSeq) return
         handleDiagnostics(message.id, message.fileName, message.version)
     }
 }
@@ -653,6 +673,7 @@ globalThis.addEventListener("message", (event: MessageEvent<MainToTsWorkerMessag
     pendingQueue = pendingQueue
         .then(() => processMessage(data, channelSeq))
         .catch((error: unknown) => {
+            if (channelSeq !== latestChannelSeq) return
             post({
                 type: "error",
                 message: error instanceof Error ? error.message : String(error),

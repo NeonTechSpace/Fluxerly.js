@@ -101,9 +101,9 @@ For rendered checks, install Chromium with `pnpm --filter fluxerly-docs exec pla
 
 | Command | What it does |
 | --- | --- |
-| `pnpm --filter fluxerly-docs test:browser` | Sweeps the built site across every screen in `scripts/checks/lib.mjs`, in the way a reader uses it. Its parts run side by side in one browser. `--changed` runs only the parts and pages the changed files can reach, as [changed.mjs](/projects/web/scripts/checks/changed.mjs) works them out |
+| `pnpm --filter fluxerly-docs test:browser` | Sweeps the built site across every screen in `scripts/checks/lib.mjs`, in the way a reader uses it. Its parts run side by side across a browser pool. `--changed` runs only the parts and pages the changed files can reach, as [changed.mjs](/projects/web/scripts/checks/changed.mjs) works them out |
 | `pnpm --filter fluxerly-docs test:versions` | Builds the public site from fixture versions and checks each version's pages, links, search, redirects and search engine rules. Fixture versions are test data, not releases |
-| `pnpm --filter fluxerly-docs check:ui` | Checks Astro types, builds the site, runs the website's TypeScript and JavaScript tests through `pnpm test` and runs the browser sweep. Lint, search ranking (`test:search`) and version checks run separately. `--changed` builds first and then runs the type check, the tests and the sweep's `--changed` run side by side, and stops at once when nothing on the website changed |
+| `pnpm --filter fluxerly-docs check:ui` | Builds the site first, then runs the Astro type check, the website's TypeScript and JavaScript tests through `pnpm test` and the browser sweep side by side. Lint, search ranking (`test:search`) and version checks run separately. With `--changed`, it stops at once when nothing on the website changed and otherwise limits the sweep to affected parts and pages |
 
 See [the public API documentation gate](/docs/DOCUMENTATION.md#public-api-documentation-completion-gate) when SDK behavior changes
 

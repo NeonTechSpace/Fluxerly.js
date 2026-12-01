@@ -520,6 +520,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setIframeSrcDoc(null)
         setBootState("loading")
         setBootError(null)
+        setSandboxTimedOut(false)
+        setRunError(null)
         setInteractive(false)
         setRunning(false)
         setSending(false)

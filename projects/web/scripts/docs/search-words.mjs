@@ -235,29 +235,42 @@ async function checkUncheckedWords(unchecked, config, { workers } = {}) {
     const chunks = Array.from({ length: laneCount }, () => [])
     for (let index = 0; index < unchecked.length; index++) chunks[index % laneCount].push(unchecked[index])
     const scriptUrl = new URL(import.meta.url)
-    const results = await Promise.all(
-        chunks.map(
-            (chunk) =>
-                new Promise((done, fail) => {
-                    const worker = new Worker(scriptUrl, {
-                        workerData: { kind: "search-words-spellcheck", words: chunk, spelling: config },
-                    })
-                    let settled = false
-                    worker.once("message", (message) => {
-                        settled = true
-                        done(message)
-                    })
-                    worker.once("error", (error) => {
-                        settled = true
-                        fail(error)
-                    })
-                    worker.once("exit", (code) => {
-                        if (!settled && code !== 0) fail(new Error(`Search words spellcheck worker exited with code ${code}`))
-                    })
-                }),
-        ),
-    )
-    return new Set(results.flat())
+    const spawned = []
+    let terminating = false
+    try {
+        const results = await Promise.all(
+            chunks.map(
+                (chunk) =>
+                    new Promise((done, fail) => {
+                        const worker = new Worker(scriptUrl, {
+                            workerData: { kind: "search-words-spellcheck", words: chunk, spelling: config },
+                        })
+                        spawned.push(worker)
+                        let settled = false
+                        worker.once("message", (message) => {
+                            if (settled) return
+                            settled = true
+                            done(message)
+                        })
+                        worker.once("error", (error) => {
+                            if (settled) return
+                            settled = true
+                            fail(error)
+                        })
+                        worker.once("exit", (code) => {
+                            if (!settled && !terminating) {
+                                settled = true
+                                fail(new Error(`Search words spellcheck worker exited with code ${code}`))
+                            }
+                        })
+                    }),
+            ),
+        )
+        return new Set(results.flat())
+    } finally {
+        terminating = true
+        await Promise.allSettled(spawned.map((worker) => worker.terminate()))
+    }
 }
 
 // Whether each word checked so far is a real word, so the public build checks a word once across its versions
@@ -272,7 +285,7 @@ export async function realWordsNear(words, options = {}) {
     const config = options.spelling ?? spelling
     const cacheDir = options.cacheDir ?? defaultCacheDir
     const cleanCache = options.cleanCache ?? process.env.FLUXERLY_CLEAN_CACHE === "1"
-    const map = options.checked ?? checked
+    const map = options.checked ?? (cleanCache ? new Map() : checked)
     const checkWords = options.checkWords ?? checkUncheckedWords
     const key = options.cacheKey ?? spellingCacheKey(config)
     const cacheFile = join(cacheDir, `cspell-${key}.json`)

@@ -866,6 +866,7 @@ function mountPlaygroundHarness(
             postedToSandbox.push(message)
         },
     }
+    const timers = new Map<number, { readonly callback: () => void; readonly delay: number }>()
     let timerId = 1
     const mockWindow = {
         location: { hash: "", origin: "https://fluxerly.dev", pathname: "/playground" },
@@ -889,8 +890,14 @@ function mountPlaygroundHarness(
         dispatchEvent() {
             return true
         },
-        setTimeout: () => timerId++,
-        clearTimeout() {},
+        setTimeout: (callback: () => void, delay = 0) => {
+            const id = timerId++
+            timers.set(id, { callback, delay })
+            return id
+        },
+        clearTimeout: (id: number) => {
+            timers.delete(id)
+        },
     }
     const mockDocument = {
         documentElement: {
@@ -959,10 +966,20 @@ function mountPlaygroundHarness(
         return settle()
     }
 
+    const fireTimers = async (delay?: number) => {
+        for (const [id, entry] of Array.from(timers)) {
+            if (delay !== undefined && entry.delay !== delay) continue
+            timers.delete(id)
+            entry.callback()
+        }
+        return settle()
+    }
+
     return {
         settle,
         emitSandboxMessage,
         setNarrow,
+        fireTimers,
         postedToSandbox,
         fetchedUrls,
         getTree: () => tree,
@@ -1492,6 +1509,90 @@ test("Playground ignores stale sayResult and reactResult from a previous channel
             findElement(harness.getTree(), (el) => el.props?.className === "pg-armed-banner"),
             undefined,
             "Stale reactResult from prior channel must not re-arm armedFault",
+        )
+    } finally {
+        harness.unmount()
+    }
+})
+
+test("Playground clears sandboxTimedOut and runError on channel switch so Run stays disabled while iframeSrcDoc is null", async () => {
+    let resolveNightly: ((value: { ok: boolean; status?: number; text: () => Promise<string> }) => void) | undefined
+    const harness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0", nightlyVersion: "0.1.0-nightly.1" },
+        {
+            fetch: (url) => {
+                if (url === "/playground/runtime.js") {
+                    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("// stable-runtime") })
+                }
+                if (url === "/playground/runtime-nightly.js") {
+                    return new Promise((resolve) => {
+                        resolveNightly = resolve
+                    })
+                }
+                return Promise.resolve({ ok: false, status: 404, text: () => Promise.resolve("") })
+            },
+        },
+    )
+    try {
+        await harness.settle()
+        await harness.emitSandboxMessage({ type: "booted", bootMs: 10, sdkVersion: "0.1.0" })
+
+        // Trigger the 8 s run watchdog timeout on Stable
+        await harness.fireTimers(8_000)
+
+        const runBtnAfterTimeout = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+        )
+        assert.ok(runBtnAfterTimeout, "Expected Run button")
+        assert.equal(runBtnAfterTimeout.props?.disabled, false, "Run button should allow restarting a timed-out sandbox")
+        assert.ok(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-error-drawer"),
+            "Expected TimeoutError drawer after run timeout",
+        )
+
+        // Switch to Nightly while its runtime fetch is still pending (iframeSrcDoc === null)
+        const nightlyBtn = findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-channel-btn")[1]
+        assert.ok(nightlyBtn, "Expected Nightly channel button")
+        ;(nightlyBtn.props!.onClick as () => void)()
+        await harness.settle()
+
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame"),
+            undefined,
+            "Iframe must unmount while loading Nightly runtime",
+        )
+        const runBtnWhileLoading = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+        )
+        assert.equal(
+            runBtnWhileLoading?.props?.disabled,
+            true,
+            "Run button must be disabled while Nightly runtime is loading and iframeSrcDoc is null",
+        )
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-error-drawer"),
+            undefined,
+            "Stale TimeoutError drawer must clear when switching channels",
+        )
+        const loadingPill = findElement(harness.getTree(), (el) => el.props?.className === "pg-status-pill")
+        assert.equal(loadingPill?.props?.["data-tone"], "busy")
+
+        // Even if Nightly runtime load fails, Run must remain disabled while iframeSrcDoc is null
+        assert.ok(resolveNightly, "Expected pending Nightly runtime fetch")
+        resolveNightly({ ok: false, status: 503, text: () => Promise.resolve("") })
+        await harness.settle()
+
+        const runBtnOnBootError = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && typeof el.props?.className === "string" && el.props.className.includes("pg-btn-primary"),
+        )
+        assert.equal(
+            runBtnOnBootError?.props?.disabled,
+            true,
+            "Run button must stay disabled when channel runtime load fails and iframeSrcDoc is null",
         )
     } finally {
         harness.unmount()

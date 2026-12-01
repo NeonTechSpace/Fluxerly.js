@@ -581,6 +581,279 @@ test("stale in-flight Effect type fetches from a prior channel are ignored after
     )
 })
 
+test("superseded channel requests return empty replies, drop stale diagnostics and ignore abandoned switchChannel errors", async () => {
+    const assets = await getPlaygroundTsAssets()
+    const stableEffectUrl = "/playground/types-effect-queued-stable.json"
+    const retryEffectUrl = "/playground/types-effect-retry-after-fail.json"
+    const nightlyEffectUrl = "/playground/types-effect-queued-nightly.json"
+    const failingCoreUrl = "/playground/types-core-abandoned-fail.json"
+
+    let resolveStableEffect: ((value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void) | undefined
+    let stableFetchStarted: (() => void) | undefined
+    const stableFetchPromise = new Promise<void>((resolve) => {
+        stableFetchStarted = resolve
+    })
+
+    let retryAttempt = 0
+    let resolveRetryEffect: ((value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void) | undefined
+    let retryHoldStarted: (() => void) | undefined
+    let retryHoldPromise = new Promise<void>((resolve) => {
+        retryHoldStarted = resolve
+    })
+
+    let rejectAbandonedCore: ((reason: Error) => void) | undefined
+    let abandonedCoreStarted: (() => void) | undefined
+    const abandonedCorePromise = new Promise<void>((resolve) => {
+        abandonedCoreStarted = resolve
+    })
+
+    const nonEffectCode = `import { defineBot } from "@neontechspace/fluxerly"\nexport default defineBot({ commands: { prefix: "!", commands: {} } })`
+    const effectCode = `import { Effect } from "effect"\nexport const prog = Effect.succeed(1)`
+    const effectDotOffset = effectCode.indexOf("Effect.") + "Effect.".length
+    const effectHoverOffset = effectCode.indexOf("Effect.succeed") + 2
+
+    const harness = await startTsWorkerVm("bot.ts", nonEffectCode, {
+        effectTypesUrl: stableEffectUrl,
+        fetch: (url) => {
+            if (url === stableEffectUrl) {
+                stableFetchStarted?.()
+                return new Promise((resolve) => {
+                    resolveStableEffect = resolve
+                })
+            }
+            if (url === retryEffectUrl) {
+                retryAttempt += 1
+                if (retryAttempt === 1) {
+                    return Promise.resolve({ ok: false, status: 503, json: async () => ({}) })
+                }
+                retryHoldStarted?.()
+                return new Promise((resolve) => {
+                    resolveRetryEffect = resolve
+                })
+            }
+            if (url === nightlyEffectUrl) {
+                return Promise.resolve({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+            }
+            if (url === failingCoreUrl) {
+                abandonedCoreStarted?.()
+                return new Promise((_resolve, reject) => {
+                    rejectAbandonedCore = reject
+                })
+            }
+            return Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+        },
+    })
+
+    const copyCoreBuffer = () => {
+        const bytes = new TextEncoder().encode(assets.coreJson)
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    }
+
+    // 1. Queue complete, completionDetails, hover and diagnostics behind an in-flight Stable Effect fetch,
+    //    then supersede the channel before they start executing
+    harness.send({ type: "update", fileName: "bot-effect.ts", code: effectCode, version: 2 })
+    await stableFetchPromise
+    assert.ok(resolveStableEffect)
+
+    harness.send({
+        type: "complete",
+        id: 101,
+        fileName: "bot-effect.ts",
+        offset: effectDotOffset,
+        triggerCharacter: ".",
+        explicit: false,
+    })
+    harness.send({
+        type: "completionDetails",
+        id: 102,
+        fileName: "bot-effect.ts",
+        offset: effectDotOffset,
+        name: "succeed",
+    })
+    harness.send({
+        type: "hover",
+        id: 103,
+        fileName: "bot-effect.ts",
+        offset: effectHoverOffset,
+    })
+    harness.send({
+        type: "diagnostics",
+        id: 104,
+        fileName: "bot-effect.ts",
+        version: 2,
+    })
+
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: retryEffectUrl,
+        coreBuffer: copyCoreBuffer(),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 3,
+    })
+    resolveStableEffect({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+
+    const comp101 = await harness.next<{ type: "completeResult"; id: number; items: TsCompletionItem[] }>(
+        (msg) => msg.type === "completeResult" && msg.id === 101,
+    )
+    assert.deepEqual(comp101.items, [], "Superseded complete must resolve with empty items")
+
+    const details102 = await harness.next<{ type: "completionDetailsResult"; id: number; details: TsCompletionDetails | null }>(
+        (msg) => msg.type === "completionDetailsResult" && msg.id === 102,
+    )
+    assert.equal(details102.details, null, "Superseded completionDetails must resolve with null")
+
+    const hover103 = await harness.next<{ type: "hoverResult"; id: number; info: TsQuickInfo | null }>(
+        (msg) => msg.type === "hoverResult" && msg.id === 103,
+    )
+    assert.equal(hover103.info, null, "Superseded hover must resolve with null")
+
+    const readyAfterQueued = await harness.next<{ type: "ready"; version: number }>(
+        (msg) => msg.type === "ready" && msg.version === 3,
+    )
+    assert.equal(readyAfterQueued.version, 3)
+    assert.equal(
+        harness.allMessages.some((msg) => msg.type === "diagnosticsResult" && msg.id === 104),
+        false,
+        "Superseded diagnostics request must be dropped",
+    )
+
+    // 2. Post-ensureEffectTypesLoaded guard: complete, hover and diagnostics that enter while active
+    //    and get superseded while awaiting ensureEffectTypesLoaded
+    const seedUnloadedEffectFile = async (version: number) => {
+        retryAttempt = 0
+        harness.send({
+            type: "switchChannel",
+            coreTypesUrl: assets.manifest.coreTypesUrl,
+            effectTypesUrl: retryEffectUrl,
+            coreBuffer: copyCoreBuffer(),
+            fileName: "bot.ts",
+            code: nonEffectCode,
+            version,
+        })
+        await harness.next((msg) => msg.type === "ready" && msg.version === version)
+        harness.send({ type: "update", fileName: "bot-effect.ts", code: effectCode, version: version + 1 })
+        await harness.next((msg) => msg.type === "error")
+        retryHoldPromise = new Promise<void>((resolve) => {
+            retryHoldStarted = resolve
+        })
+        resolveRetryEffect = undefined
+    }
+
+    await seedUnloadedEffectFile(10)
+    harness.send({
+        type: "complete",
+        id: 201,
+        fileName: "bot-effect.ts",
+        offset: effectDotOffset,
+        triggerCharacter: ".",
+        explicit: false,
+    })
+    await retryHoldPromise
+    assert.ok(resolveRetryEffect)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: copyCoreBuffer(),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 12,
+    })
+    resolveRetryEffect({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+    const comp201 = await harness.next<{ type: "completeResult"; id: number; items: TsCompletionItem[] }>(
+        (msg) => msg.type === "completeResult" && msg.id === 201,
+    )
+    assert.deepEqual(comp201.items, [], "Complete superseded during ensureEffectTypesLoaded must resolve with empty items")
+    await harness.next((msg) => msg.type === "ready" && msg.version === 12)
+
+    await seedUnloadedEffectFile(20)
+    harness.send({
+        type: "hover",
+        id: 202,
+        fileName: "bot-effect.ts",
+        offset: effectHoverOffset,
+    })
+    await retryHoldPromise
+    assert.ok(resolveRetryEffect)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: copyCoreBuffer(),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 22,
+    })
+    resolveRetryEffect({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+    const hover202 = await harness.next<{ type: "hoverResult"; id: number; info: TsQuickInfo | null }>(
+        (msg) => msg.type === "hoverResult" && msg.id === 202,
+    )
+    assert.equal(hover202.info, null, "Hover superseded during ensureEffectTypesLoaded must resolve with null")
+    await harness.next((msg) => msg.type === "ready" && msg.version === 22)
+
+    await seedUnloadedEffectFile(30)
+    harness.send({
+        type: "diagnostics",
+        id: 203,
+        fileName: "bot-effect.ts",
+        version: 31,
+    })
+    await retryHoldPromise
+    assert.ok(resolveRetryEffect)
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: copyCoreBuffer(),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 32,
+    })
+    resolveRetryEffect({ ok: true, status: 200, json: async () => JSON.parse(assets.effectJson) })
+    await harness.next((msg) => msg.type === "ready" && msg.version === 32)
+    assert.equal(
+        harness.allMessages.some((msg) => msg.type === "diagnosticsResult" && msg.id === 203),
+        false,
+        "Diagnostics superseded during ensureEffectTypesLoaded must be dropped",
+    )
+
+    // 3. A superseded switchChannel rejection must not post { type: "error" }
+    const errorsBeforeAbandonedSwitch = harness.allMessages.filter((msg) => msg.type === "error").length
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: failingCoreUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 40,
+    })
+    await abandonedCorePromise
+    assert.ok(rejectAbandonedCore)
+
+    harness.send({
+        type: "switchChannel",
+        coreTypesUrl: assets.manifest.coreTypesUrl,
+        effectTypesUrl: nightlyEffectUrl,
+        coreBuffer: copyCoreBuffer(),
+        fileName: "bot.ts",
+        code: nonEffectCode,
+        version: 41,
+    })
+    rejectAbandonedCore(new Error("abandoned channel core types fetch failed"))
+
+    const finalReady = await harness.next<{ type: "ready"; version: number; diagnostics: TsDiagnostic[] }>(
+        (msg) => msg.type === "ready" && msg.version === 41,
+    )
+    assert.deepEqual(finalReady.diagnostics, [])
+    assert.equal(
+        harness.allMessages.filter((msg) => msg.type === "error").length,
+        errorsBeforeAbandonedSwitch,
+        "Superseded switchChannel rejection must not post a worker error",
+    )
+})
+
 test("selectPlaygroundNightly enables Nightly only when strictly newer than Stable with valid npm integrity", () => {
     const tarball = "https://registry.npmjs.org/@neontechspace/fluxerly/-/fluxerly-1003.1.2-nightly.20261126.1.tgz"
     const integrity = "sha512-abcdef123456=="

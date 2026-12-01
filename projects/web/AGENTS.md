@@ -44,7 +44,7 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 | `pnpm check:ui` | Once a round of changes is done. Must pass |
 | `pnpm check:ui --quick` | A shorter run on a few screens of each kind, on demand. Nothing runs by itself |
 
-Running `pnpm check:ui` clears Astro's content cache, then runs the type check, a build, the tests and every screen
+Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs the type check, the tests and every screen side by side
 
 ## Motion
 

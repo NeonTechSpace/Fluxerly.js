@@ -21,6 +21,13 @@ test("extract.mjs keeps skipLibCheck enabled in TypeDoc's temporary tsconfig", (
 
 // Catches: Search word spelling cache missing repeat hits, failing to invalidate on config or package changes, or ignoring FLUXERLY_CLEAN_CACHE=1
 test("search-words.mjs persists spelling lookups across runs, invalidates on key changes and honors FLUXERLY_CLEAN_CACHE=1", async (t) => {
+    const previousClean = process.env.FLUXERLY_CLEAN_CACHE
+    delete process.env.FLUXERLY_CLEAN_CACHE
+    t.after(() => {
+        if (previousClean === undefined) delete process.env.FLUXERLY_CLEAN_CACHE
+        else process.env.FLUXERLY_CLEAN_CACHE = previousClean
+    })
+
     const cacheDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-cache-"))
     const cleanDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-clean-"))
     t.after(() => Promise.all([rm(cacheDir, { recursive: true, force: true }), rm(cleanDir, { recursive: true, force: true })]))
@@ -72,7 +79,6 @@ test("search-words.mjs persists spelling lookups across runs, invalidates on key
     assert.ok(existsSync(join(cacheDir, `cspell-${alternateKey}.json`)))
 
     // FLUXERLY_CLEAN_CACHE=1 must bypass both reading existing cache files and writing new ones
-    const previousClean = process.env.FLUXERLY_CLEAN_CACHE
     process.env.FLUXERLY_CLEAN_CACHE = "1"
     try {
         const bypassedRead = await realWordsNear(words, { cacheDir, checked: new Map(), checkWords })
@@ -84,9 +90,72 @@ test("search-words.mjs persists spelling lookups across runs, invalidates on key
         assert.equal(checkCalls, 4)
         assert.deepEqual(await readdir(cleanDir), [])
     } finally {
+        delete process.env.FLUXERLY_CLEAN_CACHE
+    }
+})
+
+// Catches: cleanCache: true or FLUXERLY_CLEAN_CACHE=1 reusing or contaminating the module-level checked Map
+test("search-words.mjs isolates cleanCache runs from the module-level checked map", async (t) => {
+    const previousClean = process.env.FLUXERLY_CLEAN_CACHE
+    delete process.env.FLUXERLY_CLEAN_CACHE
+    t.after(() => {
         if (previousClean === undefined) delete process.env.FLUXERLY_CLEAN_CACHE
         else process.env.FLUXERLY_CLEAN_CACHE = previousClean
+    })
+
+    const cacheDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-iso-"))
+    const envCleanDir = await mkdtemp(join(tmpdir(), "fluxerly-search-words-env-iso-"))
+    t.after(() => Promise.all([rm(cacheDir, { recursive: true, force: true }), rm(envCleanDir, { recursive: true, force: true })]))
+
+    const baselineReal = new Set(["lunch", "preset", "loose", "plant"])
+    let baselineCalls = 0
+    const baselineCheck = async (unchecked) => {
+        baselineCalls += 1
+        return new Set(unchecked.filter((word) => !baselineReal.has(word)))
     }
+
+    const alternateReal = new Set(["preset", "loose"])
+    let alternateCalls = 0
+    const alternateCheck = async (unchecked) => {
+        alternateCalls += 1
+        return new Set(unchecked.filter((word) => !alternateReal.has(word)))
+    }
+
+    const words = ["launch", "present", "lose"]
+    // Populate module-level checked map without passing options.checked
+    const seeded = await realWordsNear(words, { cacheDir, checkWords: baselineCheck })
+    assert.deepEqual(seeded, ["loose", "lunch", "preset"])
+    assert.equal(baselineCalls, 1)
+
+    // Repeat normal call hits module-level checked map
+    const cached = await realWordsNear(words, { cacheDir, checkWords: baselineCheck })
+    assert.deepEqual(cached, seeded)
+    assert.equal(baselineCalls, 1)
+
+    // cleanCache: true must neither read from nor mutate module-level checked
+    const cleanRun = await realWordsNear(words, { cacheDir, cleanCache: true, checkWords: alternateCheck })
+    assert.deepEqual(cleanRun, ["loose", "preset"])
+    assert.equal(alternateCalls, 1)
+
+    const afterClean = await realWordsNear(words, { cacheDir, checkWords: baselineCheck })
+    assert.deepEqual(afterClean, seeded)
+    assert.equal(baselineCalls, 1)
+
+    // FLUXERLY_CLEAN_CACHE=1 on unseen words must not seed module-level checked or write cache files
+    process.env.FLUXERLY_CLEAN_CACHE = "1"
+    try {
+        const envClean = await realWordsNear(["planet"], { cacheDir: envCleanDir, checkWords: alternateCheck })
+        assert.deepEqual(envClean, [])
+        assert.equal(alternateCalls, 2)
+        assert.deepEqual(await readdir(envCleanDir), [])
+    } finally {
+        delete process.env.FLUXERLY_CLEAN_CACHE
+    }
+
+    // Subsequent normal run for ["planet"] must re-check rather than reading clean-run results from module-level checked
+    const freshNormal = await realWordsNear(["planet"], { cacheDir, checkWords: baselineCheck })
+    assert.deepEqual(freshNormal, ["plant"])
+    assert.equal(baselineCalls, 2)
 })
 
 // Catches: RouteAnalyzer repeating expensive TypeScript checker queries for the same AST node across invocations

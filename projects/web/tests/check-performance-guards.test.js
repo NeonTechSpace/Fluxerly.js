@@ -140,8 +140,8 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
             serialCalls.push(name)
             registered.set(name, { name, pages, work })
         },
-        newContext: async () => {
-            record(activePart, true)
+        newContext: async (_options, { webgl = true } = {}) => {
+            record(activePart, webgl)
             throw new StopAfterOpen()
         },
         openPage: async (_size, _mode = "still", options = {}) => {
@@ -168,7 +168,7 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
         await runCatching(() => entry.work(entry.pages))
     }
 
-    const nonWebglGroups = ["install", "layout", "scroll", "questions", "parts", "pages", "tour", "menus", "water", "titles", "playground"]
+    const nonWebglGroups = ["install", "layout", "scroll", "questions", "parts", "pages", "tour", "menus", "water", "titles", "playground", "docs", "noscript"]
     for (const name of nonWebglGroups) {
         const calls = opened.get(name) ?? []
         assert.ok(calls.length > 0, `${name} should open at least one page`)
@@ -182,9 +182,20 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
         const calls = opened.get(name) ?? []
         assert.ok(calls.length > 0, `${name} should open at least one page`)
         assert.ok(
-            calls.every((webgl) => webgl === true),
-            `${name} should keep WebGL enabled`,
+            calls.some((webgl) => webgl === true),
+            `${name} should keep WebGL enabled on its 3D tasks`,
         )
+        if (name === "sky") {
+            assert.ok(
+                calls.every((webgl) => webgl === true),
+                `${name} should keep WebGL enabled on every page it opens`,
+            )
+        } else {
+            assert.ok(
+                calls.some((webgl) => webgl === false),
+                `${name} should disable WebGL on its non-3D tasks`,
+            )
+        }
     }
 })
 
