@@ -1,7 +1,8 @@
+import { setImmediate as turn } from "node:timers/promises"
 import { Effect } from "effect"
 import { err } from "neverthrow"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { guards, type PrefixCommandRejection } from "../../../src/index.js"
+import { commands, guards, type PrefixCommandRejection } from "../../../src/index.js"
 import { guards as nativeGuards } from "../../../src/effect.js"
 import { createTestBot as createDefaultTestBot } from "../../../src/testing.js"
 import { createTestBot as createNativeTestBot } from "../../../src/effect-testing.js"
@@ -714,4 +715,46 @@ describe.each(modes)("%s afterParse guards", (mode) => {
         expect(replies).toHaveLength(1)
         expect(replies[0]).toMatch(/^\d+:\d+$/)
     })
+})
+
+test("default multi-afterParse commands do not run subsequent afterParse guards after cancellation", async () => {
+    const remote = await commandFixture()
+    const connected = await connect("default")
+    const firstEntered = Promise.withResolvers<void>()
+    const releaseFirst = Promise.withResolvers<boolean>()
+    let guardSignal: AbortSignal | undefined
+    let secondCalls = 0
+    let executeCalls = 0
+    const router = commands.create({ prefix: "!" }).register({
+        name: "limit",
+        arguments: { count: { type: "integer" } },
+        afterParse: [
+            (context) => {
+                guardSignal = context.signal
+                firstEntered.resolve()
+                return releaseFirst.promise
+            },
+            () => {
+                secondCalls++
+                return true
+            },
+        ],
+        execute: () => {
+            executeCalls++
+        },
+    })
+    const subscription = router.attach(connected.client)
+
+    remote.deliver("!limit 5", { guildId })
+    await firstEntered.promise
+    expect(guardSignal!.aborted).toBe(false)
+
+    subscription.close()
+    expect((await subscription.waitForClose()).isOk()).toBe(true)
+    expect(guardSignal!.aborted).toBe(true)
+
+    releaseFirst.resolve(true)
+    for (let index = 0; index < 5; index++) await turn()
+    expect(secondCalls).toBe(0)
+    expect(executeCalls).toBe(0)
 })

@@ -899,7 +899,9 @@ export type DefectReason =
               | import("./users.js").UserOperationError
               | import("./application.js").BotApplicationOperationError
               | import("./gateway.js").GatewayOperationError
+              | import("./gateway.js").GatewaySendError
               | import("./oauth.js").OAuthOperationError
+              | import("./rest.js").RestRequestError
               | import("./counts.js").CountOperationError
               | import("./member-chunks.js").MemberChunkError
               | import("./presence.js").PresenceError

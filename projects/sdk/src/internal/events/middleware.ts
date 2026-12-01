@@ -5,9 +5,12 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
-import type * as Context from "effect/Context"
+import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventInvocation, EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
@@ -55,32 +58,88 @@ export type InternalMiddleware = (
     next: Effect.Effect<void>,
 ) => Effect.Effect<unknown, unknown>
 
+function dieCause(exit: Exit.Exit<unknown, unknown>): Cause.Cause<never> {
+    if (Exit.isSuccess(exit)) return Cause.empty
+    return Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag === "Die"))
+}
+
 /**
- * Adapt default-API middleware. Its next promise runs the rest of the chain with the invocation's services and signal,
- * and resolves once that finishes, even after a reported failure or interruption
+ * Adapt default-API middleware. Its next promise runs the rest of the chain on a fiber tracked by the invocation scope
+ * with an explicit AbortController, resolving once that finishes even after a reported failure or interruption while
+ * forwarding downstream cleanup defects into the invocation cause
  */
 export function defaultMiddleware(
     middleware: (invocation: EventInvocation<MessageCore>, next: () => Promise<void>, signal: AbortSignal) => unknown,
 ): InternalMiddleware {
-    return (invocation, next) =>
-        Effect.flatMap(Effect.context<never>(), (services) =>
+    const run = (
+        invocation: EventInvocation<MessageCore>,
+        next: Effect.Effect<void>,
+        services: Context.Context<never>,
+        scope: Scope.Scope,
+    ): Effect.Effect<unknown, unknown> =>
+        Effect.gen(function* () {
+            const controller = new AbortController()
+            let nextFiber: Fiber.Fiber<void, never> | undefined
+            let nextPromise: Promise<void> | undefined
+            let middlewareDone = false
+            yield* Scope.addFinalizerExit(scope, (exit) =>
+                Effect.suspend(() => {
+                    const interrupted = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
+                    if (interrupted) controller.abort()
+                    const active = nextFiber
+                    if (active === undefined) return Effect.void
+                    const finish = interrupted
+                        ? Fiber.interrupt(active).pipe(Effect.andThen(Fiber.await(active)))
+                        : Fiber.await(active)
+                    return finish.pipe(
+                        Effect.flatMap((nextExit) => {
+                            const dies = dieCause(nextExit)
+                            return dies.reasons.length ? Effect.failCause(dies) : Effect.void
+                        }),
+                    )
+                }),
+            )
+            const runNext = (): Promise<void> => {
+                if (controller.signal.aborted) return Promise.resolve()
+                if (middlewareDone) return Effect.runPromiseExitWith(services)(next).then(() => undefined)
+                if (nextPromise !== undefined) return nextPromise
+                const deferred = Promise.withResolvers<void>()
+                nextPromise = deferred.promise
+                // Run downstream work inside its own scope so closing the invocation interrupts it before its finalizers run
+                const running = (nextFiber = Effect.runForkWith(services)(Effect.scoped(next)))
+                running.addObserver(() => deferred.resolve())
+                return nextPromise
+            }
             // @effect-diagnostics-next-line unknownInEffectCatch:off
-            Effect.tryPromise({
-                try: (signal) =>
+            return yield* Effect.tryPromise({
+                try: () =>
                     new Promise<unknown>((resolve) => {
-                        const runNext = () =>
-                            Effect.runPromiseExitWith(services)(next, { signal }).then(() => undefined)
                         // The middleware's operations belong to its invocation, as the handler's do
                         resolve(
                             inRejectionScope(fiberRejectionScope(services), () =>
-                                middleware(invocation, runNext, signal),
+                                middleware(invocation, runNext, controller.signal),
                             ),
                         )
                     }).then(throwIfErr),
                 // Keep the thrown or rejected value itself for the failure report
                 catch: (error) => error,
-            }),
-        )
+            }).pipe(
+                Effect.ensuring(
+                    Effect.sync(() => {
+                        middlewareDone = true
+                    }),
+                ),
+            )
+        })
+    return (invocation, next) =>
+        Effect.flatMap(Effect.context<never>(), (services) => {
+            const scope = Context.getOrUndefined(services, Scope.Scope)
+            return scope === undefined
+                ? Effect.scopedWith((stageScope) =>
+                      Effect.flatMap(Effect.context<never>(), (scoped) => run(invocation, next, scoped, stageScope)),
+                  )
+                : run(invocation, next, services, scope)
+        })
 }
 
 /**
@@ -173,11 +232,19 @@ export function invokeWithMiddleware<K extends EventName, M extends MessageCore,
             return Effect.exit(Effect.suspend(() => chain[index]!(invocation, next as Effect.Effect<void>))).pipe(
                 Effect.flatMap((exit) => {
                     finished = true
+                    if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) return exit
                     // A middleware that started next without awaiting it still holds this handler slot until the chain ends
                     return started ? Deferred.await(started).pipe(Effect.andThen(exit)) : exit
                 }),
+                Effect.ensuring(
+                    Effect.sync(() => {
+                        finished = true
+                    }),
+                ),
             )
         })
     }
-    return step(0)
+    return Effect.flatMap(Effect.context<never>(), (services) =>
+        Context.getOrUndefined(services, Scope.Scope) === undefined ? Effect.scoped(step(0)) : step(0),
+    )
 }

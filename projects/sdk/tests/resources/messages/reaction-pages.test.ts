@@ -32,6 +32,7 @@ interface Driver {
     requests(): readonly TestRequest[]
     /** Mark the failures the client reported as seen, so shutdown does not raise them */
     failures(): readonly unknown[]
+    shutdown(): Promise<void>
     /** Start client.messages.paginate, with stop aborting its signal or interrupting its fiber */
     paginate(
         channelId: string,
@@ -61,7 +62,8 @@ const described = <A>(execute: () => A) => ({
 })
 
 /** Open a test bot whose pages command runs ctx.paginate and whose help command runs ctx.sendHelp */
-async function open(mode: Mode, state: State): Promise<Driver> {
+async function open(mode: Mode, state: State, options: { readonly ready?: boolean } = {}): Promise<Driver> {
+    const shouldConnect = options.ready ?? true
     if (mode === "default") {
         const bot = createDefaultTestBot({
             commands: {
@@ -84,13 +86,14 @@ async function open(mode: Mode, state: State): Promise<Driver> {
             },
         })
         onTestFinished(() => bot.shutdown())
-        await bot.ready()
+        if (shouldConnect) await bot.ready()
         return {
             fixtures: bot.fixtures,
             respond: (matcher, response) => bot.rest.respond(matcher, response),
             emit: async (type, payload) => bot.emit(type, payload),
             requests: () => bot.requests(),
             failures: () => bot.failures(),
+            shutdown: () => bot.shutdown(),
             paginate: (channelId, pages, options) => {
                 const controller = new AbortController()
                 const outcome = Promise.resolve(
@@ -124,7 +127,7 @@ async function open(mode: Mode, state: State): Promise<Driver> {
             },
         }).pipe(Scope.provide(scope)),
     )
-    await unwrap(bot.ready())
+    if (shouldConnect) await unwrap(bot.ready())
     return {
         fixtures: bot.fixtures,
         respond: (matcher, response) => {
@@ -134,6 +137,7 @@ async function open(mode: Mode, state: State): Promise<Driver> {
         emit: (type, payload) => unwrap(bot.emit(type, payload)),
         requests: () => bot.requests(),
         failures: () => bot.failures(),
+        shutdown: () => unwrap(Scope.close(scope, Exit.void)),
         paginate: (channelId, pages, options) => {
             const fiber = Effect.runFork(bot.client.messages.paginate(channelId, pages, options as never))
             return {
@@ -395,7 +399,7 @@ const forbidden = { status: 403, body: { code: "MISSING_PERMISSIONS", message: "
  * Answer the page message's reaction requests with a function, after pageServer's own answer, which it overrides.
  * The returned route yields each reaction request in order
  */
-function answerReactions(driver: Driver, id: string, answer: (request: TestRequest) => TestResponse) {
+function answerReactions(driver: Driver, id: string, answer: TestResponder) {
     return driver.respond(new RegExp(`^/channels/\\d+/messages/${id}/reactions/`), answer)
 }
 
@@ -656,3 +660,72 @@ test.each(modes)("%s turns clicks that arrive during a page change one at a time
         mode === "default" ? { error: expect.objectContaining({ _tag: "CancelledError" }) } : "interrupted",
     )
 })
+
+test.each(modes)(
+    "%s paginate rejects disconnected or closed clients before sending multi-page messages",
+    async (mode) => {
+        const disconnected = await open(mode, newState(), { ready: false })
+        const server = pageServer(disconnected)
+        const channelId = disconnected.fixtures.ids.channel
+
+        // Multi-page paginate fails with CollectorError("notConnected") without posting an orphaned page 1
+        expect(await disconnected.paginate(channelId, ["Page 1", "Page 2"], { users: everyone }).outcome).toEqual({
+            error: expect.objectContaining({ _tag: "CollectorError", reason: "notConnected" }),
+        })
+        expect(disconnected.requests()).toEqual([])
+
+        // Single-page paginate needs no reaction collector and still sends while disconnected
+        expect(await disconnected.paginate(channelId, ["Only page"], { users: everyone }).outcome).toEqual({
+            value: expect.objectContaining({
+                reason: "singlePage",
+                page: 0,
+                message: expect.objectContaining({ id: server.id }),
+            }),
+        })
+
+        // Closed client fails with ClientClosedError before sending any multi-page message
+        const connected = await open(mode, newState())
+        pageServer(connected)
+        await connected.shutdown()
+        expect(
+            await connected.paginate(connected.fixtures.ids.channel, ["Page 1", "Page 2"], { users: everyone }).outcome,
+        ).toEqual({
+            error: expect.objectContaining({ _tag: "ClientClosedError" }),
+        })
+        expect(connected.requests()).toEqual([])
+    },
+)
+
+test.each(modes)(
+    "%s paginate stops stalled addReaction setup promptly on short timeout without posting the second arrow",
+    async (mode) => {
+        const clock = sdkClock()
+        const driver = await open(mode, newState())
+        const server = pageServer(driver)
+        const answers = answerReactions(driver, server.id, (request) =>
+            request.method === "PUT" ? new Promise(() => undefined) : { status: 204 },
+        )
+
+        const pages = driver.paginate(driver.fixtures.ids.channel, ["Page 1", "Page 2"], {
+            users: everyone,
+            idleMs: 100,
+            timeoutMs: 30,
+        })
+        await server.sends.next()
+        await answers.next()
+        await turn()
+        await clock.advance(0)
+        await turn()
+
+        // Short timeout interrupts the stalled first PUT addReaction immediately and never posts the second arrow
+        await clock.advance(30)
+        expect(await pages.outcome).toEqual({
+            value: expect.objectContaining({
+                reason: "timeout",
+                page: 0,
+                message: expect.objectContaining({ id: server.id }),
+            }),
+        })
+        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀️ @me", "DELETE ◀️ @me", "DELETE ▶️ @me"])
+    },
+)

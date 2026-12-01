@@ -1,4 +1,5 @@
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { setImmediate as turn } from "node:timers/promises"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Scope } from "effect"
 import { err } from "neverthrow"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { Client, FailureReport, TypingStart } from "../../src/index.js"
@@ -342,3 +343,222 @@ test("native middleware runs with its registration services while next keeps the
     await vi.waitFor(() => expect(seen).toHaveLength(2))
     expect(seen).toEqual(["middleware middleware services", "handler handler services"])
 })
+
+test("default middleware starting next without awaiting cancels downstream handlers and awaits cleanup on close and shutdown", async () => {
+    // 1. Default handler cancelled via subscription.close(), and repeated next() observes the same run once
+    const client = (await setup("default")) as Client
+    const middlewareSignals: AbortSignal[] = []
+    const handlerSignals: AbortSignal[] = []
+    const handlerStarted = Promise.withResolvers<void>()
+    let handlerRuns = 0
+    const subscription = client.on("typingStart", (_event, signal) => {
+        handlerRuns++
+        handlerSignals.push(signal)
+        handlerStarted.resolve()
+        return new Promise<void>(() => undefined)
+    })
+    let sameNextPromise = false
+    client.use((_invocation, next, signal) => {
+        middlewareSignals.push(signal)
+        const first = next()
+        const second = next()
+        sameNextPromise = first === second
+        // Intentionally do not await next()
+        return undefined
+    })
+    offer(client, "20")
+    await handlerStarted.promise
+    expect(sameNextPromise).toBe(true)
+    expect(handlerRuns).toBe(1)
+    expect(middlewareSignals[0]!.aborted).toBe(false)
+    expect(handlerSignals[0]!.aborted).toBe(false)
+    subscription.close()
+    expect((await subscription.waitForClose()).isOk()).toBe(true)
+    expect(middlewareSignals[0]!.aborted).toBe(true)
+    expect(handlerSignals[0]!.aborted).toBe(true)
+    expect(handlerRuns).toBe(1)
+
+    // 2. Unawaited next() awaits async downstream Effect cleanup before waitForClose() settles
+    const cleanupClient = (await setup("default")) as Client
+    const cleanupOwner = clientServices(cleanupClient) as unknown as ClientOwner
+    const cleanupScope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(cleanupScope, Exit.void)))
+    const entered = Promise.withResolvers<void>()
+    const cleanupStarted = Promise.withResolvers<void>()
+    const releaseCleanup = Promise.withResolvers<void>()
+    let cleanupFinished = false
+    const source = await Effect.runPromise(
+        cleanupOwner.events.on("typingStart", {
+            handler: () =>
+                Effect.suspend(() => {
+                    entered.resolve()
+                    return Effect.never
+                }).pipe(
+                    Effect.onInterrupt(() =>
+                        Effect.promise(async () => {
+                            cleanupStarted.resolve()
+                            await releaseCleanup.promise
+                            cleanupFinished = true
+                        }),
+                    ),
+                ),
+            scope: cleanupScope,
+        }),
+    )
+    cleanupClient.use((_invocation, next) => {
+        void next()
+        return undefined
+    })
+    offer(cleanupClient, "21")
+    await entered.promise
+    let closeSettled = false
+    source.stop()
+    const waiting = Effect.runPromise(Deferred.await(source.closed)).then(() => {
+        closeSettled = true
+    })
+    await cleanupStarted.promise
+    for (let index = 0; index < 3; index++) await turn()
+    expect(cleanupFinished).toBe(false)
+    expect(closeSettled).toBe(false)
+    releaseCleanup.resolve()
+    await waiting
+    expect(cleanupFinished).toBe(true)
+    expect(closeSettled).toBe(true)
+
+    // 3. Unawaited next() also cancels downstream work and awaits cleanup on client.shutdown()
+    const shutdownClient = (await setup("default")) as Client
+    const shutdownOwner = clientServices(shutdownClient) as unknown as ClientOwner
+    const shutdownScope = Scope.makeUnsafe()
+    onTestFinished(() => Effect.runPromise(Scope.close(shutdownScope, Exit.void)))
+    const shutdownStarted = Promise.withResolvers<void>()
+    const shutdownCleanupStarted = Promise.withResolvers<void>()
+    const releaseShutdownCleanup = Promise.withResolvers<void>()
+    let shutdownCleanupFinished = false
+    await Effect.runPromise(
+        shutdownOwner.events.on("typingStart", {
+            handler: () =>
+                Effect.suspend(() => {
+                    shutdownStarted.resolve()
+                    return Effect.never
+                }).pipe(
+                    Effect.onInterrupt(() =>
+                        Effect.promise(async () => {
+                            shutdownCleanupStarted.resolve()
+                            await releaseShutdownCleanup.promise
+                            shutdownCleanupFinished = true
+                        }),
+                    ),
+                ),
+            scope: shutdownScope,
+        }),
+    )
+    shutdownClient.use((_invocation, next) => {
+        void next()
+        return undefined
+    })
+    offer(shutdownClient, "22")
+    await shutdownStarted.promise
+    let shutdownSettled = false
+    const shuttingDown = Promise.resolve(shutdownClient.shutdown()).then(() => {
+        shutdownSettled = true
+    })
+    await shutdownCleanupStarted.promise
+    for (let index = 0; index < 3; index++) await turn()
+    expect(shutdownCleanupFinished).toBe(false)
+    expect(shutdownSettled).toBe(false)
+    releaseShutdownCleanup.resolve()
+    await shuttingDown
+    expect(shutdownCleanupFinished).toBe(true)
+    expect(shutdownSettled).toBe(true)
+})
+
+test("default middleware throwing before next finishes cancels downstream work on close and reports errors on normal completion", async () => {
+    // 1. Synchronous throw after void next() still cancels downstream handler on close
+    const closeClient = (await setup("default")) as Client
+    const handlerStarted = Promise.withResolvers<void>()
+    let middlewareSignal: AbortSignal | undefined
+    let handlerSignal: AbortSignal | undefined
+    const subscription = closeClient.on("typingStart", (_event, signal) => {
+        handlerSignal = signal
+        handlerStarted.resolve()
+        return new Promise<void>(() => undefined)
+    })
+    closeClient.use((_invocation, next, signal) => {
+        middlewareSignal = signal
+        void next()
+        throw new Error("sync middleware throw before next settled")
+    })
+    offer(closeClient, "20")
+    await handlerStarted.promise
+    expect(middlewareSignal!.aborted).toBe(false)
+    expect(handlerSignal!.aborted).toBe(false)
+    subscription.close()
+    expect((await subscription.waitForClose()).isOk()).toBe(true)
+    expect(middlewareSignal!.aborted).toBe(true)
+    expect(handlerSignal!.aborted).toBe(true)
+
+    // 2. Async rejection after void next() holds the slot until downstream finishes, then reports the middleware error
+    const { client, reports } = await reportingClient("default")
+    const defaultClient = client as Client
+    const releaseHandler = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    let handlerFinished = false
+    const middlewareError = new Error("async middleware rejection before next settled")
+    defaultClient.on("typingStart", async () => {
+        entered.resolve()
+        await releaseHandler.promise
+        handlerFinished = true
+    })
+    defaultClient.use(async (_invocation, next) => {
+        void next()
+        await turn()
+        throw middlewareError
+    })
+    offer(defaultClient, "21")
+    await entered.promise
+    for (let index = 0; index < 3; index++) await turn()
+    expect(handlerFinished).toBe(false)
+    expect(reports).toEqual([])
+    releaseHandler.resolve()
+    await vi.waitFor(() => expect(reports).toHaveLength(1))
+    expect(handlerFinished).toBe(true)
+    expect(reports[0]).toMatchObject({ kind: "handler", error: middlewareError })
+})
+
+test.each(["awaited", "unawaited"] as const)(
+    "default middleware (%s next) forwards downstream cleanup defects into subscription cleanup reporting",
+    async (mode) => {
+        const client = (await setup("default")) as Client
+        const owner = clientServices(client) as unknown as ClientOwner
+        const scope = Scope.makeUnsafe()
+        onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+        const cleanupError = new Error(`downstream cleanup defect (${mode})`)
+        const started = Promise.withResolvers<void>()
+        const source = await Effect.runPromise(
+            owner.events.on("typingStart", {
+                handler: () =>
+                    Effect.suspend(() => {
+                        started.resolve()
+                        return Effect.never
+                    }).pipe(Effect.onInterrupt(() => Effect.die(cleanupError))),
+                scope,
+            }),
+        )
+        client.use((_invocation, next) => {
+            if (mode === "awaited") return next()
+            void next()
+            return undefined
+        })
+        offer(client, "20")
+        await started.promise
+        source.stop()
+        const exit = await Effect.runPromiseExit(Deferred.await(source.closed))
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+            expect(Cause.hasDies(exit.cause)).toBe(true)
+            const defect = exit.cause.reasons.find((reason) => reason._tag === "Die")
+            expect(defect?._tag).toBe("Die")
+            if (defect?._tag === "Die") expect(defect.defect).toBe(cleanupError)
+        }
+    },
+)

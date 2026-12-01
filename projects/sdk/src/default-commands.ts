@@ -839,10 +839,10 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
             guard: (definition, context) =>
                 definition.guards.length === 0
                     ? Effect.succeed(true)
-                    : defaultCallback(async () => {
+                    : Effect.gen(function* () {
                           for (const guard of definition.guards) {
-                              const verdict: unknown = await guard(context)
-                              throwIfErr(verdict)
+                              if (signal.aborted) return yield* Effect.interrupt
+                              const verdict: unknown = yield* defaultCallback(() => guard(context))
                               if (verdict !== true) return verdict
                           }
                           return true
@@ -857,10 +857,10 @@ class DefaultPrefixCommandRouterOwner<M extends MessageCore> implements PrefixCo
             afterParse: (definition, context) =>
                 definition.afterParse.length === 0
                     ? Effect.succeed(true)
-                    : defaultCallback(async () => {
+                    : Effect.gen(function* () {
                           for (const guard of definition.afterParse) {
-                              const verdict: unknown = await guard(context)
-                              throwIfErr(verdict)
+                              if (signal.aborted) return yield* Effect.interrupt
+                              const verdict: unknown = yield* defaultCallback(() => guard(context))
                               if (verdict !== true) return verdict
                           }
                           return true

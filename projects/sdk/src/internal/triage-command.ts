@@ -126,6 +126,7 @@ export interface TriageSpawnRequest {
     readonly args: readonly string[]
     readonly cwd: string
     readonly shell: boolean
+    readonly windowsVerbatimArguments?: boolean | undefined
 }
 
 export interface TriageEnvironment {
@@ -856,12 +857,75 @@ async function pickTriageAgent(
     }
 }
 
+function hasCmdLineBreakOrNul(value: string): boolean {
+    return value.includes("\r") || value.includes("\n") || value.includes("\0")
+}
+
+/**
+ * Quote a Windows `.cmd` or `.bat` command path for a single `cmd.exe /d /s /v:off /c "..."` pass.
+ * Spaces and shell operators stay inside double quotes, while `%` and `!` are broken out with `^` so `cmd.exe`
+ * cannot expand environment variables before locating the shim
+ */
+export function quoteWindowsCmdCommand(command: string): string {
+    if (hasCmdLineBreakOrNul(command) || command.includes('"'))
+        throw new Error("Windows .cmd command paths cannot contain quotes or CR, LF or NUL characters")
+    if (command.length === 0) return '""'
+    const parts = command.split(/([%!])/)
+    let out = ""
+    for (const part of parts) {
+        if (!part) continue
+        if (part === "%" || part === "!") out += `^${part}`
+        else out += `"${part}"`
+    }
+    return out
+}
+
+/**
+ * Quote one argument passed to a Windows `.cmd` or `.bat` shim through `cmd.exe /d /s /v:off /c "..."`.
+ * Double-quoted chunks keep spaces, parentheses and operators literal in both `cmd.exe` and the shim's `%*`
+ * expansion (including `IF (...)` blocks), trailing backslashes before closing quotes are doubled for
+ * `CommandLineToArgvW`, and `"`, `%` and `!` are broken out and double-caret escaped for both `cmd.exe` passes
+ */
+export function quoteWindowsCmdArg(arg: string): string {
+    if (hasCmdLineBreakOrNul(arg))
+        throw new Error("Windows .cmd launch arguments cannot contain CR, LF or NUL characters")
+    if (arg.length === 0) return '""'
+    const parts = arg.split(/([%!"])/)
+    let out = ""
+    for (const part of parts) {
+        if (!part) continue
+        if (part === '"') out += '\\^^^"'
+        else if (part === "%" || part === "!") out += `^^^${part}`
+        else out += `"${part.replace(/\\+$/, "$&$&")}"`
+    }
+    return out
+}
+
+/** Build a `cmd.exe /d /s /v:off /c "..."` spawn request for a Windows `.cmd` or `.bat` agent shim without `shell: true` */
+export function buildWindowsCmdSpawnRequest(options: {
+    readonly resolved: string
+    readonly args: readonly string[]
+    readonly cwd: string
+    readonly env: Readonly<Record<string, string | undefined>>
+}): TriageSpawnRequest {
+    const comspec = options.env.ComSpec?.trim() || options.env.COMSPEC?.trim() || "cmd.exe"
+    const commandLine = [quoteWindowsCmdCommand(options.resolved), ...options.args.map(quoteWindowsCmdArg)].join(" ")
+    return {
+        command: comspec,
+        args: ["/d", "/s", "/v:off", "/c", `"${commandLine}"`],
+        cwd: options.cwd,
+        shell: false,
+        windowsVerbatimArguments: true,
+    }
+}
+
 function defaultSpawnSession(request: TriageSpawnRequest): Promise<number> {
     return new Promise((resolveExit, rejectExit) => {
         const child = spawn(request.command, [...request.args], {
             cwd: request.cwd,
             stdio: "inherit",
             shell: request.shell,
+            ...(request.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         })
         child.once("error", rejectExit)
         child.once("exit", (code, signal) => resolveExit(code ?? (signal === null ? 0 : 1)))
@@ -1151,7 +1215,6 @@ export async function runTriage(
 
     const { agent, resolved } = selected
     const isWindowsCmd = platform === "win32" && /\.(?:cmd|bat)$/i.test(resolved)
-    const command = platform === "win32" ? agent.command : resolve(resolved)
     const spawnArgs = agent.buildArgs
         ? agent.buildArgs({ launchPrompt, model: options.model, targetProject })
         : [
@@ -1176,12 +1239,15 @@ export async function runTriage(
     const spawnFn = environment.spawnSession ?? defaultSpawnSession
     let exitCode: number
     try {
-        exitCode = await spawnFn({
-            command,
-            args: spawnArgs,
-            cwd: targetProject,
-            shell: isWindowsCmd,
-        })
+        const request: TriageSpawnRequest = isWindowsCmd
+            ? buildWindowsCmdSpawnRequest({ resolved, args: spawnArgs, cwd: targetProject, env })
+            : {
+                  command: platform === "win32" ? resolved : resolve(resolved),
+                  args: spawnArgs,
+                  cwd: targetProject,
+                  shell: false,
+              }
+        exitCode = await spawnFn(request)
     } catch (error) {
         const message = maskedMessage(error)
         const detail = message ? ` (${message})` : ""

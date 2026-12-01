@@ -6,10 +6,13 @@ import { afterEach, describe, expect, test } from "vitest"
 import { fileURLToPath } from "node:url"
 import {
     buildTriageLaunchPrompt,
+    buildWindowsCmdSpawnRequest,
     findCommandOnPath,
     matchTriageAgentAnswer,
     matchTriagePickerAnswer,
     parseTriageArguments,
+    quoteWindowsCmdArg,
+    quoteWindowsCmdCommand,
     redactHomePath,
     resolveClipboardCandidates,
     runTriage,
@@ -357,7 +360,7 @@ describe("fluxerly triage execution modes", () => {
         ).toBe(1)
         expect(nonTtyErr.read()).toContain("--agent")
 
-        // Multiple agents with TTY picker chooses selected agent and uses shell for Windows .cmd shim
+        // Multiple agents with TTY picker chooses selected agent and wraps Windows .cmd shim in cmd.exe /d /s /v:off /c
         const ttyInput = new PassThrough() as PassThrough & { isTTY?: boolean }
         ttyInput.isTTY = true
         ttyInput.end("2\n")
@@ -379,7 +382,14 @@ describe("fluxerly triage execution modes", () => {
                 },
             }),
         ).toBe(0)
-        expect(spawned).toEqual([expect.objectContaining({ command: "codex", shell: true })])
+        expect(spawned).toHaveLength(1)
+        expect(spawned[0]).toMatchObject({
+            command: "cmd.exe",
+            shell: false,
+            windowsVerbatimArguments: true,
+        })
+        expect(spawned[0]!.args.slice(0, 4)).toEqual(["/d", "/s", "/v:off", "/c"])
+        expect(spawned[0]!.args[4]).toContain('"C:\\tools\\codex.cmd"')
 
         // Zero agents installed prints session paths and exits 0
         const zeroOut = captureStream()
@@ -916,5 +926,226 @@ describe("fluxerly triage execution modes", () => {
             }),
         ).toBe(0)
         expect(printCopied).toBe(false)
+    })
+
+    test("quotes Windows .cmd and .bat agent launches safely without shell: true or cmd.exe metacharacter expansion", async () => {
+        /**
+         * Simulate Windows cmd.exe /d /s /v:off /c -> .cmd %* -> MSVC CommandLineToArgvW parsing,
+         * throwing if any unescaped cmd operator (&, |, <, >, (, )) appears outside quotes or any %VAR% expands
+         */
+        function expandCmdPercentVars(input: string, envVars: Readonly<Record<string, string>>): string {
+            let result = ""
+            let index = 0
+            while (index < input.length) {
+                if (input[index] === "%") {
+                    const end = input.indexOf("%", index + 1)
+                    if (end !== -1) {
+                        const name = input.slice(index + 1, end)
+                        if (Object.prototype.hasOwnProperty.call(envVars, name)) {
+                            result += envVars[name]!
+                            index = end + 1
+                            continue
+                        }
+                    }
+                }
+                result += input[index]!
+                index += 1
+            }
+            return result
+        }
+
+        function parseCmdPass(input: string): string {
+            let inQuotes = false
+            let out = ""
+            for (let index = 0; index < input.length; index += 1) {
+                const ch = input[index]!
+                if (ch === '"') {
+                    inQuotes = !inQuotes
+                    out += ch
+                } else if (!inQuotes && ch === "^") {
+                    if (index + 1 < input.length) {
+                        out += input[index + 1]!
+                        index += 1
+                    }
+                } else if (!inQuotes && "&|<>()".includes(ch)) {
+                    throw new Error(`Unquoted cmd.exe metacharacter ${JSON.stringify(ch)} in ${input}`)
+                } else {
+                    out += ch
+                }
+            }
+            if (inQuotes) throw new Error(`Unbalanced quotes in ${input}`)
+            return out
+        }
+
+        function parseMsvcCommandLine(commandLine: string): string[] {
+            const args: string[] = []
+            let index = 0
+            while (index < commandLine.length) {
+                while (index < commandLine.length && (commandLine[index] === " " || commandLine[index] === "\t"))
+                    index += 1
+                if (index >= commandLine.length) break
+                let current = ""
+                let inQuotes = false
+                while (index < commandLine.length) {
+                    const ch = commandLine[index]!
+                    if (!inQuotes && (ch === " " || ch === "\t")) break
+                    if (ch === "\\") {
+                        let slashes = 0
+                        while (index < commandLine.length && commandLine[index] === "\\") {
+                            slashes += 1
+                            index += 1
+                        }
+                        if (index < commandLine.length && commandLine[index] === '"') {
+                            current += "\\".repeat(Math.floor(slashes / 2))
+                            if (slashes % 2 === 1) {
+                                current += '"'
+                                index += 1
+                            } else {
+                                inQuotes = !inQuotes
+                                index += 1
+                            }
+                        } else {
+                            current += "\\".repeat(slashes)
+                        }
+                    } else if (ch === '"') {
+                        inQuotes = !inQuotes
+                        index += 1
+                    } else {
+                        current += ch
+                        index += 1
+                    }
+                }
+                args.push(current)
+            }
+            return args
+        }
+
+        const simulatedEnv = { TEMP: "C:\\EXPANDED_TEMP", VAR: "EXPANDED_VAR", USERNAME: "alice" }
+        const roundTripCmd = (resolved: string, rawArgs: readonly string[]) => {
+            const request = buildWindowsCmdSpawnRequest({
+                resolved,
+                args: rawArgs,
+                cwd: "C:\\Users\\Alice Smith\\My Bot",
+                env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+            })
+            expect(request.command).toBe("C:\\Windows\\System32\\cmd.exe")
+            expect(request.shell).toBe(false)
+            expect(request.windowsVerbatimArguments).toBe(true)
+            expect(request.args.slice(0, 4)).toEqual(["/d", "/s", "/v:off", "/c"])
+            const wrapped = request.args[4]!
+            expect(wrapped.startsWith('"') && wrapped.endsWith('"')).toBe(true)
+            // /s strips outer quotes
+            const inner = wrapped.slice(1, -1)
+            // Pass 1: cmd.exe /d /s /v:off /c (percent expansion then quote/caret parse)
+            const pass1 = parseCmdPass(expandCmdPercentVars(inner, simulatedEnv))
+            // Split off the executable path (first quoted/unquoted token) and tail (%*)
+            let splitAt = 0
+            let inQuotes = false
+            while (splitAt < pass1.length) {
+                if (pass1[splitAt] === '"') inQuotes = !inQuotes
+                else if (!inQuotes && pass1[splitAt] === " ") break
+                splitAt += 1
+            }
+            // cmd.exe resolves its own command token by stripping quotes directly (backslash is not an escape in cmd.exe)
+            const resolvedExecutable = pass1.slice(0, splitAt).replaceAll('"', "")
+            const rawTail = pass1.slice(splitAt + 1)
+            // Pass 2: inside .cmd shim (e.g., IF EXIST (...) ( node cli.js %* ))
+            const pass2 = parseCmdPass(rawTail)
+            // Pass 3: target process MSVC CommandLineToArgvW
+            return { executable: resolvedExecutable, args: parseMsvcCommandLine(pass2) }
+        }
+
+        const trickyArgs = [
+            "Read and follow C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\fluxerly-triage-1\\triage-prompt.md, then read the sibling triage-context.md file (including the reported symptom) and begin investigating",
+            "C:\\Users\\A & B\\My Bot\\",
+            "model&calc|dir^whoami<in>out(1)",
+            "%TEMP%",
+            "C:\\Users\\%USERNAME%\\bot",
+            "!VAR!",
+            'say "hello" & %TEMP% | (ok)^test',
+            'a\\"b',
+            "",
+        ]
+        const directResult = roundTripCmd("C:\\Program Files\\A & B\\%TEMP%\\t3.cmd", trickyArgs)
+        expect(directResult.executable).toBe("C:\\Program Files\\A & B\\%TEMP%\\t3.cmd")
+        expect(directResult.args).toEqual(trickyArgs)
+
+        // Rejects CR, LF, NUL and quotes in command paths
+        expect(() => quoteWindowsCmdCommand('C:\\tools\\"bad.cmd')).toThrow()
+        expect(() => quoteWindowsCmdCommand("C:\\tools\\bad\ncmd.cmd")).toThrow()
+        expect(() => quoteWindowsCmdArg("line1\nline2")).toThrow()
+        expect(() => quoteWindowsCmdArg("line1\rline2")).toThrow()
+        expect(() => quoteWindowsCmdArg("null\0byte")).toThrow()
+
+        // End-to-end runTriage on win32 with spaces, parentheses, &, |, ^ and %TEMP% in --model and .bat shim
+        const project = makeBotProject()
+        const sessions = makeTempDir("fluxerly triage (win) ")
+        const spawned: TriageSpawnRequest[] = []
+        const trickyModel = "gpt&calc|dir^%TEMP%!VAR!"
+        expect(
+            await runTriage(["--agent", "t3", "--model", trickyModel, "timeout on reply"], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: captureStream().stream,
+                env: { COMSPEC: "C:\\Windows\\System32\\cmd.exe" },
+                platform: "win32",
+                sessionRoot: sessions,
+                detectCommand: (cmd) => (cmd === "t3" ? "C:\\Program Files\\T3 Tools\\t3.bat" : undefined),
+                spawnSession: async (request) => {
+                    spawned.push(request)
+                    return 0
+                },
+            }),
+        ).toBe(0)
+        expect(spawned).toHaveLength(1)
+        const batCall = spawned[0]!
+        expect(batCall.command).toBe("C:\\Windows\\System32\\cmd.exe")
+        expect(batCall.shell).toBe(false)
+        expect(batCall.windowsVerbatimArguments).toBe(true)
+        expect(batCall.args.slice(0, 4)).toEqual(["/d", "/s", "/v:off", "/c"])
+        const batInner = batCall.args[4]!.slice(1, -1)
+        const batPass1 = parseCmdPass(expandCmdPercentVars(batInner, simulatedEnv))
+        const firstEnd = batPass1.indexOf('" ') + 1
+        const batParsedArgs = parseMsvcCommandLine(parseCmdPass(batPass1.slice(firstEnd + 1)))
+        expect(batParsedArgs.slice(0, 7)).toEqual([
+            "thread",
+            "start",
+            "--title",
+            "Fluxerly triage",
+            "--model",
+            trickyModel,
+            project,
+        ])
+        expect(batParsedArgs[7]).toContain("(including the reported symptom)")
+        expect(batParsedArgs[7]).toContain("triage-prompt.md")
+
+        // Non-.cmd/.bat Windows executables spawn directly without cmd.exe or shell: true
+        const exeCalls: TriageSpawnRequest[] = []
+        expect(
+            await runTriage(["--agent", "codex", "--model", trickyModel], {
+                project,
+                packageRoot: sdkRoot,
+                input: new PassThrough(),
+                output: captureStream().stream,
+                errorOutput: captureStream().stream,
+                env: {},
+                platform: "win32",
+                sessionRoot: sessions,
+                detectCommand: (cmd) => (cmd === "codex" ? "C:\\Program Files\\Codex\\codex.exe" : undefined),
+                spawnSession: async (request) => {
+                    exeCalls.push(request)
+                    return 0
+                },
+            }),
+        ).toBe(0)
+        expect(exeCalls).toHaveLength(1)
+        expect(exeCalls[0]).toMatchObject({
+            command: "C:\\Program Files\\Codex\\codex.exe",
+            shell: false,
+        })
+        expect(exeCalls[0]!.windowsVerbatimArguments).toBeUndefined()
+        expect(exeCalls[0]!.args.slice(0, 2)).toEqual(["--model", trickyModel])
     })
 })

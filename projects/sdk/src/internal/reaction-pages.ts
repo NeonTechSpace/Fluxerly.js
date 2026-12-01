@@ -9,7 +9,8 @@ import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import { ConfigurationError } from "#sdk/errors"
+import { CollectorError } from "#sdk/collectors"
+import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { EditMessageInput, MessageCore, MessageInput } from "#sdk/messages"
 import type { MessageReaction } from "#sdk/reactions"
 import type { PageInput, PageTurners, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
@@ -143,6 +144,11 @@ export function paginate<M extends MessageCore>(
     return Effect.gen(function* () {
         const config = yield* readInput(() => settings(pages, options))
         if (config instanceof ConfigurationError) return yield* Effect.fail(config)
+        if (config.pages.length > 1) {
+            if (owner.state === "Closing" || owner.state === "Closed")
+                return yield* Effect.fail(new ClientClosedError())
+            if (owner.state !== "Connected") return yield* Effect.fail(new CollectorError("notConnected"))
+        }
         const first = yield* owner.send(channelId, sendInput(config.pages[0]!))
         if (config.pages.length === 1) return Object.freeze({ message: first, page: 0, reason: "singlePage" as const })
         return yield* listen(owner, first, config)
@@ -203,8 +209,12 @@ function listen<M extends MessageCore>(
             const exit = yield* Effect.exit(
                 restore(
                     Effect.gen(function* () {
-                        for (const arrow of arrows) yield* owner.reaction("addReaction", target, arrow)
-                        const ended = yield* Deferred.await(registered.closed)
+                        // Add bot arrows concurrently with collection so a stalled reaction write stops when the collector ends
+                        const addArrows = Effect.gen(function* () {
+                            for (const arrow of arrows) yield* owner.reaction("addReaction", target, arrow)
+                            return yield* Effect.never
+                        })
+                        const ended = yield* Effect.raceFirst(Deferred.await(registered.closed), addArrows)
                         if (failure !== undefined) return yield* Effect.fail(failure)
                         return Object.freeze({ message, page, reason: ended.reason === "idle" ? "idle" : "timeout" })
                     }),

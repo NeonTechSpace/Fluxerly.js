@@ -24,7 +24,7 @@ type Run<E> = E extends { readonly run: (owner: never, ...args: infer P) => infe
 
 /** The default API member built from one table entry */
 export type DefaultMember<E> = E extends { readonly kind: "op" }
-    ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, infer F>]
+    ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, infer F extends OperationFailure>]
         ? (...args: P) => ResultAsync<A, F | CancelledError | ConfigurationError>
         : never
     : E extends { readonly kind: "lookup" }
@@ -38,7 +38,7 @@ export type DefaultMember<E> = E extends { readonly kind: "op" }
         : E extends { readonly kind: "page" }
           ? Run<E> extends [
                 infer P extends readonly unknown[],
-                Effect.Effect<Pagination<infer A, infer F>, PaginationError>,
+                Effect.Effect<Pagination<infer A, infer F extends OperationFailure>, PaginationError>,
             ]
               ? (
                     ...args: P
