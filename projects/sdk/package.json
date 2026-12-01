@@ -83,8 +83,8 @@
         "CHANGELOG.md"
     ],
     "scripts": {
-        "format": "prettier --write --cache --cache-location node_modules/.cache/prettier/.prettier-cache .",
-        "format:check": "prettier --check --cache --cache-location node_modules/.cache/prettier/.prettier-cache .",
+        "format": "prettier --write --cache --cache-strategy metadata --cache-location node_modules/.cache/prettier/.sdk-cache .",
+        "format:check": "prettier --check --cache --cache-strategy metadata --cache-location node_modules/.cache/prettier/.sdk-cache .",
         "lint": "node ../scripts/lint.mjs sdk",
         "lint:discards": "node scripts/silent-discards.js",
         "lint:dashes": "node ../scripts/em-dashes.mjs .",
@@ -98,7 +98,7 @@
         "packages:prepare": "node scripts/packages.js",
         "test:packaging": "node --import ../scripts/no-fluxer-network.mjs --test tests/packaging/packaging-check.js",
         "test": "vitest run",
-        "test:unit": "vitest run --project sdk",
+        "test:unit": "vitest run --project sdk --project sdk-isolated",
         "test:processes": "vitest run --project processes",
         "test:types": "node scripts/typecheck.js",
         "test:examples": "node --import ../scripts/no-fluxer-network.mjs --test --test-timeout=30000 --test-force-exit \"examples/**/*.test.*\"",

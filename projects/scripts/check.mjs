@@ -38,7 +38,7 @@ const steps = [
         name: "web types",
         group: "web",
         folder: "web",
-        script: "check:types",
+        script: "check:types:nosync",
         after: ["web build"],
         weight: 2,
         priority: 85,
@@ -177,7 +177,7 @@ const steps = [
         name: "public types",
         group: "public",
         folder: "web",
-        script: "check:types",
+        script: "check:types:nosync",
         after: ["public build"],
         weight: 2,
         priority: 85,
@@ -274,8 +274,7 @@ export function stepResources(step, total, processEnv = process.env) {
         if (total < 10) return { need: total, exclusive: true, env: {} }
         // High-core local machine: Allocate strictly over half of the 65% CPU budget so unit and process suites never
         // overlap each other, while critical-path build and package work shares the remaining slots within the host ceiling
-        const minExclusive = Math.floor(total / 2) + 1
-        const need = Math.max(minExclusive, Math.min(total - 3, Math.ceil(total * 0.55)))
+        const need = Math.floor(total / 2) + 1
         const env = processEnv.VITEST_MAX_WORKERS ? {} : { VITEST_MAX_WORKERS: String(need) }
         return { need, exclusive: false, env }
     }
@@ -283,13 +282,16 @@ export function stepResources(step, total, processEnv = process.env) {
     /** @type {NodeJS.ProcessEnv} */
     const env = {}
     if (step.script === "test:package" && !processEnv.FLUXERLY_PACKAGE_CONCURRENCY && total >= 4) {
-        env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.max(1, Math.min(4, need)))
+        env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.min(6, Math.max(need, Math.floor(total / 2))))
     }
     if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS && total >= 4) {
         env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, need + 1)))
     }
     if (
-        (step.script === "lint:effect" || step.script === "lint:code" || step.script === "test:types") &&
+        (step.name === "sdk build" ||
+            step.script === "lint:effect" ||
+            step.script === "lint:code" ||
+            step.script === "test:types") &&
         !processEnv.GOMAXPROCS &&
         total >= 4
     ) {

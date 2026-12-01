@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { goMaxProcsFor, parallelLanes, runBounded } from "../../scripts/concurrency.mjs"
+import { goMaxProcsFor, parallelLanes, parsePositiveInt, runBounded } from "../../scripts/concurrency.mjs"
 
 const sdk = fileURLToPath(new URL("../", import.meta.url))
 const require = createRequire(import.meta.url)
@@ -20,8 +20,14 @@ if (clean) for (const { buildInfo } of projects) rmSync(buildInfo, { force: true
 mkdirSync(cacheDir, { recursive: true })
 
 const lanes = parallelLanes({ envVar: "FLUXERLY_TYPECHECK_CONCURRENCY", perLaneCores: 4, max: projects.length })
-const env =
-    lanes > 1 && !process.env.GOMAXPROCS ? { ...process.env, GOMAXPROCS: String(goMaxProcsFor(lanes)) } : process.env
+const incomingGoMaxProcs = parsePositiveInt(process.env.GOMAXPROCS)
+const goMaxProcs =
+    lanes > 1
+        ? incomingGoMaxProcs !== undefined
+            ? Math.max(1, Math.floor(incomingGoMaxProcs / lanes))
+            : goMaxProcsFor(lanes)
+        : undefined
+const env = goMaxProcs !== undefined ? { ...process.env, GOMAXPROCS: String(goMaxProcs) } : process.env
 
 function runProject({ name, buildInfo }) {
     return new Promise((resolve, reject) => {

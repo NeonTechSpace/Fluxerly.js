@@ -7,9 +7,16 @@
  * spies installed by a test observe every call before capture
  */
 import { format } from "node:util"
-import { afterEach, beforeEach } from "vitest"
+import { afterEach, beforeEach, TestRunner } from "vitest"
 
 const maxCapturedLines = 2_000
+const stateKey = Symbol.for("fluxerly.quietOutput")
+
+interface QuietOutputState {
+    captured: string[]
+    omitted: number
+    writeError: (...args: unknown[]) => boolean
+}
 
 const recordPatterns = [
     // JSON records, optionally forwarded by a supervisor with a child label
@@ -27,28 +34,25 @@ const recordPatterns = [
 // oxlint-disable-next-line no-control-regex -- matches ANSI color escapes, which begin with the escape control character
 const ansiEscape = /\u001b\[[0-9;]*m/g
 
-let captured: string[] = []
-let omitted = 0
-
 function isSdkOutput(text: string) {
     return recordPatterns.some((pattern) => pattern.test(text))
 }
 
-function capture(text: string) {
-    if (captured.length >= maxCapturedLines) {
-        omitted++
+function capture(state: QuietOutputState, text: string) {
+    if (state.captured.length >= maxCapturedLines) {
+        state.omitted++
         return
     }
-    captured.push(text.endsWith("\n") ? text : `${text}\n`)
+    state.captured.push(text.endsWith("\n") ? text : `${text}\n`)
 }
 
-function wrapStream(stream: NodeJS.WriteStream) {
+function wrapStream(stream: NodeJS.WriteStream, state: QuietOutputState) {
     const write = stream.write.bind(stream) as (...args: unknown[]) => boolean
     stream.write = ((chunk: unknown, ...rest: unknown[]) => {
         const text =
             typeof chunk === "string" ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : ""
         if (text !== "" && text.split("\n").every((line) => line === "" || isSdkOutput(line))) {
-            capture(text)
+            capture(state, text)
             const callback = rest.find((value) => typeof value === "function") as (() => void) | undefined
             callback?.()
             return true
@@ -58,42 +62,62 @@ function wrapStream(stream: NodeJS.WriteStream) {
     return write
 }
 
-function wrapConsole(method: "log" | "info" | "warn" | "error" | "debug") {
+function wrapConsole(method: "log" | "info" | "warn" | "error" | "debug", state: QuietOutputState) {
     const original = console[method].bind(console)
     console[method] = (...args: unknown[]) => {
         // Effect's logger passes a native client's record as several arguments, possibly colored
         const text = format(...args).replace(ansiEscape, "")
-        if (isSdkOutput(text)) capture(text)
+        if (isSdkOutput(text)) capture(state, text)
         else original(...args)
     }
 }
 
-const writeError = wrapStream(process.stderr)
-wrapStream(process.stdout)
-for (const method of ["log", "info", "warn", "error", "debug"] as const) wrapConsole(method)
+/**
+ * Install the stream and console output capture once per worker thread so non-isolated Vitest runs never stack
+ * duplicate wrappers across test files
+ */
+export function installQuietOutput(): QuietOutputState {
+    const globals = globalThis as Record<PropertyKey, unknown>
+    const existing = globals[stateKey] as QuietOutputState | undefined
+    if (existing !== undefined) return existing
+    const state: QuietOutputState = {
+        captured: [],
+        omitted: 0,
+        writeError: () => false,
+    }
+    state.writeError = wrapStream(process.stderr, state)
+    wrapStream(process.stdout, state)
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) wrapConsole(method, state)
+    globals[stateKey] = state
+    return state
+}
 
-beforeEach((context) => {
-    captured = []
-    omitted = 0
-    context.onTestFailed(() => {
-        if (captured.length === 0) return
-        const lines = captured
-        const skipped = omitted
-        captured = []
-        omitted = 0
-        writeError(
-            `\n--- SDK output captured during "${context.task.name}" ---\n${lines.join("")}${
-                skipped > 0 ? `... ${skipped} later lines omitted\n` : ""
-            }--- end of captured SDK output ---\n`,
-        )
+const state = installQuietOutput()
+
+if (TestRunner.getCurrentTest() === undefined) {
+    beforeEach((context) => {
+        state.captured = []
+        state.omitted = 0
+        context.onTestFailed(() => {
+            if (state.captured.length === 0) return
+            const lines = state.captured
+            const skipped = state.omitted
+            state.captured = []
+            state.omitted = 0
+            state.writeError(
+                `\n--- SDK output captured during "${context.task.name}" ---\n${lines.join("")}${
+                    skipped > 0 ? `... ${skipped} later lines omitted\n` : ""
+                }--- end of captured SDK output ---\n`,
+            )
+        })
     })
-})
 
-// runBot marks a failed run by setting process.exitCode, which must not leak from a test into the test process
-let exitCode: typeof process.exitCode
-beforeEach(() => {
-    exitCode = process.exitCode
-})
-afterEach(() => {
-    process.exitCode = exitCode
-})
+    // runBot marks a failed run by setting process.exitCode, which must not leak from a test into the test process
+    let exitCode: typeof process.exitCode
+    beforeEach(() => {
+        exitCode = process.exitCode
+    })
+    afterEach(() => {
+        process.exitCode = exitCode
+    })
+}

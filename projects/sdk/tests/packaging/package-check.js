@@ -17,7 +17,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { stripVTControlCharacters } from "node:util"
 import { format } from "prettier"
-import { goMaxProcsFor, parallelLanes } from "../../../scripts/concurrency.mjs"
+import { goMaxProcsFor, parallelLanes, parsePositiveInt } from "../../../scripts/concurrency.mjs"
 import { stageRelease } from "../../scripts/packages.js"
 import { authoredGuides } from "../../../web/scripts/docs/guide-files.mjs"
 import { javascriptTwin } from "../../../web/scripts/docs/remark-guides.mjs"
@@ -42,22 +42,32 @@ console.log(`Packed consumer check runtime: Node ${process.version}`)
 // Dynamic lane budgets: 1 lane on 2 to 4 core local hosts, bounded parallel lanes on multi-core and CI
 const heavyLimit = parallelLanes({ envVar: "FLUXERLY_PACKAGE_CONCURRENCY", perLaneCores: 3, max: 4 })
 const lightLimit = parallelLanes({ envVar: "FLUXERLY_PACKAGE_CONCURRENCY", perLaneCores: 2, max: 6 })
-const tscEnv =
-    heavyLimit > 1 && !process.env.GOMAXPROCS
-        ? { ...process.env, GOMAXPROCS: String(goMaxProcsFor(heavyLimit)) }
-        : process.env
+const incomingGoMaxProcs = parsePositiveInt(process.env.GOMAXPROCS)
+const goMaxProcs =
+    heavyLimit > 1
+        ? incomingGoMaxProcs !== undefined
+            ? Math.max(1, Math.floor(incomingGoMaxProcs / heavyLimit))
+            : goMaxProcsFor(heavyLimit)
+        : undefined
+const tscEnv = goMaxProcs !== undefined ? { ...process.env, GOMAXPROCS: String(goMaxProcs) } : process.env
 
 function createSemaphore(limit) {
     let free = Math.max(1, limit)
     const queue = []
-    return async (work) => {
-        if (free === 0) await new Promise((done) => queue.push(done))
+    return async (work, priority = 0) => {
+        if (free === 0) {
+            await new Promise((done) => {
+                const index = queue.findIndex((entry) => entry.priority < priority)
+                if (index === -1) queue.push({ priority, done })
+                else queue.splice(index, 0, { priority, done })
+            })
+        }
         free -= 1
         try {
             return await work()
         } finally {
             free += 1
-            queue.shift()?.()
+            queue.shift()?.done()
         }
     }
 }
@@ -132,16 +142,16 @@ function runRaw(command, args, cwd, timeout = 120_000, env = process.env) {
 
 const runLight = (command, args, cwd, timeout = 120_000, env = process.env) =>
     lightSlot(() => runRaw(command, args, cwd, timeout, env))
-const runHeavy = (command, args, cwd, timeout = 120_000, env = process.env) =>
-    heavySlot(() => runRaw(command, args, cwd, timeout, env))
-const runCompiler = (args, cwd, timeout = 120_000) =>
-    runHeavy(process.execPath, [compiler, ...args], cwd, timeout, tscEnv)
+const runHeavy = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
+    heavySlot(() => runRaw(command, args, cwd, timeout, env), priority)
+const runCompiler = (args, cwd, timeout = 120_000, priority = 0) =>
+    runHeavy(process.execPath, [compiler, ...args], cwd, timeout, tscEnv, priority)
 
-function packageManager(args, cwd, timeout = 120_000, { heavy = true } = {}) {
-    const runner = heavy ? runHeavy : runLight
-    return /\.[cm]?js$/.test(pnpm)
-        ? runner(process.execPath, [pnpm, ...args], cwd, timeout)
-        : runner(pnpm, args, cwd, timeout)
+function packageManager(args, cwd, timeout = 120_000, { heavy = true, env = process.env, priority = 0 } = {}) {
+    const runner = heavy
+        ? (command, commandArgs) => runHeavy(command, commandArgs, cwd, timeout, env, priority)
+        : (command, commandArgs) => runLight(command, commandArgs, cwd, timeout, env)
+    return /\.[cm]?js$/.test(pnpm) ? runner(process.execPath, [pnpm, ...args]) : runner(pnpm, args)
 }
 
 function examples(source) {
@@ -448,7 +458,7 @@ const buildOptions = JSON.parse(readFileSync(join(sdk, "tsconfig.json"), "utf8")
 assert.equal(buildOptions.removeComments, undefined, "The build must keep public comments in declarations")
 assert.equal(buildOptions.stripInternal, undefined, "The build must keep every public declaration")
 
-// The compiler options of the generated TypeScript starter, read once its own check script passed
+// The compiler options of the generated TypeScript starter, read once init writes tsconfig.json
 const starterOptionsDeferred = Promise.withResolvers()
 // Suppress unhandled rejection if init-ts fails while another parallel branch rejects first
 starterOptionsDeferred.promise.catch(() => undefined)
@@ -456,8 +466,8 @@ starterOptionsDeferred.promise.catch(() => undefined)
 const temporaryRoot = realpathSync(tmpdir())
 const temporary = mkdtempSync(join(temporaryRoot, "fluxerly-package-check-"))
 
-async function checkInitSuite(installed, tarball) {
-    const cli = join(installed, "dist/cli.js")
+async function checkInitSuite(packageDirectory, tarball) {
+    const cli = join(packageDirectory, "dist/cli.js")
     const effectVersion = manifest.peerDependencies.effect.replace(/^\^/, "")
     // Each starter runs under another package manager, whose commands its next steps name
     const initManagers = {
@@ -527,6 +537,11 @@ async function checkInitSuite(installed, tarball) {
         // check installs the packed tarball itself, so init installs nothing
         const initArguments = ["init", "--no-install", ...(template === "js" ? [] : ["--template", template])]
         const initOutput = await runLight(process.execPath, [cli, ...initArguments], starter, 120_000, initEnvironment)
+        if (template === "ts") {
+            starterOptionsDeferred.resolve(
+                JSON.parse(readFileSync(join(starter, "tsconfig.json"), "utf8")).compilerOptions,
+            )
+        }
         assert.ok(
             readdirSync(starter).includes(template === "js" ? "bot.js" : "bot.ts"),
             `fluxerly ${initArguments.join(" ")} writes the ${template} starter`,
@@ -563,29 +578,19 @@ async function checkInitSuite(installed, tarball) {
         writeFileSync(join(starter, "pnpm-workspace.yaml"), "allowBuilds:\n  msgpackr-extract: false\n")
         const dependencies = [`file:${tarball.replaceAll("\\", "/")}`]
         if (template === "effect") dependencies.push(`effect@${effectVersion}`)
-        await packageManager(["add", ...dependencies, "--prefer-offline", "--ignore-scripts"], starter)
         if (template !== "js") {
             // The pinned SDK types and compiler keep this check reproducible where the printed step takes
             // the latest
-            await packageManager(
-                [
-                    "add",
-                    "--save-dev",
-                    `@types/node@${manifest.devDependencies["@types/node"]}`,
-                    `typescript@${manifest.devDependencies.typescript}`,
-                    "--prefer-offline",
-                    "--ignore-scripts",
-                ],
-                starter,
+            dependencies.push(
+                `@types/node@${manifest.devDependencies["@types/node"]}`,
+                `typescript@${manifest.devDependencies.typescript}`,
             )
+        }
+        await packageManager(["add", ...dependencies, "--prefer-offline", "--ignore-scripts"], starter)
+        if (template !== "js") {
             // The generated check script runs the compiler on the generated tsconfig.json and passes without
-            // changes
-            await packageManager(["run", "check"], starter)
-            if (template === "ts") {
-                starterOptionsDeferred.resolve(
-                    JSON.parse(readFileSync(join(starter, "tsconfig.json"), "utf8")).compilerOptions,
-                )
-            }
+            // changes. Prioritize it ahead of leaf consumer compiles because three sequential starter tests follow it
+            await packageManager(["run", "check"], starter, 120_000, { env: tscEnv, priority: 1 })
         }
         // node --test passes when it finds no test file, so the report must show the generated test passing
         assert.match(
@@ -614,7 +619,7 @@ async function checkInitSuite(installed, tarball) {
             `The ${template} starter's test must fail with the text its command threw`,
         )
         const generatedManifest = JSON.parse(readFileSync(join(starter, "package.json"), "utf8"))
-        const shortened = generatedManifest.scripts.test.replace("--test-timeout=30000", "--test-timeout=2000")
+        const shortened = generatedManifest.scripts.test.replace("--test-timeout=30000", "--test-timeout=1000")
         assert.notEqual(shortened, generatedManifest.scripts.test, "The generated test script sets a timeout")
         writeFileSync(
             join(starter, "package.json"),
@@ -690,19 +695,20 @@ async function checkConsumer(kind, staged, files, tarball) {
     const tasks = []
     if (kind === "default") {
         // The installed command writes the rules into the application's AGENTS.md, as the guides instruct
-        await packageManager(["exec", "fluxerly", "agents"], consumer, 120_000, { heavy: false })
-        const agents = readFileSync(join(consumer, "AGENTS.md"), "utf8")
-        assert.ok(
-            agents.includes(`@neontechspace/fluxerly ${manifest.version}`),
-            "AGENTS.md names the installed version",
+        tasks.push(
+            packageManager(["exec", "fluxerly", "agents"], consumer, 120_000, { heavy: false }).then(() => {
+                const agents = readFileSync(join(consumer, "AGENTS.md"), "utf8")
+                assert.ok(
+                    agents.includes(`@neontechspace/fluxerly ${manifest.version}`),
+                    "AGENTS.md names the installed version",
+                )
+                assert.ok(
+                    agents.includes("run `pnpm exec fluxerly agents` to refresh"),
+                    "AGENTS.md names the project's command",
+                )
+                assert.ok(agents.includes("1. Import only from"), "AGENTS.md contains the rules")
+            }),
         )
-        assert.ok(
-            agents.includes("run `pnpm exec fluxerly agents` to refresh"),
-            "AGENTS.md names the project's command",
-        )
-        assert.ok(agents.includes("1. Import only from"), "AGENTS.md contains the rules")
-        // Run the init starter projects in parallel with the rest of the consumer checks
-        tasks.push(checkInitSuite(installed, tarball))
     }
 
     const installedManifest = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"))
@@ -958,7 +964,7 @@ async function checkConsumer(kind, staged, files, tarball) {
             ? "import { pingTest } from './out/testing-consumer.js'; const requests = await pingTest(); if (requests.length !== 1) throw Error('The respond handler did not run once')"
             : "import { Effect } from 'effect'; import { pingTest } from './out/testing-consumer.js'; const requests = await Effect.runPromise(pingTest); if (requests.length !== 1) throw Error('The respond handler did not run once')"
     tasks.push(
-        runCompiler(["-p", "tsconfig.json"], consumer).then(() =>
+        runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 1).then(() =>
             Promise.all([
                 runLight(process.execPath, ["agent-guide.js"], consumer, 15_000).then((out) =>
                     process.stdout.write(withoutSdkOutput(out)),
@@ -999,85 +1005,9 @@ async function checkConsumer(kind, staged, files, tarball) {
     )
     tasks.push(runCompiler(["-p", "run-bot-tsconfig.json"], consumer))
 
-    if (additionalExamples.length > 0) {
-        writeFileSync(
-            join(consumer, "documentation-tsconfig.json"),
-            JSON.stringify({
-                compilerOptions: {
-                    target: "ES2024",
-                    module: "NodeNext",
-                    types: ["node"],
-                    strict: true,
-                    exactOptionalPropertyTypes: true,
-                    noUncheckedIndexedAccess: true,
-                    noEmit: true,
-                    allowImportingTsExtensions: true,
-                    lib: ["ES2024"],
-                },
-                files: additionalExamples,
-            }),
-        )
-        tasks.push(
-            runCompiler(["-p", "documentation-tsconfig.json"], consumer).then(() => {
-                console.log(`${kind} additional authored documentation examples passed: ${additionalExamples.length}`)
-            }),
-        )
-    } else {
-        console.log(`${kind} additional authored documentation examples passed: ${additionalExamples.length}`)
+    if (kind === "default") {
+        copyFileSync(join(fixtureDirectory, "javascript-tooling.js"), join(consumer, "javascript-tooling.js"))
     }
-
-    const guideTasks = []
-    if (authoredGuideFixtures.typescript.length > 0) {
-        writeFileSync(
-            join(consumer, "authored-guide-typescript-tsconfig.json"),
-            JSON.stringify({
-                compilerOptions: {
-                    target: "ES2024",
-                    module: "NodeNext",
-                    types: ["node"],
-                    strict: true,
-                    exactOptionalPropertyTypes: true,
-                    noUncheckedIndexedAccess: true,
-                    noEmit: true,
-                    allowJs: true,
-                    checkJs: true,
-                    allowImportingTsExtensions: true,
-                    lib: ["ES2024"],
-                },
-                files: authoredGuideFixtures.typescript,
-            }),
-        )
-        guideTasks.push(runCompiler(["-p", "authored-guide-typescript-tsconfig.json"], consumer))
-    }
-    if (authoredGuideFixtures.javascript.length > 0) {
-        writeFileSync(
-            join(consumer, "authored-guide-javascript-tsconfig.json"),
-            JSON.stringify({
-                compilerOptions: {
-                    target: "ES2024",
-                    module: "NodeNext",
-                    types: ["node"],
-                    strict: true,
-                    exactOptionalPropertyTypes: true,
-                    noUncheckedIndexedAccess: true,
-                    allowJs: true,
-                    checkJs: false,
-                    noEmit: true,
-                    allowImportingTsExtensions: true,
-                    lib: ["ES2024"],
-                },
-                files: authoredGuideFixtures.javascript,
-            }),
-        )
-        guideTasks.push(runCompiler(["-p", "authored-guide-javascript-tsconfig.json"], consumer))
-    }
-    tasks.push(
-        Promise.all(guideTasks).then(() => {
-            console.log(
-                `${kind} authored website guide examples passed: ${authoredGuideFixtures.javascript.length} JavaScript and ${authoredGuideFixtures.typescript.length} TypeScript`,
-            )
-        }),
-    )
 
     const exampleCompilerOptions = {
         target: "ES2024",
@@ -1092,54 +1022,72 @@ async function checkConsumer(kind, staged, files, tarball) {
         allowImportingTsExtensions: true,
         lib: ["ES2024"],
     }
-    const repoCompileTasks = []
-    for (const { language, files: groupFiles, compilerOptions } of [
+    const strictTypescriptFiles = [...authoredGuideFixtures.typescript, ...repositoryExampleFixtures.typescript]
+    // Authored documentation snippets and the default checked-JS tooling fixture share identical strict options
+    const strictExampleFiles = [
+        ...strictTypescriptFiles,
+        ...additionalExamples,
+        ...(kind === "default" ? ["javascript-tooling.js"] : []),
+    ]
+    const uncheckedJavascriptFiles = [...authoredGuideFixtures.javascript, ...repositoryExampleFixtures.javascriptTests]
+    const exampleCompileTasks = []
+    for (const { config, files: groupFiles, compilerOptions } of [
         {
-            language: "typescript",
-            files: repositoryExampleFixtures.typescript,
+            config: "guide-and-example-typescript-tsconfig.json",
+            files: strictExampleFiles,
             compilerOptions: exampleCompilerOptions,
         },
         // Parameter annotations exist only in the TypeScript source, whose strict check covers them
         {
-            language: "javascript",
+            config: "repository-example-javascript-tsconfig.json",
             files: repositoryExampleFixtures.javascript,
             compilerOptions: { ...exampleCompilerOptions, noImplicitAny: false },
         },
-        // A test's helpers take option objects whose shapes only the TypeScript test declares, so its JavaScript
-        // variant is checked for syntax and imports, while the TypeScript test is strict
+        // Authored guide JavaScript and JavaScript test variants are checked for syntax and imports while their
+        // TypeScript counterparts are strict
         {
-            language: "javascript-test",
-            files: repositoryExampleFixtures.javascriptTests,
+            config: "guide-and-example-javascript-unchecked-tsconfig.json",
+            files: uncheckedJavascriptFiles,
             compilerOptions: { ...exampleCompilerOptions, checkJs: false },
         },
     ]) {
         if (groupFiles.length === 0) continue
-        const config = `repository-example-${language}-tsconfig.json`
         writeFileSync(join(consumer, config), JSON.stringify({ compilerOptions, files: groupFiles }))
-        repoCompileTasks.push(runCompiler(["-p", config], consumer))
+        exampleCompileTasks.push(runCompiler(["-p", config], consumer))
     }
     tasks.push(
-        Promise.all(repoCompileTasks).then(() => {
+        Promise.all(exampleCompileTasks).then(() => {
+            console.log(`${kind} additional authored documentation examples passed: ${additionalExamples.length}`)
+            console.log(
+                `${kind} authored website guide examples passed: ${authoredGuideFixtures.javascript.length} JavaScript and ${authoredGuideFixtures.typescript.length} TypeScript`,
+            )
             console.log(
                 `${kind} repository examples compiled: ${repositoryExampleFixtures.javascript.length + repositoryExampleFixtures.javascriptTests.length} JavaScript and ${repositoryExampleFixtures.typescript.length} TypeScript`,
             )
+            if (kind === "default") {
+                console.log(
+                    "Packed checked-JavaScript inference, Result narrowing and invalid-input diagnostics passed",
+                )
+            }
         }),
     )
 
     // A project from fluxerly init compiles with its own settings, without exactOptionalPropertyTypes and
     // noUncheckedIndexedAccess. Some types infer differently without them, so guide and example TypeScript is
     // compiled a second time with exactly those settings, as a reader's project compiles it
-    const starterSettingsFiles = [...authoredGuideFixtures.typescript, ...repositoryExampleFixtures.typescript]
     tasks.push(
         starterOptionsDeferred.promise.then(async (starterCompilerOptions) => {
-            assert.ok(starterCompilerOptions, "The starter project check must run before the starter settings pass")
+            assert.ok(
+                starterCompilerOptions,
+                "The starter project must write compilerOptions before the starter settings pass",
+            )
             writeFileSync(
                 join(consumer, "starter-settings-tsconfig.json"),
-                JSON.stringify({ compilerOptions: starterCompilerOptions, files: starterSettingsFiles }),
+                JSON.stringify({ compilerOptions: starterCompilerOptions, files: strictTypescriptFiles }),
             )
             await runCompiler(["-p", "starter-settings-tsconfig.json"], consumer)
             console.log(
-                `${kind} guide and example TypeScript passed with the starter project's settings: ${starterSettingsFiles.length} files`,
+                `${kind} guide and example TypeScript passed with the starter project's settings: ${strictTypescriptFiles.length} files`,
             )
         }),
     )
@@ -1155,35 +1103,6 @@ async function checkConsumer(kind, staged, files, tarball) {
             (out) => process.stdout.write(withoutSdkOutput(out)),
         ),
     )
-
-    if (kind === "default") {
-        copyFileSync(join(fixtureDirectory, "javascript-tooling.js"), join(consumer, "javascript-tooling.js"))
-        writeFileSync(
-            join(consumer, "javascript-tooling-tsconfig.json"),
-            JSON.stringify({
-                compilerOptions: {
-                    target: "ES2024",
-                    module: "NodeNext",
-                    types: ["node"],
-                    lib: ["ES2024"],
-                    strict: true,
-                    exactOptionalPropertyTypes: true,
-                    noUncheckedIndexedAccess: true,
-                    allowJs: true,
-                    checkJs: true,
-                    noEmit: true,
-                },
-                files: ["javascript-tooling.js"],
-            }),
-        )
-        tasks.push(
-            runCompiler(["-p", "javascript-tooling-tsconfig.json"], consumer).then(() => {
-                console.log(
-                    "Packed checked-JavaScript inference, Result narrowing and invalid-input diagnostics passed",
-                )
-            }),
-        )
-    }
 
     await Promise.all(tasks)
     console.log(`${kind} TypeScript 7 packed consumer passed`)
@@ -1269,9 +1188,12 @@ try {
     // Consumer fixtures import ../hosted-discovery.mjs, which resolves only in this packed layout
     copyFileSync(join(sdk, "tests/support/hosted-discovery.mjs"), join(temporary, "hosted-discovery.mjs"))
 
+    // Start checkInitSuite alongside both consumer installs using staged.npm.directory, whose files checkConsumer
+    // verifies byte for byte against the installed package, so starterOptionsDeferred resolves before installs end
     await Promise.all([
         checkConsumer("default", staged, files, tarball),
         checkConsumer("effect", staged, files, tarball),
+        checkInitSuite(staged.npm.directory, tarball),
         checkIncompatibleEffect(tarball),
     ])
 } finally {

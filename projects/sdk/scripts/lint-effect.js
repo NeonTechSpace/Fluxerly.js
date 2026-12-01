@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { goMaxProcsFor, parallelLanes, runBounded } from "../../scripts/concurrency.mjs"
+import { goMaxProcsFor, parallelLanes, parsePositiveInt, runBounded } from "../../scripts/concurrency.mjs"
 
 const sdk = fileURLToPath(new URL("../", import.meta.url))
 const require = createRequire(import.meta.url)
@@ -12,8 +12,14 @@ const effectTsgo = join(dirname(require.resolve("@effect/tsgo/package.json")), b
 
 const projects = ["tsconfig.test.json", "tsconfig.examples.json"]
 const lanes = parallelLanes({ envVar: "FLUXERLY_EFFECT_LINT_CONCURRENCY", perLaneCores: 4, max: projects.length })
-const env =
-    lanes > 1 && !process.env.GOMAXPROCS ? { ...process.env, GOMAXPROCS: String(goMaxProcsFor(lanes)) } : process.env
+const incomingGoMaxProcs = parsePositiveInt(process.env.GOMAXPROCS)
+const goMaxProcs =
+    lanes > 1
+        ? incomingGoMaxProcs !== undefined
+            ? Math.max(1, Math.floor(incomingGoMaxProcs / lanes))
+            : goMaxProcsFor(lanes)
+        : undefined
+const env = goMaxProcs !== undefined ? { ...process.env, GOMAXPROCS: String(goMaxProcs) } : process.env
 
 function runProject(project) {
     return new Promise((resolve, reject) => {
