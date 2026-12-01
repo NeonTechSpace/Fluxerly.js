@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream"
 import type { LogRecord } from "#sdk/logging"
 import { record } from "#sdk/internal/decode/primitives"
 import { markSdkErrors, prettyLine, type ClientLogger } from "#sdk/internal/logging"
-import { maskText } from "#sdk/internal/masking"
+import { maskDetails, maskPayload, maskText } from "#sdk/internal/masking"
 import type { ChildConfiguration } from "./assignments.js"
 
 /** Longest wait after a child exits for its forwarded output streams to close */
@@ -33,8 +33,9 @@ function sdkRecord(value: unknown): value is Record<string, unknown> {
     )
 }
 
-/** One child line in the parent's JSON Lines output. An SDK record gains a fields.child entry, another JSON object
- * passes through unchanged, and any other text becomes a supervisor.childOutput record, so the output stays valid
+/** One child line in the parent's JSON Lines output. An SDK record is masked and gains a fields.child entry, another
+ * JSON object passes through masked, and any other text becomes a supervisor.childOutput record, so the output stays
+ * valid
  */
 function jsonOutputLine(
     line: string,
@@ -45,9 +46,10 @@ function jsonOutputLine(
     try {
         const value = JSON.parse(line) as unknown
         if (record(value)) {
-            if (!sdkRecord(value)) return line
-            const fields = record(value.fields) ? value.fields : {}
-            return JSON.stringify({ ...value, fields: { ...fields, child: configuration.id } })
+            if (!sdkRecord(value)) return maskPayload(value, secrets, Number.POSITIVE_INFINITY)
+            const masked = maskDetails(value, secrets)
+            const fields = record(masked.fields) ? masked.fields : {}
+            return JSON.stringify({ ...masked, fields: { ...fields, child: configuration.id } })
         }
     } catch {
         // allow-silent: A line that is not JSON is wrapped as a supervisor.childOutput record below
@@ -62,25 +64,30 @@ function jsonOutputLine(
     })
 }
 
-/** One child line in the parent's pretty output. An SDK record prints as the parent would print its own record,
- * and any other text keeps its content. Every printed line carries the label
+/** One child line in the parent's pretty output. An SDK record is masked and prints as the parent would print its own
+ * record, another JSON object passes through masked, and any other text keeps its masked content. Every printed line
+ * carries the label
  */
 function prettyOutputLine(line: string, label: string, color: boolean, secrets: readonly string[]): string {
     try {
         const value = JSON.parse(line) as unknown
-        if (sdkRecord(value)) {
-            const entry = value as unknown as LogRecord
-            markSdkErrors(entry.error)
-            if (Array.isArray(entry.otherErrors)) for (const other of entry.otherErrors) markSdkErrors(other)
-            return prettyLine(entry, color, secrets)
-                .split("\n")
-                .map((part) => `${label} ${part}`)
-                .join("\n")
+        if (record(value)) {
+            if (!sdkRecord(value)) return `${label} ${maskPayload(value, secrets, Number.POSITIVE_INFINITY)}`
+            const masked = maskDetails(value, secrets)
+            if (sdkRecord(masked)) {
+                const entry = masked as unknown as LogRecord
+                markSdkErrors(entry.error)
+                if (Array.isArray(entry.otherErrors)) for (const other of entry.otherErrors) markSdkErrors(other)
+                return prettyLine(entry, color, secrets)
+                    .split("\n")
+                    .map((part) => `${label} ${part}`)
+                    .join("\n")
+            }
         }
     } catch {
         // allow-silent: A line that is not JSON is forwarded as plain text below
     }
-    return `${label} ${line}`
+    return `${label} ${maskText(line, secrets)}`
 }
 
 export interface ForwardLinesOptions {

@@ -55,6 +55,8 @@ import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure }
 import { fluxerHttpUrl, normalizeText, normalizedText, withInstanceUrlRule } from "./field-text.js"
 import { decodeUser } from "./users.js"
 import { type LogicalScheduler, makeLogicalScheduler } from "./logical-scheduler.js"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
+import { omitRejectionScope } from "./rejection-scope.js"
 import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 
 export type WebhookRequest<A> = {
@@ -713,7 +715,7 @@ class WebhookOwner {
     /** Token-only clients still own an independent immutable instance result and discovery worker */
     readonly instance: InstanceResolver
     readonly #scope: Scope.Closeable
-    readonly #logging: ClientLogger
+    readonly logging: ClientLogger
     constructor(
         readonly id: string,
         token: string,
@@ -727,7 +729,7 @@ class WebhookOwner {
     ) {
         this.#token = Redacted.make(token)
         this.#scope = scope
-        this.#logging = settings.logging
+        this.logging = settings.logging
         this.instance = new InstanceResolver(settings.instance, scope)
         this.rest = new RestOwner<Message>({
             uploadMaxBytes: settings.maxBytes,
@@ -772,7 +774,7 @@ class WebhookOwner {
                         Effect.withFiber((fiber) =>
                             Effect.sync(() => {
                                 if (token) Redacted.wipeUnsafe(token)
-                                this.#logging.flush(fiber.context)
+                                this.logging.flush(fiber.context)
                             }),
                         ),
                     ),
@@ -819,12 +821,16 @@ export function makeWebhookClient(
                 ),
             )
         const value: Record<string, unknown> = options
-        let token: unknown
-        if ("token" in value) token = value.token
-        else {
-            const reveal = value.revealToken
-            token = typeof reveal === "function" ? reveal.call(value) : undefined
-        }
+        const rawToken = value.token
+        const reveal = value.revealToken
+        if (rawToken !== undefined && reveal !== undefined)
+            return Effect.fail(
+                new ConfigurationError(
+                    "token",
+                    "Webhook client options must supply either token or revealToken, not both",
+                ),
+            )
+        const token = rawToken !== undefined ? rawToken : typeof reveal === "function" ? reveal.call(value) : undefined
         if (!tokenToSend(token))
             return Effect.fail(
                 new ConfigurationError(
@@ -851,7 +857,7 @@ export function makeWebhookClient(
         Effect.flatMap(({ id, token, ...settings }) =>
             Effect.withFiber((fiber) => {
                 // Native records outside an operation use the creating fiber's logger and annotations
-                if (native) settings.logging.context = fiber.context
+                if (native) settings.logging.context = omitRejectionScope(omitOwnedWorker(fiber.context))
                 const scope = Scope.makeUnsafe()
                 return makeLogicalScheduler(scope).pipe(
                     Effect.map((logical) => new WebhookOwner(id, token, settings, scope, logical)),

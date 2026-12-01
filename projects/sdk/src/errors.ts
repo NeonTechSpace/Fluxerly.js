@@ -1,7 +1,7 @@
 import type { ApiErrorDetail } from "./api-errors.js"
 import type { InputValidationDetail } from "./input-validation.js"
 import { CloseCode, closeCodeInfo } from "#sdk/internal/protocol/gateway"
-import { maskedSummary, maskText, maskValue } from "#sdk/internal/masking"
+import { maskDetails, maskedSummary, maskText, maskValue } from "#sdk/internal/masking"
 
 /**
  * Settings shared by SDK error constructors
@@ -20,8 +20,8 @@ export interface FluxerlyErrorOptions {
 }
 
 /**
- * The JSON form of an SDK error, produced by toJSON. Credential patterns are masked in error names and messages,
- * including summarized causes. SDK codes remain fixed identifiers
+ * The JSON form of an SDK error, produced by toJSON. Credential patterns are masked in error names, messages and
+ * details, including summarized causes. SDK codes remain fixed identifiers
  *
  * @category Errors
  */
@@ -86,7 +86,7 @@ function errorJson(error: FluxerlyError, depth: number): FluxerlyErrorJson {
         code: error.code,
         message: maskText(error.message),
         ...(error.hint === undefined ? {} : { hint: error.hint }),
-        details: error.details,
+        details: maskDetails(error.details),
         ...(error.cause === undefined ? {} : { cause: causeJson(error.cause, depth) }),
     }
 }
@@ -98,8 +98,8 @@ function errorJson(error: FluxerlyError, depth: number): FluxerlyErrorJson {
  * Messages the SDK writes and details never include tokens or other credentials.
  * ApplicationError and SdkDefect messages quote application-supplied error text with credential patterns masked, while
  * the cause property keeps the original value unchanged.
- * Use describeError for a readable multi-line summary, and toJSON for a structured summary whose names and messages,
- * including those in the cause chain, have credential patterns masked. Built-in JSON log output uses the LogRecord shape instead
+ * Use describeError for a readable multi-line summary, and toJSON for a structured summary whose names, messages and
+ * details, including those in the cause chain, have credential patterns masked. Built-in JSON log output uses the LogRecord shape instead
  *
  * @category Errors
  */
@@ -120,8 +120,8 @@ export abstract class FluxerlyError extends Error {
         this.details = Object.freeze({ ...options.details })
     }
 
-    /** Return a plain JSON-safe summary with tag, code, message, hint, details and a summarized cause chain.
-     * Credential patterns in names and messages are masked, while the original cause remains unchanged
+    /** Return a plain JSON-safe summary with tag, code, message, hint, masked details and a summarized cause chain.
+     * Credential patterns in names, messages and details are masked, while the original cause remains unchanged
      */
     toJSON(): FluxerlyErrorJson {
         return errorJson(this, 0)

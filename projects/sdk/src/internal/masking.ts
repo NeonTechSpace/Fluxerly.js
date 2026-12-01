@@ -11,7 +11,7 @@
  * A value that is not text is copied with values under credential keys, header pair values and invite codes masked before it
  * becomes text, and payloads use the same copy. One key policy applies to text and structure: Case, - and _ are ignored.
  * A credential key whose value is undefined, null, empty or a boolean keeps it, so a missing header reads as missing.
- * Every export returns masked text, and describing any value never throws.
+ * Every export returns masked text or a masked JSON-safe copy, and describing any value never throws.
  * Not covered: An unlabelled secret in free text, such as a password written without a label, and another service's
  * credential under a name or in a link format not listed here. The contents of binary
  * values such as Buffer and Uint8Array, which inspection prints as bytes. Context the caller adds to its own records,
@@ -339,7 +339,7 @@ const signedToken = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){
  * an OAuth field. A code after ? or & is hidden by the query rule
  */
 const oauthFormCode =
-    /(?<![^\s"'(])(code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+(?=[^\s"'#]*&(?:state|redirect_uri|code_verifier|grant_type)=)/g
+    /(?<![^\s"'(])(code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+(?=&(?:[^\s"'#]*&)?(?:state|redirect_uri|code_verifier|grant_type)=)/g
 
 // A standalone scheme word, in any letter case as HTTP allows, is masked only before a token-shaped value: 20 or more
 // token characters including at least one digit or a mark other than a dot. Ordinary prose such as "Bot processSignals",
@@ -527,7 +527,7 @@ function maskPayloadText(text: string, secrets: readonly string[], inviteBody = 
  */
 function maskJsonKeys(text: string, inviteBody = false): string {
     if (!text.includes(":") && !text.includes("=>")) return text
-    const keys = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<=[{,]\s*)[A-Za-z_$][\w$]*)(\s*(?::|=>)\s*)/g
+    const keys = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w$])[A-Za-z_$][\w$]*)(\s*(?::|=>)\s*)/g
     const ranges: PayloadRange[] = []
     const objects: PayloadObject[] = []
     // The object is removed from the stack first, so the top of the stack is the object that contains it
@@ -535,17 +535,27 @@ function maskJsonKeys(text: string, inviteBody = false): string {
         finishPayloadObject(object, objects.at(-1), ranges, inviteBody && objects.length === 0)
     let scanned = 0
     let scanQuote: string | undefined
-    // Track object boundaries outside strings so a nested diagnostic code does not become an invite code
+    let lastNonSpace = ""
+    // Track object boundaries and last non-whitespace character outside strings so a nested diagnostic code does not
+    // become an invite code and bare keys only match after { or ,
     const scanObjects = (until: number) => {
         for (; scanned < until; scanned++) {
             const character = text[scanned]!
             if (scanQuote !== undefined) {
                 if (character === "\\") scanned++
-                else if (character === scanQuote) scanQuote = undefined
-            } else if (character === '"' || character === "'" || character === "`") scanQuote = character
-            else if (character === "{")
-                objects.push({ keys: new Set(), codes: [], signatures: [], changeValues: [], codeChanges: [] })
-            else if (character === "}" && objects.length > 0) finish(objects.pop()!)
+                else if (character === scanQuote) {
+                    scanQuote = undefined
+                    lastNonSpace = character
+                }
+            } else if (character === '"' || character === "'" || character === "`") {
+                scanQuote = character
+                lastNonSpace = character
+            } else {
+                if (!/\s/.test(character)) lastNonSpace = character
+                if (character === "{")
+                    objects.push({ keys: new Set(), codes: [], signatures: [], changeValues: [], codeChanges: [] })
+                else if (character === "}" && objects.length > 0) finish(objects.pop()!)
+            }
         }
     }
     for (let match = keys.exec(text); match !== null; match = keys.exec(text)) {
@@ -555,8 +565,12 @@ function maskJsonKeys(text: string, inviteBody = false): string {
         const object = objects[objects.length - 1]
         const bare = quoted[0] !== '"' && quoted[0] !== "'"
         // An identifier key outside braces is prose, such as "Missing scope, token: check config", which the free-text
-        // rules read. A bare key before => is not a Map key either
-        if (bare && (object === undefined || match[2]!.includes("=>"))) continue
+        // rules read. A bare key before => is not a Map key either, and a bare key must follow { or ,
+        if (
+            bare &&
+            (object === undefined || match[2]!.includes("=>") || (lastNonSpace !== "{" && lastNonSpace !== ","))
+        )
+            continue
         let key: string
         try {
             key = bare ? quoted : quoted[0] === '"' ? (JSON.parse(quoted) as string) : quoted.slice(1, -1)
@@ -1071,4 +1085,71 @@ export function maskedMessage(value: unknown, secrets: readonly string[] = []): 
         // allow-silent: An Error whose message getter throws is described by the guarded fallback below
     }
     return maskValue(value, secrets)
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+
+/** Recursively freeze a freshly copied JSON value */
+function freezeDeep<T>(value: T): T {
+    if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+    if (Array.isArray(value)) for (const item of value) freezeDeep(item)
+    else for (const item of Object.values(value as Record<string, unknown>)) freezeDeep(item)
+    return Object.freeze(value)
+}
+
+/** Return a frozen masked JSON-safe copy of a details record using masking key, header and text rules. Never throws */
+export function maskDetails(
+    details: Readonly<Record<string, unknown>>,
+    secrets: readonly string[] = [],
+): Readonly<Record<string, unknown>> {
+    if (!isRecord(details)) return Object.freeze({})
+    let keys: string[]
+    try {
+        keys = Object.keys(details)
+    } catch {
+        // allow-silent: A hostile proxy whose ownKeys trap throws returns an empty details record
+        return Object.freeze({})
+    }
+    if (keys.length === 0) return Object.freeze({})
+    try {
+        const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
+        if (isRecord(parsed)) return freezeDeep(parsed)
+    } catch {
+        // allow-silent: Fall back to per-entry masking when details holds a hostile proxy or throwing getter
+    }
+    const masked: Record<string, unknown> = {}
+    for (const key of keys) {
+        let descriptor: PropertyDescriptor | undefined
+        try {
+            descriptor = Object.getOwnPropertyDescriptor(details, key)
+        } catch {
+            // allow-silent: Skip a property whose descriptor cannot be read on a hostile proxy
+            continue
+        }
+        if (descriptor === undefined || !("value" in descriptor)) continue
+        const entry = descriptor.value
+        try {
+            const parsed = JSON.parse(maskPayload({ [key]: entry }, secrets, Number.POSITIVE_INFINITY)) as unknown
+            if (isRecord(parsed) && Object.hasOwn(parsed, key)) {
+                Object.defineProperty(masked, key, {
+                    value: freezeDeep(parsed[key]),
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                })
+                continue
+            }
+        } catch {
+            // allow-silent: Fall back to guarded text masking for an unserializable entry
+        }
+        if (entry !== undefined)
+            Object.defineProperty(masked, key, {
+                value: maskValue(entry, secrets),
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            })
+    }
+    return Object.freeze(masked)
 }

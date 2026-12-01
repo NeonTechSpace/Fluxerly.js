@@ -20,7 +20,7 @@ import { record } from "./decode/primitives.js"
 import { readCaller, suspendMarked } from "./defects.js"
 import { stripAnsi, supportsTerminalColor, supportsTerminalUnicode } from "./cli-theme.js"
 import { metrics } from "./metrics.js"
-import { maskedErrorCode, maskedSummary, maskPayload, maskText, maskValue } from "./masking.js"
+import { maskDetails, maskedErrorCode, maskedSummary, maskPayload, maskText, maskValue } from "./masking.js"
 import { retryableConnection } from "./retryable-connection.js"
 import { unsupportedKeyHint } from "./suggest.js"
 import { errorCodes, logCodes, type LogCode } from "./code-catalogue.js"
@@ -289,45 +289,6 @@ export function markSdkErrors(info: ErrorInfo | undefined, depth = 0): void {
 
 /** Most member errors of an AggregateError kept in ErrorInfo */
 const maximumMembers = 10
-
-/** Recursively freeze a freshly copied JSON value */
-function freezeDeep<T>(value: T): T {
-    if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
-    if (Array.isArray(value)) for (const item of value) freezeDeep(item)
-    else for (const item of Object.values(value as Record<string, unknown>)) freezeDeep(item)
-    return Object.freeze(value)
-}
-
-/** Return a frozen masked copy of FluxerlyError.details using masking.ts key, header and text rules */
-function maskDetails(
-    details: Readonly<Record<string, unknown>>,
-    secrets: readonly string[],
-): Readonly<Record<string, unknown>> {
-    if (!record(details) || Object.keys(details).length === 0) return Object.freeze({})
-    try {
-        const parsed = JSON.parse(maskPayload(details, secrets, Number.POSITIVE_INFINITY)) as unknown
-        if (record(parsed)) return freezeDeep(parsed)
-    } catch {
-        // allow-silent: Fall back to per-entry masking when details holds a hostile proxy or throwing getter
-    }
-    const masked: Record<string, unknown> = {}
-    for (const key of Object.keys(details)) {
-        const descriptor = Object.getOwnPropertyDescriptor(details, key)
-        if (descriptor === undefined || !("value" in descriptor)) continue
-        const entry = descriptor.value
-        try {
-            const parsed = JSON.parse(maskPayload({ [key]: entry }, secrets, Number.POSITIVE_INFINITY)) as unknown
-            if (record(parsed) && Object.hasOwn(parsed, key)) {
-                masked[key] = freezeDeep(parsed[key])
-                continue
-            }
-        } catch {
-            // allow-silent: Fall back to guarded text masking for an unserializable entry
-        }
-        if (entry !== undefined) masked[key] = maskValue(entry, secrets)
-    }
-    return Object.freeze(masked)
-}
 
 /** Structured SDK fields copied onto ErrorInfo for FluxerlyError values */
 function sdkErrorExtras(

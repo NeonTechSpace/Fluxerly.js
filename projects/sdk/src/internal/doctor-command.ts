@@ -130,7 +130,7 @@ function normalizeSpecifierRange(raw: string): string | undefined {
     const trimmed = raw.trim()
     if (!trimmed) return undefined
     if (/^(?:workspace|catalog|file|link|portal|patch|git|git\+|https?|github):/i.test(trimmed)) return undefined
-    if (/^(?:latest|next|canary|beta|alpha|\*|x|X)$/i.test(trimmed)) return undefined
+    if (/^(?:latest|next|canary|beta|alpha)$/i.test(trimmed)) return undefined
     if (trimmed.startsWith("npm:")) {
         const atIndex = trimmed.lastIndexOf("@")
         if (atIndex <= 4) return undefined
@@ -205,16 +205,24 @@ function comparatorBounds(
     return { lower: triple, upper: nextExclusiveUpper(version) }
 }
 
+const zeroSemver: SemverTriple = { major: 0, minor: 0, patch: 0 }
+
+function isWildcardPart(part: string): boolean {
+    return /^(?:\*|x|X)(?:\.(?:\*|x|X)){0,2}$/.test(part.trim())
+}
+
 function computeBranchBounds(branch: string): SemverBounds {
     const hyphen = branch.split(/\s+-\s+/)
     if (hyphen.length === 2) {
-        const low = parseSemverPart(hyphen[0]!)
-        const high = parseSemverPart(hyphen[1]!)
+        const lowWild = isWildcardPart(hyphen[0]!)
+        const highWild = isWildcardPart(hyphen[1]!)
+        const low = lowWild ? undefined : parseSemverPart(hyphen[0]!)
+        const high = highWild ? undefined : parseSemverPart(hyphen[1]!)
         return {
-            lower: low ? comparatorBounds(">=", low).lower : undefined,
+            lower: low ? comparatorBounds(">=", low).lower : lowWild ? zeroSemver : undefined,
             upper: high ? comparatorBounds("<=", high).upper : undefined,
             hasPrerelease: low?.prerelease !== undefined || high?.prerelease !== undefined,
-            parsedAny: low !== undefined || high !== undefined,
+            parsedAny: low !== undefined || high !== undefined || lowWild || highWild,
         }
     }
     let lower: SemverTriple | undefined
@@ -222,10 +230,12 @@ function computeBranchBounds(branch: string): SemverBounds {
     let hasPrerelease = false
     let parsedAny = false
     for (const token of splitComparatorTokens(branch)) {
-        if (/^(?:\*|x|X)(?:\.(?:\*|x|X)){0,2}$/.test(token)) {
+        const wildcard = /^(<=|>=|<|>|=|\^|~)?(?:\*|x|X)(?:\.(?:\*|x|X)){0,2}$/.exec(token)
+        if (wildcard) {
             parsedAny = true
-            const zero: SemverTriple = { major: 0, minor: 0, patch: 0 }
-            lower = lower === undefined || compareSemver(zero, lower) > 0 ? zero : lower
+            const operator = wildcard[1] ?? ""
+            lower = lower === undefined || compareSemver(zeroSemver, lower) > 0 ? zeroSemver : lower
+            if (operator === "<" || operator === ">") upper = zeroSemver
             continue
         }
         const parsed = parseComparatorToken(token)
@@ -252,8 +262,7 @@ function checkTypeScriptRange(
     const normalized = normalizeSpecifierRange(rawRange)
     if (!normalized) return { ok: true }
     for (const rawBranch of normalized.split("||")) {
-        const branch = rawBranch.trim()
-        if (!branch) continue
+        const branch = rawBranch.trim() || "*"
         const { lower, upper, parsedAny } = computeBranchBounds(branch)
         if (!parsedAny) continue
         if (lower === undefined) {
@@ -279,8 +288,7 @@ function checkEffectRange(
     if (!normalized) return { ok: true }
     const ceiling: SemverTriple = { major: floor.major + 1, minor: 0, patch: 0 }
     for (const rawBranch of normalized.split("||")) {
-        const branch = rawBranch.trim()
-        if (!branch) continue
+        const branch = rawBranch.trim() || "*"
         const { lower, upper, hasPrerelease, parsedAny } = computeBranchBounds(branch)
         if (!parsedAny) continue
         if (hasPrerelease) return { ok: false, reason: "prerelease" }

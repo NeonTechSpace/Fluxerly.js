@@ -392,3 +392,155 @@ test("auto-sharding registers the normalized token on the supervisor logger and 
     expect(rendered).toContain("note=carried [redacted]")
     expect(rendered).not.toContain(token)
 })
+
+test("forwarded plain lines, non-SDK JSON objects and SDK records mask secrets and credential keys in both pretty and json modes", async () => {
+    const token = "supervisorForwardCanarySecretToken77"
+    const rawJsonToken = "raw-non-sdk-json-token"
+    const rawFieldSecret = "raw-sdk-field-secret"
+    const rawDetailPassword = "raw-sdk-detail-password"
+    const rawCauseSecret = "raw-sdk-cause-secret"
+    const rawOtherSecret = "raw-sdk-other-secret"
+    const child = { id: "process-0", assignment: { totalShards: 1, shardIds: [0] } } as const
+
+    const forward = async (format: "pretty" | "json", lines: readonly string[]) => {
+        const config = Effect.runSync(
+            supervisorSettings(
+                {
+                    entry,
+                    totalShards: 1,
+                    assignments: [{ id: "process-0", shardIds: [0] }],
+                    logging: { format },
+                },
+                false,
+            ),
+        )
+        config.logger.addSecret(token)
+        const source = new PassThrough()
+        const target = new PassThrough()
+        const chunks: string[] = []
+        target.setEncoding("utf8")
+        target.on("data", (chunk: string) => void chunks.push(chunk))
+        const done = Promise.withResolvers<void>()
+        forwardLines({
+            stream: source,
+            target,
+            name: "stderr",
+            configuration: child,
+            logger: config.logger,
+            done: () => done.resolve(),
+        })
+        source.end(`${lines.join("\n")}\n`)
+        await done.promise
+        return chunks.join("")
+    }
+
+    const plainLine = `plain output with ${token} and Authorization: Bot ${token}`
+    const appJsonLine = JSON.stringify({
+        application: "own json",
+        token: rawJsonToken,
+        note: `carried ${token}`,
+    })
+    const sdkRecordLine = JSON.stringify({
+        time: "2026-12-01T00:00:00.000Z",
+        level: "error",
+        category: "events",
+        code: "events.handlerFailed",
+        message: `Child failed carrying ${token}`,
+        hint: `Hint carrying ${token}`,
+        fields: {
+            note: `field ${token}`,
+            apiKey: rawFieldSecret,
+            shards: 1,
+        },
+        error: {
+            origin: "application",
+            name: "ApplicationError",
+            code: "test.forwarded",
+            message: `Error carrying ${token}`,
+            stack: `ApplicationError: Error carrying ${token}\n    at handler (/app/bot.js:12:3)`,
+            details: {
+                password: rawDetailPassword,
+                note: `detail ${token}`,
+                count: 2,
+            },
+            cause: {
+                origin: "application",
+                name: "Error",
+                message: `Cause carrying ${token}`,
+                stack: `Error: Cause carrying ${token}\n    at inner (/app/bot.js:5:1)`,
+                details: { secret: rawCauseSecret },
+            },
+        },
+        otherErrors: [
+            {
+                origin: "application",
+                name: "Error",
+                message: `Other carrying ${token}`,
+                stack: `Error: Other carrying ${token}\n    at other (/app/bot.js:9:1)`,
+                details: { token: rawOtherSecret },
+            },
+        ],
+    })
+
+    const allSecrets = [token, rawJsonToken, rawFieldSecret, rawDetailPassword, rawCauseSecret, rawOtherSecret]
+
+    // 1. JSON mode keeps valid JSON Lines, adds fields.child to SDK records and masks every surface
+    const jsonOutput = await forward("json", [plainLine, appJsonLine, sdkRecordLine])
+    for (const secret of allSecrets) expect(jsonOutput, `json leaked ${secret}`).not.toContain(secret)
+    const jsonLines = jsonOutput
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(jsonLines).toHaveLength(3)
+    expect(jsonLines[0]).toMatchObject({
+        code: "supervisor.childOutput",
+        message: "plain output with [redacted] and Authorization: [redacted]",
+    })
+    expect(jsonLines[1]).toEqual({
+        application: "own json",
+        token: "[redacted]",
+        note: "carried [redacted]",
+    })
+    expect(jsonLines[2]).toMatchObject({
+        code: "events.handlerFailed",
+        message: "Child failed carrying [redacted]",
+        hint: "Hint carrying [redacted]",
+        fields: {
+            note: "field [redacted]",
+            apiKey: "[redacted]",
+            shards: 1,
+            child: "process-0",
+        },
+        error: {
+            message: "Error carrying [redacted]",
+            details: {
+                password: "[redacted]",
+                note: "detail [redacted]",
+                count: 2,
+            },
+            cause: {
+                message: "Cause carrying [redacted]",
+                details: { secret: "[redacted]" },
+            },
+        },
+        otherErrors: [
+            expect.objectContaining({
+                message: "Other carrying [redacted]",
+                details: { token: "[redacted]" },
+            }),
+        ],
+    })
+
+    // 2. Pretty mode masks plain lines, non-SDK JSON lines and every field of forwarded SDK records
+    const prettyOutput = await forward("pretty", [plainLine, appJsonLine, sdkRecordLine])
+    for (const secret of allSecrets) expect(prettyOutput, `pretty leaked ${secret}`).not.toContain(secret)
+    expect(prettyOutput).toContain("[shard 0] plain output with [redacted] and Authorization: [redacted]\n")
+    expect(prettyOutput).toContain(
+        '[shard 0] {"application":"own json","token":"[redacted]","note":"carried [redacted]"}\n',
+    )
+    expect(prettyOutput).toContain("Child failed carrying [redacted]")
+    expect(prettyOutput).toContain("apiKey=[redacted]")
+    expect(prettyOutput).toContain("password=[redacted]")
+    expect(prettyOutput).toContain("Cause carrying [redacted]")
+    expect(prettyOutput).toContain("Other carrying [redacted]")
+})

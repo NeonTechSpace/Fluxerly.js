@@ -1289,3 +1289,104 @@ test("multipart bytes cross a real HTTP transport with correct framing", async (
     )
     expect(received).toBe(true)
 })
+
+test.each(modes)(
+    "%s createWebhookClient accepts undefined sibling credential fields and rejects specifying both token and revealToken",
+    async (mode) => {
+        const urls: string[] = []
+        stubFetchWithHostedDiscovery(async (url: string) => {
+            urls.push(url)
+            return Response.json(message())
+        })
+        const create = async (options: unknown) => {
+            if (mode === "default") return createWebhookClient(options as WebhookClientOptions)
+            const scope = Scope.makeUnsafe()
+            onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+            return Effect.runPromise(
+                createNativeWebhook(options as WebhookClientOptions).pipe(Effect.provideService(Scope.Scope, scope)),
+            )
+        }
+        const expectConfigFailure = async (options: unknown) => {
+            if (mode === "default") {
+                expect(() => createWebhookClient(options as WebhookClientOptions)).toThrow(ConfigurationError)
+                try {
+                    createWebhookClient(options as WebhookClientOptions)
+                } catch (error) {
+                    expect(error).toMatchObject({ _tag: "ConfigurationError", field: "token" })
+                }
+                return
+            }
+            const scope = Scope.makeUnsafe()
+            onTestFinished(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+            const exit = await Effect.runPromiseExit(
+                createNativeWebhook(options as WebhookClientOptions).pipe(Effect.provideService(Scope.Scope, scope)),
+            )
+            expect(Exit.isFailure(exit)).toBe(true)
+            if (Exit.isFailure(exit)) {
+                const defect = exit.cause.reasons.find((reason) => reason._tag === "Die")
+                expect(defect?._tag).toBe("Die")
+                if (defect?._tag === "Die")
+                    expect(defect.defect).toMatchObject({ _tag: "ConfigurationError", field: "token" })
+            }
+        }
+
+        // Explicit token: undefined still falls back to revealToken() and reads each getter once
+        let tokenReads = 0
+        let revealReads = 0
+        let revealCalls = 0
+        const withUndefinedToken = await create({
+            id: "100",
+            get token() {
+                tokenReads++
+                return undefined
+            },
+            get revealToken() {
+                revealReads++
+                return () => {
+                    revealCalls++
+                    return secret
+                }
+            },
+        })
+        onTestFinished(async () => {
+            const closing = withUndefinedToken.shutdown()
+            await (Effect.isEffect(closing) ? Effect.runPromise(closing) : closing)
+        })
+        expect(tokenReads).toBe(1)
+        expect(revealReads).toBe(1)
+        expect(revealCalls).toBe(1)
+        await settle(withUndefinedToken.send({ content: "from revealToken" }))
+        expect(urls.at(-1)).toContain(`/webhooks/100/${secret}`)
+
+        // Explicit revealToken: undefined uses token
+        const withUndefinedReveal = await create({ id: "100", token: secret, revealToken: undefined })
+        onTestFinished(async () => {
+            const closing = withUndefinedReveal.shutdown()
+            await (Effect.isEffect(closing) ? Effect.runPromise(closing) : closing)
+        })
+        await settle(withUndefinedReveal.send({ content: "from token" }))
+        expect(urls.at(-1)).toContain(`/webhooks/100/${secret}`)
+
+        // Supplying both token and revealToken fails with ConfigurationError without calling revealToken()
+        let bothRevealCalls = 0
+        await expectConfigFailure({
+            id: "100",
+            token: secret,
+            revealToken: () => {
+                bothRevealCalls++
+                return secret
+            },
+        })
+        expect(bothRevealCalls).toBe(0)
+
+        await expectConfigFailure({
+            id: "100",
+            token: "",
+            revealToken: () => {
+                bothRevealCalls++
+                return secret
+            },
+        })
+        expect(bothRevealCalls).toBe(0)
+    },
+)

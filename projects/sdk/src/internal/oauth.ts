@@ -42,6 +42,8 @@ import { fieldsOnce, identifier, inputId, int32, record } from "#sdk/internal/de
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { failingFieldPath } from "#sdk/internal/decode/trace"
 import { readCaller, suspendInput, suspendMarked } from "#sdk/internal/defects"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import type { GuildListQuery, GuildListSummary } from "#sdk/guilds"
 import {
     InputValidationFailure,
@@ -1633,7 +1635,7 @@ export function makeOAuthOwner(
         logging.addSecret(clientSecret)
         return Effect.withFiber((fiber) => {
             // Native records outside an operation use the creating fiber's logger and annotations
-            if (native) logging.context = fiber.context
+            if (native) logging.context = omitRejectionScope(omitOwnedWorker(fiber.context))
             return Effect.succeed(new OAuthOwner(clientId, clientSecret, configuration, scope, logging))
         })
     })

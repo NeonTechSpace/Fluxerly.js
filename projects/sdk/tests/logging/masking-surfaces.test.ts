@@ -1093,6 +1093,7 @@ test("only masking.ts turns unknown values into text, and it exports only masked
     )
     expect(stale, "allowed conversions that no longer exist").toEqual([])
     expect(Object.keys(masking).sort()).toEqual([
+        "maskDetails",
         "maskPayload",
         "maskText",
         "maskValue",
@@ -1101,6 +1102,42 @@ test("only masking.ts turns unknown values into text, and it exports only masked
         "maskedSummary",
     ])
 }, 120_000)
+
+test("oauthFormCode and maskJsonKeys mask accurately and stay linear on long non-matching inputs", () => {
+    // oauthFormCode functional coverage
+    expect(masking.maskText("code=oauth-secret-1&state=public-state")).toBe("code=[redacted]&state=public-state")
+    expect(masking.maskText("code=oauth-secret-2&foo=bar&redirect_uri=https://bot.example/cb")).toBe(
+        "code=[redacted]&foo=bar&redirect_uri=https://bot.example/cb",
+    )
+    expect(masking.maskText("code=oauth-secret-3&a=1&b=2&code_verifier=pkce-canary")).toBe(
+        "code=[redacted]&a=1&b=2&code_verifier=[redacted]",
+    )
+    expect(masking.maskText("code=oauth-secret-4&grant_type=authorization_code")).toBe(
+        "code=[redacted]&grant_type=authorization_code",
+    )
+    expect(masking.maskText("code=12345&state=public-state")).toBe("code=12345&state=public-state")
+    expect(masking.maskText("code=ECONNRESET&retry=1")).toBe("code=ECONNRESET&retry=1")
+
+    // maskJsonKeys bare-key boundary coverage (requires { or , before a bare identifier key)
+    expect(masking.maskText('{ ex: "6a9a7231",\n  hm: "sig-canary-line" }')).toBe(
+        '{ ex: "6a9a7231",\n  hm: "[redacted]" }',
+    )
+    expect(masking.maskText('{ note: "ok", "prefix" hm: "kept-after-quote" }')).toContain("kept-after-quote")
+    expect(masking.maskText('{ note: "ok", 1hm: "kept-after-digit" }')).toContain("kept-after-digit")
+
+    // Non-backtracking linear time checks against long inputs that triggered O(N^2) backtracking
+    const longOauth = `code=${"a".repeat(40_000)}`
+    const longOauthWithParams = `${longOauth}&foo=bar&baz=qux`
+    const longSpaces = `Error: ${" ".repeat(40_000)}`
+    const longWordThenSpaces = `x:${"a".repeat(20_000)}${" ".repeat(20_000)}`
+
+    const start = performance.now()
+    expect(masking.maskText(longOauth)).toBe(longOauth)
+    expect(masking.maskText(longOauthWithParams)).toBe(longOauthWithParams)
+    expect(masking.maskText(longSpaces)).toBe(longSpaces)
+    expect(masking.maskText(longWordThenSpaces)).toBe(longWordThenSpaces)
+    expect(performance.now() - start).toBeLessThan(500)
+})
 
 /** Whether a found conversion, file:line kind expression, is the allowed file, kind and expression start */
 function matches(found: string, entry: string): boolean {

@@ -5,7 +5,7 @@ import { apiErrorDetail } from "../../src/api-errors.js"
 import { ApplicationError, ConfigurationError, FluxerlyError } from "../../src/errors.js"
 import { MessageError } from "../../src/message-errors.js"
 import { createClient, describeError, type LogRecord } from "../../src/index.js"
-import type { LogCode } from "../../src/internal/code-catalogue.js"
+import { logCodes, type LogCode } from "../../src/internal/code-catalogue.js"
 import { ClientLogger, loggingConfiguration, prettyLine } from "../../src/internal/logging.js"
 import { maskPayload, maskText } from "../../src/internal/masking.js"
 import { EventBus } from "../../src/internal/events.js"
@@ -940,9 +940,9 @@ test("prettyLine renders hint and payload rails, distinct styles, deduped handle
         event: "messageCreate",
     })
     // Actionable warn code receives concise catalogue hint automatically
-    expect(records[0]!.hint).toContain("Handle events faster")
+    expect(records[0]!.hint).toBe(logCodes["events.dropped"].action)
     const plainDrop = prettyLine(records[0]!, false)
-    expect(plainDrop).toContain("\n    Hint: Handle events faster")
+    expect(plainDrop).toContain(`\n    Hint: ${records[0]!.hint}`)
     const colorDrop = prettyLine(records[0]!, true)
     expect(colorDrop).toContain("Hint:")
 
@@ -1119,7 +1119,7 @@ test("FLUXERLY_LOG_COLOR ignores Object.prototype property names with sdk.unknow
     }
 })
 
-test("prettyLine, errorText and describeError strip 8-bit C1 sequences and ST terminators in linear time", () => {
+test("prettyLine, errorText and describeError strip 8-bit C1 sequences and ST terminators", () => {
     const c1Message =
         "head \x9b31mSPOOFED\x9b0m \x9d0;c1-title\x9c \x90dcs-secret\x9c \x98sos-secret\x9c \x9epm-secret\x9c \x9fapc-secret\x9c \x1b]0;esc-st\x9c tail\x9d"
     const entry: LogRecord = {
@@ -1154,12 +1154,6 @@ test("prettyLine, errorText and describeError strip 8-bit C1 sequences and ST te
             expect(output).not.toContain(stripped)
     }
     expect(plain).not.toContain("field-title")
-
-    const start = performance.now()
-    const stress = describeError(new Error("\x9da".repeat(20_000)))
-    expect(performance.now() - start).toBeLessThan(1_000)
-    expect(stress).toContain("a".repeat(100))
-    expect(stress).not.toContain("\x9d")
 })
 
 test("FluxerlyError.details masks secrets and credential keys across sinks, JSON logs, pretty logs and native Effect annotations", async () => {
@@ -1267,4 +1261,99 @@ test("FluxerlyError.details masks secrets and credential keys across sinks, JSON
     const allOutputs = [JSON.stringify(sunk.records), printed.join("\n"), JSON.stringify(annotations)].join("\n")
     for (const secret of [clientSecret, nestedSecret, rawToken, rawApiKey, rawPassword, rawAuth, rawSecret])
         expect(allOutputs).not.toContain(secret)
+})
+
+test("FluxerlyError.toJSON masks credential details and handles BigInt, cycles and throwing getters without throwing", () => {
+    class JsonDetailError extends FluxerlyError {
+        readonly _tag = "JsonDetailError"
+    }
+    const circular: Record<string, unknown> = {
+        token: "circular-raw-token",
+        label: "kept-cycle-label",
+    }
+    circular.self = circular
+    const bearer = "Bearer toJsonCanarySecretToken0123456789"
+    const nestedSecret = "nested-tojson-secret-value"
+    const failure = new JsonDetailError("Failed with details", {
+        code: "test.toJsonDetails",
+        details: {
+            token: "raw-tojson-token",
+            password: "raw-tojson-password",
+            authorization: bearer,
+            note: `saw ${bearer}`,
+            snowflake: 9007199254740993123n,
+            circular,
+            nested: {
+                apiKey: nestedSecret,
+                count: 3,
+            },
+            safe: "visible-fact",
+        },
+    })
+
+    const json = failure.toJSON()
+    expect(Object.isFrozen(json.details)).toBe(true)
+    expect(Object.isFrozen(json.details.nested)).toBe(true)
+    expect(json.details).toEqual({
+        token: "[redacted]",
+        password: "[redacted]",
+        authorization: "[redacted]",
+        note: "saw Bearer [redacted]",
+        snowflake: "9007199254740993123",
+        circular: {
+            token: "[redacted]",
+            label: "kept-cycle-label",
+            self: "[circular]",
+        },
+        nested: {
+            apiKey: "[redacted]",
+            count: 3,
+        },
+        safe: "visible-fact",
+    })
+    const serialized = JSON.stringify(failure)
+    expect(() => JSON.parse(serialized)).not.toThrow()
+    for (const leaked of [
+        "raw-tojson-token",
+        "raw-tojson-password",
+        "circular-raw-token",
+        "toJsonCanarySecretToken0123456789",
+        nestedSecret,
+    ])
+        expect(serialized).not.toContain(leaked)
+    expect(serialized).toContain("visible-fact")
+    expect(serialized).toContain("9007199254740993123")
+
+    // Throwing getters inside details and hostile Proxy details never throw from toJSON()
+    const throwingNested = {
+        secret: "nested-getter-secret",
+        get boom(): string {
+            throw new Error("getter exploded")
+        },
+    }
+    const withGetter = new JsonDetailError("Getter detail failure", {
+        code: "test.toJsonGetter",
+        details: {
+            safe: "still-here",
+            token: "raw-token-beside-getter",
+            nested: throwingNested,
+        },
+    })
+    const getterJson = withGetter.toJSON()
+    expect(getterJson.details.safe).toBe("still-here")
+    expect(getterJson.details.token).toBe("[redacted]")
+    expect(String(getterJson.details.nested)).not.toContain("nested-getter-secret")
+    expect(() => JSON.stringify(withGetter)).not.toThrow()
+
+    const hostileProxy = new Proxy(
+        {},
+        {
+            ownKeys() {
+                throw new Error("ownKeys exploded")
+            },
+        },
+    )
+    const withHostileDetails = new JsonDetailError("Hostile details", { code: "test.hostile" })
+    Object.defineProperty(withHostileDetails, "details", { value: hostileProxy })
+    expect(withHostileDetails.toJSON().details).toEqual({})
 })

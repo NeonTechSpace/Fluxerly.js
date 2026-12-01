@@ -14,8 +14,10 @@ import { createTestClient as createNativeTestClient } from "../../src/effect-tes
 import type { ClientOwner } from "../../src/internal/client.js"
 import { currentOwnedWorker, type OwnedWorker } from "../../src/internal/client/ownership.js"
 import { clientServices } from "../../src/internal/client-registry.js"
+import { makeOAuthOwner } from "../../src/internal/oauth.js"
 import { fiberRejectionScope, type RejectionScope } from "../../src/internal/rejection-scope.js"
 import { createSupervisor } from "../../src/internal/supervisor.js"
+import { makeWebhookClient } from "../../src/internal/webhooks.js"
 import { platformSocketFactory } from "../../src/internal/transport/index.js"
 import { describeBothApis, setup, type FixtureClientOptions, type Mode } from "../support/both-apis.js"
 import type { ReceivedCommand } from "../support/gateway-server.js"
@@ -1012,6 +1014,126 @@ test("native clients, schedulers, connect workers, discovery, supervisors and se
                 yield* innerClient.shutdown()
                 yield* Scope.close(innerScope, Exit.void)
                 yield* Scope.close(outerScope, Exit.void)
+            }),
+        ).pipe(Effect.withLogger(effectLogger)),
+    )
+})
+
+test("native webhook and OAuth clients created inside a handler drop RejectionScope and OwnedWorker from logging.context", async () => {
+    class CreationTag extends Context.Service<CreationTag, string>()("test/WebhookOAuthCreationTag") {}
+    const observed = new Map<
+        string,
+        {
+            readonly worker: OwnedWorker | undefined
+            readonly rejection: RejectionScope | undefined
+            readonly tag: string | undefined
+        }
+    >()
+    const effectLogger = Logger.make((entry) => {
+        const annotations = entry.fiber.getRef(References.CurrentLogAnnotations)
+        const label = annotations["fluxerly.probe"]
+        if (typeof label === "string") {
+            observed.set(label, {
+                worker: currentOwnedWorker(entry.fiber.context),
+                rejection: fiberRejectionScope(entry.fiber.context),
+                tag:
+                    Context.getOption(entry.fiber.context, CreationTag)._tag === "Some"
+                        ? Context.getUnsafe(entry.fiber.context, CreationTag)
+                        : undefined,
+            })
+        }
+    })
+
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const outerScope = yield* Scope.make()
+                const oauthScope = yield* Scope.make()
+                const test = yield* createNativeTestClient({
+                    gateway: { ignoredEvents: [] },
+                }).pipe(Scope.provide(outerScope))
+
+                const channelId = test.fixtures.nextId()
+                const done = yield* Deferred.make<void>()
+                let outerWorker: OwnedWorker | undefined
+                let outerRejection: RejectionScope | undefined
+                let webhookContext: Context.Context<never> | undefined
+                let oauthContext: Context.Context<never> | undefined
+
+                yield* test.client
+                    .on("typingStart", (event) =>
+                        Effect.withFiber((fiber) =>
+                            Effect.gen(function* () {
+                                if (event.channelId !== channelId) return
+                                outerWorker = currentOwnedWorker(fiber.context)
+                                outerRejection = fiberRejectionScope(fiber.context)
+
+                                const webhook = yield* makeWebhookClient(
+                                    { id: "100", token: "webhook-context-secret" },
+                                    true,
+                                ).pipe(Effect.provideService(CreationTag, "webhook-tag"))
+                                webhookContext = webhook.logging.context
+                                webhook.logging.log({
+                                    level: "info",
+                                    category: "rest",
+                                    code: "rest.request",
+                                    message: "Webhook probe",
+                                    fields: { probe: "webhookLog" },
+                                })
+                                yield* webhook.shutdown()
+
+                                const oauth = yield* makeOAuthOwner(
+                                    { clientId: "200", clientSecret: "oauth-context-secret" },
+                                    oauthScope,
+                                    true,
+                                ).pipe(Effect.provideService(CreationTag, "oauth-tag"))
+                                oauthContext = oauth.logging.context
+                                oauth.logging.log({
+                                    level: "info",
+                                    category: "rest",
+                                    code: "rest.request",
+                                    message: "OAuth probe",
+                                    fields: { probe: "oauthLog" },
+                                })
+                                yield* oauth.shutdown()
+
+                                yield* Deferred.succeed(done, undefined)
+                            }),
+                        ),
+                    )
+                    .pipe(Scope.provide(outerScope))
+
+                yield* test.ready()
+                yield* test.emit("TYPING_START", typingWire(channelId))
+                yield* Deferred.await(done)
+
+                expect(outerWorker).toBeDefined()
+                expect(outerRejection).toBeDefined()
+
+                for (const [label, ctx, expectedTag] of [
+                    ["webhookContext", webhookContext, "webhook-tag"],
+                    ["oauthContext", oauthContext, "oauth-tag"],
+                ] as const) {
+                    expect(ctx, label).toBeDefined()
+                    expect(currentOwnedWorker(ctx!), `${label} must not inherit OwnedWorker`).toBeUndefined()
+                    expect(fiberRejectionScope(ctx!), `${label} must not inherit RejectionScope`).toBeUndefined()
+                    expect(Context.getUnsafe(ctx!, CreationTag)).toBe(expectedTag)
+                }
+
+                for (const [label, expectedTag] of [
+                    ["webhookLog", "webhook-tag"],
+                    ["oauthLog", "oauth-tag"],
+                ] as const) {
+                    const entry = observed.get(label)
+                    expect(entry, label).toBeDefined()
+                    expect(entry!.worker, `${label} must not inherit OwnedWorker`).toBeUndefined()
+                    expect(entry!.rejection, `${label} must not inherit RejectionScope`).toBeUndefined()
+                    expect(entry!.tag).toBe(expectedTag)
+                }
+
+                yield* Scope.close(oauthScope, Exit.void)
+                yield* Scope.close(outerScope, Exit.void)
+                expect(test.failures()).toEqual([])
             }),
         ).pipe(Effect.withLogger(effectLogger)),
     )
