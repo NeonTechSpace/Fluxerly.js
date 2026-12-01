@@ -839,48 +839,75 @@ function trackResponseBody(
 ): Response {
     const originalBody = response.body
     if (!originalBody || typeof ReadableStream !== "function") {
-        onBodyDone()
+        onBodyDone(headersLogIndex)
         return response
     }
     let done = false
     let pulled = false
+    let cancelling = false
     const finish = (overrideMinLogIndex?: number) => {
         if (done) return
         done = true
         onBodyDone(overrideMinLogIndex)
     }
     const reader = originalBody.getReader()
-    const trackedBody = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-            pulled = true
-            try {
-                const { done: streamDone, value } = await reader.read()
-                if (streamDone) {
-                    finish()
-                    controller.close()
-                    return
+    const trackedBody = new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                pulled = true
+                try {
+                    const { done: streamDone, value } = await reader.read()
+                    if (streamDone) {
+                        if (!cancelling) finish()
+                        controller.close()
+                        return
+                    }
+                    if (value !== undefined) controller.enqueue(value)
+                } catch (error) {
+                    if (!cancelling) finish()
+                    controller.error(error)
                 }
-                if (value !== undefined) controller.enqueue(value)
-            } catch (error) {
-                finish()
-                controller.error(error)
-            }
+            },
+            async cancel(reason) {
+                cancelling = true
+                // If no chunk was ever pulled (unread body cancelled by attempt.ts release after rest.request
+                // already logged), record completion immediately with headersLogIndex so delayed cleanup cannot
+                // reorder it behind later requests. Otherwise wait for delayed stream cancellation to settle
+                if (!pulled) {
+                    finish(headersLogIndex)
+                    return await reader.cancel(reason)
+                }
+                try {
+                    return await reader.cancel(reason)
+                } finally {
+                    finish()
+                }
+            },
         },
-        async cancel(reason) {
-            // Wait for delayed stream cancellation to settle before recording completion. If no chunk was ever
-            // pulled (unread body cancelled by attempt.ts finalizer after rest.request logged), keep headersLogIndex
-            try {
-                return await reader.cancel(reason)
-            } finally {
-                finish(pulled ? undefined : headersLogIndex)
-            }
-        },
-    })
+        { highWaterMark: 0 },
+    )
     return new Response(trackedBody, {
         status: response.status,
         statusText: response.statusText,
         headers: response.headers,
     })
+}
+
+function staticResponseCloner(response: Response): () => Promise<Response> {
+    let snapshot: Promise<Uint8Array<ArrayBuffer>> | undefined
+    return async () => {
+        if (response.body === null) return response.clone()
+        snapshot ??= response
+            .clone()
+            .arrayBuffer()
+            .then((buffer) => new Uint8Array(buffer))
+        const bytes = await snapshot
+        return new Response(bytes, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+        })
+    }
 }
 
 function wrapSandboxRest(
@@ -899,7 +926,7 @@ function wrapSandboxRest(
                 responder = response
             } else if (response instanceof Response) {
                 if (response.bodyUsed) return rest.respond(matcher, response)
-                responder = () => response.clone()
+                responder = staticResponseCloner(response)
             } else if (isValidTestResponseDescription(response)) {
                 responder = () => response
             } else {

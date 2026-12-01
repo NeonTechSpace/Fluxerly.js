@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { titleCase } from "../../../src/lib/title-case.ts"
-import { experienceKey, tourKey } from "../lib.mjs"
+import { experienceKey } from "../lib.mjs"
 import { calm, chunkScreens, frames, routes, screenPixelArea } from "./runtime.mjs"
 
 // Runs inside a browser page (such as about:blank) to extract candidate titles from built HTML via DOMParser
@@ -51,120 +51,83 @@ export function registerChromeParts(ctx) {
             const route = entries[index % entries.length]
             byRoute.get(route).push(screen)
         })
+        // Each screen opens a fresh context so Playwright's context-scoped fake clock and localStorage never carry across screens
         const jobs = []
         for (const [route, routeScreens] of byRoute) {
-            if (!routeScreens.length) continue
-            for (const chunk of chunkScreens(routeScreens, 6)) {
-                const area = chunk.reduce((sum, screen) => sum + screenPixelArea(screen), 0)
-                jobs.push({ route, screens: chunk, area })
-            }
+            for (const screen of routeScreens) jobs.push({ route, screen, area: screenPixelArea(screen) })
         }
         jobs.sort((a, b) => b.area - a.area)
-        await inParallel(jobs, async ({ route, screens: chunk }) => {
+        await inParallel(jobs, async ({ route, screen }) => {
             // The tip has nothing to do with the 3D sky, which on a machine without a graphics card can hold a huge screen for many seconds
-            const { context, page: firstPage } = await openPage(chunk[0], null, {
+            const { context, page } = await openPage(screen, null, {
                 tour: true,
                 webgl: false,
                 blankImages: true,
             })
-            let page = firstPage
             try {
-                for (let index = 0; index < chunk.length; index++) {
-                    const screen = chunk[index]
-                    if (index > 0) {
-                        // Clear storage on the warm context and open a fresh page with a brand-new fake clock for each screen
-                        await page.evaluate(
-                            ([seenKey, modeKey]) => {
-                                try {
-                                    localStorage.removeItem(seenKey)
-                                    localStorage.removeItem(modeKey)
-                                } catch {}
-                            },
-                            [tourKey, experienceKey],
+                await page.clock.install()
+                await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                const where = `${screen.name} ${route}`
+                // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
+                await page.clock.fastForward(1400)
+                await page.clock.runFor(50)
+                if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
+                    report("first visit tip opened before any user interaction", where)
+                }
+                // First trusted interaction arms the tip, which then appears around the switch
+                await page.keyboard.press("Shift")
+                await page.clock.fastForward(1200)
+                await page.clock.resume()
+                const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(
+                    () => true,
+                    () => false,
+                )
+                if (!shown) {
+                    report("first visit tip never showed", where)
+                    return
+                }
+                // The dark and the card come in with a transition, so they are read where they come to rest
+                await calm(page, ".tour")
+                const problems = await page.evaluate(() => {
+                    const list = []
+                    const round = (value) => Math.round(value * 10) / 10
+                    const card = document.querySelector(".tour-card").getBoundingClientRect()
+                    if (card.left < 0 || card.top < 0 || card.right > innerWidth || card.bottom > innerHeight)
+                        list.push(
+                            `first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`,
                         )
-                        await page.close()
-                        page = await context.newPage()
-                        await page.setViewportSize({ width: screen.width, height: screen.height })
-                        page.on("pageerror", (error) =>
-                            report(`page error: ${error.message.slice(0, 120)}`, `${screen.width}x${screen.height}`),
-                        )
-                        await page.addInitScript(() => {
-                            const getContext = HTMLCanvasElement.prototype.getContext
-                            HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
-                                return typeof kind === "string" && kind.includes("webgl")
-                                    ? null
-                                    : getContext.call(this, kind, ...rest)
-                            }
-                        })
-                    }
-                    await page.clock.install()
-                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                    const where = `${screen.name} ${route}`
-                    // A zero-interaction arrival stays unobstructed so crawlers and automated snapshots never see a dimmed hero
-                    await page.clock.fastForward(1400)
-                    await page.clock.runFor(50)
-                    if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open")))) {
-                        report("first visit tip opened before any user interaction", where)
-                    }
-                    // First trusted interaction arms the tip, which then appears around the switch
-                    await page.keyboard.press("Shift")
-                    await page.clock.fastForward(1200)
-                    await page.clock.resume()
-                    const shown = await page.waitForSelector(".tour[data-on]", { timeout: 15000 }).then(
+                    const light = document.querySelector(".tour-light").getBoundingClientRect()
+                    const toggle = document.querySelector(".motion").getBoundingClientRect()
+                    if (
+                        light.left > toggle.left ||
+                        light.right < toggle.right ||
+                        light.top > toggle.top ||
+                        light.bottom < toggle.bottom
+                    )
+                        list.push("first visit light misses the switch")
+                    const at = document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2)
+                    if (!at?.closest(".motion")) list.push("the switch can't be pressed through the first visit tip")
+                    return list
+                })
+                for (const problem of problems) report(problem, where)
+                // A press anywhere puts it away
+                await page.mouse.click(screen.width / 2, screen.height - 8)
+                await page.clock.fastForward(400)
+                await page.clock.resume()
+                const gone = await page
+                    .waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 })
+                    .then(
                         () => true,
                         () => false,
                     )
-                    if (!shown) {
-                        report("first visit tip never showed", where)
-                        continue
-                    }
-                    // The dark and the card come in with a transition, so they are read where they come to rest
-                    await calm(page, ".tour")
-                    const problems = await page.evaluate(() => {
-                        const list = []
-                        const round = (value) => Math.round(value * 10) / 10
-                        const card = document.querySelector(".tour-card").getBoundingClientRect()
-                        if (card.left < 0 || card.top < 0 || card.right > innerWidth || card.bottom > innerHeight)
-                            list.push(
-                                `first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`,
-                            )
-                        const light = document.querySelector(".tour-light").getBoundingClientRect()
-                        const toggle = document.querySelector(".motion").getBoundingClientRect()
-                        if (
-                            light.left > toggle.left ||
-                            light.right < toggle.right ||
-                            light.top > toggle.top ||
-                            light.bottom < toggle.bottom
-                        )
-                            list.push("first visit light misses the switch")
-                        const at = document.elementFromPoint(
-                            toggle.left + toggle.width / 2,
-                            toggle.top + toggle.height / 2,
-                        )
-                        if (!at?.closest(".motion"))
-                            list.push("the switch can't be pressed through the first visit tip")
-                        return list
-                    })
-                    for (const problem of problems) report(problem, where)
-                    // A press anywhere puts it away
-                    await page.mouse.click(screen.width / 2, screen.height - 8)
-                    await page.clock.fastForward(400)
-                    await page.clock.resume()
-                    const gone = await page
-                        .waitForFunction(() => !document.querySelector(".tour:popover-open"), null, { timeout: 3000 })
-                        .then(
-                            () => true,
-                            () => false,
-                        )
-                    if (!gone) report("first visit tip won't close", where)
-                    // After dismissal, interacting again on reload must never bring the tip back
-                    await page.reload({ waitUntil: "load" })
-                    await page.keyboard.press("Shift")
-                    await page.clock.fastForward(5000)
-                    await page.clock.runFor(50)
-                    if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open"))))
-                        report("first visit tip came back", where)
-                }
+                if (!gone) report("first visit tip won't close", where)
+                // After dismissal, interacting again on reload must never bring the tip back
+                await page.reload({ waitUntil: "load" })
+                await page.keyboard.press("Shift")
+                await page.clock.fastForward(5000)
+                await page.clock.runFor(50)
+                if (await page.evaluate(() => Boolean(document.querySelector(".tour:popover-open"))))
+                    report("first visit tip came back", where)
             } finally {
                 await context.close()
             }

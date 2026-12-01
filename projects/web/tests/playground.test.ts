@@ -747,6 +747,16 @@ const bot = createTestBot({
                     ])
                 },
             },
+            unreadBodies: {
+                execute: async ({ client, reply }) => {
+                    await client.messages.delete({
+                        channelId: bot.fixtures.ids.channel,
+                        id: bot.fixtures.nextId(),
+                    })
+                    await reply("BadGatewayFirst")
+                    await reply("HealthySecond")
+                },
+            },
         },
     },
 })
@@ -771,13 +781,16 @@ bot.rest.respond(
 bot.rest.respond(
     (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "OversizedSlowCancel",
     () => {
-        const chunk = new TextEncoder().encode("x".repeat(1024 * 1024))
-        let sent = 0
+        const oversizeChunk = new TextEncoder().encode("x".repeat(16 * 1024 * 1024 + 1))
+        let sent = false
         const stream = new ReadableStream({
             pull(controller) {
-                sent += 1
-                if (sent <= 32) controller.enqueue(chunk)
-                else controller.close()
+                if (!sent) {
+                    sent = true
+                    controller.enqueue(oversizeChunk)
+                    return
+                }
+                return new Promise(() => {})
             },
             async cancel() {
                 await delay(50)
@@ -795,6 +808,21 @@ bot.rest.respond(
             headers: { "content-type": "application/json" },
         })
     },
+)
+bot.rest.respond("DELETE /channels/:channel/messages/:message", {
+    status: 200,
+    body: { deleted: true },
+})
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "BadGatewayFirst",
+    new Response("Bad Gateway", { status: 502, headers: { "content-type": "text/plain" } }),
+)
+bot.rest.respond(
+    (req) => req.method === "POST" && (req.body as { content?: string } | undefined)?.content === "HealthySecond",
+    new Response(JSON.stringify(bot.fixtures.message({ content: "HealthySecond" })), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+    }),
 )
 
 export default bot`,
@@ -853,6 +881,46 @@ export default bot`,
             oversizedReq?.requestId,
             cancelRestLogs[1]?.requestId,
             `cancelRace id mismatch: ${JSON.stringify({ cancelReqs, cancelRestLogs })}`,
+        )
+
+        // Unread response bodies (static 200 JSON on DELETE, non-JSON 502 followed by 200) must keep exact #requestId
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!unreadBodies" })
+        const unreadSay = await sandbox.nextMessage("sayResult")
+        assert.equal(unreadSay.ok, true, `unreadBodies say failed: ${JSON.stringify(unreadSay.error)}`)
+        const unreadTel = unreadSay.telemetry as {
+            requests: { method: string; path: string; status?: number; requestId?: number; body?: string }[]
+            logs: { code: string; status?: number; requestId?: number }[]
+        }
+        const deleteReq = unreadTel.requests.find((req) => req.method === "DELETE")
+        const badGatewayReq = unreadTel.requests.find((req) => req.body?.includes('"BadGatewayFirst"'))
+        const healthyReq = unreadTel.requests.find((req) => req.body?.includes('"HealthySecond"'))
+        const unreadLogs = unreadTel.logs.filter((entry) => entry.code === "rest.request").slice(-3)
+        assert.equal(unreadLogs.length, 3)
+        assert.equal(deleteReq?.status, 200, `deleteReq status mismatch: ${JSON.stringify({ deleteReq, unreadLogs })}`)
+        assert.equal(
+            deleteReq?.requestId,
+            unreadLogs[0]?.requestId,
+            `deleteReq lost #requestId: ${JSON.stringify({ deleteReq, unreadLogs })}`,
+        )
+        assert.equal(
+            badGatewayReq?.status,
+            502,
+            `badGatewayReq status mismatch: ${JSON.stringify({ badGatewayReq, unreadLogs })}`,
+        )
+        assert.equal(
+            badGatewayReq?.requestId,
+            unreadLogs[1]?.requestId,
+            `badGatewayReq swapped #requestId: ${JSON.stringify({ badGatewayReq, healthyReq, unreadLogs })}`,
+        )
+        assert.equal(
+            healthyReq?.status,
+            200,
+            `healthyReq status mismatch: ${JSON.stringify({ healthyReq, unreadLogs })}`,
+        )
+        assert.equal(
+            healthyReq?.requestId,
+            unreadLogs[2]?.requestId,
+            `healthyReq lost #requestId: ${JSON.stringify({ badGatewayReq, healthyReq, unreadLogs })}`,
         )
 
         // Re-load the interactive reaction/edit/delete bot for confirm/paginate tests

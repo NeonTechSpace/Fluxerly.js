@@ -234,9 +234,10 @@ function runNode(args, env, cwd = site) {
 async function runDefaultGeneration(out, { withPending, env, siteDir, sdkDir, workspaceDir }) {
     const childEnv = { ...env, DOCS_CONTENT: out }
     await mkdir(out, { recursive: true })
-    // Overlap TypeDoc extraction and SDK static route analysis on multi-core hosts, keeping 2 to 4 core local runs serial
+    // Overlap TypeDoc extraction and SDK static route analysis on multi-core hosts, keeping 2 to 4 core local runs
+    // serial and preserving any caller-provided DOCS_SDK_ROUTES override
     const lanes = parallelLanes({ envVar: "FLUXERLY_GENERATE_CONCURRENCY", perLaneCores: 2, max: 2, env })
-    if (lanes >= 2) {
+    if (lanes >= 2 && !env.DOCS_SDK_ROUTES) {
         const tempDir = await mkdtemp(join(tmpdir(), "fluxerly-sdk-routes-"))
         const routesFile = join(tempDir, "routes.json")
         try {

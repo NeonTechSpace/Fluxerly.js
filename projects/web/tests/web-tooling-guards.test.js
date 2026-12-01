@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -449,4 +449,33 @@ test("generate.mjs caches identical inputs, invalidates on any input or output c
         /boom/,
     )
     assert.equal(existsSync(failedCacheFile), false)
+
+    // Parallel docs generation must preserve a caller-provided DOCS_SDK_ROUTES override instead of replacing it
+    const overrideRoot = join(workspaceDir, "override-routes-test")
+    const overrideSite = join(overrideRoot, "web")
+    const overrideSdk = join(overrideRoot, "sdk")
+    const overrideOut = join(overrideRoot, "out")
+    const customRoutesPath = join(overrideRoot, "custom-routes.json")
+    const observedPath = join(overrideRoot, "observed-routes-env.txt")
+    await mkdir(join(overrideSite, "scripts/docs"), { recursive: true })
+    await mkdir(join(overrideSdk, "examples"), { recursive: true })
+    await writeFile(join(overrideSdk, "CHANGELOG.md"), "# Changelog\n")
+    await writeFile(customRoutesPath, "{}\n")
+    await writeFile(join(overrideSite, "scripts/docs/extract.mjs"), "process.exit(0)\n")
+    await writeFile(
+        join(overrideSite, "scripts/docs/sdk-routes.mjs"),
+        'throw new Error("sdk-routes.mjs must not run when DOCS_SDK_ROUTES is already set")\n',
+    )
+    await writeFile(
+        join(overrideSite, "scripts/docs/endpoints.mjs"),
+        `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(observedPath)}, process.env.DOCS_SDK_ROUTES ?? "")\n`,
+    )
+    await generate(overrideOut, {
+        siteDir: overrideSite,
+        sdkDir: overrideSdk,
+        workspaceDir: overrideRoot,
+        cacheFile: join(overrideRoot, "override-stamp.json"),
+        env: { ...process.env, FLUXERLY_GENERATE_CONCURRENCY: "2", DOCS_SDK_ROUTES: customRoutesPath },
+    })
+    assert.equal(await readFile(observedPath, "utf8"), customRoutesPath)
 })
