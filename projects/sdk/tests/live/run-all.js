@@ -310,6 +310,8 @@ async function buildCopy(copy, log, buildLock) {
         "tsconfig.json",
         "--outDir",
         join(copy, "dist"),
+        "--customConditions",
+        "fluxerly-source",
         "--declaration",
         "false",
         "--declarationMap",

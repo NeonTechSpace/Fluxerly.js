@@ -223,3 +223,26 @@ test("every runner check maps to the journal its harness opens", () => {
         ".env.test.command-conveniences-waits.local",
     )
 })
+
+// Catches: Compiling into a private --outDir while dist/ exists resolves #sdk/* to dist/*.d.ts instead of src/*.ts
+test("private build resolves #sdk/* from source even when dist already holds compiled declarations", () => {
+    const root = fixture()
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+    manifest.imports = {
+        "#sdk/*": {
+            "fluxerly-source": "./src/*.ts",
+            default: "./dist/*.js",
+        },
+    }
+    writeFileSync(join(root, "package.json"), JSON.stringify(manifest))
+    writeFileSync(join(root, "src/box.ts"), "export class Box { #secret = 1; read() { return this.#secret } }\n")
+    writeFileSync(
+        join(root, "src/index.ts"),
+        'import { Box as RelBox } from "./box.js"\nimport { Box as SubBox } from "#sdk/box"\nexport const check = (box: SubBox): RelBox => box\n',
+    )
+    mkdirSync(join(root, "dist"), { recursive: true })
+    writeFileSync(join(root, "dist/box.d.ts"), "export declare class Box { #private; read(): number; }\n")
+    writeFileSync(join(root, "dist/box.js"), "export class Box { #secret = 1; read() { return this.#secret } }\n")
+    const result = run(root, "with-existing-dist")
+    expect(result.status).toBe(0)
+})
