@@ -91,18 +91,19 @@ In TypeScript, `values.name` is a string and `values.delay` is a number of milli
 
 An argument with `optional: true` may be left out. For example, `name: { type: "text", optional: true }` accepts `!greet` without a name, giving `values.name` the value `undefined`. The reply can use `values.name ?? "there"` for a fallback
 
-Required arguments must come before optional ones, and an argument with `rest: true` must be last. An `integer`, `number` or `duration` argument with a `default` may also be left out
+Required arguments must come before optional ones, and an argument with `rest: true` must be last. A `text`, `integer`, `number`, `duration`, `boolean`, `choice` or `custom` argument with a `default` may also be left out, and produces that default instead of `undefined`
 
 A `duration` argument reads text such as `90s`, `5m` or `1h30m` and produces milliseconds. Add `wholeSeconds: true` to reject a millisecond part such as `1m500ms`, for a value that must be whole seconds, like the `durationMs` of a [ban](/docs/guilds-and-permissions/#moderate-members). Its `default`, when given, must then be whole seconds too
 
 Other argument types include:
 
 - Whole and decimal numbers, with `integer` and `number` and optional `min`, `max` and `default`
-- One of a fixed list of strings, with `choice`
+- Exact `true` or `false` flags, with `boolean` and optional `default`
+- One of a fixed list of strings, with `choice` and optional `caseInsensitive` and `default`
 - A decimal [ID](/docs/glossary/#id), with `id`. Add `mention: "user"`, `"channel"` or `"role"` to also accept that kind of mention, as in `{ type: "id", mention: "user" }`. The value is the ID either way
 - A member of the message's [community](/docs/glossary/#guild), with `member`, which turns a user ID or mention into a `{ guildId, userId }` reference
 - One entry from a fixed list of candidates given at registration, with `userChoice`, `channelChoice` or `roleChoice`. For any user, channel or role, use `id` or `member` instead
-- Any other format, with `custom` and a parse function of the application
+- Any other format, with `custom`, a synchronous parse function and optional `default`
 
 Accepting an ID does not mean the user may act on that resource
 

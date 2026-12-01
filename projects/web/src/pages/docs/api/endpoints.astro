@@ -9,11 +9,12 @@ import Docs from "../../../layouts/Docs.astro"
 import Code from "../../../components/docs/Code.astro"
 import Heading from "../../../components/docs/reference/Heading.astro"
 import { endpoints, routeId, type EndpointRoute } from "../../../lib/endpoints"
-import { endpointView } from "../../../lib/endpoint-view"
+import { coverageParts, endpointView } from "../../../lib/endpoint-view"
 import { endpointsUrl, referenceUrl, type TocItem } from "../../../lib/reference"
 
 const { rest, restCall } = endpoints
 const { areas, counts } = endpointView(endpoints.areas)
+const extraParts = coverageParts(counts, Boolean(restCall))
 const toc: TocItem[] = areas.map((area) => ({ depth: 2, text: titleCase(area.title), id: area.slug }))
 
 const ids = areas.flatMap((area) => area.routes.map(routeId))
@@ -63,26 +64,31 @@ const searchText = (route: EndpointRoute) =>
 >
     <div class="ref ep">
         <p class="ep-coverage">
-            <strong>{counts.withMethod}</strong> of {counts.routes} routes have a Fluxerly method.{" "}
-            {
-                counts.typedCall > 0 && restCall ? (
+            <strong>{counts.withMethod}</strong> of {counts.routes} routes have a Fluxerly method{extraParts.length > 0 && ". "}
+            {extraParts.map((part, index) => {
+                const separator = index === 0 ? "" : index === extraParts.length - 1 ? ", and " : ", "
+                return (
                     <>
-                        <strong>{counts.typedCall}</strong> more work through{" "}
-                        <a href={restCall.url}><Code text={restCall.name} /></a>
-                        {counts.rest > 0 && (
+                        {separator}
+                        {part.kind === "typedCall" && restCall ? (
                             <>
-                                , and <strong>{counts.rest}</strong> through{" "}
+                                <strong>{part.count}</strong> {index === 0 ? "more work through " : "through "}
+                                <a href={restCall.url}><Code text={restCall.name} /></a>
+                            </>
+                        ) : part.kind === "rest" ? (
+                            <>
+                                <strong>{part.count}</strong> {index === 0 ? "more work through " : "through "}
                                 <a href={rest.url}><Code text={rest.name} /></a>
+                            </>
+                        ) : (
+                            <>
+                                <strong>{part.count}</strong>{" "}
+                                {part.count === 1 ? "requires community ownership" : "require community ownership"}
                             </>
                         )}
                     </>
-                ) : (
-                    <>
-                        <strong>{counts.rest}</strong> more work through{" "}
-                        <a href={rest.url}><Code text={rest.name} /></a>
-                    </>
                 )
-            }
+            })}
         </p>
         <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through client.rest.call or client.rest.request and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though client.rest.request can still send them</p>
 

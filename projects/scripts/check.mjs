@@ -15,7 +15,19 @@ import { cpuBudget } from "./concurrency.mjs"
 const workspace = fileURLToPath(new URL("../", import.meta.url))
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url))
 
-/** @typedef {{ name: string, group: string, folder: string, script: string, after?: string[], alone?: boolean, weight?: number, priority?: number }} Step */
+/**
+ * @typedef {{
+ *   name: string,
+ *   group: string,
+ *   folder: string,
+ *   script?: string,
+ *   node?: string[],
+ *   after?: string[],
+ *   alone?: boolean,
+ *   weight?: number,
+ *   priority?: number,
+ * }} Step
+ */
 
 /** @type {Step[]} */
 const steps = [
@@ -76,6 +88,14 @@ const steps = [
     { name: "workspace unused", group: "contributions", folder: ".", script: "lint:unused", weight: 1, priority: 30 },
     { name: "repo dashes", group: "contributions", folder: ".", script: "lint:dashes", weight: 1, priority: 30 },
     { name: "docs links", group: "contributions", folder: ".", script: "lint:docs-links", weight: 1, priority: 30 },
+    {
+        name: "agent docs sync",
+        group: "contributions",
+        folder: ".",
+        node: ["scripts/sync-agent-docs.mjs", "--check"],
+        weight: 1,
+        priority: 30,
+    },
     { name: "release", group: "release", folder: "release", script: "test", weight: 2, priority: 40 },
     { name: "release format", group: "release", folder: "release", script: "format:check", weight: 1, priority: 35 },
     { name: "release unused", group: "release", folder: "release", script: "lint:unused", weight: 1, priority: 35 },
@@ -174,23 +194,38 @@ const steps = [
 ]
 
 /**
- * @param {string} script
+ * @param {Step} step
  * @param {string} cwd
  * @param {NodeJS.ProcessEnv} [extraEnv]
  */
-function run(script, cwd, extraEnv = {}) {
-    // Inside pnpm, npm_execpath is pnpm's own entry, which starts without a shell on every platform
-    const pnpm = process.env.npm_execpath
-    const [command, args] = pnpm?.endsWith(".js") || pnpm?.endsWith(".cjs") ? [process.execPath, [pnpm]] : ["pnpm", []]
+function run(step, cwd, extraEnv = {}) {
+    /** @type {string} */
+    let command
+    /** @type {string[]} */
+    let spawnArgs
+    let shell = false
+    if (step.node) {
+        command = process.execPath
+        spawnArgs = step.node
+    } else {
+        if (!step.script) throw new Error(`Check step ${step.name} must define script or node`)
+        // Inside pnpm, npm_execpath is pnpm's own entry, which starts without a shell on every platform
+        const pnpm = process.env.npm_execpath
+        const [runner, runnerArgs] =
+            pnpm?.endsWith(".js") || pnpm?.endsWith(".cjs") ? [process.execPath, [pnpm]] : ["pnpm", []]
+        command = runner
+        spawnArgs = [...runnerArgs, "run", step.script]
+        shell = command === "pnpm" && process.platform === "win32"
+    }
     return new Promise((done) => {
-        const child = spawn(command, [...args, "run", script], {
+        const child = spawn(command, spawnArgs, {
             cwd,
             env: {
                 ...process.env,
                 ...extraEnv,
                 FORCE_COLOR: process.env.FORCE_COLOR ?? (process.stdout.isTTY ? "1" : "0"),
             },
-            shell: command === "pnpm" && process.platform === "win32",
+            shell,
             windowsHide: true,
         })
         /** @type {Buffer[]} */
@@ -206,7 +241,10 @@ function run(script, cwd, extraEnv = {}) {
 const seconds = (ms) => `${Math.round(ms / 1000)}s`
 
 /** The command that runs one step again, from the workspace folder @param {Step} step */
-const commandOf = (step) => `pnpm ${step.folder === "." ? "" : `--dir ${step.folder} `}run ${step.script}`
+export const commandOf = (step) =>
+    step.node
+        ? `node ${step.node.join(" ")}`
+        : `pnpm ${step.folder === "." ? "" : `--dir ${step.folder} `}run ${step.script}`
 
 // Lines that only report that a script exited or that something passed, so they never say what went wrong
 const exitNoise = /^(>|ELIFECYCLE|WARN|Command failed|.*exit code \d+|[✓✔√])|^\s*$/
@@ -263,14 +301,20 @@ export function stepResources(step, total, processEnv = process.env) {
     return { need, exclusive: false, env }
 }
 
-/** @param {string[]} groups */
-async function check(groups) {
+/**
+ * Selects the check steps for the given groups, or every non-public step when none are requested
+ * @param {string[]} groups
+ */
+export function selectedSteps(groups) {
     const unknown = groups.filter((group) => !steps.some((step) => step.group === group))
     if (unknown.length > 0)
         throw new Error(`Unknown check group ${unknown.join(", ")}. Groups: contributions, release, sdk, web, public`)
-    const selected = steps.filter((step) =>
-        groups.length === 0 ? step.group !== "public" : groups.includes(step.group),
-    )
+    return steps.filter((step) => (groups.length === 0 ? step.group !== "public" : groups.includes(step.group)))
+}
+
+/** @param {string[]} groups */
+async function check(groups) {
+    const selected = selectedSteps(groups)
     const names = new Set(selected.map((step) => step.name))
     const started = Date.now()
     // Every step's result exists before any step starts, so a step waits for the steps it needs wherever they are listed
@@ -326,9 +370,7 @@ async function check(groups) {
         const { need, exclusive, env } = stepResources(step, total)
         await slot(need, exclusive, step.priority ?? 0)
         const from = Date.now()
-        const { code, output } = await run(step.script, resolve(workspace, step.folder), env).finally(() =>
-            release(need),
-        )
+        const { code, output } = await run(step, resolve(workspace, step.folder), env).finally(() => release(need))
         const ms = Date.now() - from
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${step.name}  ${seconds(ms)}`)
         report.set(step.name, {
@@ -414,12 +456,23 @@ export function changedGroups(files = changedFiles()) {
             file.startsWith("skills/") ||
             file.startsWith("projects/scripts/") ||
             file.startsWith("projects/.changeset/") ||
+            file === "projects/sdk/agents/SKILL.md" ||
             /^(?:AGENTS|REVIEW)\.md$/.test(file)
         )
             groups.add("contributions")
         if (file.startsWith("projects/release/") || file.startsWith("projects/.changeset/")) groups.add("release")
-        if (file.startsWith("projects/sdk/") || /^projects\/(?:cspell|pnpm-)/.test(file)) groups.add("sdk")
-        if (file.startsWith("projects/web/")) groups.add("web")
+        if (
+            file.startsWith("projects/sdk/") ||
+            /^projects\/(?:cspell|pnpm-)/.test(file) ||
+            /^projects\/scripts\/sync-agent-docs\.(?:mjs|d\.mts)$/.test(file)
+        )
+            groups.add("sdk")
+        if (
+            file.startsWith("projects/web/") ||
+            file === "projects/sdk/agents/SKILL.md" ||
+            /^projects\/scripts\/sync-agent-docs\.(?:mjs|d\.mts)$/.test(file)
+        )
+            groups.add("web")
     }
     if (groups.size === 0) groups.add("contributions")
     return [...groups]

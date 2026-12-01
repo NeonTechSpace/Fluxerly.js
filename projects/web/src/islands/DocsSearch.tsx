@@ -387,6 +387,7 @@ export default function DocsSearch() {
                         ref={input}
                         type="search"
                         placeholder="Search guides and reference"
+                        aria-label="Search guides and reference"
                         value={query}
                         onChange={(event) => {
                             enter.clear()

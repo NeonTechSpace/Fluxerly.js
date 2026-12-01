@@ -45,7 +45,9 @@ The result is less infrastructure to build, with testing, diagnostics and produc
 
 ## Voice
 
-Fluxerly waits for Fluxer's new voice system and does not support voice over LiveKit. Fluxer is replacing LiveKit with its own voice system, which should arrive soon, and bot voice will come with it. Until then, voice states, member voice controls such as move, mute, deafen and disconnect, voice notes, and audio or video attachments work
+Gateway voice signaling works today through `client.voice` (`join`, `leave`, `updateState`) with typed `voiceServerUpdate` grants, `voiceSignal` relays, `voiceStateUpdate` and `voiceStateSnapshot` events, and opcode 12 `gatewayError` refusals, while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (move, mute, deafen and disconnect), voice notes, and audio or video attachments also work out of the box
+
+Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer. Applications that need live media today can pass the typed `voiceServerUpdate` credentials directly to their own media client
 
 ## Install
 

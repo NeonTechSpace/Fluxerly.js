@@ -52,15 +52,15 @@ Both use the queue, rate limits, deadline and logging of the named methods. Logs
 
 ## Read an event without a type
 
-Every gateway event also arrives as the `raw` event, in the form Fluxer sent it. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code. This one notices when the bot's own membership of a thread changes:
+Every gateway event also arrives as the `raw` event, in the form Fluxer sent it. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code. This one reads the unread post counts Fluxer sends in `FORUM_UNREADS`:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
 
-export function watchOwnThreadMembership(client: Client) {
+export function watchForumUnreads(client: Client) {
     return client.on("raw", (dispatch) => {
-        if (!dispatch.documented || dispatch.t !== "THREAD_MEMBER_UPDATE") return
-        console.log(`The bot's membership of thread ${dispatch.d.id} in guild ${dispatch.d.guild_id} changed`)
+        if (!dispatch.documented || dispatch.t !== "FORUM_UNREADS") return
+        console.log(`Forum ${dispatch.d.channel_id} reported ${dispatch.d.threads.length} posts`)
     })
 }
 ```
@@ -87,6 +87,6 @@ At the reviewed Fluxer commit the gateway sends `VOICE_PERMISSION_DENIED`, `VOIC
 
 ## Send a gateway command without a method
 
-The `client.gateway.send` method sends an outgoing gateway command that has no method. [Core concepts](/docs/core-concepts/#gateway-and-rest) explains how it shares pacing with the SDK's own commands. When Fluxer refuses a Voice State Update sent this way, the answer is a [Gateway Error frame](/docs/raw-requests-and-events/#read-a-refused-voice-join)
+The `client.gateway.send` method sends an outgoing gateway command that has no dedicated method, such as opcode 28 (`REQUEST_FORUM_UNREADS`). [Core concepts](/docs/core-concepts/#gateway-and-rest) explains how it shares pacing with the SDK's own commands. For standard Voice State Update signaling (opcode 4), use [`client.voice`](/docs/api/js-ts/client-and-lifecycle/#voice) instead, which routes to the community's owning shard and keeps `gateway.ignoredEvents: "auto"` active. When Fluxer refuses a voice join sent through `client.voice` or a raw opcode 4 frame, the answer is a [Gateway Error frame](/docs/raw-requests-and-events/#read-a-refused-voice-join)
 
-The Effect API has the same `client.rest.call` and `client.rest.request` methods and `raw` and `gatewayError` events
+The Effect API has the same `client.rest.call`, `client.rest.request`, `client.gateway.send` and `client.voice` methods, and the same `raw` and `gatewayError` events

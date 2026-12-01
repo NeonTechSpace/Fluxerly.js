@@ -190,7 +190,7 @@ Set `explicitMedia: true` on an attachment to mark it as sensitive, next to `spo
 
 On a received attachment, the explicit-media mark is `(attachment.flags & (1 << 4)) !== 0`. It can be present even when `attachment.nsfw` is false or absent
 
-A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It has nothing to do with voice channels, which the SDK does not connect to. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
+A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It is separate from live voice channels, where `client.voice` handles gateway signaling while built-in audio transport waits for Fluxer's upcoming native voice engine. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
 
 ```ts
 import { MessageFlags, voiceWaveform, type Client } from "@neontechspace/fluxerly"

@@ -4,16 +4,16 @@
 
 Public interface additions and type refinements for callers implementing or faking SDK interfaces, each with the code it affects and how to migrate:
 
-- `Client` (both default and Effect APIs) adds required `voice: Voice` and `onMany(events, handler, options?)`
-  Affected: Code that implements or fakes the `Client` interface
-  Migration: Implement `voice` and `onMany` on custom `Client` fakes, or use `createTestClient` from `@neontechspace/fluxerly/testing` or `@neontechspace/fluxerly/effect/testing`
+- `Client` (both default and Effect APIs) adds required `voice: Voice` and `onMany(events, handler, options?)`, with `const K extends EventName` as the first type parameter on Effect `client.onMany` (matching `client.on`)
+  Affected: Code that implements or fakes the `Client` interface, or passes explicit type arguments to Effect `client.onMany`
+  Migration: Implement `voice` and `onMany` on custom `Client` fakes (or use `createTestClient` from `@neontechspace/fluxerly/testing` or `@neontechspace/fluxerly/effect/testing`), and pass the event name union first when supplying explicit type arguments to Effect `client.onMany`
 - `CurrentBotApplication` adds required `fetchPublic(applicationId, options?)`, and `BotApplicationOperation` adds `"application.fetchPublic"`
   Affected: Code that implements or fakes `CurrentBotApplication`, or switches exhaustively over `BotApplicationOperation`
   Migration: Implement `fetchPublic` on custom `CurrentBotApplication` fakes and handle `"application.fetchPublic"` in `BotApplicationOperation` switches
 - `GatewayCommands` adds required `fetchBot(options?)`
   Affected: Code that implements or fakes `GatewayCommands`
   Migration: Implement `fetchBot` on custom `GatewayCommands` fakes
-- `Messages` adds required `confirm(channelId, input, options)`, and `PrefixCommandContext` and `NativePrefixCommandContext` add required `confirm(input, options?)`
+- `Messages` adds required `confirm(channelId, input, options)`, and `PrefixCommandContext` (shared name in both default and Effect entry points) adds required `confirm(input, options?)`
   Affected: Code that implements or fakes `Messages` or constructs command context objects directly
   Migration: Implement `confirm` on custom `Messages` fakes and command context fixtures
 - `OAuthClient` adds required `request(accessToken, input, options?)`, `oauth` adds `createState()`, and `OAuthOperation` adds `"oauth.request"`
@@ -25,12 +25,12 @@ Public interface additions and type refinements for callers implementing or faki
 - `ScheduledTask` in the default API adds required `[Symbol.dispose]()` (`Disposable`)
   Affected: Code that implements or fakes `ScheduledTask`
   Migration: Add `[Symbol.dispose]()` delegating to `close()` on custom `ScheduledTask` fakes
-- `Guards` adds required `requireBotPermissions`, `requireRoles`, `guildOwnerOnly` and `canManage`, and built-in community guards return `BuiltInCommandGuard<GuildMessageRefinement>` narrowing `context.message.guildId` to `string`
-  Affected: Code that implements or fakes `Guards` or assigns a built-in guard to a custom invariant signature incompatible with `BuiltInCommandGuard`
-  Migration: Implement the four new guard factories on custom `Guards` fakes and type custom guard variables with `PrefixCommandGuard` or `BuiltInCommandGuard`
-- `EventMap`, `EventName` and `EventInvocation` add `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"`, `Operation` adds `GatewayOperation`, `VoiceOperation`, `"onMany"` and `"confirm"`, `DefectReason` adds `GatewayOperationError` and `VoiceError`, `ConfigurationError["field"]` adds `"confirmOptions"`, `"approveEmoji"`, `"cancelEmoji"`, `"includeRemovals"`, `"embed"` and `"tts"`, and `NotFoundResource` adds `"ban"`
+- `Guards` adds required `requireBotPermissions`, `requireRoles`, `guildOwnerOnly` and `canManage`, adds optional `options?: GuardCacheOptions` to `requirePermissions(names, options?)`, and returns `BuiltInCommandGuard<GuildMessageRefinement>` in the default API or 3-parameter `BuiltInCommandGuard<E, R, GuildMessageRefinement>` in the Effect API for built-in community guards narrowing `context.message.guildId` to `string`
+  Affected: Code that implements or fakes `Guards`, assigns a built-in guard to a custom invariant signature incompatible with `BuiltInCommandGuard`, or passes `guards.requirePermissions` where a single-argument function signature is required
+  Migration: Implement the four new guard factories and optional `GuardCacheOptions` parameter on custom `Guards` fakes, and type custom guard variables with `PrefixCommandGuard` or `BuiltInCommandGuard` (`BuiltInCommandGuard<E, R, Narrow>` in `@neontechspace/fluxerly/effect`)
+- `EventMap`, `EventName` and `EventInvocation` add `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"`, `Operation` adds `GatewayOperation`, `VoiceOperation`, `"onMany"` and `"confirm"`, `DefectReason` (`DefectReason["failure"]`) adds `GatewayOperationError`, `GatewaySendError`, `RestRequestError` and `VoiceError` (with `GatewaySendError` also included in `OperationFailure`), `ConfigurationError["field"]` adds `"confirmOptions"`, `"approveEmoji"`, `"cancelEmoji"`, `"includeRemovals"`, `"embed"` and `"tts"`, and `NotFoundResource` adds `"ban"`
   Affected: Exhaustive `switch` statements or mapped records over `EventName`, `EventInvocation`, `Operation`, `DefectReason`, `ConfigurationError["field"]` or `NotFoundResource`
-  Migration: Handle `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"` in exhaustive event switches, `GatewayOperation`, `VoiceOperation`, `"onMany"` and `"confirm"` in exhaustive operation switches, `GatewayOperationError` and `VoiceError` in exhaustive defect switches, the new `ConfigurationError["field"]` literals in exhaustive field switches, and `"ban"` in exhaustive `NotFoundResource` switches
+  Migration: Handle `"threadMemberUpdate"`, `"voiceServerUpdate"` and `"voiceSignal"` in exhaustive event switches, `GatewayOperation`, `VoiceOperation`, `"onMany"` and `"confirm"` in exhaustive operation switches, `GatewayOperationError`, `GatewaySendError`, `RestRequestError` and `VoiceError` in exhaustive defect switches, the new `ConfigurationError["field"]` literals in exhaustive field switches, and `"ban"` in exhaustive `NotFoundResource` switches
 - `PermissionBitHelpers` adds required `overwrite(input)`, and `HelperError["operation"]` adds `"permissionBits.overwrite"` and `"format.escapeMarkdown"`
   Affected: Code that implements or fakes `PermissionBitHelpers` or switches exhaustively over `HelperError["operation"]`
   Migration: Implement `overwrite` on custom `PermissionBitHelpers` fakes and handle `"permissionBits.overwrite"` and `"format.escapeMarkdown"` in exhaustive `HelperError` switches

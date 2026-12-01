@@ -2,6 +2,7 @@
 // section of the right page a query opens. A small index stands in for Pagefind: It finds the pages that hold every
 // word of a query, each word as typed or as the start of a longer word, as Pagefind does
 import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 import { answer, correction, headingKey, type PagefindApi, type PagefindResult, type SearchCopies } from "../src/lib/docs-search.ts"
 import { synonymVariants, synonyms } from "../src/lib/search-synonyms.ts"
@@ -314,4 +315,16 @@ test("a JavaScript & TypeScript entry comes before its Effect twin, also in a co
     const found = await answer("colector", () => false, copies(pages))
     assert.equal(found?.readAs, "collector")
     assert.equal(found?.hits[0]?.url, "/docs/api/js-ts/collecting/#collector", `Results: ${found?.hits.map((hit) => hit.url).join(", ")}`)
+})
+
+test("the built docs search combobox input has an accessible name", () => {
+    const builtPath = new URL("../dist/docs/index.html", import.meta.url)
+    assert.ok(existsSync(builtPath), "Build the site first: the check reads the built docs overview in dist")
+    const html = readFileSync(builtPath, "utf8")
+    const inputs = [...html.matchAll(/<input\b[^>]*>/g)].map((match) => match[0])
+    const combobox = inputs.find((tag) => /\brole="combobox"/.test(tag))
+    assert.ok(combobox, "Expected a rendered search input with role=\"combobox\" in dist/docs/index.html")
+    assert.match(combobox, /\btype="search"/)
+    const ariaLabel = /\baria-label="([^"]+)"/.exec(combobox)
+    assert.ok(ariaLabel && ariaLabel[1]!.trim().length > 0, `Combobox input must declare a non-empty aria-label: ${combobox}`)
 })

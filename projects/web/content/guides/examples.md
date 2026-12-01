@@ -76,7 +76,7 @@ Five prefix commands for moderators:
 - `!tempban @member 7d reason` bans a member for 1 minute to 2 years
 - `!clear 20` deletes up to 20 recent messages in the channel
 
-Each reason is optional. Each command has a [guard](/docs/glossary/#guard) that checks the moderator's own permission. The `!timeout`, `!kick`, `!ban` and `!tempban` commands also check role hierarchy through `members.fetchCanManage`, with the moderator's ID as `actorUserId`. When a command fails, a [middleware](/docs/glossary/#middleware) function tells the moderator without showing error details in the channel
+Each reason is optional. Each command has a [guard](/docs/glossary/#guard) that checks the moderator's own permission. The `!timeout`, `!kick`, `!ban` and `!tempban` commands also check that both the moderator and the bot outrank the target member through `afterParse: guards.canManage("member")`. When a command fails, a [middleware](/docs/glossary/#middleware) function tells the moderator without showing error details in the channel
 
 - Variables: `FLUXER_BOT_TOKEN`
 - Bot permissions: `ViewChannel`, `SendMessages`, `ReadMessageHistory`, `ModerateMembers`, `KickMembers`, `BanMembers` and `ManageMessages`. The bot's highest role must also rank above the members it acts on

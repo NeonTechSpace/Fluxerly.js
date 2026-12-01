@@ -38,6 +38,6 @@ const accent = "cyan"
             <p>Each gateway event the bot receives also arrives as the <code class="inline-code">raw</code> event, as Fluxer sent it. When <code class="inline-code">documented</code> is true, comparing <code class="inline-code">t</code> with a dispatch type gives <code class="inline-code">d</code> that type's documented fields, so a misspelled field fails to compile</p>
             <p>The types come from Fluxer's gateway documentation and check nothing at runtime. A dispatch type the documentation does not describe still arrives, with <code class="inline-code">documented: false</code> and a <code class="inline-code">d</code> to validate</p>
         </Fragment>
-        <CodePanel file="TypeScript" label="Notice when the bot's own thread membership changes" code={rawEvent} />
+        <CodePanel file="TypeScript" label="Read unread post counts from a raw FORUM_UNREADS dispatch" code={rawEvent} />
     </Scene>
 </FeaturePage>

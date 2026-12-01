@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { mock, test } from "node:test"
 import ts from "typescript"
-import { endpointView } from "../src/lib/endpoint-view.ts"
+import { coverageParts, endpointView } from "../src/lib/endpoint-view.ts"
 import { botSurface, docsPage, docsPagePath, endpointMap, fallbackOf, readDocs, referenceResolver, routeCallers, routeKey, sidebarPages, specOperations, typedRestRoutes } from "../scripts/docs/endpoints.mjs"
 import { download, fluxerSource } from "../scripts/docs/fluxer-source.mjs"
 import { RouteAnalyzer, objectMembers, returnedObject, routeTemplate, tableEntries, HOLE_ANY, HOLE_SEGMENT } from "../scripts/docs/sdk-routes.mjs"
@@ -585,4 +585,40 @@ test("routes without a dedicated method that appear in RestRoutes map to Typed C
     const view = endpointView(map.areas as { routes: { methods: unknown[]; fallback?: string }[] }[])
     assert.equal(view.counts.typedCall, 1)
     assert.equal(view.counts.rest, 0)
+})
+
+test("coverage headline parts always sum to counts.routes, including owner-only routes and built output", () => {
+    const cases = [
+        { counts: { routes: 152, withMethod: 135, typedCall: 15, rest: 0, ownerOnly: 2, hidden: 73 }, hasRestCall: true, expected: [{ kind: "typedCall", count: 15 }, { kind: "ownerOnly", count: 2 }] },
+        { counts: { routes: 152, withMethod: 135, typedCall: 15, rest: 0, ownerOnly: 2, hidden: 73 }, hasRestCall: false, expected: [{ kind: "rest", count: 15 }, { kind: "ownerOnly", count: 2 }] },
+        { counts: { routes: 155, withMethod: 135, typedCall: 15, rest: 3, ownerOnly: 2, hidden: 70 }, hasRestCall: true, expected: [{ kind: "typedCall", count: 15 }, { kind: "rest", count: 3 }, { kind: "ownerOnly", count: 2 }] },
+        { counts: { routes: 135, withMethod: 135, typedCall: 0, rest: 0, ownerOnly: 0, hidden: 10 }, hasRestCall: true, expected: [] },
+    ]
+    for (const item of cases) {
+        const parts = coverageParts(item.counts, item.hasRestCall)
+        assert.deepEqual(parts, item.expected)
+        const total = item.counts.withMethod + parts.reduce((sum, part) => sum + part.count, 0)
+        assert.equal(total, item.counts.routes)
+    }
+
+    const generated = JSON.parse(readFileSync(new URL("../content/reference/endpoints.json", import.meta.url), "utf8"))
+    const { counts } = endpointView(generated.areas as { routes: { methods: unknown[]; fallback?: string }[] }[])
+    const parts = coverageParts(counts, Boolean(generated.restCall))
+    assert.equal(counts.withMethod + parts.reduce((sum, part) => sum + part.count, 0), counts.routes)
+
+    const builtPath = new URL("../dist/docs/api/endpoints/index.html", import.meta.url)
+    assert.ok(existsSync(builtPath), "Build the site first: the check reads the built endpoints page in dist")
+    const html = readFileSync(builtPath, "utf8")
+    const coverage = /<p class="ep-coverage"[^>]*>([\s\S]*?)<\/p>/.exec(html)
+    assert.ok(coverage, "Expected an ep-coverage headline paragraph in dist/docs/api/endpoints/index.html")
+    const totalMatch = /of\s+(\d+)\s+routes\s+have a Fluxerly method/.exec(coverage[1]!)
+    assert.ok(totalMatch, `Could not read total route count from headline: ${coverage[1]}`)
+    const headlineTotal = Number(totalMatch[1])
+    const buckets = [...coverage[1]!.matchAll(/<strong[^>]*>(\d+)<\/strong>/g)].map((match) => Number(match[1]))
+    assert.ok(buckets.length >= 1 && headlineTotal > 0)
+    assert.equal(
+        buckets.reduce((sum, count) => sum + count, 0),
+        headlineTotal,
+        `Headline buckets [${buckets.join(" + ")}] must equal total ${headlineTotal}`,
+    )
 })

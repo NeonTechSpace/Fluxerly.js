@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { changedFiles, changedGroups, stepResources } from "../../scripts/check.mjs"
+import { changedFiles, changedGroups, commandOf, selectedSteps, stepResources } from "../../scripts/check.mjs"
 import { checkDocument } from "../../scripts/docs-links.mjs"
 import { scanEmDashes } from "../../scripts/em-dashes.mjs"
 import {
@@ -136,8 +136,23 @@ test("changedGroups marks shared workspace manifests and lint config as affectin
     assert.deepEqual(changedGroups(["projects/release/upstream.js"]), ["release"])
     assert.deepEqual(changedGroups(["docs/REPOSITORY.md"]), ["contributions"])
     assert.deepEqual(changedGroups(["skills/fluxerly/SKILL.md"]), ["contributions"])
+    assert.deepEqual(changedGroups(["projects/scripts/sync-agent-docs.mjs"]).sort(), ["contributions", "sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/scripts/sync-agent-docs.d.mts"]).sort(), ["contributions", "sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/sdk/agents/SKILL.md"]).sort(), ["contributions", "sdk", "web"])
     assert.deepEqual(changedGroups(["projects/.changeset/note.md"]).sort(), ["contributions", "release"])
     assert.deepEqual(changedGroups([]), [])
+
+    // Skills and agent-doc sync script edits must run the sync drift check via the contributions group
+    for (const file of [
+        "skills/fluxerly/SKILL.md",
+        "projects/scripts/sync-agent-docs.mjs",
+        "projects/sdk/agents/SKILL.md",
+    ]) {
+        const selected = selectedSteps(changedGroups([file]))
+        const syncStep = selected.find((step) => step.name === "agent docs sync")
+        assert.ok(syncStep, `${file} must schedule the agent docs sync drift check`)
+        assert.equal(commandOf(syncStep), "node scripts/sync-agent-docs.mjs --check")
+    }
 })
 
 test("changedFiles includes committed branch changes since merge-base with main plus uncommitted and untracked files", (t) => {

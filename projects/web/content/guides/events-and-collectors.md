@@ -114,7 +114,7 @@ A hook that throws or rejects reports every waiting event of that key as a failu
 
 ## Follow threads
 
-Five events report [threads](/docs/threads/). The `threadCreate` event arrives when a thread is created and also when the bot joins or is added to an existing thread, so check `isNewlyCreated` to react only to new threads
+Six events report [threads](/docs/threads/). The `threadCreate` event arrives when a thread is created and also when the bot joins or is added to an existing thread, so check `isNewlyCreated` to react only to new threads
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -126,9 +126,7 @@ export function welcomeNewThreads(client: Client) {
 }
 ```
 
-The other four are `threadUpdate`, with the thread after a change such as a rename, archive or lock, `threadDelete`, with the deleted thread's ID and parent, `threadListSync`, with the bot's active threads after Fluxer replaced them for a community or some of its channels, and `threadMembersUpdate`, with the accounts that joined or left a thread
-
-Fluxer also reports changes to the bot's own membership of a thread, which have no typed event. Read them from the [raw event](/docs/raw-requests-and-events/#read-an-event-without-a-type) as `THREAD_MEMBER_UPDATE`, whose `d` has Fluxer's documented thread member fields once `documented` is true
+The other five are `threadUpdate`, with the thread after a change such as a rename, archive or lock, `threadDelete`, with the deleted thread's ID and parent, `threadListSync`, with the bot's active threads after Fluxer replaced them for a community or some of its channels, `threadMemberUpdate`, with changes to the bot's own membership of a thread, and `threadMembersUpdate`, with the accounts that joined or left a thread
 
 Deleting a text, announcement, forum or media channel also deletes its threads, and Fluxer sends no `threadDelete` for them. To notice that, handle `guildChannelDelete` and treat every thread whose `parentId` is the deleted channel as gone
 
