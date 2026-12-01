@@ -14,9 +14,11 @@ minimumReleaseAgeExclude:
   - wrangler@4.168.0
   - '@types/node@26.6.7'
 overrides:
-  # TypeDoc 0.28 allows only minimatch 10, which every advisory below 11.0.1 covers. Its patch below replaces the one call
+  # TypeDoc 0.28 allows only minimatch 10, which every advisory below 11.0.8 covers. Its patch below replaces the one call
   # minimatch 11 removed
-  typedoc>minimatch: 11.0.1
+  typedoc>minimatch: 11.0.9
+  # Miniflare 5.20261123.1-beta pins ws 8.21.0, which has a high-severity pong memory DoS advisory fixed in 8.23.0
+  miniflare>ws: 8.23.0
 patchedDependencies:
   # Uses minimatch 11's partial match where TypeDoc 0.28.20 calls the removed matchOne. Drop it with the override above
   typedoc@0.28.20: patches/typedoc@0.28.20.patch
