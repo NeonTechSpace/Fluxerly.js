@@ -11,10 +11,11 @@ import { spawn } from "node:child_process"
 import {
     constants as fsConstants,
     accessSync,
-    chmodSync,
     closeSync,
     existsSync,
+    fchmodSync,
     fstatSync,
+    lstatSync,
     mkdirSync,
     mkdtempSync,
     openSync,
@@ -26,11 +27,11 @@ import {
     writeFileSync,
 } from "node:fs"
 import { arch, homedir, platform as osPlatform, release as osRelease, tmpdir } from "node:os"
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliTheme, stripAnsi, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import { createCliErrorWriter, createCliTheme, stripAnsi, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import {
     errorCodes,
     logCodes,
@@ -38,8 +39,18 @@ import {
     type ErrorCodeEntry,
     type LogCodeEntry,
 } from "./code-catalogue.js"
-import { collectProjectFacts, type DoctorCheck, type DoctorStatus, type ProjectFacts } from "./doctor-command.js"
+import {
+    collectProjectFacts,
+    dependencyRange,
+    readJsonc,
+    redactHomePath,
+    type DoctorCheck,
+    type DoctorStatus,
+    type ProjectFacts,
+} from "./doctor-command.js"
 import { maskText, maskedMessage } from "./masking.js"
+
+export { redactHomePath }
 
 export type TriageAgentId = "antigravity" | "claude" | "codex" | "opencode" | "t3code"
 export type TriageAgentOption = TriageAgentId | "other"
@@ -543,27 +554,6 @@ function isWindowsDrivePath(value: string): boolean {
     return /^[A-Za-z]:[/\\]/.test(value)
 }
 
-/** Replace the user's home directory prefix with `~` so triage context never leaks usernames */
-export function redactHomePath(target: string, home: string): string {
-    if (!home) return target
-    const normalizedHome = home.replace(/[/\\]+$/, "")
-    if (!normalizedHome || normalizedHome === "/" || /^[A-Za-z]:$/.test(normalizedHome)) return target
-    if (isWindowsDrivePath(normalizedHome)) {
-        const homeLower = normalizedHome.replaceAll("\\", "/").toLowerCase()
-        const targetLower = target.replaceAll("\\", "/").toLowerCase()
-        if (targetLower === homeLower) return "~"
-        const sep = target[normalizedHome.length]
-        if (targetLower.startsWith(homeLower) && (sep === "/" || sep === "\\"))
-            return `~${target.slice(normalizedHome.length)}`
-        return target
-    }
-    if (target === normalizedHome) return "~"
-    const sep = target[normalizedHome.length]
-    if (target.startsWith(normalizedHome) && (sep === "/" || sep === "\\"))
-        return `~${target.slice(normalizedHome.length)}`
-    return target
-}
-
 /**
  * Redact home directory appearances inside arbitrary text, stack traces, JSON strings and ESM `file://` URLs
  * while enforcing path boundaries so sibling usernames such as `/home/alice2` are never corrupted
@@ -782,7 +772,8 @@ function readRedactedStreamTail(
     | { readonly ok: true; readonly excerpt: string; readonly redactedFull: string; readonly truncated: boolean }
     | { readonly ok: false; readonly message: string }
 > {
-    if ((stream as { readonly readableEnded?: boolean }).readableEnded === true) {
+    const streamState = stream as { readonly readableEnded?: boolean; readonly destroyed?: boolean }
+    if (streamState.readableEnded === true || streamState.destroyed === true) {
         return Promise.resolve({ ok: true, excerpt: "", redactedFull: "", truncated: false })
     }
     return new Promise((resolveStream) => {
@@ -795,10 +786,10 @@ function readRedactedStreamTail(
             const chunk = typeof rawChunk === "string" ? Buffer.from(rawChunk, "utf8") : rawChunk
             if (chunk.length === 0) return
             if (chunk.length >= maxLogReadBytes) {
+                if (bufferedBytes > 0 || chunk.length > maxLogReadBytes) byteTruncated = true
                 chunks.length = 0
                 chunks.push(chunk.subarray(chunk.length - maxLogReadBytes))
                 bufferedBytes = maxLogReadBytes
-                byteTruncated = true
                 return
             }
             chunks.push(chunk)
@@ -820,6 +811,7 @@ function readRedactedStreamTail(
         const cleanup = () => {
             stream.off("data", onData)
             stream.off("end", onEnd)
+            stream.off("close", onEnd)
             stream.off("error", onError)
         }
 
@@ -849,6 +841,7 @@ function readRedactedStreamTail(
 
         stream.on("data", onData)
         stream.once("end", onEnd)
+        stream.once("close", onEnd)
         stream.once("error", onError)
     })
 }
@@ -856,40 +849,85 @@ function readRedactedStreamTail(
 function validateOutputPath(
     filePath: string,
 ): { readonly ok: true } | { readonly ok: false; readonly message: string } {
-    if (isSensitiveLogFile(filePath))
+    const absPath = resolve(filePath)
+    if (isSensitiveLogFile(filePath) || isSensitiveLogFile(absPath))
         return {
             ok: false,
             message: `Refusing to write "${basename(filePath)}" with --out because it looks like a credential or secret file`,
         }
-    const parent = dirname(filePath)
-    if (existsSync(parent)) {
-        try {
-            const realParent = realpathSync(parent)
-            if (isSensitiveLogFile(join(realParent, basename(filePath))))
-                return {
-                    ok: false,
-                    message: `Refusing to write "${basename(filePath)}" with --out because its target looks like a credential or secret file`,
-                }
-        } catch {
-            // allow-silent: Write error is reported when attempting to write the output file
+    try {
+        const linkStats = lstatSync(absPath)
+        if (linkStats.isSymbolicLink())
+            return {
+                ok: false,
+                message: `Refusing to write "${filePath}" with --out because it is a symbolic link`,
+            }
+        if (linkStats.isDirectory())
+            return {
+                ok: false,
+                message: `Output path "${filePath}" is a directory. Pass a file path to --out`,
+            }
+        if (!linkStats.isFile())
+            return {
+                ok: false,
+                message: `Refusing to write "${filePath}" with --out because it is not a regular file`,
+            }
+    } catch (error) {
+        const errCode = (error as NodeJS.ErrnoException).code
+        if (errCode !== "ENOENT") {
+            const detail = maskedMessage(error)
+            return {
+                ok: false,
+                message: `Could not inspect output path "${filePath}"${detail ? ` (${detail})` : ""}`,
+            }
         }
     }
-    if (existsSync(filePath)) {
+
+    const missingTail: string[] = [basename(absPath)]
+    let current = dirname(absPath)
+    for (;;) {
         try {
-            const stats = statSync(filePath)
-            if (stats.isDirectory())
+            const ancestorStats = lstatSync(current)
+            if (!ancestorStats.isDirectory() && !ancestorStats.isSymbolicLink())
                 return {
                     ok: false,
-                    message: `Output path "${filePath}" is a directory. Pass a file path to --out`,
+                    message: `Output parent path "${current}" is not a directory`,
                 }
-            const realTarget = realpathSync(filePath)
-            if (isSensitiveLogFile(realTarget))
+            let realAncestor: string
+            try {
+                realAncestor = realpathSync(current)
+            } catch (error) {
+                const detail = maskedMessage(error)
                 return {
                     ok: false,
-                    message: `Refusing to write "${basename(filePath)}" with --out because it resolves to a credential or secret file`,
+                    message: `Could not resolve output directory "${current}"${detail ? ` (${detail})` : ""}`,
                 }
-        } catch {
-            // allow-silent: Write error is reported when attempting to write the output file
+            }
+            if (!statSync(realAncestor).isDirectory())
+                return {
+                    ok: false,
+                    message: `Output parent path "${current}" is not a directory`,
+                }
+            const resolvedTarget = join(realAncestor, ...missingTail)
+            if (isSensitiveLogFile(resolvedTarget))
+                return {
+                    ok: false,
+                    message: `Refusing to write "${basename(filePath)}" with --out because its resolved path looks like a credential or secret file`,
+                }
+            break
+        } catch (error) {
+            const errCode = (error as NodeJS.ErrnoException).code
+            if (errCode !== "ENOENT") {
+                const detail = maskedMessage(error)
+                return {
+                    ok: false,
+                    message: `Could not inspect output directory "${current}"${detail ? ` (${detail})` : ""}`,
+                }
+            }
+            const parent = dirname(current)
+            if (parent === current) break
+            missingTail.unshift(basename(current))
+            current = parent
         }
     }
     return { ok: true }
@@ -1107,101 +1145,6 @@ function formatDetectedCodesMarkdown(codes: readonly DetectedSdkCode[]): readonl
     return lines
 }
 
-function stripJsoncComments(raw: string): string | undefined {
-    let output = ""
-    let inString = false
-    let escaped = false
-    for (let index = 0; index < raw.length; index += 1) {
-        const ch = raw[index]!
-        const next = raw[index + 1]
-        if (inString) {
-            output += ch
-            if (escaped) escaped = false
-            else if (ch === "\\") escaped = true
-            else if (ch === '"') inString = false
-            continue
-        }
-        if (ch === '"') {
-            inString = true
-            output += ch
-            continue
-        }
-        if (ch === "/" && next === "/") {
-            index += 2
-            while (index < raw.length && raw[index] !== "\n" && raw[index] !== "\r") index += 1
-            if (index < raw.length) output += raw[index]!
-            continue
-        }
-        if (ch === "/" && next === "*") {
-            index += 2
-            let closed = false
-            while (index < raw.length) {
-                if (raw[index] === "*" && raw[index + 1] === "/") {
-                    index += 1
-                    closed = true
-                    break
-                }
-                index += 1
-            }
-            if (!closed) return undefined
-            output += " "
-            continue
-        }
-        output += ch
-    }
-    return output
-}
-
-function stripJsoncTrailingCommas(text: string): string {
-    let output = ""
-    let inString = false
-    let escaped = false
-    for (let index = 0; index < text.length; index += 1) {
-        const ch = text[index]!
-        if (inString) {
-            output += ch
-            if (escaped) escaped = false
-            else if (ch === "\\") escaped = true
-            else if (ch === '"') inString = false
-            continue
-        }
-        if (ch === '"') {
-            inString = true
-            output += ch
-            continue
-        }
-        if (ch === ",") {
-            let lookahead = index + 1
-            while (lookahead < text.length && /\s/.test(text[lookahead]!)) lookahead += 1
-            const following = text[lookahead]
-            if (following === "}" || following === "]") continue
-        }
-        output += ch
-    }
-    return output
-}
-
-function readJsoncObject(filePath: string): Record<string, unknown> | undefined {
-    try {
-        const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "")
-        const withoutComments = stripJsoncComments(raw)
-        if (withoutComments === undefined) return undefined
-        const parsed: unknown = JSON.parse(stripJsoncTrailingCommas(withoutComments))
-        return isPlainRecord(parsed) ? parsed : undefined
-    } catch {
-        // allow-silent: Malformed tsconfig.json is surfaced via doctor and redacted summary
-        return undefined
-    }
-}
-
-function lookupDependencyRange(manifest: Record<string, unknown>, name: string): string | undefined {
-    for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-        const group = manifest[field]
-        if (isPlainRecord(group) && typeof group[name] === "string") return group[name]
-    }
-    return undefined
-}
-
 function readDeclaredDependencies(
     targetProject: string,
     home: string,
@@ -1214,7 +1157,7 @@ function readDeclaredDependencies(
         const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"))
         if (!isPlainRecord(parsed)) return empty
         const readRange = (name: string): string | null => {
-            const raw = lookupDependencyRange(parsed, name)
+            const raw = dependencyRange(parsed, name)
             return raw === undefined ? null : redactInlineText(raw, home, secrets)
         }
         return {
@@ -1255,7 +1198,7 @@ function readRedactedTsConfig(
 ): RedactedTsConfig | null {
     const tsConfigPath = join(targetProject, "tsconfig.json")
     if (!existsSync(tsConfigPath)) return null
-    const parsed = readJsoncObject(tsConfigPath)
+    const parsed = readJsonc(tsConfigPath)
     if (!parsed) return { valid: false }
 
     const rawExtends = parsed.extends
@@ -1843,14 +1786,67 @@ function writeTriageSession(options: {
     }
 }
 
-function writeTriageBriefFile(filePath: string, content: string, platform: NodeJS.Platform): void {
-    mkdirSync(dirname(filePath), { recursive: true })
-    writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 })
-    if (platform !== "win32") {
-        try {
-            chmodSync(filePath, 0o600)
-        } catch {
-            // allow-silent: Existing file permissions remain best-effort on filesystems without POSIX modes
+function sanitizeDoctorChecks(
+    checks: readonly DoctorCheck[],
+    home: string,
+    secrets: readonly string[] | undefined,
+): readonly DoctorCheck[] {
+    return checks.map((check) => ({
+        ...check,
+        message: redactInlineText(check.message, home, secrets),
+        ...(check.fix === undefined ? {} : { fix: redactInlineText(check.fix, home, secrets) }),
+    }))
+}
+
+function writeTriageBriefFile(
+    filePath: string,
+    content: string,
+    platform: NodeJS.Platform,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+    const recheck = validateOutputPath(filePath)
+    if (!recheck.ok) return recheck
+    let fd: number | undefined
+    try {
+        mkdirSync(dirname(filePath), { recursive: true })
+        if (process.platform === "win32") {
+            writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 })
+            return { ok: true }
+        }
+        const flags =
+            fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_TRUNC |
+            (fsConstants.O_NOFOLLOW ?? 0) |
+            (fsConstants.O_NONBLOCK ?? 0)
+        fd = openSync(filePath, flags, 0o600)
+        if (!fstatSync(fd).isFile()) {
+            return {
+                ok: false,
+                message: `Refusing to write "${filePath}" with --out because it is not a regular file`,
+            }
+        }
+        writeFileSync(fd, content, "utf8")
+        if (platform !== "win32") {
+            try {
+                fchmodSync(fd, 0o600)
+            } catch {
+                // allow-silent: Existing file permissions remain best-effort on filesystems without POSIX modes
+            }
+        }
+        return { ok: true }
+    } catch (error) {
+        const detail = maskedMessage(error)
+        return {
+            ok: false,
+            message: `Could not write triage brief to "${filePath}"${detail ? ` (${detail})` : ""}`,
+        }
+    } finally {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd)
+            } catch {
+                // allow-silent: Closing an already-failed descriptor cannot change the write result
+            }
         }
     }
 }
@@ -1863,6 +1859,7 @@ export function findCommandOnPath(
 ): string | undefined {
     const rawPath = env.PATH ?? env.Path ?? ""
     if (!rawPath) return undefined
+    const pathDelimiter = platform === "win32" ? ";" : ":"
     const extensions =
         platform === "win32"
             ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
@@ -1870,14 +1867,22 @@ export function findCommandOnPath(
                   .map((ext) => ext.trim())
                   .filter(Boolean)
             : [""]
-    for (const dir of rawPath.split(delimiter)) {
+    for (const rawDir of rawPath.split(pathDelimiter)) {
+        const dir = platform === "win32" ? rawDir.trim().replace(/^"+|"+$/g, "") : rawDir
         if (!dir) continue
         for (const ext of extensions) {
             const candidate = join(
                 dir,
                 ext && !command.toLowerCase().endsWith(ext.toLowerCase()) ? `${command}${ext}` : command,
             )
-            if (!existsSync(candidate)) continue
+            let stats
+            try {
+                stats = statSync(candidate)
+            } catch {
+                // allow-silent: Skip missing or inaccessible PATH entries
+                continue
+            }
+            if (!stats.isFile()) continue
             if (platform === "win32") return candidate
             try {
                 accessSync(candidate, fsConstants.X_OK)
@@ -2169,7 +2174,7 @@ function formatAgnosticHandoff(options: {
         ...sessionFilePaths.map((file) => `  ${theme.cyanLight(file)}`),
         "",
         styledPromptHeading,
-        `  ${theme.ink(launchPrompt)}`,
+        `  ${launchPrompt}`,
         "",
     ].join("\n")
 }
@@ -2208,7 +2213,7 @@ function formatExitRecovery(options: {
         ...sessionFilePaths.map((file) => `  ${theme.cyanLight(file)}`),
         "",
         `${theme.bold("To retry:")} ${theme.muted(`Start \`${agent.command}\` manually or use any coding agent with:`)}`,
-        `  ${theme.ink(launchPrompt)}`,
+        `  ${launchPrompt}`,
         "",
     ].join("\n")
 }
@@ -2466,11 +2471,9 @@ function handleDirectOutputMode(options: {
     }
     if (resolvedOut === undefined) return undefined
     const brief = `${readBundledPlaybook(packageRoot)}\n\n---\n\n${formatTriageContext(contextInput)}`
-    try {
-        writeTriageBriefFile(resolvedOut, brief, platform)
-    } catch (error) {
-        const detail = maskedMessage(error)
-        writeError(`Could not write triage brief to "${resolvedOut}"${detail ? ` (${detail})` : ""}`)
+    const written = writeTriageBriefFile(resolvedOut, brief, platform)
+    if (!written.ok) {
+        writeError(written.message)
         return 1
     }
     const displayOut = redactHomePath(resolvedOut, home)
@@ -2565,20 +2568,6 @@ async function completeAgnosticHandoff(options: {
     return 0
 }
 
-function createErrorWriter(
-    errorOutput: NodeJS.WritableStream & CliStreamLike,
-    env: Readonly<Record<string, string | undefined>>,
-    platform: NodeJS.Platform,
-): (message: string) => void {
-    const errTheme = createCliTheme(errorOutput, { env, platform })
-    return (message: string) =>
-        errorOutput.write(
-            errTheme.capabilities.color === "none"
-                ? `${message}\n`
-                : `${errTheme.error(`${errTheme.symbols.fail} ${message}`)}\n`,
-        )
-}
-
 function prepareAgentSession(options: {
     readonly triageOptions: TriageOptions
     readonly resolvedOut: string | undefined
@@ -2615,7 +2604,7 @@ export async function runTriage(
     const platform = environment.platform ?? osPlatform()
     const nodeVersion = environment.nodeVersion ?? process.versions.node
     const home = environment.homedir ?? homedir()
-    const writeError = createErrorWriter(environment.errorOutput, env, platform)
+    const writeError = createCliErrorWriter(environment.errorOutput, { env, platform })
 
     const parsed = parseTriageArguments(args)
     if (parsed.ok === "help") return "help"
@@ -2666,7 +2655,14 @@ export async function runTriage(
     }
     const { logExcerpt } = logLoaded
 
-    const facts = collectProjectFacts(targetProject, environment.packageRoot, nodeVersion, { readEnvFile: false })
+    const rawFacts = collectProjectFacts(targetProject, environment.packageRoot, nodeVersion, { readEnvFile: false })
+    const facts: ProjectFacts = {
+        ...rawFacts,
+        doctor: {
+            ...rawFacts.doctor,
+            checks: sanitizeDoctorChecks(rawFacts.doctor.checks, home, secrets),
+        },
+    }
     const extraFacts = collectExtraProjectFacts(targetProject, home, env, secrets)
     const theme = createCliTheme(environment.output, { env, platform })
 

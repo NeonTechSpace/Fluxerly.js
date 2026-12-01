@@ -1,47 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { PassThrough } from "node:stream"
-import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { runCli } from "../../src/cli.js"
+import { captureCliStreams, sdkRoot, sdkVersion, useTempDirs } from "../support/cli-harness.js"
 
-const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
-const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string }).version
 const originalProcessVersions = Object.getOwnPropertyDescriptor(process, "versions")!
-const tempDirs: string[] = []
+const temporaryDir = useTempDirs("fluxerly-cli-test-")
 
 afterEach(() => {
     Object.defineProperty(process, "versions", originalProcessVersions)
-    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
-function temporaryDir(prefix = "fluxerly-cli-test-"): string {
-    const dir = mkdtempSync(join(tmpdir(), prefix))
-    tempDirs.push(dir)
-    return dir
-}
-
-function captureStreams() {
-    const input = Object.assign(new PassThrough(), { isTTY: false })
-    const output = Object.assign(new PassThrough(), { isTTY: false })
-    const errorOutput = Object.assign(new PassThrough(), { isTTY: false })
-    let stdout = ""
-    let stderr = ""
-    output.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8")
-    })
-    errorOutput.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8")
-    })
-    return {
-        input,
-        output,
-        errorOutput,
-        stdout: () => stdout,
-        stderr: () => stderr,
-    }
-}
+const captureStreams = () => captureCliStreams()
 
 describe("fluxerly CLI dispatch, help, version and option syntax", () => {
     test.each(["--help", "-h"])("global %s prints usage to stdout and exits 0", async (flag) => {

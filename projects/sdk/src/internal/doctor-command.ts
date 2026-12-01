@@ -8,9 +8,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { checkAgentsSection, localAgentsCommand, type AgentsPackageManager } from "./agents-section.js"
+import { checkAgentsSection, checkCursorRule, checkSkillFile } from "./agents-section.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { pinnedFluxerCommit } from "./fluxer-pin.js"
 import { isSupportedNodeVersion, minimumNode } from "./node-version.js"
 
@@ -161,6 +161,90 @@ function parseComparatorToken(
     return { operator: match[1] ?? "", version }
 }
 
+interface SemverBounds {
+    readonly lower: SemverTriple | undefined
+    readonly upper: SemverTriple | undefined
+    readonly hasPrerelease: boolean
+    readonly parsedAny: boolean
+}
+
+function nextExclusiveUpper(version: SemverVersion): SemverTriple {
+    if (version.hasPatch) return { major: version.major, minor: version.minor, patch: version.patch + 1 }
+    if (version.hasMinor) return { major: version.major, minor: version.minor + 1, patch: 0 }
+    return { major: version.major + 1, minor: 0, patch: 0 }
+}
+
+function comparatorBounds(
+    operator: string,
+    version: SemverVersion,
+): { readonly lower: SemverTriple | undefined; readonly upper: SemverTriple | undefined } {
+    const triple: SemverTriple = { major: version.major, minor: version.minor, patch: version.patch }
+    if (operator === "<") return { lower: undefined, upper: triple }
+    if (operator === "<=") return { lower: undefined, upper: nextExclusiveUpper(version) }
+    if (operator === ">=") return { lower: triple, upper: undefined }
+    if (operator === ">") return { lower: nextExclusiveUpper(version), upper: undefined }
+    if (operator === "^") {
+        const upper: SemverTriple =
+            version.major > 0
+                ? { major: version.major + 1, minor: 0, patch: 0 }
+                : version.hasMinor && version.minor > 0
+                  ? { major: 0, minor: version.minor + 1, patch: 0 }
+                  : version.hasPatch
+                    ? { major: 0, minor: 0, patch: version.patch + 1 }
+                    : version.hasMinor
+                      ? { major: 0, minor: 1, patch: 0 }
+                      : { major: 1, minor: 0, patch: 0 }
+        return { lower: triple, upper }
+    }
+    if (operator === "~") {
+        const upper: SemverTriple = version.hasMinor
+            ? { major: version.major, minor: version.minor + 1, patch: 0 }
+            : { major: version.major + 1, minor: 0, patch: 0 }
+        return { lower: triple, upper }
+    }
+    return { lower: triple, upper: nextExclusiveUpper(version) }
+}
+
+function computeBranchBounds(branch: string): SemverBounds {
+    const hyphen = branch.split(/\s+-\s+/)
+    if (hyphen.length === 2) {
+        const low = parseSemverPart(hyphen[0]!)
+        const high = parseSemverPart(hyphen[1]!)
+        return {
+            lower: low ? comparatorBounds(">=", low).lower : undefined,
+            upper: high ? comparatorBounds("<=", high).upper : undefined,
+            hasPrerelease: low?.prerelease !== undefined || high?.prerelease !== undefined,
+            parsedAny: low !== undefined || high !== undefined,
+        }
+    }
+    let lower: SemverTriple | undefined
+    let upper: SemverTriple | undefined
+    let hasPrerelease = false
+    let parsedAny = false
+    for (const token of splitComparatorTokens(branch)) {
+        if (/^(?:\*|x|X)$/.test(token)) {
+            parsedAny = true
+            const zero: SemverTriple = { major: 0, minor: 0, patch: 0 }
+            lower = lower === undefined || compareSemver(zero, lower) > 0 ? zero : lower
+            continue
+        }
+        const parsed = parseComparatorToken(token)
+        if (!parsed) continue
+        parsedAny = true
+        if (parsed.version.prerelease !== undefined) hasPrerelease = true
+        const bounds = comparatorBounds(parsed.operator, parsed.version)
+        if (bounds.lower !== undefined) {
+            lower = lower === undefined || compareSemver(bounds.lower, lower) > 0 ? bounds.lower : lower
+        }
+        if (bounds.upper !== undefined) {
+            upper = upper === undefined || compareSemver(bounds.upper, upper) < 0 ? bounds.upper : upper
+        }
+    }
+    return { lower, upper, hasPrerelease, parsedAny }
+}
+
+const minimumTypeScriptVersion: SemverTriple = { major: 7, minor: 0, patch: 0 }
+
 function checkTypeScriptRange(
     rawRange: string,
 ): { readonly ok: true } | { readonly ok: false; readonly major?: number } {
@@ -169,67 +253,22 @@ function checkTypeScriptRange(
     for (const rawBranch of normalized.split("||")) {
         const branch = rawBranch.trim()
         if (!branch) continue
-        const hyphen = branch.split(/\s+-\s+/)
-        if (hyphen.length === 2) {
-            const low = parseSemverPart(hyphen[0]!)
-            const high = parseSemverPart(hyphen[1]!)
-            if (low && low.major < 7) return { ok: false, major: low.major }
-            if (high && high.major < 7) return { ok: false, major: high.major }
-            continue
-        }
-        for (const token of splitComparatorTokens(branch)) {
-            const parsed = parseComparatorToken(token)
-            if (!parsed) continue
-            const { operator, version } = parsed
-            if (operator === "<") {
-                if (version.major < 7 || (version.major === 7 && version.minor === 0 && version.patch === 0))
-                    return { ok: false, major: Math.max(0, version.major - 1) }
-            } else if (operator === "<=") {
-                if (version.major < 7) return { ok: false, major: version.major }
-            } else if (operator === ">") {
-                if (!version.hasMinor && version.major === 6) continue
-                if (version.major < 7) return { ok: false, major: version.major }
-            } else if (version.major < 7) {
-                return { ok: false, major: version.major }
+        const { lower, upper, parsedAny } = computeBranchBounds(branch)
+        if (!parsedAny) continue
+        if (lower === undefined) {
+            if (upper !== undefined && compareSemver(upper, minimumTypeScriptVersion) <= 0) {
+                const maxMajor = upper.minor === 0 && upper.patch === 0 ? Math.max(0, upper.major - 1) : upper.major
+                return { ok: false, major: maxMajor }
             }
+            return { ok: false }
         }
+        if (compareSemver(lower, minimumTypeScriptVersion) < 0) return { ok: false, major: lower.major }
+        if (upper !== undefined && compareSemver(lower, upper) >= 0) return { ok: false }
     }
     return { ok: true }
 }
 
 type EffectCompatibilityFailure = "prerelease" | "major" | "below-floor"
-
-function checkEffectComparator(
-    operator: string,
-    version: SemverVersion,
-    floor: SemverTriple,
-): EffectCompatibilityFailure | undefined {
-    if (version.prerelease !== undefined) return "prerelease"
-    if (operator === "<") {
-        if (compareSemver(version, floor) <= 0) return version.major < floor.major ? "major" : "below-floor"
-        if (
-            version.major > floor.major + 1 ||
-            (version.major === floor.major + 1 && (version.minor > 0 || version.patch > 0))
-        )
-            return "major"
-        return undefined
-    }
-    if (operator === "<=") {
-        if (compareSemver(version, floor) < 0) return version.major < floor.major ? "major" : "below-floor"
-        if (version.major > floor.major) return "major"
-        return undefined
-    }
-    if (operator === ">") {
-        if (version.major !== floor.major || !version.hasMinor) return "major"
-        const effectiveMin: SemverTriple = version.hasPatch
-            ? { major: version.major, minor: version.minor, patch: version.patch + 1 }
-            : { major: version.major, minor: version.minor + 1, patch: 0 }
-        return compareSemver(effectiveMin, floor) < 0 ? "below-floor" : undefined
-    }
-    if (version.major !== floor.major) return "major"
-    if (compareSemver(version, floor) < 0) return "below-floor"
-    return undefined
-}
 
 function checkEffectRange(
     rawRange: string,
@@ -237,28 +276,18 @@ function checkEffectRange(
 ): { readonly ok: true } | { readonly ok: false; readonly reason: EffectCompatibilityFailure } {
     const normalized = normalizeSpecifierRange(rawRange)
     if (!normalized) return { ok: true }
+    const ceiling: SemverTriple = { major: floor.major + 1, minor: 0, patch: 0 }
     for (const rawBranch of normalized.split("||")) {
         const branch = rawBranch.trim()
         if (!branch) continue
-        const hyphen = branch.split(/\s+-\s+/)
-        if (hyphen.length === 2) {
-            const low = parseSemverPart(hyphen[0]!)
-            const high = parseSemverPart(hyphen[1]!)
-            if (low?.prerelease !== undefined || high?.prerelease !== undefined)
-                return { ok: false, reason: "prerelease" }
-            if (low) {
-                const lowIssue = checkEffectComparator(">=", low, floor)
-                if (lowIssue) return { ok: false, reason: lowIssue }
-            }
-            if (high && high.major !== floor.major) return { ok: false, reason: "major" }
-            continue
-        }
-        for (const token of splitComparatorTokens(branch)) {
-            const parsed = parseComparatorToken(token)
-            if (!parsed) continue
-            const issue = checkEffectComparator(parsed.operator, parsed.version, floor)
-            if (issue) return { ok: false, reason: issue }
-        }
+        const { lower, upper, hasPrerelease, parsedAny } = computeBranchBounds(branch)
+        if (!parsedAny) continue
+        if (hasPrerelease) return { ok: false, reason: "prerelease" }
+        if (upper === undefined || compareSemver(upper, ceiling) > 0) return { ok: false, reason: "major" }
+        if (lower === undefined || lower.major !== floor.major) return { ok: false, reason: "major" }
+        if (compareSemver(lower, floor) < 0) return { ok: false, reason: "below-floor" }
+        if (compareSemver(lower, upper) >= 0)
+            return { ok: false, reason: upper.major < floor.major ? "major" : "below-floor" }
     }
     return { ok: true }
 }
@@ -362,7 +391,7 @@ function stripJsoncTrailingCommas(text: string): string {
 }
 
 /** Parse JSON with // or /* comments and trailing commas (used by tsconfig.json) without altering string contents */
-function readJsonc(path: string): Record<string, unknown> | undefined {
+export function readJsonc(path: string): Record<string, unknown> | undefined {
     try {
         const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "")
         const withoutComments = stripJsoncComments(raw)
@@ -430,7 +459,8 @@ function localCliPrefix(project: string): string {
     return "npx --no fluxerly"
 }
 
-function dependencyRange(manifest: Record<string, unknown>, name: string): string | undefined {
+/** Look up a declared dependency range across dependencies, devDependencies and peerDependencies */
+export function dependencyRange(manifest: Record<string, unknown>, name: string): string | undefined {
     for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
         const group = manifest[field]
         if (typeof group === "object" && group !== null && !Array.isArray(group)) {
@@ -798,21 +828,19 @@ function effectFailureMessage(
     return `${subject} does not match Fluxerly's Effect ${floor.major} peer requirement (${peerRange})`
 }
 
-function checkInstalledVersions(
-    project: string,
-    manifest: Record<string, unknown>,
-    cliSdkManifest: Record<string, unknown> | undefined,
-    peerRange: string,
-): readonly DoctorCheck[] {
+function checkInstalledVersions(options: {
+    readonly project: string
+    readonly manifest: Record<string, unknown>
+    readonly cliSdkManifest: Record<string, unknown> | undefined
+    readonly installedSdkDir: string | undefined
+    readonly installedSdkManifest: Record<string, unknown> | undefined
+    readonly peerRange: string
+}): readonly DoctorCheck[] {
+    const { project, manifest, cliSdkManifest, installedSdkDir, installedSdkManifest, peerRange } = options
     const checks: DoctorCheck[] = []
     const declaresSdk = dependencyRange(manifest, "@neontechspace/fluxerly") !== undefined
-    const installedSdkDir = findInstalledPackageDir(project, "@neontechspace/fluxerly")
-    const installedSdkVersion = installedSdkDir
-        ? (() => {
-              const pkg = readJson(join(installedSdkDir, "package.json"))
-              return typeof pkg?.version === "string" ? pkg.version : undefined
-          })()
-        : undefined
+    const installedSdkVersion =
+        typeof installedSdkManifest?.version === "string" ? installedSdkManifest.version : undefined
     const installedEffect = installedPackageVersion(project, "effect")
     const installedTs = installedPackageVersion(project, "typescript")
     const hasLocalModules = existsSync(join(project, "node_modules"))
@@ -1436,68 +1464,6 @@ function hasValidAgentsGuide(sdkDir: string): boolean {
     }
 }
 
-function buildExpectedAgentsSection(
-    project: string,
-    sdkRoot: string,
-    manager?: AgentsPackageManager,
-): string | undefined {
-    try {
-        const guide = readFileSync(join(sdkRoot, "agents", "AGENTS.md"), "utf8").replaceAll("\r\n", "\n")
-        const manifest = readJson(join(sdkRoot, "package.json"))
-        const version = typeof manifest?.version === "string" ? manifest.version : undefined
-        if (!version) return undefined
-        const open = guide.indexOf(rulesStartMarker)
-        const close = guide.indexOf(rulesEndMarker)
-        if (open < 0 || close < open) return undefined
-        const rules = guide.slice(open + rulesStartMarker.length, close).trim()
-        const command = localAgentsCommand(project, manager)
-        return [
-            fluxerlyStartMarker,
-            "## Fluxerly",
-            "",
-            `These rules come from @neontechspace/fluxerly ${version}. When \`node_modules/@neontechspace/fluxerly/package.json\` shows another version, run \`${command}\` to refresh this section`,
-            "",
-            "Read `node_modules/@neontechspace/fluxerly/agents/AGENTS.md` for the complete guide before writing code with the SDK. Its task map names the declaration file for each common task",
-            "",
-            rules,
-            fluxerlyEndMarker,
-        ].join("\n")
-    } catch {
-        // allow-silent: Skip secondary agent file comparisons when packaged guide cannot be read
-        return undefined
-    }
-}
-
-function buildExpectedSkillFile(sdkRoot: string): string | undefined {
-    try {
-        const guide = readFileSync(join(sdkRoot, "agents", "AGENTS.md"), "utf8").replaceAll("\r\n", "\n")
-        return [
-            "---",
-            "name: fluxerly",
-            "description: Build, configure and test Fluxer bots with @neontechspace/fluxerly in JavaScript, TypeScript or Effect",
-            "---",
-            "",
-            guide.trim(),
-            "",
-        ].join("\n")
-    } catch {
-        // allow-silent: Skip skill freshness comparison when packaged guide cannot be read
-        return undefined
-    }
-}
-
-function buildExpectedCursorRule(section: string): string {
-    return [
-        "---",
-        "description: Rules for building and testing Fluxer bots with @neontechspace/fluxerly",
-        "alwaysApply: true",
-        "---",
-        "",
-        section,
-        "",
-    ].join("\n")
-}
-
 function checkAgents(
     project: string,
     packageRoot: string,
@@ -1557,52 +1523,28 @@ function checkAgents(
         }
     }
 
-    const skillPath = join(project, ".agents", "skills", "fluxerly", "SKILL.md")
-    if (existsSync(skillPath)) {
-        const expectedSkill = buildExpectedSkillFile(agentsSdkRoot)
-        if (expectedSkill !== undefined) {
-            try {
-                const actualSkill = readFileSync(skillPath, "utf8").replaceAll("\r\n", "\n")
-                if (actualSkill !== expectedSkill)
-                    checks.push({
-                        id: "agents-skill",
-                        status: "warn",
-                        message: "The .agents/skills/fluxerly/SKILL.md file is out of date",
-                        fix: `Run ${command} --target skill to refresh the installed SDK's agent skill`,
-                    })
-            } catch {
-                // allow-silent: Skip unreadable optional skill file
-            }
-        }
+    try {
+        if (checkSkillFile(project, agentsSdkRoot) === "stale")
+            checks.push({
+                id: "agents-skill",
+                status: "warn",
+                message: "The .agents/skills/fluxerly/SKILL.md file is out of date",
+                fix: `Run ${command} --target skill to refresh the installed SDK's agent skill`,
+            })
+    } catch {
+        // allow-silent: Skip unreadable optional skill file
     }
 
-    const cursorPath = join(project, ".cursor", "rules", "fluxerly.mdc")
-    if (existsSync(cursorPath)) {
-        const hasLocalLockfile =
-            existsSync(join(project, "pnpm-lock.yaml")) ||
-            existsSync(join(project, "bun.lock")) ||
-            existsSync(join(project, "bun.lockb"))
-        const managers: readonly (AgentsPackageManager | undefined)[] = hasLocalLockfile
-            ? [undefined]
-            : ["npm", "pnpm", "bun"]
-        const expectedRules = managers
-            .map((manager) => buildExpectedAgentsSection(project, agentsSdkRoot, manager))
-            .filter((section): section is string => section !== undefined)
-            .map(buildExpectedCursorRule)
-        if (expectedRules.length > 0) {
-            try {
-                const actualCursor = readFileSync(cursorPath, "utf8").replaceAll("\r\n", "\n")
-                if (!expectedRules.includes(actualCursor))
-                    checks.push({
-                        id: "agents-cursor",
-                        status: "warn",
-                        message: "The .cursor/rules/fluxerly.mdc file is out of date",
-                        fix: `Run ${command} --target cursor to refresh the installed SDK's Cursor rule`,
-                    })
-            } catch {
-                // allow-silent: Skip unreadable optional Cursor rule file
-            }
-        }
+    try {
+        if (checkCursorRule(project, agentsSdkRoot) === "stale")
+            checks.push({
+                id: "agents-cursor",
+                status: "warn",
+                message: "The .cursor/rules/fluxerly.mdc file is out of date",
+                fix: `Run ${command} --target cursor to refresh the installed SDK's Cursor rule`,
+            })
+    } catch {
+        // allow-silent: Skip unreadable optional Cursor rule file
     }
 
     return checks
@@ -1668,7 +1610,16 @@ export function inspectProject(
         checks.push(...checkTsConfig(project))
         const effectCheck = checkEffectPeer(manifest, peerRange)
         if (effectCheck) checks.push(effectCheck)
-        checks.push(...checkInstalledVersions(project, manifest, cliSdkManifest, peerRange))
+        checks.push(
+            ...checkInstalledVersions({
+                project,
+                manifest,
+                cliSdkManifest,
+                installedSdkDir,
+                installedSdkManifest,
+                peerRange,
+            }),
+        )
     }
 
     checks.push(...checkSourceImports(project, sourceFiles, manifest, peerRange))
@@ -1706,9 +1657,9 @@ export function collectProjectFacts(
     const cliManifest = readJson(join(packageRoot, "package.json"))
     const cliVersion = typeof cliManifest?.version === "string" ? cliManifest.version : undefined
     const installedSdkDir = findInstalledPackageDir(project, "@neontechspace/fluxerly")
-    const installedSdkVersion = installedSdkDir
-        ? installedPackageVersion(project, "@neontechspace/fluxerly")
-        : undefined
+    const installedSdkManifest = installedSdkDir ? readJson(join(installedSdkDir, "package.json")) : undefined
+    const installedSdkVersion =
+        typeof installedSdkManifest?.version === "string" ? installedSdkManifest.version : undefined
     const installedSdkFluxerCommit = installedSdkDir ? readInstalledFluxerCommit(installedSdkDir) : undefined
     const sdkRoot = installedSdkDir ?? packageRoot
     const sourcePath = join(sdkRoot, "src")
@@ -1742,10 +1693,20 @@ function summarizeChecks(checks: readonly DoctorCheck[]): DoctorSummary {
     return { pass, warn, fail }
 }
 
-function redactHomePath(target: string, home: string): string {
+/** Replace the user's home directory prefix with `~` so CLI and triage output never leaks usernames */
+export function redactHomePath(target: string, home: string): string {
     if (!home) return target
-    const normalizedHome = home.endsWith("/") || home.endsWith("\\") ? home.slice(0, -1) : home
-    if (!normalizedHome) return target
+    const normalizedHome = home.replace(/[/\\]+$/, "")
+    if (!normalizedHome || normalizedHome === "/" || /^[A-Za-z]:$/.test(normalizedHome)) return target
+    if (/^[A-Za-z]:[/\\]/.test(normalizedHome)) {
+        const homeLower = normalizedHome.replaceAll("\\", "/").toLowerCase()
+        const targetLower = target.replaceAll("\\", "/").toLowerCase()
+        if (targetLower === homeLower) return "~"
+        const sep = target[normalizedHome.length]
+        if (targetLower.startsWith(homeLower) && (sep === "/" || sep === "\\"))
+            return `~${target.slice(normalizedHome.length)}`
+        return target
+    }
     if (target === normalizedHome) return "~"
     const sep = target[normalizedHome.length]
     if (target.startsWith(normalizedHome) && (sep === "/" || sep === "\\"))
@@ -1853,19 +1814,17 @@ function writePlainDoctorReport(
 
 interface TtyDoctorRenderOptions {
     readonly output: NodeJS.WritableStream & CliStreamLike
+    readonly theme: CliTheme
     readonly checks: readonly DoctorCheck[]
     readonly summary: DoctorSummary
     readonly strict: boolean
     readonly cliVersion: string | undefined
     readonly targetProject: string
     readonly home: string
-    readonly env?: Readonly<Record<string, string | undefined>>
-    readonly platform?: NodeJS.Platform
 }
 
 function writeTtyDoctorReport(options: TtyDoctorRenderOptions): void {
-    const { output, checks, summary, strict, cliVersion, targetProject, home } = options
-    const theme = createCliTheme(output, { env: options.env, platform: options.platform })
+    const { output, theme, checks, summary, strict, cliVersion, targetProject, home } = options
     const banner = theme.renderBanner({
         version: cliVersion,
         subtitle: "Offline project check",
@@ -1923,13 +1882,10 @@ function validateTargetDirectory(targetProject: string): string | undefined {
 
 /** Run `fluxerly doctor [--dir <folder>] [--json] [--strict]` and return its exit code, "help" or "usage" */
 export function runDoctor(args: readonly string[], environment: DoctorEnvironment): 0 | 1 | "usage" | "help" {
-    const errTheme = createCliTheme(environment.errorOutput, { env: environment.env, platform: environment.platform })
-    const writeError = (message: string) =>
-        environment.errorOutput.write(
-            errTheme.capabilities.color === "none"
-                ? `${message}\n`
-                : `${errTheme.error(`${errTheme.symbols.fail} ${message}`)}\n`,
-        )
+    const writeError = createCliErrorWriter(environment.errorOutput, {
+        env: environment.env,
+        platform: environment.platform,
+    })
 
     const parsed = parseDoctorArguments(args)
     if (parsed === "help") return "help"
@@ -1957,9 +1913,9 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
     const ok = summary.fail === 0 && (!strict || summary.warn === 0)
     const sdkManifest = readJson(join(environment.packageRoot, "package.json"))
     const cliVersion = typeof sdkManifest?.version === "string" ? sdkManifest.version : undefined
-    const installedSdkVersion = installedPackageVersion(targetProject, "@neontechspace/fluxerly")
 
     if (asJson) {
+        const installedSdkVersion = installedPackageVersion(targetProject, "@neontechspace/fluxerly")
         const payload: DoctorJsonReport = {
             schemaVersion: 1,
             ok,
@@ -1984,14 +1940,13 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
 
     writeTtyDoctorReport({
         output: environment.output,
+        theme,
         checks: report.checks,
         summary,
         strict,
         cliVersion,
         targetProject,
         home: environment.homedir ?? homedir(),
-        ...(environment.env === undefined ? {} : { env: environment.env }),
-        ...(environment.platform === undefined ? {} : { platform: environment.platform }),
     })
     return ok ? 0 : 1
 }

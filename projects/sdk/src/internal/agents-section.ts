@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 
 const start = "<!-- fluxerly:start -->"
 const end = "<!-- fluxerly:end -->"
@@ -31,7 +31,7 @@ export type AgentsPackageManager = "npm" | "pnpm" | "bun"
 // The recorded command must run the installed copy and never download one, since the unscoped fluxerly package on npm is
 // not this SDK. A lockfile names the project's manager. Without one, as in a new starter, the manager that ran the
 // command is used
-export function localAgentsCommand(project: string, manager: AgentsPackageManager = "npm"): string {
+function localAgentsCommand(project: string, manager: AgentsPackageManager = "npm"): string {
     if (existsSync(join(project, "pnpm-lock.yaml"))) return "pnpm exec fluxerly agents"
     if (existsSync(join(project, "bun.lock")) || existsSync(join(project, "bun.lockb")))
         return "bunx --no-install fluxerly agents"
@@ -134,6 +134,14 @@ function* linkNotes(project: string) {
 export type AgentsTarget = "agents" | "skill" | "cursor" | "claude" | "gemini" | "all"
 export type AgentsCheckStatus = "current" | "missing" | "stale" | "broken"
 
+function candidateManagers(project: string): readonly (AgentsPackageManager | undefined)[] {
+    const hasLockfile =
+        existsSync(join(project, "pnpm-lock.yaml")) ||
+        existsSync(join(project, "bun.lock")) ||
+        existsSync(join(project, "bun.lockb"))
+    return hasLockfile ? [undefined] : ["npm", "pnpm", "bun"]
+}
+
 /** Read-only freshness check for AGENTS.md against the installed SDK version */
 export function checkAgentsSection(project: string, packageRoot: string): AgentsCheckStatus {
     const file = join(project, "AGENTS.md")
@@ -149,12 +157,7 @@ export function checkAgentsSection(project: string, packageRoot: string): Agents
     if (!existing) return "missing"
     const newline = current.includes("\r\n") ? "\r\n" : "\n"
     const actual = current.slice(existing.first, existing.last)
-    const hasLockfile =
-        existsSync(join(project, "pnpm-lock.yaml")) ||
-        existsSync(join(project, "bun.lock")) ||
-        existsSync(join(project, "bun.lockb"))
-    const managers: readonly (AgentsPackageManager | undefined)[] = hasLockfile ? [undefined] : ["npm", "pnpm", "bun"]
-    return managers.some(
+    return candidateManagers(project).some(
         (manager) => packagedSection(project, packageRoot, manager).replaceAll("\n", newline) === actual,
     )
         ? "current"
@@ -177,12 +180,9 @@ function writeIfChanged(file: string, content: string): "created" | "updated" | 
     return "updated"
 }
 
-function writeSkillFile(
-    project: string,
-    packageRoot: string,
-): { status: "created" | "updated" | "current"; file: string } {
+function skillFileContent(packageRoot: string): string {
     const guide = readFileSync(join(packageRoot, "agents/AGENTS.md"), "utf8").replaceAll("\r\n", "\n")
-    const content = [
+    return [
         "---",
         "name: fluxerly",
         "description: Build, configure and test Fluxer bots with @neontechspace/fluxerly in JavaScript, TypeScript or Effect",
@@ -191,16 +191,11 @@ function writeSkillFile(
         guide.trim(),
         "",
     ].join("\n")
-    const file = join(project, ".agents/skills/fluxerly/SKILL.md")
-    return { status: writeIfChanged(file, content), file }
 }
 
-function writeCursorRule(
-    project: string,
-    packageRoot: string,
-): { status: "created" | "updated" | "current"; file: string } {
-    const section = packagedSection(project, packageRoot)
-    const content = [
+function cursorRuleContent(project: string, packageRoot: string, manager?: AgentsPackageManager): string {
+    const section = packagedSection(project, packageRoot, manager)
+    return [
         "---",
         "description: Rules for building and testing Fluxer bots with @neontechspace/fluxerly",
         "alwaysApply: true",
@@ -209,8 +204,40 @@ function writeCursorRule(
         section,
         "",
     ].join("\n")
+}
+
+/** Read-only freshness check for `.agents/skills/fluxerly/SKILL.md` against the installed SDK guide */
+export function checkSkillFile(project: string, packageRoot: string): "current" | "missing" | "stale" {
+    const file = join(project, ".agents/skills/fluxerly/SKILL.md")
+    if (!existsSync(file)) return "missing"
+    const actual = readFileSync(file, "utf8").replaceAll("\r\n", "\n")
+    return actual === skillFileContent(packageRoot) ? "current" : "stale"
+}
+
+/** Read-only freshness check for `.cursor/rules/fluxerly.mdc` against the installed SDK rules */
+export function checkCursorRule(project: string, packageRoot: string): "current" | "missing" | "stale" {
     const file = join(project, ".cursor/rules/fluxerly.mdc")
-    return { status: writeIfChanged(file, content), file }
+    if (!existsSync(file)) return "missing"
+    const actual = readFileSync(file, "utf8").replaceAll("\r\n", "\n")
+    return candidateManagers(project).some((manager) => cursorRuleContent(project, packageRoot, manager) === actual)
+        ? "current"
+        : "stale"
+}
+
+function writeSkillFile(
+    project: string,
+    packageRoot: string,
+): { status: "created" | "updated" | "current"; file: string } {
+    const file = join(project, ".agents/skills/fluxerly/SKILL.md")
+    return { status: writeIfChanged(file, skillFileContent(packageRoot)), file }
+}
+
+function writeCursorRule(
+    project: string,
+    packageRoot: string,
+): { status: "created" | "updated" | "current"; file: string } {
+    const file = join(project, ".cursor/rules/fluxerly.mdc")
+    return { status: writeIfChanged(file, cursorRuleContent(project, packageRoot)), file }
 }
 
 function linkInstructionFile(
@@ -335,13 +362,7 @@ export function runAgentsCommand(
 ): 0 | 1 | "usage" | "help" {
     const { project, packageRoot, output, errorOutput, env, platform } = environment
     const outTheme = createCliTheme(output, { env, platform })
-    const errTheme = createCliTheme(errorOutput, { env, platform })
-    const writeError = (text: string) =>
-        errorOutput.write(
-            errTheme.capabilities.color === "none"
-                ? `${text}\n`
-                : `${errTheme.error(`${errTheme.symbols.fail} ${text}`)}\n`,
-        )
+    const writeError = createCliErrorWriter(errorOutput, { env, platform })
     const writeOut = (text: string, kind: "ok" | "note" = "ok") => {
         if (outTheme.capabilities.color === "none") {
             output.write(`${text}\n`)

@@ -12,7 +12,13 @@ import { join, resolve } from "node:path"
 import { emitKeypressEvents, type Key } from "node:readline"
 import { createInterface } from "node:readline/promises"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliTheme, truncateVisible, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import {
+    createCliErrorWriter,
+    createCliTheme,
+    truncateVisible,
+    type CliStreamLike,
+    type CliTheme,
+} from "./cli-theme.js"
 import {
     StarterConflictError,
     starterTemplates,
@@ -380,16 +386,10 @@ export async function runInit(
 ): Promise<0 | 1 | "usage" | "help"> {
     const { output, errorOutput, project, packageRoot, env, platform } = environment
     const theme = createCliTheme(output, { env, platform })
-    const errTheme = createCliTheme(errorOutput, { env, platform })
     const print = (text: string) => output.write(`${text}\n`)
     const printOk = (text: string) =>
         print(theme.capabilities.color === "none" ? text : `${theme.success(theme.symbols.pass)} ${text}`)
-    const printError = (text: string) =>
-        errorOutput.write(
-            errTheme.capabilities.color === "none"
-                ? `${text}\n`
-                : `${errTheme.error(`${errTheme.symbols.fail} ${text}`)}\n`,
-        )
+    const printError = createCliErrorWriter(errorOutput, { env, platform })
 
     const parsed = parseInitArgumentsDetailed(args)
     if (parsed === "help") return "help"

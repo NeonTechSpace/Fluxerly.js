@@ -246,11 +246,8 @@ async function writeCliError(
     message: string,
     options: { readonly env?: Readonly<Record<string, string | undefined>>; readonly platform?: NodeJS.Platform },
 ): Promise<void> {
-    const { createCliTheme } = await import("./internal/cli-theme.js")
-    const theme = createCliTheme(stream, options)
-    stream.write(
-        theme.capabilities.color === "none" ? `${message}\n` : `${theme.error(`${theme.symbols.fail} ${message}`)}\n`,
-    )
+    const { createCliErrorWriter } = await import("./internal/cli-theme.js")
+    createCliErrorWriter(stream, options)(message)
 }
 
 /** Injectable streams, paths and environment values for testing or embedding `runCli` */

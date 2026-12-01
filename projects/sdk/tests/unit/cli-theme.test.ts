@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import {
+    createCliErrorWriter,
     createCliTheme,
     detectCliCapabilities,
     isColorDisabledByEnv,
@@ -13,6 +14,7 @@ import {
     visibleLength,
     type CliStreamLike,
 } from "../../src/internal/cli-theme.js"
+import { captureCliStreams } from "../support/cli-harness.js"
 
 // oxlint-disable-next-line no-control-regex -- Verifies stripped output contains no ANSI escape sequences
 const ansiPattern = /\x1b\[[0-9;?]*[ -/]*[@-~]/
@@ -152,5 +154,38 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         expect(supportsTerminalUnicode({ TERM: "dumb" }, "linux")).toBe(false)
         expect(supportsTerminalUnicode({ LC_ALL: "C.ISO-8859-1" }, "linux")).toBe(false)
         expect(supportsTerminalUnicode({ LC_ALL: "C.UTF-8" }, "linux")).toBe(true)
+    })
+
+    test("stripAnsi removes OSC, OSC 8 hyperlinks, DCS/APC/PM/SOS and non-CSI ESC sequences", () => {
+        expect(stripAnsi("\x1b]0;/home/alice\x07hello")).toBe("hello")
+        expect(stripAnsi("\x1b]0;/home/alice\x1b\\world")).toBe("world")
+        expect(stripAnsi("\x1b]8;;https://example.com/home/alice\x1b\\docs\x1b]8;;\x1b\\")).toBe("docs")
+        expect(stripAnsi("\x1b]8;;file:///home/alice\x07link\x1b]8;;\x07")).toBe("link")
+        expect(stripAnsi("a\x1bP+q544e\x1b\\b\x1b_Gi=1;AAAA\x1b\\c\x1b^pm\x1b\\d\x1bXsos\x1b\\e")).toBe("abcde")
+        expect(stripAnsi("\x1b(B\x1b7plain\x1b8\x1bc")).toBe("plain")
+        expect(stripAnsi("\x9b31mred\x9b0m\x9d0;title\x9c")).toBe("red")
+
+        const linked = "\x1b]8;;https://example.com\x1b\\fluxerly\x1b]8;;\x1b\\ guide"
+        expect(visibleLength(linked)).toBe("fluxerly guide".length)
+        const truncated = truncateVisible(linked, 10, "…")
+        expect(visibleLength(truncated)).toBeLessThanOrEqual(10)
+        expect(stripAnsi(truncated)).toBe("fluxerly …")
+    })
+
+    test("createCliErrorWriter formats plain and styled error lines with optional hints", () => {
+        const plainStreams = captureCliStreams()
+        const plainWrite = createCliErrorWriter(plainStreams.errorOutput, { env: {}, platform: "linux" })
+        plainWrite("Bad flag")
+        plainWrite("Bad URL", "Use https://chat.example.com")
+        expect(plainStreams.stderr()).toBe("Bad flag\nBad URL\nHint: Use https://chat.example.com\n")
+
+        const ttyStreams = captureCliStreams({ errorTTY: true, depth: 24 })
+        const ttyWrite = createCliErrorWriter(ttyStreams.errorOutput, {
+            env: { COLORTERM: "truecolor" },
+            platform: "linux",
+        })
+        ttyWrite("Bad URL", "Use https://chat.example.com")
+        expect(ttyStreams.stderr()).toContain("\x1b[38;2;255;143;156m")
+        expect(stripAnsi(ttyStreams.stderr())).toBe("× Bad URL\n  Hint: Use https://chat.example.com\n")
     })
 })

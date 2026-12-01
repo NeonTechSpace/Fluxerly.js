@@ -6,7 +6,7 @@
 import { Permissions } from "../guilds.js"
 import { createInstanceLinks, HelperError, links, permissionBits, type PermissionName } from "../helpers.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 import { closestMatch } from "./suggest.js"
 
 export interface InviteEnvironment {
@@ -139,16 +139,10 @@ function parseInviteArguments(
 /** Run `fluxerly invite` and return its exit code, "help" for help flags, or "usage" */
 export function runInvite(args: readonly string[], environment: InviteEnvironment): 0 | 1 | "usage" | "help" {
     const outTheme = createCliTheme(environment.output, { env: environment.env, platform: environment.platform })
-    const errTheme = createCliTheme(environment.errorOutput, { env: environment.env, platform: environment.platform })
-    const writeError = (message: string, hint?: string) => {
-        if (errTheme.capabilities.color === "none") {
-            environment.errorOutput.write(`${message}\n`)
-            if (hint !== undefined) environment.errorOutput.write(`Hint: ${hint}\n`)
-            return
-        }
-        environment.errorOutput.write(`${errTheme.error(`${errTheme.symbols.fail} ${message}`)}\n`)
-        if (hint !== undefined) environment.errorOutput.write(`  ${errTheme.muted(`Hint: ${hint}`)}\n`)
-    }
+    const writeError = createCliErrorWriter(environment.errorOutput, {
+        env: environment.env,
+        platform: environment.platform,
+    })
 
     const parsedArgs = parseInviteArguments(args)
     if (parsedArgs === "help") return "help"

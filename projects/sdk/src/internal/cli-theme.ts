@@ -245,10 +245,11 @@ export function detectCliCapabilities(
     return { isTTY, color, unicode, columns, rows, mascot }
 }
 
-// oxlint-disable-next-line no-control-regex -- Matches ANSI CSI escape sequences so visible width and stripping stay exact
-const ansiSequencePattern = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const ansiSequencePattern =
+    // oxlint-disable-next-line no-control-regex -- Matches ANSI CSI, OSC/DCS/SOS/PM/APC control strings and ESC sequences
+    /(?:\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|[ -/]+[@-~]|[0-~])|\x9b[0-?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c))/g
 
-/** Remove ANSI CSI escape sequences from a string */
+/** Remove ANSI CSI, OSC, DCS/SOS/PM/APC and other ESC sequences from a string */
 export function stripAnsi(text: string): string {
     return text.replace(ansiSequencePattern, "")
 }
@@ -265,6 +266,18 @@ export function visibleLength(text: string): number {
     return count
 }
 
+function isAnsiLeadCode(code: number): boolean {
+    return (
+        code === 0x1b ||
+        code === 0x9b ||
+        code === 0x90 ||
+        code === 0x98 ||
+        code === 0x9d ||
+        code === 0x9e ||
+        code === 0x9f
+    )
+}
+
 /**
  * Truncate an ANSI-styled line to at most maxColumns visible characters without splitting an escape sequence.
  * Emits a trailing reset whenever styling was active so truncated lines never leak color across redraws
@@ -279,12 +292,13 @@ export function truncateVisible(text: string, maxColumns: number, ellipsis = "â€
     let styled = false
     let index = 0
     while (index < text.length && visible < budget) {
-        if (text[index] === "\x1b" && text[index + 1] === "[") {
+        if (isAnsiLeadCode(text.charCodeAt(index))) {
             ansiSequencePattern.lastIndex = index
             const match = ansiSequencePattern.exec(text)
             if (match && match.index === index) {
                 out += match[0]
-                styled = match[0] !== reset
+                if (match[0] === reset) styled = false
+                else if (match[0].startsWith("\x1b[") || match[0].startsWith("\x9b")) styled = true
                 index += match[0].length
                 continue
             }
@@ -326,7 +340,6 @@ export interface CliTheme {
     readonly gold: (text: string) => string
     readonly success: (text: string) => string
     readonly error: (text: string) => string
-    readonly ink: (text: string) => string
     readonly muted: (text: string) => string
     readonly faint: (text: string) => string
     readonly fit: (text: string, maxColumns?: number) => string
@@ -355,15 +368,13 @@ const asciiSymbols: CliSymbols = Object.freeze({
     ellipsis: "...",
 })
 
-function makeColorizer(tier: ColorTier, rgb: Rgb, ansi16Code: string | null): (text: string) => string {
+function makeColorizer(tier: ColorTier, rgb: Rgb, ansi16Code: string): (text: string) => string {
     if (tier === "none") return (text) => text
     if (tier === "truecolor") {
         const prefix = fgRgb(rgb)
         return (text) => `${prefix}${text}${fgReset}`
     }
-    if (ansi16Code === null) return (text) => text
-    const end = ansi16Code === "2" ? "\x1b[22m" : fgReset
-    return (text) => `\x1b[${ansi16Code}m${text}${end}`
+    return (text) => `\x1b[${ansi16Code}m${text}${fgReset}`
 }
 
 /** Build a Fluxerly-branded CLI theme adapted to the target stream's capabilities */
@@ -378,7 +389,6 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
     const gold = makeColorizer(color, cliPalette.gold, "33")
     const success = makeColorizer(color, cliPalette.success, "32")
     const error = makeColorizer(color, cliPalette.error, "31")
-    const ink = (text: string) => text
     const muted = color === "none" ? (text: string) => text : (text: string) => `\x1b[2m${text}\x1b[22m`
     const faint = muted
 
@@ -424,10 +434,26 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
         gold,
         success,
         error,
-        ink,
         muted,
         faint,
         fit,
         renderBanner,
+    }
+}
+
+/** Build a writer that prints plain or styled CLI error lines (with an optional hint) to a target stream */
+export function createCliErrorWriter(
+    stream: NodeJS.WritableStream & CliStreamLike,
+    options: CliDetectOptions = {},
+): (message: string, hint?: string) => void {
+    const theme = createCliTheme(stream, options)
+    return (message: string, hint?: string) => {
+        if (theme.capabilities.color === "none") {
+            stream.write(`${message}\n`)
+            if (hint !== undefined) stream.write(`Hint: ${hint}\n`)
+            return
+        }
+        stream.write(`${theme.error(`${theme.symbols.fail} ${message}`)}\n`)
+        if (hint !== undefined) stream.write(`  ${theme.muted(`Hint: ${hint}`)}\n`)
     }
 }
