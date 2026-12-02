@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
  * The `fluxerly` command installed with the package.
- * `fluxerly init` writes a JavaScript, TypeScript or Effect starter bot project without replacing existing files,
+ * Running `fluxerly init` writes a JavaScript, TypeScript or Effect starter or example bot project without replacing existing files,
  * then installs its dependencies.
- * `fluxerly agents` adds or checks the SDK's rules for coding agents in AGENTS.md, skills or tool rule files.
- * `fluxerly doctor` verifies a bot project's Node.js, ESM, TypeScript, Effect and hygiene settings offline.
- * `fluxerly triage` starts a coding agent with redacted project facts and Fluxerly's triage playbook.
- * `fluxerly invite` builds a Fluxer bot installation URL offline
+ * Running `fluxerly agents` adds or checks the SDK's rules for coding agents in AGENTS.md, skills or tool rule files.
+ * Running `fluxerly doctor` verifies a bot project's Node.js, ESM, TypeScript, Effect and hygiene settings offline.
+ * Running `fluxerly verify` runs an opt-in read-only check against Fluxer to verify the bot token and gateway discovery.
+ * Running `fluxerly simulate` runs a bot locally in an offline interactive simulator and exports runnable tests.
+ * Running `fluxerly triage` starts a coding agent with redacted project facts and Fluxerly's triage playbook.
+ * Running `fluxerly invite` builds a Fluxer bot installation URL offline
  */
 
 import { readFileSync, realpathSync } from "node:fs"
@@ -31,7 +33,7 @@ async function withDeferredNodeVersionCheck<T>(load: () => Promise<T>): Promise<
 
 const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
-type CliCommandName = "init" | "agents" | "doctor" | "triage" | "invite"
+type CliCommandName = "init" | "agents" | "doctor" | "verify" | "simulate" | "triage" | "invite"
 
 interface OptionRow {
     readonly flag: string
@@ -50,16 +52,21 @@ interface CommandMetadata {
 const commands: readonly CommandMetadata[] = [
     {
         name: "init",
-        usage: "fluxerly init [options]",
-        description: "Writes a starter bot without replacing existing files, and installs its dependencies",
+        usage: "fluxerly init [dir] [options]",
+        description: "Writes a starter or example bot without replacing existing files, and installs its dependencies",
         heading: "Options for init:",
         rows: [
+            { flag: "[dir]", description: "Optional destination folder (mutually exclusive with --dir)" },
             {
                 flag: "--template js|ts|effect",
-                description: "Writes the JavaScript, TypeScript or Effect starter without asking. Without this",
-                continuation: "option, init asks in a terminal and writes the JavaScript starter otherwise",
+                description: "Writes the JavaScript, TypeScript or Effect template without asking. Without this",
+                continuation: "option, init asks in a terminal and writes the JavaScript template otherwise",
             },
-            { flag: "--dir <folder>", description: "Writes the starter into <folder>, creating it if needed" },
+            {
+                flag: "--example <name>",
+                description: "Scaffolds starter, small-bot, moderation, reaction-roles, tickets or welcome",
+            },
+            { flag: "--dir <folder>", description: "Writes the project into <folder>, creating it if needed" },
             { flag: "--pm npm|pnpm|bun", description: "Selects the package manager instead of detecting the launcher" },
             {
                 flag: "--no-install",
@@ -75,9 +82,13 @@ const commands: readonly CommandMetadata[] = [
         rows: [
             {
                 flag: "--target agents|skill|cursor|claude|gemini|all",
-                description: "Chooses which agent instruction files to write",
+                description: "Chooses which agent instruction files to write or check",
             },
-            { flag: "--check", description: "Exits non-zero when AGENTS.md is missing or out of date" },
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            {
+                flag: "--check",
+                description: "Exits non-zero when the targeted agent instruction files are missing or out of date",
+            },
             { flag: "--print", description: "Prints the Fluxerly rules section without modifying files" },
         ],
     },
@@ -90,6 +101,45 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             { flag: "--json", description: "Prints structured JSON check results" },
             { flag: "--strict", description: "Exits non-zero when warnings or failures are found" },
+        ],
+    },
+    {
+        name: "verify",
+        usage: "fluxerly verify [options]",
+        description: "Runs an opt-in read-only check against Fluxer to verify the bot token and gateway discovery",
+        heading: "Options for verify:",
+        rows: [
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            {
+                flag: "--instance <url>",
+                description: "Checks a self-hosted Fluxer instance origin instead of https://fluxer.com",
+            },
+            {
+                flag: "--timeout <duration>",
+                description: "Sets the request timeout (for example 10s or 5000, default 10s)",
+            },
+            { flag: "--json", description: "Prints structured JSON verification results" },
+        ],
+    },
+    {
+        name: "simulate",
+        usage: "fluxerly simulate [entry] [options]",
+        description: "Runs a bot locally in an offline interactive simulator and exports runnable tests",
+        heading: "Options for simulate:",
+        rows: [
+            {
+                flag: "[entry]",
+                description: "Bot entry file exporting a bot or default export (defaults to bot.ts or bot.js)",
+            },
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            { flag: "--mode auto|default|effect", description: "Selects the default or Effect runtime harness" },
+            { flag: "--persona owner|moderator|member|dm", description: "Sets the initial simulated sender persona" },
+            { flag: "--script <file>", description: "Replays lines and simulator commands from a script file" },
+            { flag: "--export <file>", description: "Writes the recorded session as a runnable node:test file" },
+            {
+                flag: "--debug",
+                description: "Lowers the simulated client's log level to debug so :logs captures Debug records",
+            },
         ],
     },
     {
@@ -202,7 +252,7 @@ async function formatUsage(
 
     lines.push(plain ? "Usage: fluxerly <command>" : `${section("Usage:")} ${cmd("fluxerly")} ${opt("<command>")}`, "")
     lines.push(section("Commands:"))
-    for (const entry of commands) lines.push(`  ${cmd(entry.name.padEnd(6))}  ${entry.description}`)
+    for (const entry of commands) lines.push(`  ${cmd(entry.name.padEnd(8))}  ${entry.description}`)
 
     for (const entry of commands) {
         lines.push("", section(entry.heading))
@@ -344,6 +394,43 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
         })
         return finishSubcommand("doctor", outcome)
     }
+    if (command === "verify") {
+        const { runVerifyCommand } = await withDeferredNodeVersionCheck(() => import("./internal/verify-command.js"))
+        const outcome = await runVerifyCommand(rest, {
+            project,
+            packageRoot,
+            output,
+            errorOutput,
+            env,
+            platform,
+        })
+        return finishSubcommand("verify", outcome)
+    }
+    if (command === "simulate") {
+        const { isHelpFlag } = await import("./internal/cli-args.js")
+        if (!rest.some(isHelpFlag)) {
+            const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
+                () => import("./internal/node-version.js"),
+            )
+            try {
+                assertSupportedNodeVersion({ node: environment.nodeVersion ?? process.versions.node })
+            } catch (error) {
+                const message = error instanceof Error ? error.message : "Unsupported Node.js version"
+                await writeCliError(errorOutput, message, { env, platform })
+                return 1
+            }
+        }
+        const { runSimulateCommand } = await import("./internal/simulate-command.js")
+        const outcome = await runSimulateCommand(rest, {
+            input,
+            output,
+            errorOutput,
+            project,
+            env,
+            platform,
+        })
+        return finishSubcommand("simulate", outcome)
+    }
     if (command === "triage") {
         const { runTriage } = await withDeferredNodeVersionCheck(() => import("./internal/triage-command.js"))
         const outcome = await runTriage(rest, {
@@ -378,8 +465,8 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
     }
     const message =
         command === undefined
-            ? "Missing command. Supported commands are init, agents, doctor, triage and invite"
-            : `Unknown command "${command}". Supported commands are init, agents, doctor, triage and invite`
+            ? "Missing command. Supported commands are init, agents, doctor, verify, simulate, triage and invite"
+            : `Unknown command "${command}". Supported commands are init, agents, doctor, verify, simulate, triage and invite`
     await writeCliError(errorOutput, message, { env, platform })
     errorOutput.write(`\n${await formatUsage(errorOutput, usageOptions)}\n`)
     return 1

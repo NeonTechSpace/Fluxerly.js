@@ -22,7 +22,7 @@ const items: Item[] = [
     {
         icon: "results-signpost",
         title: "Failures You Can Read",
-        text: "Network calls return a Result, a success or a failure, instead of throwing, so application code handles expected errors where they happen. Every SDK error carries a code, an actionable hint, typo suggestions on unknown options and <code class=\"inline-code\">describeError</code> output, while logs mask tokens and recognized credentials automatically",
+        text: "Network calls return a Result instead of throwing, so expected errors are handled where they happen. Every SDK error carries a code, an actionable hint and typo suggestions on unknown options, formatted cleanly by <code class=\"inline-code\">describeError</code>. Logs also mask tokens and recognized credentials automatically",
         code: "if (sent.isErr()) throw sent.error",
         href: guide("reliability"),
         link: "Reliability Guide",
@@ -30,7 +30,7 @@ const items: Item[] = [
     {
         icon: "commands-key",
         title: "Commands, Builders and Collectors",
-        text: "Prefix commands such as <code class=\"inline-code\">!greet</code> come with typed arguments, guards, cooldowns, middleware, groups and generated help, alongside embed and message builders and message or reaction collectors",
+        text: "Prefix commands such as <code class=\"inline-code\">!greet</code> come with typed arguments, guards, cooldowns, middleware, groups and generated help, alongside embed and message builders, message or reaction collectors and stage channels via <code class=\"inline-code\">client.stages</code>",
         code: 'arguments: { name: { type: "text", rest: true } },\ncooldown: { durationMs: 5_000, per: "user" },',
         href: guide("commands"),
         link: "Commands Guide",
@@ -38,7 +38,7 @@ const items: Item[] = [
     {
         icon: "testing-flask",
         title: "Tests Without a Token",
-        text: "The <code class=\"inline-code\">createTestBot</code> helper runs the bot's own options against an in-memory Fluxer, so tests need no network or account",
+        text: "The <code class=\"inline-code\">createTestBot</code> helper and <code class=\"inline-code\">createTestWorld</code> personas run the bot's own options against an in-memory Fluxer, so tests need no network or account",
         code: 'const replies = await bot.say("!ping")',
         href: guide("testing"),
         link: "Testing Guide",
@@ -46,23 +46,23 @@ const items: Item[] = [
     {
         icon: "cooldown-hourglass",
         title: "Rate Limits, Handled",
-        text: "When Fluxer answers 429 with a delay, the SDK waits and retries within the request's deadline, unless the body is a Blob, File or stream upload that cannot be sent twice. A write with an uncertain outcome is never repeated automatically",
+        text: "When Fluxer answers 429 with a delay, the SDK waits and retries within the request's deadline, unless the body is a Blob, File or stream upload that cannot be sent twice. Processes sharing a bot token can also coordinate limits through an optional multi-host <code class=\"inline-code\">RateLimitCoordinator</code>",
         log: { level: "WARN", category: "ratelimit", code: "ratelimit.wait" },
         href: guide("reliability", "limits-and-retry-rules"),
         link: "Limits and Retry Rules",
     },
     {
         icon: "shutdown-switch",
-        title: "Clean Restarts",
-        text: "Ctrl+C gives running handlers time to finish, then stops cleanly. A bot that saves its sessions at that stop can pick up missed events if it restarts within a minute, and the optional supervisor restarts crashed processes",
+        title: "Clean Restarts and Warm Caches",
+        text: "Ctrl+C drains running handlers cleanly, and saved sessions resume missed events after quick restarts. A <code class=\"inline-code\">CacheSnapshotStore</code> reloads bounded caches on startup, while <code class=\"inline-code\">getOrFetch</code> shares one request across concurrent cache misses for the same key",
         log: { level: "INFO", category: "lifecycle", code: "lifecycle.shutdownComplete" },
         href: guide("sharding", "resume-after-a-restart"),
         link: "Session Resume Guide",
     },
     {
         icon: "production-server",
-        title: "Sharding and Metrics",
-        text: "Automatic sharding splits the connection to Fluxer, one shard per 2,000 communities. The <code class=\"inline-code\">observe</code> option reports requests and handlers for metrics and traces",
+        title: "Sharding, Supervision and Metrics",
+        text: "Automatic sharding opens one shard per 2,000 communities. The optional multi-process supervisor adds crash recovery, rolling restarts and typed JSON IPC, while <code class=\"inline-code\">observe</code> exports metrics and traces",
         code: 'sharding: "auto",',
         href: guide("sharding"),
         link: "Sharding Guide",
@@ -70,7 +70,14 @@ const items: Item[] = [
 ]
 
 // The six parts in short, under the lead, in the order they are listed
-const facts = ["Results, hints and structured errors", "Commands, builders and collectors", "Tests against an in-memory Fluxer", "Rate limits waited out", "A clean stop on Ctrl+C", "Automatic sharding and metrics"]
+const facts = [
+    "Results, hints and structured errors",
+    "Commands, builders, collectors and stages",
+    "Tests against an in-memory Fluxer",
+    "Local and multi-host rate limits",
+    "Clean stops, session resume and warm caches",
+    "Sharding, supervisor IPC and metrics",
+]
 ---
 
 <section class="already" id="already-there" aria-labelledby="already-title" data-accent="violet">
@@ -222,7 +229,7 @@ const facts = ["Results, hints and structured errors", "Commands, builders and c
     }
 
     .category {
-        color: rgb(195 200 230 / 0.66);
+        color: var(--color-faint);
     }
 
     .record {
@@ -233,6 +240,47 @@ const facts = ["Results, hints and structured errors", "Commands, builders and c
     @media (max-width: 899px) {
         .item {
             gap: 16px;
+        }
+    }
+
+    @media (max-width: 599px) {
+        .item {
+            display: grid;
+            grid-template-columns: 44px minmax(0, 1fr);
+            column-gap: 12px;
+            row-gap: 8px;
+            align-items: center;
+        }
+
+        .item-icon {
+            width: 44px;
+            height: 44px;
+        }
+
+        .content {
+            display: contents;
+        }
+
+        .text,
+        .row {
+            grid-column: 1 / -1;
+        }
+
+        .text {
+            margin-top: 2px;
+        }
+
+        .row {
+            margin-top: 10px;
+        }
+
+        .log {
+            white-space: normal;
+        }
+
+        .log .record {
+            white-space: normal;
+            overflow-wrap: anywhere;
         }
     }
 </style>

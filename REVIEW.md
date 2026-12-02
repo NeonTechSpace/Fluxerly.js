@@ -6,8 +6,8 @@ Review changes by risk tier after local checks pass. Do not repeat formatting, s
 
 | Tier | Paths | Required depth |
 | --- | --- | --- |
-| High | `projects/sdk/src/internal/{client*,gateway*,rest*,rate-limits*,supervisor*,masking*,effect-failures*,defects*}.ts`, `.github/workflows/`, `projects/release/` | Failure, cancellation, cleanup, concurrency, credential redaction and deterministic simulation or regression checks |
-| Medium | `projects/sdk/src/api/**`, `projects/sdk/src/internal/{messages*,guilds*,channels*,threads*,users*,webhooks*,oauth*,commands*,cache*,binding*}.ts` | Default and Effect API parity, Fluxer server parity at the [pinned commit](/projects/release/upstream/manifest.json) and the [public API documentation gate](/docs/DOCUMENTATION.md#public-api-documentation-completion-gate) |
+| High | `projects/sdk/src/internal/{client,gateway,rest,supervisor,transport}/**`, `projects/sdk/src/internal/{client,gateway,rest,rate-limits,supervisor,masking,effect-failures,defects,singleflight,cache-snapshot,verify-command,triage-command}.ts`, `.github/workflows/`, `projects/release/` | Failure, cancellation, cleanup, concurrency, credential redaction and deterministic simulation or regression checks |
+| Medium | `projects/sdk/src/api/**`, `projects/sdk/src/internal/{binding,events,testing}/**`, `projects/sdk/src/internal/{message*,guild*,channel*,thread*,user*,webhooks,oauth,commands,command-*,cache*,voice-*,stages,agents-section,*-command}.ts`, `projects/sdk/src/cli.ts` | Default and Effect API parity, Fluxer server parity at the [pinned commit](/projects/release/upstream/manifest.json) and the [public API documentation gate](/docs/DOCUMENTATION.md#public-api-documentation-completion-gate) |
 | Standard | `projects/sdk/tests/**`, `projects/sdk/examples/**`, `projects/web/**`, `docs/**` | Scoped behavior tests, rendered screen checks for website changes and link checks for repository Markdown |
 
 ## Bug hunting checklist

@@ -51,17 +51,17 @@ A nightly version is `CORE-nightly.YYYYMMDD.N`, such as `1000.0.0-nightly.202610
 The `YYYYMMDD` part is the UTC date of the Release prepare run's preparation step and `N` is that run's number.
 The date comes first so builds sort by day, and the run number then keeps them from ever repeating.
 Overlapping nightly runs get different versions, because each run number is different.
-Nightly versions published before this format use `CORE-nightly.N`. They stay valid and sort below every dated nightly of the same core.
-A nightly run is superseded when the newest nightly on its line, published after its preparation, has the same content. When a higher nightly on its line already exists, any nightly published after its preparation with the same content supersedes it, and the newest matching one is reported. The run's Release publish step succeeds without publishing, prints the superseding version and skips the registry install, announcement and website jobs. This covers overlapping runs on one commit, such as the scheduled run and a manual dispatch. The fingerprint reads share a one-minute budget that is checked between reads, and each read can take longer.
-When no such nightly matches and a later one exists, the run fails with the newer version error. When only earlier ones exist, the run publishes. A candidate whose own version is already on npm is confirmed instead.
-When a pending major or minor note is removed, the next nightly's version can drop below the newest nightly. It then publishes under a staging tag such as `nightly-1000-1`, while the `nightly` tag and `/docs/nightly/` keep the higher build until a later nightly passes it. The [dist-tag runbook](/docs/RELEASING.md#npm-distribution-tags) can point `nightly` at the newer build
+Nightly versions published before this format use `CORE-nightly.N`. They stay valid and sort below every dated nightly of the same core:
+
+- Superseded runs: A nightly run is superseded when the newest nightly on its line, published after its preparation, has the same content (or, when a higher nightly already exists, any nightly published after preparation with the same content, reporting the newest match). Release publish then succeeds without publishing, prints the superseding version and skips registry install, announcement and website jobs, covering overlapping runs such as a scheduled run plus a manual dispatch. Fingerprint reads share a one-minute budget checked between reads, though an individual read can take longer
+- Non-matching and dropped-core runs: When no matching nightly exists and a later one is published, the run fails with the newer version error. When only earlier ones exist, the run publishes, and a candidate whose own version is already on npm is confirmed instead. When a removed major or minor note drops the next nightly below the newest nightly, it publishes under a staging tag such as `nightly-1000-1`, while `nightly` and `/docs/nightly/` keep the higher build until a later nightly passes it (or the [dist-tag runbook](/docs/RELEASING.md#npm-distribution-tags) moves `nightly`)
 
 ## When a step fails
 
 | Message | Meaning | Action |
 | --- | --- | --- |
 | `npm publication is unconfirmed` | The upload outcome is unknown | Rerun Release publish with the same inputs. It reads npm first |
-| `npm serves different bytes for VERSION than the reviewed candidate` | npm already has this version with other content | Never republish. Inspect the registry version and release a new version through Changesets |
+| `npm serves different bytes for VERSION than the reviewed candidate` | The registry already has this version with other content | Never republish. Inspect the registry version and release a new version through Changesets |
 | `npm serves VERSION, but the TAG tag does not point to it` | The bytes are published, the distribution tag is not | Correct the tag with the [dist-tag runbook](/docs/RELEASING.md#npm-distribution-tags), then rerun Release publish |
 | `npm could not install ... from the registry` | A registry install check failed after publication | Inspect the install log. The GitHub release stays unannounced until a rerun passes |
 | `Published baseline changed since review` | Another version on the same channel and line was published after preparation. A nightly still publishes when that version is an earlier nightly with different content | Prepare a new candidate from current `main` |
@@ -104,7 +104,7 @@ The workflow does not version or publish the SDK
 
 The canonical SDK manifest remains `private`. The `packages:prepare` package script creates a separate public npm package directory and `sdk.tgz` tarball. Never publish from the SDK checkout
 
-[Package preparation](/projects/sdk/scripts/packages.js) copies compiled JavaScript, declarations, maps, sources, license and consumer guidance into a new directory.
+[Package preparation](/projects/sdk/scripts/packages.js) copies compiled JavaScript (including `dist/cli.js`), declarations, maps, sources, all 6 bundled examples (`examples/*/*.{js,ts}`), `esm-only.cjs`, the package README, `agents/AGENTS.md`, `agents/TRIAGE.md`, the license and `CHANGELOG.md` (when present) into a new directory.
 It creates the public npm package directory and verifies the matching `sdk.tgz` inventory
 
 The staged npm manifest receives the reviewed release version and retains Effect as a required peer range.
@@ -135,7 +135,7 @@ Also check the notes against the release's whole diff since the last Stable, bec
 
 - A required member added to an interface that callers implement or fake, such as `Threads` or `OAuthClient`, has a breaking note
 - A change to what `errors.isRetryable` returns for a failure has a breaking note
-- A change to the files or commands that `fluxerly init` writes has a note
+- A change to any of the 7 CLI subcommands (`init`, `agents`, `doctor`, `verify`, `simulate`, `triage`, `invite`) or the 6 bundled examples (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets`, `welcome`) has a note
 
 Source versioning is not atomic. After an interruption, reconcile the manifest, release state, notes and changelog before retrying. Missing or invalid state fails closed
 
@@ -158,10 +158,11 @@ Each nightly compares against the previous nightly on the same `major.minor` lin
 
 | Workflow | Trigger | Inputs and result |
 | --- | --- | --- |
-| [Check](/.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual and version-branch dispatches | Runs SDK, release tooling, website and contribution, workflow lint, browser and two-version consumer jobs in parallel. The browser job tests the parts and pages the changed files reach, compared with a pull request's base or the commit a push started from, and Screens tests every screen after pushes to `main`. The `npm release checks` job certifies the SDK, release tooling and consumer jobs alone. The `check` job requires that certificate and the website and contribution, workflow lint and browser jobs, reuses an earlier passing run for identical content, or for a [version-only change](/docs/RELEASING.md#version-only-changes) requires only the certificate and the website and contribution job |
-| [Release version PR](/.github/workflows/release-version.yml) | Manual | `source_ref` and optional `line`. Opens the Stable version pull request, or with `epoch`, a pull request that sets a new epoch as the nightly target |
-| [Release prepare](/.github/workflows/release-prepare.yml) | Twice a day for a nightly, dispatched by Check after a version change on `main` once its `npm release checks` passed, or manual | `source_ref`, optional `line` and `nightly`. Retains the candidate artifact for 90 days. Starts Release publish for any retained candidate and prints the command for recovery |
-| [Release publish](/.github/workflows/release-publish.yml) | Started by a successful Release prepare, or manual for recovery | `preparation_run_id` and `candidate_checksum`. Publishes, checks registry installs, announces, then starts Website on `main` without waiting for it |
+| [Check](/.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual and version-branch dispatches | Runs SDK, release tooling, website and contribution, workflow lint, changed-page browser (compared with pull request base or push start) and two-version consumer jobs in parallel. Emits `npm release checks` and `check` certificates under [Certificate reuse](/docs/RELEASING.md#certificate-reuse) and [Version-only changes](/docs/RELEASING.md#version-only-changes) |
+| [Dependency release note](/.github/workflows/dependabot-changeset.yml) | Passing Check on a same-repository Dependabot `sdk-runtime` pull request | No inputs. Commits a patch Changeset for eligible `ws` and `neverthrow` upgrades from trusted default-branch code and dispatches Check for the updated head |
+| [Release version PR](/.github/workflows/release-version.yml) | Manual | Inputs `source_ref` and optional `line`. Opens the Stable version pull request, or with `epoch`, a pull request that sets a new epoch as the nightly target |
+| [Release prepare](/.github/workflows/release-prepare.yml) | Twice a day for a nightly, dispatched by Check after a version change on `main` once its `npm release checks` passed, or manual | Inputs `source_ref`, optional `line` and `nightly`. Retains the candidate artifact for 90 days. Starts Release publish for any retained candidate and prints the command for recovery |
+| [Release publish](/.github/workflows/release-publish.yml) | Started by a successful Release prepare, or manual for recovery | Inputs `preparation_run_id` and `candidate_checksum`. Publishes, checks registry installs, announces, then starts Website on `main` without waiting for it |
 | [Website](/.github/workflows/website.yml) | Started on `main` by Release publish after the announcement, or manual | Always builds `main` from the published versions' snapshots and deploys it to `https://fluxerly.neontechspace.com` |
 | [Screens](/.github/workflows/screens.yml) | Pushes to `main`, including merged pull requests, that change the website, the SDK source, examples, manifest or changelog the docs build from, Fluxer's pinned files or the dependencies, or manual | No inputs. Builds the site from that commit and runs the full screen check, `test:browser` on every screen, except after a [version-only](/docs/RELEASING.md#version-only-changes) push. Website doesn't wait for it |
 | [Version PR closed](/.github/workflows/version-pr-closed.yml) | A merged or closed `release/version-*` pull request from this repository | No inputs. Cancels the Check runs still going for that version branch |
@@ -176,44 +177,41 @@ The candidate commit is only the tag target and must be reachable from `main`
 Release version PR builds the version change in a read-only job, then a separate job opens the pull request.
 Pull request events for pull requests created or updated with `GITHUB_TOKEN` are not guaranteed, so that job also dispatches Check on the version branch
 
-Check reports its result in two certificate jobs.
-The `npm release checks` job passes only when the SDK checks, the release tooling checks and the SDK consumers on both Node versions passed. The website and contribution checks, workflow lint, the browser job and the release trigger feed nothing into it.
-The `check` job is the required status. It requires that certificate and the website and contribution, workflow lint and browser jobs
+#### Certificate reuse
 
-Identical content needs each certificate once. Every Check run starts two lookup jobs, one for `check` and one for `npm release checks`, and each compares the checked-out git tree with other push and dispatched Check runs in this repository.
-A lookup reads only its own certificate job, from the latest attempt of each matching run, so a run counts as soon as that job has passed, while the rest of the run is still going or has failed. The npm lookup never waits for website jobs. A run from before a certificate existed has none and never counts.
-The newest conclusive certificate by completion time decides, regardless of its run ID, and a failed certificate blocks an older pass. When it passed, the jobs behind it are skipped and the certificate passes with a summary that links that run.
-An unfinished certificate is awaited for up to 40 minutes only when its run started before the current attempt, so matching runs never wait for each other. A failed or uncertain lookup runs the checks behind that certificate.
-A reuse counts only from a lookup job that succeeded and returned a numeric run, its attempt and that run's URL, so outputs left behind by a failed lookup never skip a check.
-Pull request runs never serve as evidence, because they check a merge commit rather than the recorded branch head.
-Any run that reuses a passing certificate, including a manual one, tests nothing new. Every screen is tested only by Screens, after each push to `main` that changes what the website builds from
+Check reports two certificate jobs: `npm release checks` (covering only SDK checks, release tooling checks and two-version SDK consumers, unaffected by website, contribution, workflow lint, browser or release-trigger jobs) and `check` (the required status, combining `npm release checks` with website and contribution checks, workflow lint and the browser job)
+
+Identical content needs each certificate once. Every Check run starts two lookup jobs (one per certificate) that compare the checked-out git tree against push and dispatched Check runs in this repository:
+
+- Latest attempt and ordering: Each lookup reads only its own certificate from the latest attempt of each matching run, so `npm release checks` never waits for website jobs. Runs from before a certificate existed never count. The newest conclusive certificate by completion time decides, and a failed certificate blocks an older pass
+- Waiting and fallback: A matching unfinished certificate is awaited for up to 40 minutes only when its run started before the current attempt, avoiding deadlocks. A failed or uncertain lookup runs the underlying checks, and reuse requires a succeeded lookup returning a numeric run ID, attempt and URL
+- Pull requests and screens: Pull request runs never serve as reusable evidence because they check a merge commit rather than the branch head. Reusing a certificate tests nothing new, while full screen sweeps belong to Screens after pushes to `main`
 
 #### Version-only changes
 
-A version pull request changes only what Release version PR writes, so Check skips most of its jobs for it.
-When a run reuses no earlier result, each lookup job compares the commit with its first parent, which is the pull request's base for a pull request run and the previous `main` commit for a squash-merged push.
-The change is version-only when it changes only these, and anything else, including any other line of the SDK manifest, runs the full Check:
+A version pull request changes only what Release version PR writes, so Check skips most jobs when no earlier result matches. Each lookup compares the commit with its first parent (the PR base or previous `main` commit) and accepts version-only handling only when changes are limited to:
 
 - The top-level `version` line of `projects/sdk/package.json`, to a higher version
 - A new section for that version in `projects/sdk/CHANGELOG.md`, with every other line unchanged
 - Deleted Changesets notes in `projects/.changeset/` and `projects/.changeset/pre/`, notes moved unchanged into `projects/.changeset/pre/`, and `projects/.changeset/pre.json`
 
-A version-only change also needs a passing certificate for the parent commit's content, found and awaited as for identical content.
-Each lookup needs the parent's own certificate, `npm release checks` for the npm lookup and `check` for the full one, so neither stands in for the other. Every such pass therefore traces back to actual checks of everything but the version files.
-The run then runs the release tooling job and the website and contribution job, because the website builds its changelog page and search from the new notes. The release tooling job also checks that the version, its changelog section and the Changesets state agree, and the changelog's formatting and em dashes.
-The `npm release checks` job passes only when the release tooling job passed and the SDK and consumer jobs were skipped for the version-only change. The `check` job passes only when that certificate and the website and contribution job passed and the workflow lint and browser jobs were skipped. The `main` push run after merging passes the same way, and Release prepare reuses its certificate like any passing main-push Check. Release prepare still refuses a Stable whose package content differs from the newest nightly.
-Screens skips its screen check for a push to `main` whose change from its first parent is version-only
+When version-only handling applies:
 
-Check runs for one version branch of this repository share a concurrency group, so a newer run cancels an older one. Merging or closing the version pull request starts Version PR closed, which joins that group and cancels the runs still going
+- **Parent certificate:** Each lookup requires the parent commit's own passing certificate (`npm release checks` for npm, `check` for full), found and awaited just like identical content
+- **Required jobs:** Check runs only the release tooling job (verifying version, changelog section, Changesets state, formatting and em dashes) and the website and contribution job (rebuilding changelog pages and search). Both certificates pass only when those required jobs pass and the skipped jobs were skipped solely for the version-only change
+- **Downstream safeguards:** Screens skips its sweep for version-only pushes to `main`, and Release prepare still refuses any Stable whose package content differs from the newest nightly
 
-Release prepare reuses the `npm release checks` job of the newest main-push Check run for the exact source, waiting while that job runs. The rest of that run may still be going, or may have failed in the website and contribution checks, workflow lint, the browser job or the release trigger, because a package reads none of them. A reuse of that certificate from an earlier identical run counts as successful.
-A run that finished without the certificate or with it failed stops preparation. Release prepare runs the helper of the source it checks out, so a source from before the certificates, whose helper does not know the scope option and whose Check has no `npm release checks` job, is rejected, and a rerun of its old Check cannot add the job. Prepare a reviewed descendant that contains the certificates. If a latest attempt lacks the job, re-run all jobs of that run so the attempt holds it. Only a verified absence of any main-push Check run for the source falls back to the SDK checks, the release tooling checks, the workspace script lint and the declared-minimum-Node checks. The full screen check stays with Screens and the browser checks with Check.
-Preparation always builds fresh output, snapshots the documentation and installs the candidate's actual tarball before retaining it
+Check runs for one version branch share a concurrency group, and merging or closing the PR starts Version PR closed to cancel in-flight Check runs on that branch
 
-Check on `main` dispatches Release prepare when its own `npm release checks` pass, whatever the website checks report. A newer push cancels an older Check, so dispatch Release prepare manually if a version change was superseded.
-Website still requires the `check` job of the same run before it deploys, so a source whose website or workflow lint checks failed is published to npm but not deployed
+#### How preparation and deployment consume certificates
 
-Release prepare starts Release publish from its last job for both Stable and nightly candidates, so Release publish waits up to 5 minutes for the preparation run to finish before trusting it
+Release prepare consumes the `npm release checks` certificate from the newest main-push Check run for the exact source:
+
+- **Certificate reuse:** Waits while that Check run is active and accepts a reused certificate, even while website, workflow lint or browser jobs are running or failed
+- **Failed or pre-certificate runs:** A finished run that failed or lacked the certificate stops preparation. Prepare a reviewed descendant that contains the certificates for pre-certificate sources, or re-run all jobs if the latest attempt lacks the job
+- **Fallback and candidate build:** Only a verified absence of any main-push Check run falls back to running SDK checks, release tooling checks, workspace script lint and minimum-Node checks directly. Preparation always builds fresh output, snapshots the documentation and installs the candidate tarball before retaining it
+
+Check on `main` dispatches Release prepare once `npm release checks` pass (dispatch manually if a newer push cancelled an older Check). Release prepare starts Release publish from its last job, so Release publish waits up to 5 minutes for preparation to finish before trusting it. Website still requires the full `check` job of that run before deploying, so a website or workflow-lint failure blocks deployment without blocking npm publication
 
 ### Publication
 
@@ -256,7 +254,10 @@ Run these from [projects/](/projects/). The status, verify and publish commands 
 
 | Command | Purpose |
 | --- | --- |
+| `pnpm release:check` | Verify the release prerequisite: The exact Effect development dependency is within the required stable peer range |
 | `pnpm release:plan --channel CHANNEL` | Show the source-only version proposal without comparing registry bytes. A nightly plan also reads the registry version list and requires `--date YYYYMMDD` and `--number RUN`, with no default, so a plan never silently uses another day |
+| `pnpm release:version --channel CHANNEL` | Apply Changesets version and changelog updates locally (accepts optional `--epoch` or `--line`, used by Release version PR) |
+| `pnpm release:prepare --output ABSOLUTE_DIRECTORY` | Stage and validate an immutable candidate locally (accepts optional `--channel`, `--line`, `--docs`, `--date` and `--number`) |
 | `pnpm release:inspect CANDIDATE_DIRECTORY` | Check local candidate contents only |
 | `pnpm release:status CANDIDATE_DIRECTORY --checksum SHA256` | Report `published`, `missing` or `different` for the served bytes, plus the distribution tags |
 | `pnpm release:verify CANDIDATE_DIRECTORY --checksum SHA256` | Fail unless npm serves the reviewed bytes |

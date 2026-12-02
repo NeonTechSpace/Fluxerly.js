@@ -517,6 +517,8 @@ describeBothApis("client.voice signaling", (mode) => {
             p2p: false,
             iceServers: [],
             e2eeKey: "fixture-only-e2ee-key",
+            room: null,
+            shard: null,
         })
         expect(Object.isFrozen(grants[0])).toBe(true)
         expect(Object.isFrozen(grants[0]!.iceServers)).toBe(true)
@@ -536,6 +538,8 @@ describeBothApis("client.voice signaling", (mode) => {
                 },
             ],
             e2eeKey: "fixture-only-p2p-key",
+            room: null,
+            shard: null,
         })
         expect(Object.isFrozen(grants[1])).toBe(true)
         expect(Object.isFrozen(grants[1]!.iceServers[0])).toBe(true)

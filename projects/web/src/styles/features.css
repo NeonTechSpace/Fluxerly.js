@@ -10,6 +10,7 @@
     --hero-top: clamp(148px, 10vw, 196px);
 
     position: relative;
+    z-index: 3;
     padding-top: var(--hero-top);
 }
 
@@ -18,6 +19,13 @@
     display: flex;
     align-items: center;
     gap: clamp(40px, 6vw, 112px);
+}
+
+/* On desktop, standard feature heroes balance across the grid while keeping the rich orbital hero clear of viewport edges */
+@media (min-width: 900px) {
+    .feature-hero:not([data-rich]) .page-grid {
+        justify-content: space-between;
+    }
 }
 
 .feature-hero .hero-text {
@@ -59,8 +67,10 @@
     position: absolute;
     bottom: 0;
     left: 0;
+    z-index: 1;
     width: 10px;
     height: 10px;
+    background: var(--color-night);
     border: 2px solid var(--accent);
     border-radius: 50%;
     box-shadow:
@@ -240,10 +250,30 @@
     display: none;
 }
 
-@media (max-width: 1023px) {
+@media (min-width: 900px) and (max-width: 1023px) {
+    .feature-hero .page-grid {
+        gap: clamp(28px, 4vw, 48px);
+    }
+
+    .feature-hero .hero-text {
+        flex: 1 1 auto;
+    }
+
+    .feature-hero figure.hero-companion,
+    .feature-hero figure.hero-companion img,
+    .feature-hero .hero-companion figure,
+    .feature-hero .hero-companion figure img {
+        width: min(var(--size), 22vw);
+        height: min(var(--size), 22vw);
+    }
+
+    .feature-hero .orbit {
+        margin-inline: 24px;
+    }
+
     .feature-hero .scope {
-        width: 280px;
-        top: 50%;
+        width: min(30vw, 310px);
+        top: 52%;
     }
 }
 
@@ -304,6 +334,7 @@
    read as one row. The body is a size container, so the path below can stack when it is too narrow for one line */
 .scene .body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
     align-self: center;
     container-type: inline-size;
@@ -315,6 +346,22 @@
 
 .scene .cmd-chip code {
     font-size: var(--type-small);
+}
+
+@container (max-width: 640px) {
+    .scene .cmd-chip code {
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+}
+
+@media (max-width: 599px) {
+    .scene .body > .cmd-chip,
+    .cli-group > .cmd-chip {
+        width: 100%;
+        justify-content: space-between;
+        box-sizing: border-box;
+    }
 }
 
 /* A path through an app's menus, each step numbered and joined to the next by a short line in the scene's voice */
@@ -369,7 +416,7 @@
 
 /* A body too narrow for the whole path on one line stacks the steps, each joined to the next by a short line
    down from its number, so no step is ever left alone on a line */
-@container (max-width: 799px) {
+@container (max-width: 640px) {
     .scene .path {
         flex-direction: column;
         align-items: flex-start;
@@ -395,30 +442,35 @@
    lines whole. In a narrower body they stack */
 .scene .pair {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     gap: 20px;
 }
 
-@container (max-width: 799px) {
+@container (max-width: 680px) {
     .scene .pair {
         grid-template-columns: minmax(0, 1fr);
     }
 }
 
 @media (max-width: 1023px) {
+    .scene .pair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* Align hero stacking with the 899px .split breakpoint so 900-1023px landscape keeps the two-column lockup */
+@media (max-width: 899px) {
     .feature-hero .page-grid {
         flex-direction: column;
         align-items: flex-start;
         gap: 32px;
     }
 
-    .scene .pair {
-        grid-template-columns: minmax(0, 1fr);
+    .feature-hero .hero-companion {
+        align-self: center;
     }
-}
 
-/* A scene's number stays above its title on a phone, where the intro is a grid */
-@media (max-width: 899px) {
+    /* A scene's number stays above its title on a phone, where the intro is a grid */
     .scene .split > .intro > .step {
         grid-row: 1;
     }
@@ -427,10 +479,8 @@
     .scene .split > .intro > .keepsake {
         grid-row: 2;
     }
-}
 
-/* On a stacked hero the orbits have a row of their own, in the middle and whole on the screen, clear of the links above them */
-@media (max-width: 1023px) {
+    /* On a stacked hero the orbits have a row of their own, in the middle and whole on the screen, clear of the links above them */
     .feature-hero .orbit {
         --ring: min(86vw, 420px);
 
@@ -489,5 +539,9 @@
 @media (max-width: 899px) {
     .feature-hero {
         --hero-top: 78px;
+    }
+
+    .feature-hero .hero-links {
+        gap: 20px 26px;
     }
 }

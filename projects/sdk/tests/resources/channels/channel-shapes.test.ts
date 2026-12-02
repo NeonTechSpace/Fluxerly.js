@@ -157,7 +157,7 @@ test.each(modes)(
         const api = await open(mode)
         const { fixtures } = api
         const text = fixtures.channel({ default_auto_archive_duration: 60, default_thread_rate_limit_per_user: 5 })
-        const future = fixtures.channel({ id: fixtures.nextId(), type: 13, default_auto_archive_duration: "x" })
+        const future = fixtures.channel({ id: fixtures.nextId(), type: 14, default_auto_archive_duration: "x" })
         api.rest.respond(`GET /guilds/${fixtures.ids.guild}/channels`, { body: [text, future] })
 
         const [readText, readFuture] = await api.fetchAll(fixtures.ids.guild)
@@ -166,7 +166,7 @@ test.each(modes)(
             defaultAutoArchiveMinutes: 60,
             defaultThreadRateLimitPerUser: 5,
         })
-        expect(readFuture).toMatchObject({ id: future.id, type: "unknown", rawType: 13, name: "general" })
+        expect(readFuture).toMatchObject({ id: future.id, type: "unknown", rawType: 14, name: "general" })
         expect(isThreadChannel(readFuture)).toBe(false)
     },
 )

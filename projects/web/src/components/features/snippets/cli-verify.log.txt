@@ -1,0 +1,3 @@
+[OK  ] (token) FLUXER_BOT_TOKEN loaded from .env
+[OK  ] (user) Authenticated as ModBot (1456074443980800001)
+[OK  ] (gateway) Gateway ready at wss://gateway.fluxer.com (1 shard, 998/1000 sessions remaining)

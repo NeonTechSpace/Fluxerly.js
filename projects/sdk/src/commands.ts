@@ -50,8 +50,9 @@ export interface PrefixCommandMetadata extends Omit<PrefixCommandDefinition, "ar
 /**
  * A named parent for commands, such as `admin` in `!admin inspect`.
  * Register the group before adding children to its canonical path.
- * Groups organize lookup and help only, with no handler, argument conversion, guard or cooldown.
- * Each protected command needs its own guard
+ * Groups have no execute handler or argument conversion of their own, and `PrefixCommandGroup` adds optional inline
+ * `guard` and `cooldown` inheritance for commands registered inside the group, evaluated outermost group first.
+ * Metadata exposed on `router.groups` keeps only these plain fields, without callbacks or cooldown stores
  *
  * @category Commands
  */
@@ -473,6 +474,16 @@ export interface CanManageGuardOptions extends GuardCacheOptions {
      * At least one of `checkBot` and `checkActor` must be true
      */
     readonly checkActor?: boolean
+}
+
+/**
+ * Optional denial text for guard combinators `guards.any` and `guards.not`
+ *
+ * @category Commands
+ */
+export interface GuardCombinatorOptions {
+    /** Non-empty denial text returned when the combined guard denies execution */
+    readonly deny?: string
 }
 
 /**

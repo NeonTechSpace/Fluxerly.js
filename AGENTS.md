@@ -5,12 +5,13 @@
 | Where code, setup and checks live | [Repository guide](/docs/REPOSITORY.md) |
 | Where documentation goes | [Documentation placement](/docs/DOCUMENTATION.md#documentation-placement) |
 | Tests and live checks | [Development checks](/docs/REPOSITORY.md#development-checks) and the [live check guide](/projects/sdk/tests/live/README.md) |
+| Code review and risk tiers | [Review guide](/REVIEW.md) |
 | Releasing | [Releasing](/docs/RELEASING.md) |
 | Fluxer or compiler compatibility reviews | [Compatibility reviews](/docs/COMPATIBILITY.md) |
 | Website, docs, reference and deployment | [Documentation maintenance](/docs/DOCUMENTATION.md) |
-| What coding agents read when building bots with the SDK | [Agent guide](/projects/sdk/agents/AGENTS.md), [agents-section.ts](/projects/sdk/src/internal/agents-section.ts) and the website's [files for AI tools](/projects/web/src/lib/ai-docs.ts) |
+| What coding agents read when building bots with the SDK | [Agent guide](/projects/sdk/agents/AGENTS.md), canonical [SKILL.md](/projects/sdk/agents/SKILL.md) (synced to [skills/fluxerly/SKILL.md](/skills/fluxerly/SKILL.md) with [sync-agent-docs.mjs](/projects/scripts/sync-agent-docs.mjs)), [TRIAGE.md](/projects/sdk/agents/TRIAGE.md), [agents-section.ts](/projects/sdk/src/internal/agents-section.ts) and the website's [files for AI tools](/projects/web/src/lib/ai-docs.ts) |
 
-Run shared pnpm commands from [projects/](/projects/), and website commands from `projects/web/` or with `pnpm --filter fluxerly-docs`. Follow the AGENTS.md of each edited folder and its parents
+Run shared pnpm commands from [projects/](/projects/) (`pnpm verify:changed` for the fast local loop, `pnpm check` for the full offline suite), and website commands from `projects/web/` or with `pnpm --filter fluxerly-docs`. Follow the AGENTS.md of each edited folder and its parents
 
 AGENTS.md files and the docs they link are guides, not proof. Check a claim against the source before relying on it, and fix a stale guide in the same change. When an AGENTS.md file changes, inform the user in the reply and note the AGENTS.md change in the commit message
 
@@ -33,7 +34,7 @@ Hosted Fluxer limits requests per route and per address, likely across all its h
 - Builds, generators, offline tests and the screen check never contact Fluxer. Read its documents from the pinned source, downloaded only when the pin changes
 - Only live checks talk to Fluxer, one run at a time, in the designated sandbox, verifying their target and cleaning up what they create. Send no manual requests alongside a run, and give a one-off diagnostic the same pacing and stop it at the first 429. During work, run only the affected categories with `pnpm --filter @neontechspace/fluxerly test:live:all -- --changed`. Run `--full` only before a release
 - After a 429, stop and wait at least its `Retry-After`. Never retry in a loop or probe for the limit
-- The default pace is 80 requests a minute. `--calibrated-pace` may use a pace a calibration stored within 14 days, and calibrations run only when a maintainer asks
+- The default pace is 80 requests a minute. Passing `--calibrated-pace` uses a pace a calibration stored within 14 days, and calibrations run only when a maintainer asks
 
 # Downloads
 

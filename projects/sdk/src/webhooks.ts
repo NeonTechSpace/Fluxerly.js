@@ -1,7 +1,9 @@
 import type { RequestOptions } from "./client.js"
 import type { InstanceOptions } from "./instance.js"
-import type { ClientClosedError } from "./errors.js"
+import { ConfigurationError, type ClientClosedError } from "./errors.js"
 import type { LoggingOptions } from "./logging.js"
+import type { Observer } from "./observer.js"
+import type { TransportOptions } from "./rest.js"
 import type { User } from "./users.js"
 import {
     operationErrorFields,
@@ -391,6 +393,44 @@ export interface WebhookMessageOperationOptions extends RequestOptions {
 }
 
 /**
+ * Options accepted by `createWebhookClient.fromUrl`, omitting `id`, `token` and `revealToken` which come from the URL
+ *
+ * @category Invites and webhooks
+ */
+export interface WebhookClientUrlOptions {
+    /**
+     * Choose the Fluxer instance that hosts this webhook, not its destination community. Omit this setting for hosted Fluxer.
+     * Creating the client validates only the root URL. The first request or instance.resolve call discovers the instance's endpoints.
+     * That discovery needs no credentials, and its result is kept for this client's lifetime.
+     * HTTPS is required unless allowInsecure is explicitly set for an HTTP local or self-hosted server
+     */
+    readonly instance?: InstanceOptions
+    /**
+     * Limit the combined declared size of attachments waiting to upload or currently uploading, in bytes.
+     * Defaults to 104,857,600 bytes (100 MiB). Supply a positive safe integer.
+     * Each upload counts its byte-array length, file size or declared stream size until its connection and body are cleaned up.
+     * This is separate from the 64 MiB queued JSON budget and is not a limit on the application's total memory use
+     */
+    readonly uploadMaxBytes?: number
+    /**
+     * Log records for this webhook client, with the same settings as the client option logging. Omit it for the default
+     * console output of Info and above. A rejected webhook token logs a rest.rejected Warn record even when the
+     * application handles the failure. Repeats follow logging.dedupe, which by default shows one per minute
+     */
+    readonly logging?: LoggingOptions
+    /**
+     * Custom HTTP fetch implementation or User-Agent header for this webhook client.
+     * Webhook clients use HTTP only and reject a `webSocket` setting with ConfigurationError
+     */
+    readonly transport?: Pick<TransportOptions, "fetch" | "userAgent">
+    /**
+     * Receive structured REST and rate-limit observations for this webhook client, as on ClientOptions.observe.
+     * Observations carry only route templates, codes, counts and durations, never tokens or payloads
+     */
+    readonly observe?: Observer
+}
+
+/**
  * Credentials and limits for createWebhookClient.
  * Supply an incoming webhook's ID/token pair from secure storage or the credentials object returned by webhook creation.
  * Follower webhooks expose no token and cannot be executed by a webhook client.
@@ -413,27 +453,108 @@ export type WebhookClientOptions = (
           /** Do not combine WebhookCredentials with a plain token */
           readonly token?: never
       })
-) & {
-    /**
-     * Choose the Fluxer instance that hosts this webhook, not its destination community. Omit this setting for hosted Fluxer.
-     * Creating the client validates only the root URL. The first request or instance.resolve call discovers the instance's endpoints.
-     * That discovery needs no credentials, and its result is kept for this client's lifetime.
-     * HTTPS is required unless allowInsecure is explicitly set for an HTTP local or self-hosted server
-     */
+) &
+    WebhookClientUrlOptions
+
+/**
+ * Parsed components of a Fluxer incoming webhook URL returned by `parseWebhookUrl`.
+ * Treat `token` as a secret and keep it out of logs and public errors
+ *
+ * @category Invites and webhooks
+ */
+export interface ParsedWebhookUrl {
+    /** Decimal webhook ID extracted from the URL path */
+    readonly id: string
+    /** Webhook secret token extracted from the URL path */
+    readonly token: string
+    /** Self-hosted instance origin, omitted when the URL targets hosted Fluxer */
     readonly instance?: InstanceOptions
-    /**
-     * Limit the combined declared size of attachments waiting to upload or currently uploading, in bytes.
-     * Defaults to 104,857,600 bytes (100 MiB). Supply a positive safe integer.
-     * Each upload counts its byte-array length, file size or declared stream size until its connection and body are cleaned up.
-     * This is separate from the 64 MiB queued JSON budget and is not a limit on the application's total memory use
-     */
-    readonly uploadMaxBytes?: number
-    /**
-     * Log records for this webhook client, with the same settings as the client option logging. Omit it for the default
-     * console output of Info and above. A rejected webhook token logs a rest.rejected Warn record even when the
-     * application handles the failure. Repeats follow logging.dedupe, which by default shows one per minute
-     */
-    readonly logging?: LoggingOptions
+}
+
+const hostedWebhookHosts: ReadonlySet<string> = new Set([
+    "fluxer.com",
+    "api.fluxer.com",
+    "fluxer.app",
+    "api.fluxer.app",
+])
+const webhookUrlPath = /^\/api(?:\/v[1-9][0-9]*)?\/webhooks\/([^/]+)\/([^/]+)$/
+const webhookUrlId = /^[1-9][0-9]*$/
+const webhookUrlToken = /^[A-Za-z0-9_-]{1,256}$/
+const largestWebhookId = "9223372036854775807"
+
+function hasControlOrSpace(value: string): boolean {
+    for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index)
+        if (code <= 0x20 || code === 0x7f) return true
+    }
+    return false
+}
+
+/**
+ * Strictly parse a Fluxer incoming webhook URL (`https://{host}/api(/v{n})?/webhooks/{id}/{token}`) into its decimal
+ * ID, token and optional self-hosted `instance` origin.
+ * Rejects non-HTTPS URLs, userinfo, query parameters, fragments, percent-encoded or traversal path segments, invalid
+ * IDs and invalid tokens with ConfigurationError without quoting the input URL or token
+ *
+ * @category Invites and webhooks
+ */
+export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
+    if (typeof url !== "string" && !(url instanceof URL))
+        throw new ConfigurationError("configuration", "Webhook URL must be an https:// URL string or URL object")
+    const raw = typeof url === "string" ? url : url.href
+    if (raw.length === 0 || raw !== raw.trim() || hasControlOrSpace(raw))
+        throw new ConfigurationError("configuration", "Webhook URL must be a valid https:// webhook URL")
+    if (raw.includes("?") || raw.includes("#"))
+        throw new ConfigurationError("configuration", "Webhook URL must not contain query parameters or a fragment")
+    let parsed: URL
+    try {
+        parsed = new URL(raw)
+    } catch {
+        // allow-silent: Invalid URL is reported via ConfigurationError without quoting the rejected input
+        throw new ConfigurationError("configuration", "Webhook URL must be a valid https:// webhook URL")
+    }
+    if (parsed.protocol !== "https:")
+        throw new ConfigurationError("configuration", "Webhook URL must use the https: protocol")
+    if (parsed.username !== "" || parsed.password !== "")
+        throw new ConfigurationError("configuration", "Webhook URL must not contain userinfo")
+    const afterScheme = raw.slice("https://".length)
+    const slashIndex = afterScheme.indexOf("/")
+    const authority = slashIndex === -1 ? afterScheme : afterScheme.slice(0, slashIndex)
+    const rawPath = slashIndex === -1 ? "" : afterScheme.slice(slashIndex)
+    if (authority.includes("@")) throw new ConfigurationError("configuration", "Webhook URL must not contain userinfo")
+    if (
+        rawPath.includes("\\") ||
+        rawPath.includes("%") ||
+        rawPath.includes("//") ||
+        rawPath.includes("/.") ||
+        parsed.search !== "" ||
+        parsed.hash !== ""
+    )
+        throw new ConfigurationError(
+            "configuration",
+            "Webhook URL path must match /api/webhooks/{id}/{token} or /api/v{n}/webhooks/{id}/{token}",
+        )
+    const match = webhookUrlPath.exec(parsed.pathname)
+    if (match === null)
+        throw new ConfigurationError(
+            "configuration",
+            "Webhook URL path must match /api/webhooks/{id}/{token} or /api/v{n}/webhooks/{id}/{token}",
+        )
+    const id = match[1]!
+    const token = match[2]!
+    if (!webhookUrlId.test(id) || id.length > 19 || (id.length === 19 && id > largestWebhookId))
+        throw new ConfigurationError("configuration", "Webhook URL must contain a positive decimal webhook ID")
+    if (!webhookUrlToken.test(token))
+        throw new ConfigurationError(
+            "token",
+            "Webhook URL token must contain 1 through 256 letters, digits, underscores or hyphens",
+        )
+    const hosted = hostedWebhookHosts.has(parsed.hostname.toLowerCase()) && parsed.port === ""
+    return Object.freeze({
+        id,
+        token,
+        ...(hosted ? {} : { instance: Object.freeze({ url: parsed.origin }) }),
+    })
 }
 
 /**
@@ -444,6 +565,7 @@ export type WebhookClientOptions = (
 export type WebhookOperation =
     | "webhooks.create"
     | "webhooks.fetch"
+    | "webhooks.fetchCredentials"
     | "webhooks.fetchForChannel"
     | "webhooks.fetchForGuild"
     | "webhooks.edit"

@@ -39,6 +39,7 @@ import {
     snapshotClaimInput,
     dispatchCommand,
     type LocalMemoryCooldownStore,
+    type MatchedCommandGroup,
     PrefixCommandRegistry,
     rejectionReply,
     routerAdapterKeys,
@@ -47,6 +48,7 @@ import {
     snapshotCommandDefinition,
     snapshotCommandCooldown,
     validateCommandShape,
+    validateCooldownStore,
     checkBotCommandKeys,
     localSetup,
     registerCallback,
@@ -289,6 +291,11 @@ export interface PrefixCommandsOptions<M extends MessageCore = Message> extends 
     readonly onReject?: PrefixCommandRejectionFeedback<M>
     /** Middleware run around every matched command, in order. See PrefixCommandMiddleware */
     readonly use?: readonly PrefixCommandMiddleware<M>[]
+    /**
+     * Default cooldown store used when a command or group cooldown omits its own store.
+     * Omit it to use the router's own in-memory store
+     */
+    readonly cooldownStore?: CooldownStore
 }
 
 /**
@@ -324,8 +331,9 @@ export interface PrefixCommandCooldown<
     /** Whose invocations share the cooldown: `user` (default), `channel` or `guild` */
     readonly per?: CommandCooldownPer
     /**
-     * Store whose `claim` performs the reservation. Omit it to use the router's own memory store in this process, sized by
-     * the router's `cooldowns` option and shared by every router derived from the same create
+     * Store whose `claim` performs the reservation. Omit it to inherit an ancestor group's store, the router's
+     * `cooldownStore` or the router's own memory store in this process, sized by the router's `cooldowns` option and
+     * shared by every router derived from the same create
      */
     readonly store?: CooldownStore
     /**
@@ -333,6 +341,41 @@ export interface PrefixCommandCooldown<
      * The router adds the command's canonical name or full group path, so aliases share a reservation and different groups remain separate
      */
     readonly key?: (context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>) => string
+}
+
+/**
+ * Shared cooldown applied to every command registered inside a group before the command's own cooldown.
+ * Claimed after group and command guards, argument conversion and post-parse guards succeed
+ *
+ * @category Commands
+ */
+export interface PrefixCommandGroupCooldown<M extends MessageCore = Message, G = unknown> {
+    /** Whole milliseconds per reservation, from 1 through 2,147,483,647 */
+    readonly durationMs: number
+    /** Whose invocations share the cooldown: `user` (default), `channel` or `guild` */
+    readonly per?: CommandCooldownPer
+    /**
+     * Store whose `claim` performs the reservation. Omit it to inherit an outer group's store, the router's
+     * `cooldownStore` or the router's own memory store
+     */
+    readonly store?: CooldownStore
+    /**
+     * Return a nonempty key suffix from the command context, replacing the one selected by `per`.
+     * The router prefixes the group's canonical path so commands in the group share the reservation
+     */
+    readonly key?: (context: NarrowedCommandContext<PrefixCommandContext<M>, M, G>) => string
+}
+
+/**
+ * Group identity, help metadata and optional shared guard and cooldown registered with `registerGroup`
+ *
+ * @category Commands
+ */
+export interface PrefixCommandGroup<M extends MessageCore = Message, G = unknown> extends PrefixCommandGroupDefinition {
+    /** One guard or a list of guards run in order before any command in this group executes, outermost group first */
+    readonly guard?: PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[]
+    /** Shared cooldown evaluated outermost group first before the command's own cooldown */
+    readonly cooldown?: PrefixCommandGroupCooldown<M, G>
 }
 
 /**
@@ -353,7 +396,8 @@ export interface PrefixCommand<
     /**
      * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
      * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`.
-     * Each command owns its policy, with no inherited group guard or permission from help visibility
+     * Ancestor group guards run first from outermost group to innermost group, followed by these command guards.
+     * Help visibility never grants authorization on its own
      */
     readonly guard?: PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[]
     /**
@@ -445,7 +489,7 @@ export interface PrefixCommandRouter<in M extends MessageCore = Message> {
     readonly __message?: (message: M) => void
     /** Frozen command descriptions in registration order across groups, without callbacks or resource candidates. Grouped entries include paths of registered names */
     readonly commands: readonly PrefixCommandMetadata[]
-    /** Frozen groups in registration order, including empty groups. These names organize lookup and help, not permission checks */
+    /** Frozen plain group metadata in registration order, including empty groups, without group guard callbacks or cooldown stores */
     readonly groups: readonly PrefixCommandGroupMetadata[]
     /**
      * Build frozen help-text pages locally, for example `router.help({ prefix: "!", maxLength: 2000 })`
@@ -509,13 +553,20 @@ export interface PrefixCommandRouter<in M extends MessageCore = Message> {
     ): PrefixCommandRouter<M>
     /**
      * Add a named group to a new router, at root or beneath an existing `options.group` path of registered names.
-     * Register parents before children. Groups accept identity and description only, with no handler, schema, guard or cooldown.
+     * Register parents before children. Groups may declare optional `guard` and `cooldown` hooks that run outermost group
+     * first before every command in the group while keeping `router.groups` callback-free metadata.
      * At dispatch, group names and aliases are consumed using whitespace separators before the command parser runs.
      * Invalid metadata, missing parents or sibling name collisions throw ConfigurationError.
      * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. No callback runs and older routers remain unchanged
      */
-    registerGroup(
-        group: PrefixCommandGroupDefinition,
+    registerGroup<
+        const G extends PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[] =
+            PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[],
+    >(
+        group: Omit<PrefixCommandGroup<M, G>, "guard"> & {
+            /** One guard or a list of guards run in order before any command in this group executes, outermost group first */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M>
     /**
@@ -616,7 +667,10 @@ function createDefaultRouter<M extends MessageCore = Message>(
     options: PrefixCommandsOptions<M>,
 ): PrefixCommandRouter<M> {
     return localSetup(() => {
-        const registry = new PrefixCommandRegistry<StoredDefaultCommand<M>, M>(options, routerAdapterKeys)
+        const registry = new PrefixCommandRegistry<StoredDefaultCommand<M>, M, StoredDefaultGroupHooks<M>>(
+            options,
+            routerAdapterKeys,
+        )
         return freezeRouter<M>(
             new DefaultPrefixCommandRouterOwner<M>(
                 registry,
@@ -654,17 +708,31 @@ interface StoredDefaultCommand<in out M extends MessageCore> extends PrefixComma
     readonly execute: (context: PrefixCommandExecutionContext<CommandArgumentSchema, M>) => unknown
 }
 
+interface StoredDefaultGroupHooks<in out M extends MessageCore> {
+    readonly guards: readonly PrefixCommandGuard<M>[]
+    readonly cooldown?: {
+        readonly store?: CooldownStore
+        readonly durationMs: number
+        readonly per: CommandCooldownPer
+        readonly key?: (context: PrefixCommandContext<M>) => string
+    }
+}
+
 interface RouterSettings<in out M extends MessageCore> {
     readonly onUnmatched?: PrefixCommandsOptions<M>["onUnmatched"]
     readonly onReject?: PrefixCommandRejectionFeedback<M>
     readonly use: readonly PrefixCommandMiddleware<M>[]
+    readonly cooldownStore?: CooldownStore
 }
 
 class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
-    readonly #registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M>
+    readonly #registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M, StoredDefaultGroupHooks<M>>
     readonly #settings: RouterSettings<M>
 
-    constructor(registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M>, settings: RouterSettings<M>) {
+    constructor(
+        registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M, StoredDefaultGroupHooks<M>>,
+        settings: RouterSettings<M>,
+    ) {
         this.#registry = registry
         this.#settings = settings
     }
@@ -720,15 +788,24 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
         })
     }
 
-    registerGroup(
-        group: PrefixCommandGroupDefinition,
+    registerGroup<
+        const G extends PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[] =
+            PrefixCommandGuard<M> | readonly PrefixCommandGuard<M>[],
+    >(
+        group: Omit<PrefixCommandGroup<M, G>, "guard"> & {
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
     ): PrefixCommandRouter<M> {
-        return localSetup(() =>
-            freezeRouter<M>(
-                new DefaultPrefixCommandRouterOwner<M>(this.#registry.registerGroup(group, options), this.#settings),
-            ),
-        )
+        return localSetup(() => {
+            const { definition, hooks } = readCaller(() => snapshotDefaultGroup<M>(group))
+            return freezeRouter<M>(
+                new DefaultPrefixCommandRouterOwner<M>(
+                    this.#registry.registerGroup(definition, options, hooks),
+                    this.#settings,
+                ),
+            )
+        })
     }
 
     attach(client: Client<M>, options?: EventHandlerOptions<M>): Subscription {
@@ -800,7 +877,8 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
             PrefixCommandExecutionContext<CommandArgumentSchema, M>,
             ConfigurationError,
             never,
-            M
+            M,
+            StoredDefaultGroupHooks<M>
         >(registry, message, {
             logger,
             ...(report === undefined
@@ -844,6 +922,17 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                               report && ((cause) => report(message, context.name, cause)),
                           ),
                   }),
+            groupGuard: (group, context) =>
+                group.hook.guards.length === 0
+                    ? Effect.succeed(true)
+                    : Effect.gen(function* () {
+                          for (const guard of group.hook.guards) {
+                              if (signal.aborted) return yield* Effect.interrupt
+                              const verdict: unknown = yield* defaultCallback(() => guard(context))
+                              if (verdict !== true) return verdict
+                          }
+                          return true
+                      }),
             guard: (definition, context) =>
                 definition.guards.length === 0
                     ? Effect.succeed(true)
@@ -910,7 +999,22 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                 }
                 return defaultCallback(() => feedback(context, rejection))
             },
-            cooldown: (definition, context, routerStore) => defaultCooldown<M>(definition, context, routerStore),
+            groupCooldown: (group, context, routerStore, groups, groupIndex) =>
+                defaultCooldownClaim<M>(
+                    group.hook.cooldown,
+                    group.path,
+                    context,
+                    routerStore,
+                    resolveDefaultStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
+                ),
+            cooldown: (definition, context, routerStore, groups) =>
+                defaultCooldownClaim<M>(
+                    definition.cooldown,
+                    context.path ?? definition.name,
+                    context,
+                    routerStore,
+                    resolveDefaultStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
+                ),
             execute: (definition, context) => defaultCallback(() => definition.execute(context)),
             active: () => !signal.aborted,
         })
@@ -1042,19 +1146,54 @@ function settleAround(
 }
 
 function snapshotRouterSettings<M extends MessageCore>(options: PrefixCommandsOptions<M>): RouterSettings<M> {
-    const { onUnmatched, onReject, use } = options
+    const { onUnmatched, onReject, use, cooldownStore } = options
     if (onUnmatched !== undefined && typeof onUnmatched !== "function")
         throw new ConfigurationError("commands", 'The option "onUnmatched" must be a function')
     if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
         throw new ConfigurationError("commands", 'The option "onReject" must be "reply", "silent" or a function')
+    validateCooldownStore(cooldownStore)
     return Object.freeze({
         ...(onUnmatched === undefined ? {} : { onUnmatched }),
         ...(onReject === undefined ? {} : { onReject }),
+        ...(cooldownStore === undefined ? {} : { cooldownStore }),
         use: snapshotFunctions<PrefixCommandMiddleware<M>>(
             use,
             'The option "use" must be an array of middleware functions',
         ),
     })
+}
+
+function snapshotDefaultGroup<M extends MessageCore>(
+    group: unknown,
+): { readonly definition: PrefixCommandGroupDefinition; readonly hooks?: StoredDefaultGroupHooks<M> } {
+    validateCommandShape(group, ["name", "aliases", "description", "hidden", "guard", "cooldown"])
+    const { name, aliases, description, hidden, guard, cooldown: sourceCooldown } = group as Record<string, unknown>
+    const guards: readonly PrefixCommandGuard<M>[] =
+        guard === undefined
+            ? Object.freeze([])
+            : typeof guard === "function"
+              ? Object.freeze([guard as PrefixCommandGuard<M>])
+              : snapshotFunctions<PrefixCommandGuard<M>>(
+                    guard,
+                    'The option "guard" must be a function or an array of functions',
+                )
+    const cooldown = snapshotCommandCooldown(sourceCooldown)
+    const definition: PrefixCommandGroupDefinition = {
+        name: name as string,
+        ...(aliases === undefined ? {} : { aliases: aliases as readonly string[] }),
+        ...(description === undefined ? {} : { description: description as string }),
+        ...(hidden === undefined ? {} : { hidden: hidden as boolean }),
+    }
+    if (guards.length === 0 && cooldown === undefined) return { definition }
+    return {
+        definition,
+        hooks: Object.freeze({
+            guards,
+            ...(cooldown === undefined
+                ? {}
+                : { cooldown: cooldown as NonNullable<StoredDefaultGroupHooks<M>["cooldown"]> }),
+        }),
+    }
 }
 
 function snapshotDefaultCommand<M extends MessageCore>(command: unknown, keyedName?: string): StoredDefaultCommand<M> {
@@ -1157,6 +1296,7 @@ export function botRouter<M extends MessageCore>(
         overflow: _overflow,
         maxPendingMessages: _maxPendingMessages,
         maxPendingBytes: _maxPendingBytes,
+        hungHandlerMs: _hungHandlerMs,
         ...settings
     } = options as typeof options & EventHandlerOptions
     const router = defaultCommands.create<M>({
@@ -1225,19 +1365,38 @@ function bindDefaultReplyOptions(
     })
 }
 
-function defaultCooldown<M extends MessageCore>(
-    definition: StoredDefaultCommand<M>,
+function resolveDefaultStore<M extends MessageCore>(
+    ownStore: CooldownStore | undefined,
+    groups: readonly MatchedCommandGroup<StoredDefaultGroupHooks<M>>[],
+    endExclusive: number,
+    routerDefaultStore: CooldownStore | undefined,
+): CooldownStore | undefined {
+    if (ownStore !== undefined) return ownStore
+    for (let index = endExclusive - 1; index >= 0; index -= 1) {
+        const groupStore = groups[index]!.hook.cooldown?.store
+        if (groupStore !== undefined) return groupStore
+    }
+    return routerDefaultStore
+}
+
+function defaultCooldownClaim<M extends MessageCore>(
+    cooldown:
+        | {
+              readonly store?: CooldownStore
+              readonly durationMs: number
+              readonly per: CommandCooldownPer
+              readonly key?: (context: PrefixCommandExecutionContext<CommandArgumentSchema, M>) => string
+          }
+        | undefined,
+    namespace: string | readonly string[],
     context: PrefixCommandExecutionContext<CommandArgumentSchema, M>,
     routerStore: LocalMemoryCooldownStore,
+    store: CooldownStore | undefined,
 ): Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, ConfigurationError> {
-    const cooldown = definition.cooldown
     if (cooldown === undefined) return Effect.succeed(undefined)
     return defaultCallback(() => cooldown.key?.(context) ?? cooldownSuffix(cooldown.per, context.message)).pipe(
-        Effect.flatMap((key) =>
-            configurationEffect(() => cooldownRequest(context.path ?? definition.name, key, cooldown.durationMs)),
-        ),
+        Effect.flatMap((key) => configurationEffect(() => cooldownRequest(namespace, key, cooldown.durationMs))),
         Effect.flatMap((request) => {
-            const store = cooldown.store
             const claim: Effect.Effect<unknown, ConfigurationError> =
                 store !== undefined
                     ? defaultCallback(() => store.claim(request))

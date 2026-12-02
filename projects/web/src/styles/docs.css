@@ -42,9 +42,9 @@
     --ink-high: #f7f8ff;
     --ink-soft: var(--color-ink-soft);
     --ink-body: var(--color-muted);
-    --ink-muted: var(--color-faint);
-    --ink-faint: var(--color-faint);
-    --nav-ink: var(--color-faint);
+    --ink-muted: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
+    --ink-faint: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
+    --nav-ink: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
     --nav-head: var(--color-muted);
 
     /* The three planes. The well is darker than the night with a shade along its top edge, the night itself carries
@@ -62,13 +62,14 @@
 
     /* Quiet chrome: hairlines, outlines and tints are white at a low alpha, never a hue */
     --hair: rgb(255 255 255 / 0.22);
-    --hair-strong: rgb(255 255 255 / 0.32);
+    --hair-strong: rgb(255 255 255 / 0.38);
     --tint: rgb(255 255 255 / 0.06);
 
     --accent: var(--cyan);
     --accent-bright: var(--cyan-bright);
     --accent-deep: var(--cyan-deep);
     --accent-soft: rgb(70 227 239 / 0.12);
+    --link-tone: var(--accent);
     --line: var(--hair);
     /* The reading column's widest measure in pixels, 76 characters of the article's 19px type */
     --read-w: 947px;
@@ -85,6 +86,7 @@
     --accent-bright: var(--violet-bright);
     --accent-deep: var(--violet-deep);
     --accent-soft: rgb(165 124 255 / 0.14);
+    --link-tone: var(--color-violet-light);
 }
 
 [data-tone="cyan"] {
@@ -361,7 +363,8 @@ html[data-course-settling] .course-station::details-content {
     font-size: var(--type-small);
     color: var(--nav-ink);
     background: var(--well);
-    border: 0;
+    background-clip: padding-box;
+    border: 1px solid var(--hair-strong);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--well-shade);
@@ -369,15 +372,15 @@ html[data-course-settling] .course-station::details-content {
     transition:
         color var(--speed-fast) ease,
         background-color var(--speed-fast) ease,
+        border-color var(--speed-fast) ease,
         box-shadow var(--speed-fast) ease,
         scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 .search-open:hover {
     color: var(--ink-high);
-    box-shadow:
-        var(--well-shade),
-        inset 0 0 0 1px color-mix(in srgb, var(--accent) 44%, var(--hair-strong));
+    border-color: color-mix(in srgb, var(--accent) 44%, var(--hair-strong));
+    box-shadow: var(--well-shade);
 }
 
 .search-open:hover kbd {
@@ -1091,7 +1094,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 /* A link keeps its part's hue, a little quieter than the pure accent beside the softer text, and its full line, which
    is what tells it apart from that text */
 .docs-prose a {
-    color: color-mix(in srgb, var(--accent) 72%, var(--ink-body));
+    color: color-mix(in srgb, var(--link-tone) 72%, var(--ink-body));
     text-decoration: underline;
     text-decoration-thickness: 1.5px;
     text-decoration-color: color-mix(in srgb, var(--accent) 50%, transparent);
@@ -1126,18 +1129,22 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
    wraps only at the seams the build marks with <wbr>, such as before a dot or at a camelCase hump. A wrapped span
    leaves room at the line's end for the comma or period after it. Breaking inside a word part stays as the last
    resort for a part wider than the whole column */
-.docs-prose :not(pre, .cmd-chip) > code {
+.docs-prose :not(pre, .cmd-chip, a) > code,
+.docs-prose a > code {
     display: inline;
     padding: 0.14em 0.36em;
     box-decoration-break: clone;
     font-family: var(--font-mono);
     font-size: max(0.84em, 15px);
     line-height: 1.6;
-    color: var(--ink-soft);
     overflow-wrap: break-word;
-    background: var(--tint);
     border-radius: var(--corner-small);
     corner-shape: squircle;
+}
+
+.docs-prose :not(pre, .cmd-chip, a) > code {
+    color: var(--ink-soft);
+    background: var(--tint);
 }
 
 /* In running text the room is taken from the paragraph's width. Flex items and table cells size to their content, so
@@ -1324,6 +1331,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     line-height: 1.5;
     border-collapse: collapse;
     scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
 }
 
 .docs-prose :is(th, td) {
@@ -1380,7 +1388,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 .docs-prose .entry-term > a.peek > code.record::before,
 .docs-prose .entry-term > a.peek > code.record::after {
     font-weight: var(--weight-regular);
-    color: rgb(255 255 255 / 0.5);
+    color: rgb(255 255 255 / 0.62);
 }
 
 .docs-prose .entry-term > code.record::before,
@@ -1791,6 +1799,20 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 /* A phone column would wrap almost every line, which breaks the shape of the code, so there the code scrolls */
 @container article (max-width: 639.98px) {
+    .entry:target,
+    .entry:has(:target) {
+        margin-left: -10px;
+        padding-left: 7px;
+    }
+
+    .docs-prose table {
+        font-size: var(--type-small);
+    }
+
+    .docs-prose th {
+        white-space: normal;
+    }
+
     .docs .code-frame pre.astro-code,
     .docs .docs-prose pre.astro-code,
     .docs .ref pre.astro-code {
@@ -2180,6 +2202,22 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     box-shadow: var(--well-shade);
 }
 
+.docs .cmd-chip code {
+    min-width: 0;
+    overflow-x: auto;
+    text-overflow: clip;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
+}
+
+@media (max-width: 599px) {
+    .docs .cmd-chip code {
+        overflow-x: visible;
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+}
+
 /* Fingers need room: on a touch screen the switches and the breadcrumb links grow to 44px */
 @media (hover: none) and (pointer: coarse) {
     .seg button {
@@ -2294,8 +2332,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     text-align: right;
 }
 
-.pager-link.next:only-child {
-    grid-column: 1 / -1;
+@media (min-width: 641px) {
+    .pager-link.next:only-child {
+        grid-column: 2;
+    }
 }
 
 .pager-dir {
@@ -2428,6 +2468,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 /* The heading under the reader is written in white, with a mark in the part's hue on the line */
 .toc-list a[aria-current] {
+    font-weight: var(--weight-medium);
     color: var(--ink-high);
     border-left: 2px solid var(--accent);
     margin-left: -1.5px;
@@ -2917,6 +2958,11 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     }
 }
 
+.docs-outline[hidden],
+.toc-fold[hidden] {
+    display: none;
+}
+
 /* Laptops have little height, so the page starts closer to the header and its rhythm tightens. More of the content
    shows in the first view, at the same text sizes */
 @media (max-width: 1440px), (max-height: 820px) {
@@ -2953,6 +2999,13 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
     .docs-prose h2 {
         margin-top: 1.65em;
+    }
+}
+
+@media (min-width: 900px) and (max-width: 1279px) {
+    .docs {
+        --side-w: 256px;
+        --room-gap: 32px;
     }
 }
 
@@ -3129,6 +3182,14 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
     .docs-title {
         font-size: var(--type-display);
+    }
+
+    .docs-lead {
+        margin-top: 12px;
+    }
+
+    .docs-prose {
+        margin-top: 28px;
     }
 
     .docs-prose details {

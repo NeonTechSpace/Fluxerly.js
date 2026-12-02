@@ -71,6 +71,47 @@ export interface BoundedExpiryStoreOptions<K, V> {
 export interface BoundedExpirySetOptions {
     /** Override the store's default TTL for this entry, in milliseconds. Zero refuses retention and null keeps no expiry */
     readonly maxAgeMs?: number | null
+    /** Optional logical clock timestamp used for expiry purging and deadline calculation */
+    readonly now?: number
+}
+
+/** One unexpired entry exported from a BoundedExpiryStore, with its expiry in the store's logical clock */
+export interface SnapshotStoreEntry<K, V> {
+    readonly key: K
+    readonly value: V
+    readonly expiresAt: number | null
+}
+
+/** Record one live-touched key in a bounded set so dirty-key conflict fencing never grows without limit */
+export function markBoundedKey(set: Set<string>, key: string, maxKeys = 16_384): void {
+    if (set.has(key)) return
+    if (set.size >= maxKeys) {
+        const oldest = set.values().next().value
+        if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(key)
+}
+
+/**
+ * Translate a wall-clock snapshot expiry timestamp into the store's logical clock and tighten it against a cache
+ * category's own retention policy, returning "expired" when the entry cannot be retained
+ */
+export function resolveHydratedExpiry(
+    wallExpiresAt: number | null,
+    wallNow: number,
+    logicalNow: number,
+    policyMaxAgeMs: number | null,
+): number | null | "expired" {
+    let remaining: number | null = null
+    if (wallExpiresAt !== null) {
+        if (!Number.isFinite(wallExpiresAt) || wallExpiresAt <= wallNow) return "expired"
+        remaining = wallExpiresAt - wallNow
+    }
+    if (policyMaxAgeMs !== null) {
+        if (policyMaxAgeMs <= 0) return "expired"
+        remaining = remaining === null ? policyMaxAgeMs : Math.min(remaining, policyMaxAgeMs)
+    }
+    return remaining === null ? null : logicalNow + remaining
 }
 
 type StoreEntry<K, V> = {
@@ -193,7 +234,8 @@ export class BoundedExpiryStore<K, V> {
             this.#schedule()
             return false
         }
-        this.#purgeExpired()
+        const currentNow = options?.now ?? this.#now()
+        this.#purgeExpired(currentNow)
         while (this.#entries.size >= this.#maxSize || this.#bytes > this.#maxBytes - bytes) {
             const oldest = this.#entries.values().next().value!
             this.#entries.delete(oldest.key)
@@ -201,7 +243,7 @@ export class BoundedExpiryStore<K, V> {
             this.#stats.evictions.capacity++
             this.#onEvict?.(oldest.key, oldest.value)
         }
-        const expires = age === null ? null : this.#now() + age
+        const expires = age === null ? null : currentNow + age
         const entry: StoreEntry<K, V> = { key, value, bytes, expires }
         this.#entries.set(key, entry)
         this.#bytes += bytes
@@ -237,8 +279,8 @@ export class BoundedExpiryStore<K, V> {
     }
 
     /** Purge every expired entry in deadline order and reschedule the next-expiry timer */
-    purge(): number {
-        const removed = this.#purgeExpired()
+    purge(now?: number): number {
+        const removed = this.#purgeExpired(now)
         this.#schedule()
         return removed
     }
@@ -279,6 +321,33 @@ export class BoundedExpiryStore<K, V> {
         return Object.freeze(result)
     }
 
+    /**
+     * Return unexpired retained entries with their logical expiry timestamps in LRU-to-MRU order without promoting
+     * recency or counting lookups
+     */
+    snapshotEntries(): readonly SnapshotStoreEntry<K, V>[] {
+        this.purge()
+        const result: SnapshotStoreEntry<K, V>[] = []
+        for (const entry of this.#entries.values()) {
+            result.push(Object.freeze({ key: entry.key, value: entry.value, expiresAt: entry.expires }))
+        }
+        return Object.freeze(result)
+    }
+
+    /**
+     * Hydrate one entry from a snapshot without bypassing capacity or expiry bounds.
+     * Returns true when retained, or false when disposed, already expired, blocked by an existing unexpired entry
+     * (when overwriteExisting is false), or too large for maxSize/maxBytes
+     */
+    hydrateEntry(key: K, value: V, expiresAt: number | null, overwriteExisting = false, now?: number): boolean {
+        if (this.#disposed) return false
+        const currentNow = now ?? this.#now()
+        if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= currentNow)) return false
+        if (!overwriteExisting && this.#peekEntry(key, undefined, currentNow) !== undefined) return false
+        const remaining = expiresAt === null ? null : Math.max(1, Math.ceil(expiresAt - currentNow))
+        return this.set(key, value, { maxAgeMs: remaining, now: currentNow })
+    }
+
     /** Purge expired entries and return a diagnostic snapshot of capacity, bytes and lookup/eviction totals */
     diagnostics(): CacheDiagnostic {
         this.purge()
@@ -294,10 +363,10 @@ export class BoundedExpiryStore<K, V> {
         }
     }
 
-    #peekEntry(key: K, match?: (value: V) => boolean): StoreEntry<K, V> | undefined {
+    #peekEntry(key: K, match?: (value: V) => boolean, now?: number): StoreEntry<K, V> | undefined {
         const entry = this.#entries.get(key)
         if (!entry || (match !== undefined && !match(entry.value))) return undefined
-        if (entry.expires !== null && entry.expires <= this.#now()) {
+        if (entry.expires !== null && entry.expires <= (now ?? this.#now())) {
             this.#entries.delete(key)
             this.#bytes -= entry.bytes
             this.#stats.evictions.expiry++
@@ -308,9 +377,9 @@ export class BoundedExpiryStore<K, V> {
         return entry
     }
 
-    #purgeExpired(): number {
+    #purgeExpired(now?: number): number {
         let removed = 0
-        this.#expiry.purge(this.#now(), (entry) => {
+        this.#expiry.purge(now ?? this.#now(), (entry) => {
             if (this.#entries.get(entry.key) !== entry) return
             this.#entries.delete(entry.key)
             this.#bytes -= entry.bytes

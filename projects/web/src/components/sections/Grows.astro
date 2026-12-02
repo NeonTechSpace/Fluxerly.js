@@ -141,7 +141,7 @@ const columns = [
         padding: 12px 22px;
         font-family: var(--font-mono);
         font-size: var(--type-small);
-        color: rgb(195 200 230 / 0.66);
+        color: var(--color-faint);
         border-bottom: 1px solid rgb(160 190 255 / 0.12);
     }
 
@@ -193,6 +193,12 @@ const columns = [
 
         .footnote {
             grid-column: 6 / -1;
+        }
+    }
+
+    @media (max-width: 1440px), (max-height: 820px) {
+        .step {
+            top: 82px;
         }
     }
 

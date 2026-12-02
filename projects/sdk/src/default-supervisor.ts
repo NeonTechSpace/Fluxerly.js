@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { err, ok, ResultAsync, type Result } from "neverthrow"
-import type { ClientOptions } from "#sdk/client"
+import type { ClientOptions, OperationSignal } from "#sdk/client"
 import {
     ApplicationError,
     CancelledError,
@@ -12,6 +12,8 @@ import {
     type ConnectError,
     type DefectReason,
 } from "#sdk/errors"
+import { clientServices } from "#sdk/internal/client-registry"
+import { record } from "#sdk/internal/decode/primitives"
 import { throwIfErr } from "#sdk/internal/failures"
 import { operationSignalError } from "#sdk/internal/operation-signal"
 import {
@@ -26,10 +28,16 @@ import {
 } from "#sdk/internal/supervisor"
 import {
     SupervisorChildError,
-    type SupervisorAssignment,
-    type SupervisorChildSharding,
     SupervisorError,
+    SupervisorIpcError,
+    type SupervisorAssignment,
+    type SupervisorBroadcastEntry,
+    type SupervisorChildSharding,
+    type SupervisorIpcHandler,
+    type SupervisorIpcOptions as SharedSupervisorIpcOptions,
     type SupervisorOptions,
+    type SupervisorRestartChildOptions,
+    type SupervisorRollingRestartOptions,
     type SupervisorStatus,
     type SupervisorWaitOptions,
 } from "#sdk/supervisor"
@@ -37,7 +45,49 @@ import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/
 import type { Client } from "./index.js"
 
 /**
- * Client and fixed shard assignment available to configure before the helper starts the gateway connection
+ * Settings for one default-API supervisor inter-process request or broadcast: Deadline and optional AbortSignal
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorIpcOptions extends SharedSupervisorIpcOptions {
+    /** Cancels only this default-API IPC wait without stopping the supervisor or any child */
+    readonly signal?: OperationSignal
+}
+
+/**
+ * Typed JSON inter-process messaging available inside a default-API supervised child
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorChildIpc {
+    /** Register one topic handler for parent and cross-shard IPC requests.
+     * Throws ConfigurationError if the topic is invalid, duplicate or the handler is not a function.
+     * Returns a callback that removes this handler
+     */
+    handle<Payload = unknown, Response = unknown>(
+        topic: string,
+        handler: SupervisorIpcHandler<Payload, Response>,
+    ): () => void
+    /** Ask the parent supervisor to broadcast one typed JSON IPC request to every running child, including this child.
+     * Each running child settles independently in the returned array
+     */
+    broadcast<T = unknown>(
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): ResultAsync<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError | CancelledError | ConfigurationError>
+    /** Ask the parent supervisor to route one typed JSON IPC request to the child owning the shard for guildId */
+    requestForGuild<T = unknown>(
+        guildId: string,
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): ResultAsync<T, SupervisorIpcError | CancelledError | ConfigurationError>
+}
+
+/**
+ * Client, fixed shard assignment, stop signal and typed IPC bridge available to configure before the helper starts
+ * the gateway connection
  *
  * @category Sharding and supervision
  */
@@ -50,6 +100,8 @@ export interface SupervisorChildContext<M extends MessageCore = Message> {
      * Setup work should check this signal and stop when it is aborted. The helper cannot forcibly cancel a JavaScript promise
      */
     readonly signal: AbortSignal
+    /** Typed JSON IPC bridge for registering topic handlers and issuing cross-shard requests through the parent */
+    readonly ipc: SupervisorChildIpc
 }
 
 /**
@@ -118,6 +170,39 @@ export interface Supervisor {
     waitForReady(
         options?: SupervisorWaitOptions,
     ): ResultAsync<void, SupervisorError | CancelledError | ConfigurationError>
+    /** Broadcast one typed JSON IPC request to every running child and settle each child independently.
+     * A child timeout, exit or handler failure fails only that child's entry without stopping the supervisor.
+     * Payloads and child responses are limited to 262,144 UTF-8 JSON bytes
+     */
+    broadcast<T = unknown>(
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): ResultAsync<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError | CancelledError | ConfigurationError>
+    /** Route one typed JSON IPC request to the child owning the shard for guildId.
+     * Fails with SupervisorIpcError reason input for invalid IDs or topics, notOwned when no child owns the shard,
+     * notReady when the owning child is not running, payloadTooLarge above 262,144 UTF-8 JSON bytes, timeout,
+     * disconnected or handlerFailed
+     */
+    requestForGuild<T = unknown>(
+        guildId: string,
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): ResultAsync<T, SupervisorIpcError | CancelledError | ConfigurationError>
+    /** Gracefully stop one child process, await its exit, spawn a replacement and wait for readiness without consuming
+     * its crash-restart budget.
+     * Rejects unknown or already-restarting child IDs and calls during an active rollingRestart with ConfigurationError
+     */
+    restartChild(
+        childId: string,
+        options?: SupervisorRestartChildOptions,
+    ): ResultAsync<void, SupervisorError | ConfigurationError>
+    /** Gracefully restart every child in waves of maxUnavailable with delayBetweenMs between waves, preserving each
+     * child's crash-restart budget.
+     * Rejects overlapping restart calls with ConfigurationError and cancels cleanly on supervisor shutdown or 4011 reshard
+     */
+    rollingRestart(options?: SupervisorRollingRestartOptions): ResultAsync<void, SupervisorError | ConfigurationError>
     /** Return one immutable safe local status snapshot without child output, environment, arguments or paths */
     status(): SupervisorStatus
     /** Ask owned children to stop and return Ok only after their processes exit.
@@ -171,6 +256,10 @@ function resultFromExit<A, E>(
         | "supervisor.waitForClose"
         | "supervisor.waitForReady"
         | "supervisor.shutdown"
+        | "supervisor.broadcast"
+        | "supervisor.requestForGuild"
+        | "supervisor.restartChild"
+        | "supervisor.rollingRestart"
         | "supervisor.child.run",
 ): Result<A, E> {
     if (Exit.isSuccess(exit)) return ok(exit.value)
@@ -232,6 +321,85 @@ function readyResult(owner: SupervisorOwner, options?: SupervisorWaitOptions) {
     return new ResultAsync<void, SupervisorError | CancelledError | ConfigurationError>(
         Effect.runPromiseExit(readiness).then((exit) => resultFromExit(exit, "supervisor.waitForReady")),
     )
+}
+
+function ipcResult<T>(
+    operation: "supervisor.broadcast" | "supervisor.requestForGuild",
+    topic: unknown,
+    options: SupervisorIpcOptions | undefined,
+    run: (shared: SharedSupervisorIpcOptions | undefined) => Effect.Effect<T, SupervisorIpcError>,
+): ResultAsync<T, SupervisorIpcError | CancelledError | ConfigurationError> {
+    const effect = suspendMarked((): Effect.Effect<T, SupervisorIpcError | CancelledError | ConfigurationError> => {
+        let shared: SharedSupervisorIpcOptions | undefined
+        let signal: OperationSignal | undefined
+        if (options !== undefined) {
+            const safeTopic = typeof topic === "string" && topic.trim().length > 0 && topic.length <= 128 ? topic : null
+            if (!record(options))
+                return Effect.fail(
+                    new SupervisorIpcError("input", {
+                        topic: safeTopic,
+                        detail: "Supervisor IPC options must be an object",
+                    }),
+                )
+            const unsupported = readCaller(() => Object.keys(options)).find(
+                (key) => key !== "timeoutMs" && key !== "signal",
+            )
+            if (unsupported !== undefined)
+                return Effect.fail(
+                    new SupervisorIpcError("input", {
+                        topic: safeTopic,
+                        detail: `Unsupported supervisor IPC option ${JSON.stringify(unsupported)}`,
+                    }),
+                )
+            const rawSignal = readCaller(() => options.signal) as OperationSignal | undefined
+            const invalidSignal = readCaller(() => operationSignalError(rawSignal))
+            if (invalidSignal) return Effect.fail(invalidSignal)
+            signal = rawSignal
+            const timeoutMs = readCaller(() => options.timeoutMs)
+            if (timeoutMs !== undefined) shared = { timeoutMs: timeoutMs as number }
+            if (readCaller(() => signal?.aborted)) return Effect.fail(new CancelledError(operation))
+        }
+        if (!signal) return run(shared)
+        const cancelled = Effect.callback<never, CancelledError>((resume) => {
+            const abort = () => resume(Effect.fail(new CancelledError(operation)))
+            try {
+                signal.addEventListener("abort", abort, { once: true })
+            } catch (error) {
+                resume(Effect.failCause(inputDefect(error)))
+            }
+            return readInput(() => signal.removeEventListener("abort", abort))
+        })
+        return Effect.raceFirst(run(shared), cancelled)
+    })
+    return new ResultAsync<T, SupervisorIpcError | CancelledError | ConfigurationError>(
+        Effect.runPromiseExit(effect).then((exit) => resultFromExit(exit, operation)),
+    )
+}
+
+function makeDefaultChildIpc(bridge: ChildBridge): SupervisorChildIpc {
+    return Object.freeze({
+        handle: <Payload = unknown, Response = unknown>(
+            topic: string,
+            handler: SupervisorIpcHandler<Payload, Response>,
+        ): (() => void) => {
+            const registered = bridge.registerIpcHandler(topic, handler)
+            if (registered instanceof ConfigurationError) throw registered
+            return registered
+        },
+        broadcast: <T = unknown>(topic: string, payload?: unknown, options?: SupervisorIpcOptions) =>
+            ipcResult("supervisor.broadcast", topic, options, (shared) =>
+                bridge.ipcBroadcast<T>(topic, payload, shared),
+            ),
+        requestForGuild: <T = unknown>(
+            guildId: string,
+            topic: string,
+            payload?: unknown,
+            options?: SupervisorIpcOptions,
+        ) =>
+            ipcResult("supervisor.requestForGuild", topic, options, (shared) =>
+                bridge.ipcRequestForGuild<T>(guildId, topic, payload, shared),
+            ),
+    })
 }
 
 /** Build default-API supervisor tools around this entry point's client creator */
@@ -316,6 +484,8 @@ export function makeDefaultSupervisor(
                             break main
                         }
                         client = createdClient
+                        const services = clientServices(createdClient)
+                        if (services) bridge.setSecretReader?.(() => services.logging.secrets)
                         stateObserver = createdClient.observeState((state) => bridge!.state(state))
                         const configured = Promise.resolve()
                             .then(() => {
@@ -323,6 +493,7 @@ export function makeDefaultSupervisor(
                                     client: createdClient,
                                     assignment: assigned,
                                     signal: bridge!.signal,
+                                    ipc: makeDefaultChildIpc(bridge!),
                                 })
                                 // Avoid structural variance probing between Client<Message> and Client<NoInfer<Message>>
                                 return settings.configure(
@@ -429,6 +600,31 @@ export function makeDefaultSupervisor(
                         ),
                     ),
                 waitForReady: (options?: SupervisorWaitOptions) => readyResult(owner, options),
+                broadcast: <T = unknown>(topic: string, payload?: unknown, options?: SupervisorIpcOptions) =>
+                    ipcResult("supervisor.broadcast", topic, options, (shared) =>
+                        owner.broadcast<T>(topic, payload, shared),
+                    ),
+                requestForGuild: <T = unknown>(
+                    guildId: string,
+                    topic: string,
+                    payload?: unknown,
+                    options?: SupervisorIpcOptions,
+                ) =>
+                    ipcResult("supervisor.requestForGuild", topic, options, (shared) =>
+                        owner.requestForGuild<T>(guildId, topic, payload, shared),
+                    ),
+                restartChild: (childId: string, options?: SupervisorRestartChildOptions) =>
+                    new ResultAsync<void, SupervisorError | ConfigurationError>(
+                        Effect.runPromiseExit(owner.restartChild(childId, options)).then((exit) =>
+                            resultFromExit(exit, "supervisor.restartChild"),
+                        ),
+                    ),
+                rollingRestart: (options?: SupervisorRollingRestartOptions) =>
+                    new ResultAsync<void, SupervisorError | ConfigurationError>(
+                        Effect.runPromiseExit(owner.rollingRestart(options)).then((exit) =>
+                            resultFromExit(exit, "supervisor.rollingRestart"),
+                        ),
+                    ),
                 status: () => owner.status(),
                 shutdown: () =>
                     new ResultAsync<void, never>(

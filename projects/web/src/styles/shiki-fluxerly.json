@@ -11,7 +11,7 @@
         },
         {
             "scope": ["comment", "punctuation.definition.comment", "string.comment"],
-            "settings": { "foreground": "#8089b3", "fontStyle": "italic" }
+            "settings": { "foreground": "#929bc6", "fontStyle": "italic" }
         },
         {
             "scope": [
@@ -102,7 +102,7 @@
         },
         {
             "scope": ["log.date", "log.verbose", "log.debug", "log.exception"],
-            "settings": { "foreground": "#8089b3", "fontStyle": "" }
+            "settings": { "foreground": "#929bc6", "fontStyle": "" }
         },
         {
             "scope": ["log.info"],

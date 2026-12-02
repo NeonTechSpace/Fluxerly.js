@@ -6,6 +6,7 @@
  * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
  */
 import { ConfigurationError } from "#sdk/errors"
+import type { RateLimitCoordinator } from "#sdk/rate-limit-coordinator"
 import type { WebSocketLike, WebSocketOptions } from "#sdk/rest"
 import { maximumTimerMs } from "../clock.js"
 import { record } from "../decode/primitives.js"
@@ -24,6 +25,7 @@ import {
     type HttpTransport,
     type Transport,
 } from "../transport/index.js"
+import { aliasCoordinatorUnavailable } from "./http-coordinator.js"
 
 /** Validated REST scheduling limits and the default operation deadline */
 export interface RestConfiguration {
@@ -39,6 +41,10 @@ export interface RestConfiguration {
     readonly queuedJsonMaxBytes: number
     /** Deadline for an operation that omits timeoutMs */
     readonly defaultTimeoutMs: number
+    /** Optional multi-host REST rate-limit coordinator */
+    readonly rateLimitCoordinator?: RateLimitCoordinator | undefined
+    /** Maximum time to wait for one rateLimitCoordinator call before failing open */
+    readonly coordinatorTimeoutMs?: number | undefined
 }
 
 /** Default concurrent API requests for each local shard */
@@ -53,9 +59,11 @@ export const defaultRestConfiguration: RestConfiguration = Object.freeze({
     maxQueued: 256,
     queuedJsonMaxBytes: 67_108_864,
     defaultTimeoutMs: 30_000,
+    rateLimitCoordinator: undefined,
+    coordinatorTimeoutMs: 250,
 })
 
-/** Inclusive bounds and the ConfigurationError text for each REST limit */
+/** Inclusive bounds and the ConfigurationError text for each numeric REST limit */
 const restBounds = {
     concurrency: [1, maximumConcurrency, "The option rest.concurrency must be an integer from 1 through 64"],
     mediaConcurrency: [1, 64, "The option rest.mediaConcurrency must be an integer from 1 through 64"],
@@ -70,10 +78,19 @@ const restBounds = {
         maximumTimerMs,
         "The option rest.defaultTimeoutMs must be an integer from 1 through 2,147,483,647 ms",
     ],
-} as const satisfies Record<Exclude<keyof RestConfiguration, "concurrencyScales">, readonly [number, number, string]>
+    coordinatorTimeoutMs: [
+        10,
+        30_000,
+        "The option rest.coordinatorTimeoutMs must be an integer from 10 through 30,000 ms",
+    ],
+} as const satisfies Record<
+    Exclude<keyof RestConfiguration, "concurrencyScales" | "rateLimitCoordinator">,
+    readonly [number, number, string]
+>
 
 /** Configuration fields this module reports. The public field union lists each of them */
-type OptionField = "rest" | "transport" | keyof typeof restBounds | "fetch" | "webSocket" | "userAgent"
+type OptionField =
+    "rest" | "transport" | "rateLimitCoordinator" | keyof typeof restBounds | "fetch" | "webSocket" | "userAgent"
 
 const configurationError = (field: OptionField, message: string, hint?: string) =>
     new ConfigurationError(field, message, hint === undefined ? undefined : { hint })
@@ -82,7 +99,7 @@ const configurationError = (field: OptionField, message: string, hint?: string) 
 export function restConfiguration(value: unknown): RestConfiguration | ConfigurationError {
     if (value === undefined) return defaultRestConfiguration
     if (!record(value)) return configurationError("rest", "The option rest must be an object")
-    const keys = Object.keys(restBounds)
+    const keys = [...Object.keys(restBounds), "rateLimitCoordinator"]
     const unsupported = Object.keys(value).find((key) => !keys.includes(key))
     if (unsupported !== undefined)
         return configurationError(
@@ -90,7 +107,7 @@ export function restConfiguration(value: unknown): RestConfiguration | Configura
             `Unsupported rest option ${JSON.stringify(unsupported)}`,
             unsupportedKeyHint(unsupported, keys),
         )
-    const result: Record<string, number | boolean> = { ...defaultRestConfiguration }
+    const result: Record<string, unknown> = { ...defaultRestConfiguration }
     for (const [field, [minimum, maximum, message]] of Object.entries(restBounds) as [
         keyof typeof restBounds,
         (typeof restBounds)[keyof typeof restBounds],
@@ -100,6 +117,26 @@ export function restConfiguration(value: unknown): RestConfiguration | Configura
         if (typeof setting !== "number" || !Number.isSafeInteger(setting) || setting < minimum || setting > maximum)
             return configurationError(field, message)
         result[field] = setting
+    }
+    const rawCoordinator = value.rateLimitCoordinator
+    if (rawCoordinator !== undefined) {
+        if (
+            !record(rawCoordinator) ||
+            typeof rawCoordinator.acquire !== "function" ||
+            typeof rawCoordinator.report !== "function"
+        ) {
+            return configurationError(
+                "rateLimitCoordinator",
+                'The option "rest.rateLimitCoordinator" must be an object with acquire and report functions',
+                "Pass createHttpRateLimitCoordinator(options) or an object with acquire and report functions",
+            )
+        }
+        const bound: RateLimitCoordinator = Object.freeze({
+            acquire: (rawCoordinator.acquire as RateLimitCoordinator["acquire"]).bind(rawCoordinator),
+            report: (rawCoordinator.report as RateLimitCoordinator["report"]).bind(rawCoordinator),
+        })
+        aliasCoordinatorUnavailable(rawCoordinator as unknown as RateLimitCoordinator, bound)
+        result.rateLimitCoordinator = bound
     }
     // An explicit concurrency is used as given, whatever the shard count
     if (value.concurrency !== undefined) result.concurrencyScales = false

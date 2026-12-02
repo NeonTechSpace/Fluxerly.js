@@ -80,6 +80,10 @@ export class ClientState<M extends MessageCore> {
     lifecycle: ClientLifecycle<M>
     /** Known shard plan. An automatic plan stays undefined until the first connect computes it */
     plan: ShardPlan | undefined
+    /** Hash binding this client's cache snapshots to its bot token and Fluxer instance */
+    readonly clientFingerprint: string | undefined
+    /** Whether the client reached Connected across every assigned shard during an active session */
+    everConnected = false
     readonly shards = new Map<number, ShardRuntime>()
     readonly shardListeners = new Map<number, Set<(state: ConnectionState) => void>>()
     readonly listeners = new Set<(state: ConnectionState) => void>()
@@ -94,6 +98,7 @@ export class ClientState<M extends MessageCore> {
         readonly configuration: Configuration<M>
         readonly resources: ClientResourceOwners<M>
         readonly scaleRest: (shardCount: number) => void
+        readonly clientFingerprint?: string | undefined
     }) {
         this.lifecycle = {
             kind: "open",
@@ -102,6 +107,7 @@ export class ClientState<M extends MessageCore> {
             managed: false,
             everStarted: false,
         }
+        this.clientFingerprint = options.clientFingerprint
         this.#resources = options.resources
         this.#scaleRest = options.scaleRest
     }
@@ -295,11 +301,13 @@ export class ClientState<M extends MessageCore> {
 
     setLiveState(next: LiveConnectionState): void {
         if (this.lifecycle.kind !== "open" && this.lifecycle.kind !== "draining") return
+        if (next === "Connected") this.everConnected = true
         if (this.lifecycle.state === next) return
         if (next === "Disconnected") {
             // A reusable startup can have delivered events from a ready sibling before the group failed
             for (const shard of this.shards.values())
                 if (shard.state === "Connected" || shard.state === "Recovering") this.gapShard(shard.shardId, false)
+            this.everConnected = false
         }
         this.lifecycle.state = next
         if (next === "Disconnected") this.resetShards("Disconnected")

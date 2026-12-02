@@ -1,6 +1,6 @@
 // Builds the static, content-hashed TypeScript 6.0 Language Service Web Worker and 2-tier virtual .d.ts bundles
 // (Tier 1: ES2022 + sandbox globals + @neontechspace/fluxerly default/testing + neverthrow;
-//  Tier 2: on-demand @neontechspace/fluxerly/effect + 8 Effect modules supported by the offline playground sandbox)
+//  Tier 2: on-demand @neontechspace/fluxerly/effect + 17 Effect modules supported by the offline playground sandbox)
 import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -259,17 +259,28 @@ declare module "node:assert/strict" {
 }
 `
 
-// Matches the exact 8 Effect namespaces exposed by src/playground-runtime/entry.ts so autocomplete and diagnostics stay accurate
-const syntheticEffectIndexDts = [
-    'export * as Cause from "./Cause.js";',
-    'export * as Context from "./Context.js";',
-    'export * as Duration from "./Duration.js";',
-    'export * as Effect from "./Effect.js";',
-    'export * as Exit from "./Exit.js";',
-    'export * as Layer from "./Layer.js";',
-    'export * as Schedule from "./Schedule.js";',
-    'export * as Scope from "./Scope.js";',
-].join("\n")
+// Matches the exact 17 Effect namespaces exposed by src/playground-runtime/entry.ts so autocomplete and diagnostics stay accurate
+const exposedEffectModules = [
+    "Cause",
+    "Console",
+    "Context",
+    "Data",
+    "DateTime",
+    "Duration",
+    "Effect",
+    "Exit",
+    "Fiber",
+    "Layer",
+    "Match",
+    "Option",
+    "Queue",
+    "Ref",
+    "Schedule",
+    "Scope",
+    "Stream",
+]
+
+const syntheticEffectIndexDts = exposedEffectModules.map((name) => `export * as ${name} from "./${name}.js";`).join("\n")
 
 const fluxerlyVirtualPackageJson = JSON.stringify({
     name: "@neontechspace/fluxerly",
@@ -303,14 +314,7 @@ const effectVirtualPackageJson = JSON.stringify({
     types: "./dist/index.d.ts",
     exports: {
         ".": { types: "./dist/index.d.ts" },
-        "./Cause": { types: "./dist/Cause.d.ts" },
-        "./Context": { types: "./dist/Context.d.ts" },
-        "./Duration": { types: "./dist/Duration.d.ts" },
-        "./Effect": { types: "./dist/Effect.d.ts" },
-        "./Exit": { types: "./dist/Exit.d.ts" },
-        "./Layer": { types: "./dist/Layer.d.ts" },
-        "./Schedule": { types: "./dist/Schedule.d.ts" },
-        "./Scope": { types: "./dist/Scope.d.ts" },
+        ...Object.fromEntries(exposedEffectModules.map((name) => [`./${name}`, { types: `./dist/${name}.d.ts` }])),
     },
 })
 
@@ -468,14 +472,15 @@ export async function buildPlaygroundTypeBundles({ sdkRoot: targetSdkRoot = sdkR
     coreFiles["/node_modules/@neontechspace/fluxerly/package.json"] = fluxerlyVirtualPackageJson
     coreFiles["/node_modules/neverthrow/package.json"] = neverthrowVirtualPackageJson
 
+    const effectImports = exposedEffectModules.join(", ")
     const fullFiles = collectTransitiveDts(
         `
         import * as fluxerly from "@neontechspace/fluxerly"
         import * as testing from "@neontechspace/fluxerly/testing"
         import * as effectSdk from "@neontechspace/fluxerly/effect"
         import * as effectTesting from "@neontechspace/fluxerly/effect/testing"
-        import { Cause, Context, Duration, Effect, Exit, Layer, Schedule, Scope } from "effect"
-        export { fluxerly, testing, effectSdk, effectTesting, Cause, Context, Duration, Effect, Exit, Layer, Schedule, Scope }
+        import { ${effectImports} } from "effect"
+        export { fluxerly, testing, effectSdk, effectTesting, ${effectImports} }
         `,
         roots,
     )

@@ -2,6 +2,7 @@
 fluxer
 fluxerapp
 fluxerly
+Meilisearch
 msgpackr
 workerd
 neontechspace
@@ -54,18 +55,22 @@ unban
 thumbhash
 UNREADS
 WEBAUTHN
+zstd
 
 # Effect and JavaScript runtime terms
+combinators
 econnreset
 enoent
 finalizer
 finalizers
 interruptible
+narrowings
 nonenumerable
 thenables
 
 # Descriptive compounds used in SDK and repository prose
 backpressure
+coalescer
 journaled
 noncanonical
 nonblank
@@ -76,6 +81,7 @@ readback
 rescan
 rescanning
 resends
+singleflight
 uninspectable
 unredacted
 unretained

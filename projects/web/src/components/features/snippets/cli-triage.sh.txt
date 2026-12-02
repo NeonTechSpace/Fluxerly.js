@@ -1,0 +1,6 @@
+# Capture a redacted debug trace and write a brief
+# without starting an agent
+fluxerly triage --run "node --env-file=.env bot.ts" --out triage-brief.md
+
+# Attach an existing log file and start a coding agent
+fluxerly triage --agent claude --log bot.log "Replies fail with 403"

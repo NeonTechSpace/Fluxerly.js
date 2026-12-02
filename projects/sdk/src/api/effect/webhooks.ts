@@ -9,7 +9,7 @@ import type { AuditedRequestOptions, RequestOptions } from "#sdk/client"
  * Each Effect starts when executed, with Effect interruption and defects.
  * The default total deadline, rest.defaultTimeoutMs (30,000 ms unless configured), includes capacity, rate-limit and retry waits.
  * Reads have bounded retries, and writes retry only after a confirmed rate-limit rejection.
- * Shutdown rejects new work and awaits accepted request cleanup. Separate clients do not coordinate rate limits
+ * Shutdown rejects new work and awaits accepted request cleanup. Separate clients do not coordinate rate limits unless a shared rest.rateLimitCoordinator is configured
  *
  * @category Invites and webhooks
  */
@@ -31,6 +31,13 @@ export interface Webhooks {
      * Missing source metadata does not prove deletion. A missing webhook fails with reason notFound
      */
     fetch(id: string, options?: RequestOptions): Effect.Effect<Webhook, WebhookOperationFailure>
+    /**
+     * Fetch an incoming webhook by decimal ID together with its redacted token credentials.
+     * Returns both metadata and separate WebhookCredentials suitable for createWebhookClient.
+     * Fails with WebhookOperationError reason response when the target is a channel follower or when Fluxer omits the
+     * token. Keep credentials private and out of logs
+     */
+    fetchCredentials(id: string, options?: RequestOptions): Effect.Effect<CreatedWebhook, WebhookOperationFailure>
     /**
      * List the channel's accessible incoming, follower and unknown-kind webhook metadata without pagination.
      * No tokens are retained and no webhook cache is filled

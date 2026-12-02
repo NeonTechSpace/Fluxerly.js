@@ -60,6 +60,23 @@ const withChannelTitle = (name: PermissionName): string => {
 export const permissionRequirements: Readonly<Partial<Record<Operation, PermissionRequirement>>> = {
     // channel/services/channel_data/ChannelOperationsService.ts:114
     "channels.fetch": requires("channel", ["ViewChannel"]),
+    "channels.getOrFetch": requires("channel", ["ViewChannel"]),
+    // stage/StageService.ts at 99c155e
+    "stages.create": requires(
+        "channel",
+        ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"],
+        `Sending a start notification with sendStartNotification also needs ${label("MentionEveryone")}`,
+    ),
+    "stages.fetch": requires("channel", ["ViewChannel"]),
+    "stages.edit": requires("channel", ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"]),
+    "stages.delete": requires("channel", ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"]),
+    "voice.fetchUserState": requires("channel", ["ViewChannel", "Connect"]),
+    "voice.updateSelfState": requires(
+        "channel",
+        ["RequestToSpeak"],
+        `Unsuppressing with suppress set to false needs ${label("MuteMembers")} in the channel instead`,
+    ),
+    "voice.updateUserState": requires("channel", ["MuteMembers"]),
     // webhook/ChannelFollowService.ts:181
     "channels.fetchFollowerStats": requires("channel", ["ViewChannel"]),
     // guild/services/GuildChannelService.ts:92, guild/services/channel/ChannelOperationsService.ts:83-98 at 597116a, where
@@ -128,6 +145,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "webhooks.fetchForGuild": requires("guild", ["ManageWebhooks"]),
     // webhook/WebhookService.ts:154-155, 506-518
     "webhooks.fetch": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
+    "webhooks.fetchCredentials": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
     // webhook/WebhookService.ts:241-275
     "webhooks.edit": requires(
         "guildAndChannel",
@@ -268,6 +286,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     typing: requires("channel", ["ViewChannel", "SendMessages"], threadSend),
     // channel/services/message/MessageRetrievalService.ts:76
     fetch: requires("channel", ["ViewChannel"]),
+    "messages.getOrFetch": requires("channel", ["ViewChannel"]),
     fetchHistory: requires("channel", ["ViewChannel"]),
     // channel/services/message/MessageEditService.ts:71-93
     edit: requires(

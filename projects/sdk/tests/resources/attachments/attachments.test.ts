@@ -227,6 +227,7 @@ function transport(
         message?: (json: any, init: RequestInit) => Promise<Response>
         plan?: (value: any, init: RequestInit) => unknown
         complete?: (value: any) => unknown
+        abort?: (json: any, init: RequestInit) => unknown
         download?: (url: string, init: RequestInit) => Promise<Response>
         presignedAttachmentUploads?: boolean
         discovery?: () => Promise<Response>
@@ -293,6 +294,13 @@ function transport(
         if (url.endsWith("/attachments/complete")) {
             const value = { uploads: json.uploads.map((item: any) => ({ upload_filename: item.upload_filename })) }
             const response = handlers.complete ? handlers.complete(value) : value
+            return response instanceof Response ||
+                (typeof response === "object" && response !== null && "status" in response)
+                ? (response as Response)
+                : Response.json(response)
+        }
+        if (url.endsWith("/attachments/abort")) {
+            const response = handlers.abort ? await handlers.abort(json, init) : new Response(null, { status: 204 })
             return response instanceof Response ||
                 (typeof response === "object" && response !== null && "status" in response)
                 ? (response as Response)

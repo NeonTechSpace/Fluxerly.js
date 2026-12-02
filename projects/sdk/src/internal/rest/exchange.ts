@@ -3,19 +3,23 @@
  * deadline logging, observations and metrics
  */
 import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Random from "effect/Random"
 import type * as Redacted from "effect/Redacted"
 import { responseFieldText } from "#sdk/api-errors"
-import type { ClientClosedError } from "#sdk/errors"
+import { ClientClosedError } from "#sdk/errors"
 import type { MessageCore } from "#sdk/messages"
+import type { RateLimitAcquireRequest, RateLimitCoordinator, RateLimitGrant } from "#sdk/rate-limit-coordinator"
+import type { LogicalTimer } from "#sdk/internal/logical-scheduler"
 import { maskText } from "#sdk/internal/masking"
 import { metrics } from "#sdk/internal/metrics"
 import { emitObservation } from "#sdk/internal/observer"
 import { rateRoute, routeTemplate } from "#sdk/internal/rate-limits"
 import { retriesAsRead, runAttempt, type AttemptResult, type Request } from "./attempt.js"
 import { RestFailure, type Outcome } from "./classify.js"
+import { parseRateLimitGrant } from "./http-coordinator.js"
 import { busyWarnIntervalMs, type RestRuntime } from "./runtime.js"
 
 /** An attempt that a confirmed rate limit ended */
@@ -57,6 +61,108 @@ function pauseText(response: RetryAttempt) {
         ? ". Every API request of this client waits too, because the limit may be shared"
         : ""
 }
+
+/**
+ * Consult the optional multi-host rate-limit coordinator bounded by budgetMs, failing open to { delayMs: 0 } on
+ * timeout, error or invalid grant while aborting promptly on client shutdown or caller interruption
+ */
+function acquireFromCoordinator<M extends MessageCore>(
+    runtime: RestRuntime<M>,
+    coordinator: RateLimitCoordinator,
+    acquireRequest: RateLimitAcquireRequest,
+    budgetMs: number,
+    context: Context.Context<never>,
+): Effect.Effect<RateLimitGrant, ClientClosedError> {
+    return Effect.callback<RateLimitGrant, ClientClosedError>((resume) => {
+        if (runtime.closed) {
+            resume(Effect.fail(new ClientClosedError()))
+            return
+        }
+        const controller = new AbortController()
+        runtime.controllers.add(controller)
+        let settled = false
+        let timedOut = false
+        let timer: LogicalTimer | undefined
+        const cleanup = () => {
+            runtime.logical.clear(timer)
+            timer = undefined
+            runtime.controllers.delete(controller)
+        }
+        const finish = (effect: Effect.Effect<RateLimitGrant, ClientClosedError>) => {
+            if (settled) return
+            settled = true
+            controller.signal.removeEventListener("abort", onAbort)
+            cleanup()
+            resume(effect)
+        }
+        const onAbort = () => {
+            if (runtime.closed) finish(Effect.fail(new ClientClosedError()))
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true })
+        const waitMs = Math.max(1, Math.ceil(budgetMs))
+        timer = runtime.logical.set(
+            () => {
+                timedOut = true
+                controller.abort()
+                runtime.coordinatorUnavailable(
+                    new Error(`The rate-limit coordinator did not answer within ${waitMs} ms`),
+                    context,
+                )
+                finish(Effect.succeed({ delayMs: 0 }))
+            },
+            waitMs,
+            "REST rate-limit coordinator acquire",
+        )
+        let pending: Promise<RateLimitGrant>
+        try {
+            pending = Promise.resolve(coordinator.acquire(acquireRequest, controller.signal))
+        } catch (error) {
+            if (runtime.closed) {
+                finish(Effect.fail(new ClientClosedError()))
+                return
+            }
+            runtime.coordinatorUnavailable(error, context)
+            finish(Effect.succeed({ delayMs: 0 }))
+            return
+        }
+        void pending.then(
+            (raw) => {
+                if (settled) return
+                if (runtime.closed) {
+                    finish(Effect.fail(new ClientClosedError()))
+                    return
+                }
+                const grant = parseRateLimitGrant(raw)
+                if (grant === undefined) {
+                    runtime.coordinatorUnavailable(
+                        new Error("The rate-limit coordinator returned an invalid grant"),
+                        context,
+                    )
+                    finish(Effect.succeed({ delayMs: 0 }))
+                    return
+                }
+                finish(Effect.succeed(grant))
+            },
+            (error) => {
+                if (settled) return
+                if (runtime.closed) {
+                    finish(Effect.fail(new ClientClosedError()))
+                    return
+                }
+                if (!timedOut) runtime.coordinatorUnavailable(error, context)
+                finish(Effect.succeed({ delayMs: 0 }))
+            },
+        )
+        return Effect.sync(() => {
+            settled = true
+            controller.signal.removeEventListener("abort", onAbort)
+            cleanup()
+            controller.abort()
+        })
+    })
+}
+
+type SlotOutcome<A> = AttemptResult<A> | { readonly kind: "coordinatorWait"; readonly delayMs: number }
 
 /** Run attempts for one request until it succeeds, fails permanently, runs out of read retries or passes its deadline */
 export function runExchange<M extends MessageCore, A>(
@@ -226,6 +332,13 @@ export function runExchange<M extends MessageCore, A>(
                 fiber.context,
             )
         }
+        const acquireRequest: RateLimitAcquireRequest = {
+            method: request.method,
+            routeKey: route.key,
+            routeTemplate: template,
+            provisionalBucket: route.provisional,
+            parameters: route.parameters,
+        }
         while (true) {
             const retryCount = attempts++
             const attempt = yield* Effect.uninterruptibleMask((restore) =>
@@ -241,21 +354,63 @@ export function runExchange<M extends MessageCore, A>(
                                 // A signed storage PUT says nothing about Fluxer's API limit, so it never probes it
                                 probe: request.put === undefined,
                             },
-                            (admission) =>
-                                runtime.logical.now() >= deadline
-                                    ? Effect.fail(new RestFailure({ reason: "timeout", outcome: progress.outcome }))
-                                    : runAttempt({
-                                          runtime,
-                                          token,
-                                          request,
-                                          route,
-                                          progress,
-                                          generation,
-                                          fiber,
-                                          retryCount,
-                                          requestId,
-                                          admission,
-                                      }),
+                            (admission): Effect.Effect<SlotOutcome<A>, RestFailure | ClientClosedError> =>
+                                Effect.gen(function* () {
+                                    const now = runtime.logical.now()
+                                    if (now >= deadline)
+                                        return yield* Effect.fail(
+                                            new RestFailure({ reason: "timeout", outcome: progress.outcome }),
+                                        )
+                                    const coordinator =
+                                        request.put === undefined ? runtime.settings.rateLimitCoordinator : undefined
+                                    if (coordinator !== undefined) {
+                                        const grant = yield* acquireFromCoordinator(
+                                            runtime,
+                                            coordinator,
+                                            acquireRequest,
+                                            Math.min(deadline - now, runtime.settings.coordinatorTimeoutMs ?? 250),
+                                            fiber.context,
+                                        )
+                                        const afterAcquire = runtime.logical.now()
+                                        if (grant.delayMs > 0) {
+                                            if (afterAcquire + grant.delayMs >= deadline) {
+                                                return yield* Effect.fail(
+                                                    new RestFailure({
+                                                        reason: "rateLimit",
+                                                        outcome: progress.outcome,
+                                                        retryAfterMs: grant.delayMs,
+                                                    }),
+                                                )
+                                            }
+                                            if (grant.scope === "global") {
+                                                runtime.admission.pauseGlobal(afterAcquire + grant.delayMs, true)
+                                            } else {
+                                                runtime.admission.rates.pauseRoute(
+                                                    route,
+                                                    afterAcquire + grant.delayMs,
+                                                    afterAcquire,
+                                                )
+                                            }
+                                            return { kind: "coordinatorWait", delayMs: grant.delayMs }
+                                        }
+                                        if (afterAcquire >= deadline)
+                                            return yield* Effect.fail(
+                                                new RestFailure({ reason: "timeout", outcome: progress.outcome }),
+                                            )
+                                    }
+                                    return yield* runAttempt({
+                                        runtime,
+                                        token,
+                                        request,
+                                        route,
+                                        progress,
+                                        generation,
+                                        fiber,
+                                        retryCount,
+                                        requestId,
+                                        admission,
+                                    })
+                                }),
                             {
                                 mapAcquireFailure: (error) =>
                                     error instanceof RestFailure ? error.withOutcome(progress.outcome) : error,
@@ -307,6 +462,20 @@ export function runExchange<M extends MessageCore, A>(
             }
             const response = attempt.value
             if (response.kind === "success") return response.value
+            if (response.kind === "coordinatorWait") {
+                attempts--
+                until = runtime.logical.now() + response.delayMs
+                if (until >= deadline) {
+                    const failure = new RestFailure({
+                        reason: "rateLimit",
+                        outcome: progress.outcome,
+                        retryAfterMs: response.delayMs,
+                    })
+                    logAttemptFailure(failure)
+                    return yield* Effect.fail(failure)
+                }
+                continue
+            }
             if (
                 (request.inlineAttachments || request.webhookId) &&
                 request.sources?.some((source) => !source.replayable)

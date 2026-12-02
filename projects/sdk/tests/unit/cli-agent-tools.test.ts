@@ -120,7 +120,15 @@ test("fluxerly invite builds installation URLs from permission names, decimal bi
     const typo = captureCliStreams()
     expect(runInvite(["123456789012345678", "--permissions", "SendMesages"], typo)).toBe(1)
     expect(typo.stderr()).toContain("SendMesages")
-    expect(typo.stderr()).toContain("SendMessages")
+    expect(typo.stderr()).toContain('Closest match: "SendMessages".')
+    expect(typo.stderr()).not.toContain("Did you mean")
+
+    const multiTypo = captureCliStreams()
+    expect(runInvite(["123456789012345678", "--permissions", "ViewChanel,SendMesages"], multiTypo)).toBe(1)
+    expect(multiTypo.stderr()).toContain(
+        'Closest matches: "ViewChannel" for "ViewChanel", "SendMessages" for "SendMesages".',
+    )
+    expect(multiTypo.stderr()).not.toContain("Did you mean")
 
     const emptyPerms = captureCliStreams()
     expect(runInvite(["123456789012345678", "--permissions", "   "], emptyPerms)).toBe(1)

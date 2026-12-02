@@ -7,18 +7,15 @@
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
+import { normalizeText } from "./text-normalize.js"
+
+export { normalizeText } from "./text-normalize.js"
 // Request-only rules from Fluxer schema primitives at 70e1ce682ac1da6502ea08253296aa4727330ce8
 // Validate the provider's normalized view without rewriting caller-owned wire values
 export function normalizedText(value: unknown, minimum: number, maximum: number): value is string {
     if (typeof value !== "string") return false
     const length = normalizeText(value).length
     return length >= minimum && length <= maximum
-}
-
-/** Fluxer's base string normalization, which message content also receives before it is stored and delivered */
-export function normalizeText(value: string): string {
-    // oxlint-disable-next-line no-control-regex -- the provider strips form feed before measuring text
-    return value.replace(/[\u000c\u202e]/g, "").trim()
 }
 
 export function rawText(value: unknown, minimum: number, maximum: number): value is string {

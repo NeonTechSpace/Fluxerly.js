@@ -309,3 +309,38 @@ test("timeoutMs and signal races stop hung readers cleanly and external ReaderSt
     // Calling TransportError import keeps runtime class verified
     expect(new TransportError(new Error("x"))).toBeInstanceOf(TransportError)
 })
+
+test("signal aborts stalled response body reads immediately even when timeoutMs is omitted", async () => {
+    // Already-aborted signal returns aborted without invoking reader.read()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const readSpy = vi.fn(() => new Promise<ReadableStreamReadResult<Uint8Array>>(() => undefined))
+    const cancelSpy = vi.fn(async () => undefined)
+    const releaseSpy = vi.fn()
+    const neverEnding = {
+        status: 200,
+        body: { getReader: () => ({ read: readSpy, cancel: cancelSpy, releaseLock: releaseSpy }) },
+    } as unknown as Response
+    expect(await readBoundedText(neverEnding, { maxBytes: 64, signal: preAborted.signal })).toEqual({
+        kind: "aborted",
+    })
+    expect(readSpy).not.toHaveBeenCalled()
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+
+    // Mid-read abort without timeoutMs cancels the hung reader and resolves immediately
+    const liveController = new AbortController()
+    let liveCancelled = 0
+    const stalled = new Response(
+        new ReadableStream<Uint8Array>({
+            cancel() {
+                liveCancelled += 1
+            },
+        }),
+    )
+    const reading = readBoundedText(stalled, { maxBytes: 64, signal: liveController.signal })
+    await Promise.resolve()
+    liveController.abort()
+    expect(await reading).toEqual({ kind: "aborted" })
+    expect(liveCancelled).toBe(1)
+})

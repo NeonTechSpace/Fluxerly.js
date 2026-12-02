@@ -1,6 +1,6 @@
 # Compatibility reviews
 
-These are one-time reviews, run when someone asks for one. They go deeper than the [scheduled drift check](/docs/REPOSITORY.md#development-checks), which compares watched documents with the previous observation, falling back to the repository pin when needed
+These are one-time reviews, run when someone asks for one. They go deeper than the [scheduled drift check](/docs/REPOSITORY.md#updating-the-fluxer-pin), which compares watched documents with the previous observation, falling back to the repository pin when needed
 
 A review is research. It doesn't authorize dependency changes, SDK changes, bot sessions, publication or recurring work
 
@@ -21,7 +21,9 @@ Find what changed in Fluxer since the last reviewed commit and what that means f
 
 Keep these states apart: Merged, released, served by an instance and seen working at runtime. Give every change a consequence for bots, a reason it has none, or mark it as unresolved
 
-Move the [reviewed commit](/projects/release/upstream/manifest.json) only past a range that was fully reviewed. If part of a range is unavailable, say so rather than skipping to a newer commit
+Move the [reviewed commit](/projects/release/upstream/manifest.json) only past a range that was fully reviewed, following the [pin-update checklist](/docs/REPOSITORY.md#updating-the-fluxer-pin). If part of a range is unavailable, say so rather than skipping to a newer commit
+
+To compare current Fluxer source directly against the SDK during a review (requiring authenticated `gh`, with no provider requests or mutations), run `pnpm --filter @neontechspace/fluxerly test:upstream:gateway` (add `-- --pinned` to check against the pin) and `pnpm --filter @neontechspace/fluxerly test:upstream:guild-features` from [projects/](/projects/)
 
 ## Compiler compatibility
 

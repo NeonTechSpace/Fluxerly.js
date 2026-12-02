@@ -8,7 +8,7 @@ The `@neontechspace/fluxerly/testing` entry point creates a real client connecte
 
 ## Share the bot's options with its tests
 
-A bot started with [`runBot`](/docs/starter-lifetime/) is tested with `createTestBot`, which takes the same options. It covers handlers, commands and setup but not `runBot`'s supervision, so a stopped subscription, such as one set to `overflow: "stop"` whose queue fills, does not stop the test bot. The Effect test bot has the same limit. Test `runBot`'s terminal failures and process-signal handling separately, and call `testBot.client.shutdown({ drainMs })` to test a drain
+A bot started with [`runBot`](/docs/starter-lifetime/) is tested with `createTestBot`, which takes the same options. It covers handlers, commands, setup and teardown but not `runBot`'s supervision, so a stopped subscription, such as one set to `overflow: "stop"` whose queue fills, does not stop the test bot. The Effect test bot has the same limit. Test `runBot`'s terminal failures and process-signal handling separately, and call `testBot.client.shutdown({ drainMs })` to test a drain
 
 The bot file that `fluxerly init` writes, shown in the [quick start](/docs/quick-start/), exports those options without the token as `bot` and starts the bot only when Node.js runs the file:
 
@@ -250,19 +250,101 @@ With `gateway.ignoredEvents: "auto"`, register handlers and waits before `ready(
 
 Suppressed `MESSAGE_CREATE` still arrives for a direct bot mention, `@here` or `@everyone`, but not merely for a role mention, an unmentioned direct message or the bot's own message. Reaction batches use their source event's filter: Ignoring `MESSAGE_REACTION_ADD` prevents `MESSAGE_REACTION_ADD_MANY`, while ignoring `MESSAGE_REACTION_ADD_MANY` alone does not. Under automatic filtering, a `messageReactionAddMany` handler retains that source dispatch
 
+## Seed a stateful community with createTestWorld
+
+Pass `world: true` or a `TestWorld` created with `createTestWorld(options?)` to `createTestBot` or `createTestClient` when a test needs realistic community reads, role hierarchy checks, message storage and reactions without registering individual `rest.respond` routes by hand
+
+A `TestWorld` seeds four built-in personas (`owner`, `moderator`, `member` and `dm`), installs stateful REST routes for guilds, channels, roles, members, messages and reactions, and powers persona-aware `say` and `react` controls:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { defineBot, guards } from "@neontechspace/fluxerly"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+
+const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            approve: {
+                guard: guards.requirePermissions(["ManageMessages"]),
+                execute: ({ reply }) => reply("Approved"),
+            },
+        },
+    },
+    events: {
+        messageReactionAdd: ({ client, event }) => {
+            if (event.emoji.name === "✅") return client.messages.send(event.channelId, "Confirmed")
+            return undefined
+        },
+    },
+})
+
+test("personas and reactions run against one seeded world", async () => {
+    const world = createTestWorld()
+    await using testBot = createTestBot({ ...bot, world })
+    await testBot.ready()
+
+    const memberReplies = await testBot.say("!approve", { persona: "member" })
+    assert.deepEqual(testBot.failures(), [])
+    assert.ok(!memberReplies.some((message) => message.content === "Approved"))
+
+    const modReplies = await testBot.say("!approve", { persona: "moderator" })
+    assert.deepEqual(testBot.failures(), [])
+    assert.equal(modReplies[0]?.content, "Approved")
+
+    await testBot.react(modReplies[0]!, "✅", { action: "add", persona: "member" })
+    assert.deepEqual(testBot.failures(), [])
+})
+```
+
+Both `say` and `react` require an attached world when `persona` is passed. Explicit overrides replace the persona defaults: `options.message` on `say`, and `userId`, `channelId`, `guildId` and `member` on `react`. Pass `{ action: "remove" }` to `react` to emit a `MESSAGE_REACTION_REMOVE` dispatch instead of adding a reaction
+
 ## Inspect what the bot sent
 
 The test client records everything, without the token or Authorization header:
 
-- HTTP requests: The `requests()` method lists each one with its method, path, query, parsed JSON body and uploaded files
-- Gateway commands: The `commands()` method lists what the client sent to the gateway, such as presence updates
+- HTTP requests: The `requests()` method lists each one with its method, path, query, parsed JSON body and uploaded `files`. Each `TestRequestFile` exposes `bytes()` for a fresh `Uint8Array` copy and `text()` for UTF-8 decoding so tests can assert uploaded file payloads directly
+- Gateway commands: The `commands()` method lists what the client sent to the gateway, such as presence updates, member chunk requests or voice state updates
 - Logs: The `logs()` method returns the records the client produced, which are kept out of the console
 - Failures: The `failures()` method returns the Error records of handler and command failures no `onError` hook received, even when the logging level or deduplication keeps them out of `logs()`
 - Counters: The `counters()` method returns the same running totals as `client.diagnostics().counters`
 
-Each `rest.respond` call returns a route whose `requests()` lists only the requests it answered, `next()` waits for the next one and `remove()` stops it. The newest matching response wins. A matcher can be a `"METHOD /path/:param"` string, a RegExp, an object or a function
+Each `rest.respond` call returns a route whose `requests()` lists only the requests it answered, `next()` waits for the next one and `remove()` stops it. For a one-off error or retry such as a single HTTP 429 or 503, use `rest.respondOnce(matcher, response)`. It removes itself immediately on the first match so concurrent requests cannot match it twice. When several routes match, the newest one wins, and a matcher can be a `"METHOD /path/:param"` string, a RegExp, an object or a function
 
 A handler that throws makes the request fail as a network error, and that does not always fail the test. Check request contents with `next()` or `requests()` after the call instead
+
+To intercept and reply to outbound client gateway commands (for example opcode 4 Voice State Update, opcode 8 Request Guild Members or opcode 15 Request Guild Counts), register a route with `gateway.onCommand(matcher, handler?)`. The matcher accepts a numeric opcode or predicate function, and the handler receives `(command, controls)` where `controls.emit(type, payload)` and `controls.emitGatewayError(data)` deliver replies to the command's shard:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createTestClient } from "@neontechspace/fluxerly/testing"
+
+test("voice.joinAndWait resolves from a gateway command reply", async () => {
+    await using bot = createTestClient()
+    const { guild, channel } = bot.fixtures.ids
+
+    const route = bot.gateway.onCommand(4, (_command, controls) => {
+        controls.emit("VOICE_SERVER_UPDATE", {
+            guild_id: guild,
+            channel_id: channel,
+            connection_id: "conn-1",
+            endpoint: "wss://voice.example",
+            token: "test-voice-token",
+        })
+    })
+
+    await bot.ready()
+    const grant = await bot.client.voice.joinAndWait({ guildId: guild, channelId: channel })
+    assert.equal(grant.isOk(), true)
+    assert.equal(route.commands().length, 1)
+})
+```
+
+## Simulate locally and export tests
+
+Use [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) to run the same `TestWorld` interactively in a terminal without a token or network. Switch personas with `:persona moderator`, trigger reactions with `:react last ✅`, inject faults with `:fault 429` and save the session as a standalone `node:test` file with `:export tests/session.test.ts`
 
 <details>
 <summary>Fixtures, shards and reconnects</summary>

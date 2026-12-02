@@ -6,14 +6,24 @@
  * client after its first successful read
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import { ConfigurationError } from "#sdk/errors"
+import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import { CancelledError, ConfigurationError, type Operation } from "#sdk/errors"
 import { Permissions, type MemberReference } from "#sdk/guilds"
 import type { PermissionName } from "#sdk/helpers"
 import type { MessageCore } from "#sdk/messages"
 import { UserOperationError } from "#sdk/users"
+import { omitOwnedWorker } from "./client/ownership.js"
 import { inputGatewayId, inputId, record } from "./decode/primitives.js"
 import { permissionLabel } from "./permission-labels.js"
+import { omitRejectionScope } from "./rejection-scope.js"
 import { suggestName, unsupportedKeyHint } from "./suggest.js"
+
+export { getClientOwner } from "./role-hierarchy-workflow.js"
 
 const guardArgumentName = /^[A-Za-z][A-Za-z0-9_]*$/
 
@@ -34,6 +44,7 @@ export const guardDenials = Object.freeze({
     cannotManageActor: "That member ranks at or above the invoking member",
     cannotManageBot: "That member ranks at or above the bot",
     unconfirmedChannel: "This command cannot confirm this channel's permissions",
+    channelOnly: "This command cannot be used in this channel",
 })
 
 /** Validate owner IDs when the guard is created, so a misconfigured guard fails at startup rather than per message */
@@ -66,6 +77,163 @@ export const applicationOwners = new WeakMap<object, string>()
  * Keyed by public client object, and failed reads are never stored
  */
 export const botSelfIds = new WeakMap<object, string>()
+
+interface PendingDefaultLookup {
+    readonly promise: Promise<string>
+    readonly controller: AbortController
+    waiters: number
+}
+
+interface PendingEffectLookup<E> {
+    readonly deferred: Deferred.Deferred<string, E>
+    readonly fiber: Fiber.Fiber<void, never>
+    waiters: number
+}
+
+/** Concurrent default-API application.fetch reads coalesced per client */
+export const pendingApplicationOwners = new WeakMap<object, PendingDefaultLookup>()
+
+/** Concurrent default-API users.fetchSelf reads coalesced per client */
+export const pendingBotSelfIds = new WeakMap<object, PendingDefaultLookup>()
+
+/** Concurrent Effect-API application.fetch reads coalesced per client */
+export const pendingNativeApplicationOwners = new WeakMap<object, PendingEffectLookup<unknown>>()
+
+/** Concurrent Effect-API users.fetchSelf reads coalesced per client */
+export const pendingNativeBotSelfIds = new WeakMap<object, PendingEffectLookup<unknown>>()
+
+/** Coalesce concurrent default-API ID reads per client, cancelling the shared read only when every waiter aborts */
+export function singleflightDefault(
+    cache: WeakMap<object, string>,
+    inFlight: WeakMap<object, PendingDefaultLookup>,
+    client: object,
+    signal: AbortSignal,
+    operation: Operation,
+    load: (sharedSignal: AbortSignal) => Promise<string>,
+): Promise<string> {
+    const cached = cache.get(client)
+    if (cached !== undefined) return Promise.resolve(cached)
+    let entry = inFlight.get(client)
+    if (entry === undefined) {
+        if (signal.aborted) return load(signal)
+        const controller = new AbortController()
+        let settled = false
+        let created: PendingDefaultLookup | undefined
+        const promise = Promise.resolve()
+            .then(() => load(controller.signal))
+            .then((value) => {
+                cache.set(client, value)
+                return value
+            })
+            .finally(() => {
+                settled = true
+                if (created !== undefined && inFlight.get(client) === created) inFlight.delete(client)
+            })
+        // allow-silent: Waiters observe the shared promise rejection, and this avoids unhandled rejections when every waiter aborts first
+        promise.catch(() => undefined)
+        created = { promise, controller, waiters: 0 }
+        if (!settled) inFlight.set(client, created)
+        entry = created
+    }
+    const active = entry
+    if (signal.aborted) return Promise.reject(new CancelledError(operation))
+    active.waiters += 1
+    return new Promise<string>((resolve, reject) => {
+        let done = false
+        const onAbort = () => {
+            if (done) return
+            done = true
+            signal.removeEventListener("abort", onAbort)
+            active.waiters -= 1
+            if (active.waiters === 0) {
+                if (inFlight.get(client) === active) inFlight.delete(client)
+                active.controller.abort()
+            }
+            reject(new CancelledError(operation))
+        }
+        signal.addEventListener("abort", onAbort, { once: true })
+        active.promise.then(
+            (value) => {
+                if (done) return
+                done = true
+                signal.removeEventListener("abort", onAbort)
+                active.waiters -= 1
+                resolve(value)
+            },
+            (error: unknown) => {
+                if (done) return
+                done = true
+                signal.removeEventListener("abort", onAbort)
+                active.waiters -= 1
+                reject(error)
+            },
+        )
+    })
+}
+
+function fallbackGuardExit<E>(fiberExit: Exit.Exit<void>): Exit.Exit<string, E> {
+    return Exit.isFailure(fiberExit) ? Exit.failCause(fiberExit.cause) : Exit.interrupt()
+}
+
+/** Coalesce concurrent Effect-API ID reads per client via an in-flight Deferred, interrupting only when every waiter leaves */
+export function singleflightEffect<E>(
+    cache: WeakMap<object, string>,
+    inFlight: WeakMap<object, PendingEffectLookup<unknown>>,
+    client: object,
+    load: () => Effect.Effect<string, E>,
+): Effect.Effect<string, E> {
+    return Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+            const cached = cache.get(client)
+            if (cached !== undefined) return cached
+            let entry = inFlight.get(client) as PendingEffectLookup<E> | undefined
+            if (entry === undefined) {
+                let settled = false
+                const deferred = Deferred.makeUnsafe<string, E>()
+                let created: PendingEffectLookup<E> | undefined
+                const finalize = (exit: Exit.Exit<string, E>) => {
+                    if (settled) return
+                    settled = true
+                    if (created !== undefined && inFlight.get(client) === created) inFlight.delete(client)
+                    if (Exit.isSuccess(exit)) cache.set(client, exit.value)
+                    Deferred.doneUnsafe(deferred, exit)
+                }
+                // Start uninterruptible so Effect.onExit is installed before interruption reaches the shared fiber
+                const run = Effect.suspend(load).pipe(
+                    Effect.interruptible,
+                    Effect.onExit((exit) => Effect.sync(() => finalize(exit))),
+                    // allow-silent: The deferred above retains the original exit for every waiter
+                    Effect.catchCause(() => Effect.void),
+                    Effect.asVoid,
+                )
+                const fiber = yield* Effect.forkDetach(run, { uninterruptible: true }).pipe(
+                    Effect.updateContext((current: Context.Context<never>) =>
+                        omitRejectionScope(omitOwnedWorker(current)),
+                    ),
+                )
+                created = { deferred, fiber, waiters: 0 }
+                if (!settled) inFlight.set(client, created as PendingEffectLookup<unknown>)
+                fiber.addObserver((fiberExit) => finalize(fallbackGuardExit(fiberExit)))
+                if (settled) return yield* Deferred.await(deferred)
+                entry = created
+            }
+            const active = entry
+            active.waiters += 1
+            return yield* restore(Deferred.await(active.deferred)).pipe(
+                Effect.onExit((exit) =>
+                    Effect.suspend(() => {
+                        active.waiters -= 1
+                        if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) && active.waiters === 0) {
+                            if (inFlight.get(client) === active) inFlight.delete(client)
+                            return Fiber.interrupt(active.fiber)
+                        }
+                        return Effect.void
+                    }),
+                ),
+            )
+        }),
+    )
+}
 
 /** Validate permission names when the guard is created */
 export function permissionNames(
@@ -284,3 +452,82 @@ export const inGuild = (message: MessageCore): message is MessageCore & { readon
  */
 export const notPrivateChannel = (error: unknown): boolean =>
     error instanceof UserOperationError && error.reason === "response"
+
+/** Validate channel IDs when the channelOnly guard is created */
+export function channelIds(value: unknown): ReadonlySet<string> {
+    const list = typeof value === "string" ? [value] : value
+    if (!Array.isArray(list) || list.length === 0)
+        throw new ConfigurationError("command", "The channelOnly guard needs one or more channel IDs")
+    const ids = new Set<string>()
+    for (let index = 0; index < list.length; index += 1) {
+        if (!Object.hasOwn(list, index))
+            throw new ConfigurationError("command", "The channelOnly guard channel IDs cannot be sparse")
+        const id = inputGatewayId(list[index])
+        if (id === undefined)
+            throw new ConfigurationError(
+                "command",
+                "The channelOnly guard needs each channel ID as a positive decimal string, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+        ids.add(id)
+    }
+    return ids
+}
+
+/** Validate a non-empty dense array of guard functions for guards.all and guards.any */
+export function guardList<T extends (...args: never[]) => unknown>(
+    value: unknown,
+    guardName: "all" | "any",
+): readonly T[] {
+    if (!Array.isArray(value) || value.length === 0)
+        throw new ConfigurationError("command", `The ${guardName} guard needs a non-empty array of guard functions`)
+    const list: T[] = []
+    for (let index = 0; index < value.length; index += 1) {
+        if (!Object.hasOwn(value, index) || typeof value[index] !== "function")
+            throw new ConfigurationError("command", `The ${guardName} guard needs every entry to be a function`)
+        list.push(value[index] as T)
+    }
+    return Object.freeze(list)
+}
+
+/** Validate a single guard function for guards.not */
+export function singleGuard<T extends (...args: never[]) => unknown>(value: unknown): T {
+    if (typeof value !== "function") throw new ConfigurationError("command", "The not guard needs a guard function")
+    return value as T
+}
+
+/** Validate optional combinator denial settings for guards.any and guards.not */
+export function combinatorOptions(value: unknown, guardName: "any" | "not"): { readonly deny: string | undefined } {
+    if (value === undefined) return { deny: undefined }
+    if (!record(value)) throw new ConfigurationError("command", `The ${guardName} guard options must be an object`)
+    for (const key of Reflect.ownKeys(value))
+        if (key !== "deny")
+            throw new ConfigurationError(
+                "command",
+                typeof key === "string"
+                    ? `Unsupported ${guardName} guard option ${JSON.stringify(key)}`
+                    : `The ${guardName} guard options must not have symbol keys`,
+                { hint: unsupportedKeyHint(typeof key === "string" ? key : "", ["deny"]) },
+            )
+    const deny = value.deny
+    if (deny !== undefined && (typeof deny !== "string" || deny.trim().length === 0))
+        throw new ConfigurationError("command", `The ${guardName} guard option "deny" must be a non-empty string`)
+    return { deny }
+}
+
+/** Validate a guard verdict: `true` allows, `false` denies without a reason and `{ deny }` denies with one */
+export function guardVerdict(value: unknown): true | { readonly reason?: string } {
+    if (value === true) return true
+    if (value === false) return {}
+    if (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { deny?: unknown }).deny === "string" &&
+        (value as { deny: string }).deny.length > 0
+    )
+        return { reason: (value as { deny: string }).deny }
+    throw new ConfigurationError(
+        "command",
+        "A command guard must return a boolean or an object with a non-empty deny string",
+        { hint: 'Return true to allow, false to deny silently, or { deny: "Reason" } to deny with a message' },
+    )
+}

@@ -104,6 +104,7 @@ export function rateRoute(
         webhooks: "webhook_id",
         invites: "invite_code",
         streams: "stream_key",
+        "stage-instances": "channel_id",
     }
     for (let index = 1; index < parts.length - 1; index++) {
         const parameter = names[parts[index]!]
@@ -450,6 +451,12 @@ export class RateLimits {
             { remaining: 0, until, sequence: sequence ?? ++this.#sequence, limit: undefined, next: undefined },
             now,
         )
+    }
+
+    /** Pause a route's active bucket (its learned alias when known, otherwise its provisional bucket) */
+    pauseRoute(route: RateRoute, until: number, now: number) {
+        const alias = this.#alias(route.key, now)
+        this.pause(alias?.key ?? route.provisional, until, now)
     }
 
     /** Read-only summary of retained buckets, aliases and active probes for model verification */

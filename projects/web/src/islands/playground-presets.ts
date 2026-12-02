@@ -246,6 +246,164 @@ export default defineBot({
 })
 `,
     },
+    {
+        id: "guards",
+        label: "Guards & Roles",
+        guide: "Switch between Owner, Moderator, Member and DM below, then send !owner, !mod, !secret or !shout twice to test guards and cooldowns",
+        mode: "default",
+        filename: "guards.ts",
+        quickMessages: ["!mod", "!owner", "!secret", "!shout Hello"],
+        code: `import { builders, colors, defineBot, guards } from "@neontechspace/fluxerly"
+
+// Switch personas in the bottom-right menu (Owner, Moderator, Member, DM) to test each guard live
+export default defineBot({
+    commands: {
+        prefix: "!",
+        onReject: ({ name, reply }, rejection) => {
+            if (rejection._tag === "CommandGuardRejected") {
+                return reply(\`Blocked !\${name}: \${rejection.reason ?? "Access denied"}\`)
+            }
+            if (rejection._tag === "CommandCooldownActive") {
+                const seconds = Math.max(1, Math.ceil((rejection.retryAtMs - Date.now()) / 1000))
+                return reply(\`Slow down on !\${name}: Try again in \${seconds}s\`)
+            }
+            return reply(\`Invalid argument "\${rejection.argument}" for !\${name}\`)
+        },
+        commands: {
+            mod: {
+                description: "Require ManageMessages permission in a community",
+                guard: [guards.guildOnly(), guards.requirePermissions(["ManageMessages"])],
+                execute: ({ message, reply }) =>
+                    reply({
+                        embeds: [
+                            builders
+                                .embed()
+                                .title("Moderation Check Passed")
+                                .description(\`Authorized \${message.author.username} in guild \${message.guildId}\`)
+                                .color(colors.parse("#46e3ef"))
+                                .field("Required", "ManageMessages", { inline: true })
+                                .field("Scope", "Community only", { inline: true })
+                                .build(),
+                        ],
+                    }),
+            },
+            owner: {
+                description: "Allow only the community owner",
+                guard: guards.guildOwnerOnly(),
+                execute: ({ message, reply }) =>
+                    reply(\`Owner command accepted for \${message.author.username} in guild \${message.guildId}\`),
+            },
+            secret: {
+                description: "Work only in direct messages",
+                guard: guards.dmOnly(),
+                execute: ({ message, reply }) => reply(\`Direct message received from \${message.author.username}\`),
+            },
+            shout: {
+                description: "Echo text inside a community with a 10-second per-user cooldown",
+                guard: guards.guildOnly(),
+                cooldown: { durationMs: 10_000, per: "user" },
+                arguments: { text: { type: "text", rest: true } },
+                execute: ({ values, reply }) => reply(values.text.toUpperCase()),
+            },
+        },
+    },
+})
+`,
+    },
+    {
+        id: "collectors",
+        label: "Confirm & Pages",
+        guide: "Send !deploy and click the checkmark or cross reaction, or send !guide and turn pages with the arrows",
+        mode: "default",
+        filename: "collectors.ts",
+        quickMessages: ["!deploy", "!guide"],
+        code: `import { builders, colors, defineBot } from "@neontechspace/fluxerly"
+
+// Click the reaction pills below a bot message to confirm an action or turn pages in place
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            deploy: {
+                description: "Ask for reaction confirmation and edit the prompt in place",
+                execute: async ({ client, confirm }) => {
+                    const prompt = builders
+                        .embed()
+                        .title("Confirm Release")
+                        .description("React with ✅ to ship build 1004 or ❌ to cancel")
+                        .color(colors.parse("#ecc46e"))
+                        .build()
+                    const outcome = await confirm({ content: "Deploy latest build?", embeds: [prompt] })
+                    if (outcome.isErr()) return outcome
+                    const { confirmed, reason, message } = outcome.value
+                    const statusCard = builders
+                        .embed()
+                        .title(confirmed ? "Release Shipped" : "Release Cancelled")
+                        .description(
+                            confirmed
+                                ? "Build 1004 passed checks and went live"
+                                : \`Stopped without deploying (\${reason})\`,
+                        )
+                        .color(colors.parse(confirmed ? "#7fe3a6" : "#a57cff"))
+                        .build()
+                    return client.messages.edit(message, {
+                        content: confirmed ? "Deployed cleanly" : "Deployment cancelled",
+                        embeds: [statusCard],
+                    })
+                },
+            },
+            guide: {
+                description: "Browse multi-page embeds with interactive arrow reactions",
+                execute: ({ paginate }) => {
+                    const pages = [
+                        {
+                            content: "Page 1 of 3",
+                            embeds: [
+                                builders
+                                    .embed()
+                                    .title("Fluxerly Collectors (1/3)")
+                                    .description("Click ▶️ below to move forward or ◀️ to wrap around")
+                                    .color(colors.parse("#46e3ef"))
+                                    .field("Helper", "paginate(pages)", { inline: true })
+                                    .field("Mode", "In-place message edits", { inline: true })
+                                    .build(),
+                            ],
+                        },
+                        {
+                            content: "Page 2 of 3",
+                            embeds: [
+                                builders
+                                    .embed()
+                                    .title("Reaction Prompts (2/3)")
+                                    .description("Use confirm() when destructive commands need explicit approval")
+                                    .color(colors.parse("#a57cff"))
+                                    .field("Approve", "✅", { inline: true })
+                                    .field("Cancel", "❌", { inline: true })
+                                    .build(),
+                            ],
+                        },
+                        {
+                            content: "Page 3 of 3",
+                            embeds: [
+                                builders
+                                    .embed()
+                                    .title("Clean Shutdown (3/3)")
+                                    .description("Both helpers remove bot reactions once idle or finished")
+                                    .color(colors.parse("#7fe3a6"))
+                                    .field("Cleanup", "Automatic", { inline: true })
+                                    .field("Signal", "Cancels on stop", { inline: true })
+                                    .build(),
+                            ],
+                        },
+                    ]
+                    return paginate(pages)
+                },
+            },
+        },
+    },
+})
+`,
+    },
 ]
 
 export function getPreset(id: string | undefined): PlaygroundPreset {

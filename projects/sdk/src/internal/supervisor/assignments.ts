@@ -4,6 +4,7 @@
  */
 import type { ChildProcess } from "node:child_process"
 import * as Cause from "effect/Cause"
+import type * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type { ConnectionState } from "#sdk/client"
@@ -16,6 +17,7 @@ import type {
     SupervisorAssignment,
     SupervisorChildDiagnostics,
     SupervisorChildState,
+    SupervisorError,
     SupervisorState,
     SupervisorStatus,
 } from "#sdk/supervisor"
@@ -36,6 +38,18 @@ export interface ChildConfiguration {
     readonly assignment: SupervisorAssignment
 }
 
+/** Tracking state for an active caller-initiated restartChild or rollingRestart on one slot */
+export interface ChildRestartState {
+    /** Generation of the newly spawned replacement child once the previous process has exited */
+    spawnedGeneration: number | undefined
+    /** Whether readiness requires the replacement child to report Connected in addition to finishing configure */
+    readonly waitForReady: boolean
+    /** Settles once the replacement child is ready or the restart fails */
+    readonly done: Deferred.Deferred<void, SupervisorError>
+    /** Deadline timer for this intentional restart */
+    timer: ReturnType<typeof setTimeout> | undefined
+}
+
 export interface ChildSlot {
     readonly configuration: ChildConfiguration
     generation: number
@@ -53,6 +67,11 @@ export interface ChildSlot {
     startupTimer: ReturnType<typeof setTimeout> | undefined
     stopTimer: ReturnType<typeof setTimeout> | undefined
     disconnectTimer: ReturnType<typeof setTimeout> | undefined
+    watchdogTimer: ReturnType<typeof setTimeout> | undefined
+    /** Whether the current stop is an intentional restart that should respawn immediately without spending crash budget */
+    respawnOnExit: boolean
+    /** Active caller-initiated restart waiting for this slot's replacement to become ready */
+    intentionalRestart: ChildRestartState | undefined
 }
 
 /** Owns only processes forked from one local supervisor instance */
@@ -72,6 +91,9 @@ export function childSlot(configuration: ChildConfiguration): ChildSlot {
         startupTimer: undefined,
         stopTimer: undefined,
         disconnectTimer: undefined,
+        watchdogTimer: undefined,
+        respawnOnExit: false,
+        intentionalRestart: undefined,
     }
 }
 

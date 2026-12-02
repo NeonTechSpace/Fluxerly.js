@@ -180,7 +180,7 @@ export function executeUserOperation<M extends MessageCore, A>(
                 ...(request.replace === undefined ? {} : { replace: request.replace }),
             })
             return yield* host.rest
-                .user(token, operation, () => request, { timeoutMs: remaining })
+                .user(token, operation, () => request, { timeoutMs: remaining }, guard)
                 .pipe(
                     Effect.tap((value) =>
                         Effect.sync(() =>
@@ -194,7 +194,25 @@ export function executeUserOperation<M extends MessageCore, A>(
                     ),
                     Effect.onExit((exit) =>
                         Effect.sync(() => {
-                            if (exit._tag === "Failure") host.userCache.failed(guard)
+                            if (exit._tag === "Failure") {
+                                const failed = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+                                const userError =
+                                    failed?._tag === "Fail" && failed.error instanceof UserOperationError
+                                        ? failed.error
+                                        : undefined
+                                if (!guard.notFoundHandled && userError?.reason === "notFound") {
+                                    host.userCache.missing(guard)
+                                }
+                                const rejected = userError?.outcome === "rejected"
+                                const unchanged =
+                                    rejected ||
+                                    (userError !== undefined &&
+                                        (userError.reason === "busy" ||
+                                            userError.reason === "rateLimit" ||
+                                            userError.reason === "input" ||
+                                            (userError.reason === "timeout" && userError.outcome === "notDispatched")))
+                                host.userCache.failed(guard, { rejected, unchanged })
+                            }
                             if (request.method === "DELETE" && request.id) host.cache?.deleteChannel(request.id)
                         }),
                     ),

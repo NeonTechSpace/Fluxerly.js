@@ -92,6 +92,81 @@ Resume replays most missed dispatches but sends no fresh community snapshot. Onc
 
 </details>
 
+## Enable gateway stream compression
+
+High-traffic shards can opt into persistent transport compression by setting `gateway: { compress: "zstd-stream" }` (the default is `false`). Each shard maintains one streaming zstd decompression context for the lifetime of its socket and resets it cleanly on reconnect, shrinking bandwidth for busy communities without changing event decoding
+
+## Coordinate REST rate limits across hosts
+
+Within one supervisor, global rate limits and member-chunk limits already flow through the parent. When separate hosts or independent processes share the same bot token, pass a `RateLimitCoordinator` through `rest.rateLimitCoordinator` so every process shares bucket pacing and global rate-limit pauses
+
+Fluxerly ships a zero-dependency HTTP/JSON coordinator server and client for multi-host deployments:
+
+```ts
+import {
+    createHttpRateLimitCoordinator,
+    createRateLimitCoordinatorServer,
+    runBot,
+} from "@neontechspace/fluxerly"
+
+// On the coordinator sidecar process
+const authToken = process.env.COORDINATOR_TOKEN
+const auth = authToken ? { authToken } : {}
+const server = createRateLimitCoordinatorServer({
+    host: "127.0.0.1",
+    port: 41234,
+    ...auth,
+})
+const url = await server.start()
+
+// On each bot worker process
+const coordinator = createHttpRateLimitCoordinator({
+    url,
+    ...auth,
+    timeoutMs: 250,
+})
+
+await runBot({
+    token: process.env.FLUXER_BOT_TOKEN,
+    rest: {
+        rateLimitCoordinator: coordinator,
+        coordinatorTimeoutMs: 250,
+    },
+})
+```
+
+Coordinator calls never block Fluxer traffic if the sidecar has trouble. When a call exceeds `rest.coordinatorTimeoutMs` (default `250` ms, bounds 10 through 30,000 ms) or the sidecar is unreachable, the client logs `ratelimit.coordinatorUnavailable` at Warn at most once a minute and falls back to local pacing. The built-in server bounds JSON body size (`maxBodyBytes`, default 8,192 bytes) and checks `authToken` in constant time
+
+## Warm caches across restarts with snapshots
+
+Resuming a session replays missed dispatches, and a persistent cache snapshot store avoids cold cache misses immediately after a restart. Pass `cache.snapshotStore` with `createFileCacheSnapshotStore(directory)` or a custom `CacheSnapshotStore` backed by Redis or SQLite:
+
+```ts
+import { createFileCacheSnapshotStore, fileSessionStore, runBot } from "@neontechspace/fluxerly"
+
+await runBot({
+    token: process.env.FLUXER_BOT_TOKEN,
+    sharding: { totalShards: "auto", sessions: fileSessionStore("sessions") },
+    cache: {
+        guilds: true,
+        roles: true,
+        channels: true,
+        members: { maxEntries: 10_000 },
+        snapshotStore: {
+            store: createFileCacheSnapshotStore("cache-snapshots"),
+            hydrateOnConnect: true,
+            persistOnShutdown: true,
+            intervalMs: 60_000,
+            maxSnapshotAgeMs: 300_000,
+        },
+    },
+})
+```
+
+Newer live gateway events and fresh REST reads always win over older snapshot entries, unless `overwriteExisting: true` is passed to `client.cache.importSnapshot`. The file store writes atomically through mode `0600` temporary files inside a `0700` directory and preserves `BigInt` permission fields with `serializeCacheSnapshot` and `deserializeCacheSnapshot`
+
+For manual transfers, call `client.cache.exportSnapshot()` and `client.cache.importSnapshot(snapshot, { overwriteExisting?, maxAgeMs? })`. Pair warm caches with `getOrFetch` (on `messages`, `guilds`, `channels`, `members`, `users` and `directMessages`) and `roles.getAllOrFetch` so concurrent cache misses for the same key share one REST request
+
 ## Choose the shards explicitly
 
 A fixed plan splits shards between processes or hosts. Each process uses the same `totalShards` and its own non-overlapping `shardIds`
@@ -208,7 +283,42 @@ Some of Fluxer's limits apply to the whole bot account rather than to one proces
 - When Fluxer pauses every request of the account with a global rate limit, the child that learns of it tells the parent, and the parent holds the other children's REST requests until the same time. A request that cannot wait that long fails at once with reason `rateLimit` and `retryAfterMs`
 - Fluxer accepts 12 member requests per account in 10 seconds and drops the rest without an answer. Each child asks the parent before `members.iterateChunks` sends a request, and the parent allows at most 12 in any 11 seconds across all children. A request past that fails at once with reason `rateLimit` and `retryAfterMs`. A member request sent with `gateway.send` counts too but is never refused
 
-A child that gets no answer from the parent within one second counts only its own member requests and logs `supervisor.memberRequestsLocal` once. Per-route rate limits stay with each child, and processes outside this supervisor that use the same token are not counted
+A child that gets no answer from the parent within one second counts only its own member requests and logs `supervisor.memberRequestsLocal` once. Per-route rate limits stay with each child unless a shared [`RateLimitCoordinator`](/docs/sharding/#coordinate-rest-rate-limits-across-hosts) is configured, and processes outside this supervisor that use the same token are not counted
+
+### Typed JSON IPC, rolling restarts and watchdog
+
+The supervisor includes typed JSON inter-process messaging, coordinated rolling restarts and a stale-diagnostics watchdog so multi-process bots need no extra IPC bus:
+
+- **Typed JSON IPC:** Register handlers inside `configure` with `ipc.handle(topic, handler)`, then route requests from the parent or any child with `broadcast(topic, payload?, options?)` or `requestForGuild(guildId, topic, payload?, options?)`. Payloads and replies are capped at 262,144 UTF-8 JSON bytes and report failures with `SupervisorIpcError` (`supervisor.ipc.<reason>`)
+- **Targeted and rolling restarts:** Call `workers.restartChild(childId, options?)` to recycle one worker or `workers.rollingRestart({ maxUnavailable, delayBetweenMs })` to replace every child in waves without consuming the crash-restart budget. Each worker stops before its replacement starts, pausing only that worker's shards while it recycles (bounded by `maxUnavailable`, so a single-worker deployment goes offline briefly during replacement)
+- **Stale-diagnostics watchdog:** Set `watchdogMs` on `supervisor.create` (at least `2 * diagnosticsIntervalMs`, or `false` to disable). When a child whose event loop freezes stops reporting diagnostics, the supervisor logs `supervisor.watchdogTimeout` and restarts it automatically
+
+```ts
+import type { Client, Supervisor, SupervisorChildIpc } from "@neontechspace/fluxerly"
+
+interface GuildSummary {
+    readonly owned: boolean
+    readonly guild: string | null
+}
+
+// Inside shard-worker.js configure({ client, ipc })
+export function registerSummaryHandler(client: Client, ipc: SupervisorChildIpc) {
+    ipc.handle<{ readonly guildId: string }, GuildSummary>("guild.summary", ({ guildId }) => ({
+        owned: client.shardIdForGuild(guildId) !== undefined,
+        guild: client.guilds.get(guildId)?.name ?? null,
+    }))
+}
+
+// From the parent supervisor or another child via ipc
+export async function inspectAndRoll(workers: Supervisor) {
+    const summary = await workers.requestForGuild<GuildSummary>("123456789012345678", "guild.summary", {
+        guildId: "123456789012345678",
+    })
+    const rolled = await workers.rollingRestart({ maxUnavailable: 1, delayBetweenMs: 2_000 })
+    if (rolled.isErr()) return rolled
+    return summary
+}
+```
 
 <details>
 <summary>Shard plans and assignments</summary>
@@ -238,4 +348,8 @@ When reading a child's output fails, `supervisor.outputFailed` records the error
 
 ## Watch the bot's health
 
-A connected shard can still have a stopped subscription. The [application supervision guide](/docs/application-supervision/) shows how to watch the connection and a critical subscription together, and how to decide between failing and restarting. Across processes, `workers.status()` reports each child's process state, its latest connection state and its latest `diagnostics`: The child client's gateway latency, shard states, REST queue, cache use and counters, sent every 5 seconds by default (`diagnosticsIntervalMs`). The `restart` option replaces a child process that exits
+A connected shard can still have a stopped subscription. The [application supervision guide](/docs/application-supervision/) shows how to watch the connection and a critical subscription together, and how to decide between failing and restarting. Across processes, `workers.status()` reports each child's process state, its latest connection state and its latest `diagnostics`: The child client's gateway latency, shard states, REST queue, cache use, event queue depth (`diagnostics().events.queuedEvents` and `queuedBytes`) and counters, sent every 5 seconds by default (`diagnosticsIntervalMs`). The `restart` option replaces a child process that exits, and `watchdogMs` replaces a child whose diagnostics go stale
+
+Pass `hungHandlerMs` on any `client.on` or `runBot` event or command handler to log `events.handlerHung` at Warn whenever a callback runs longer than the threshold without interrupting it
+
+In the Effect entry point, `FluxerClient.layer({ ..., shutdownDrainMs })` and `FluxerClient.layerConfig({ ..., shutdownDrainMs })` drain running handlers, scheduled tasks and REST requests before Scope teardown. Both `sharding.sessions` and `sharding.identify` also accept Effect-native `EffectSessionStore` and `EffectIdentifyCoordinator` hooks (returning either an Effect or a Promise) so shard lifecycle hooks participate directly in the application's Effect services and interruption

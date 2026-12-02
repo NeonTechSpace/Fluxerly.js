@@ -1,6 +1,6 @@
 import { setImmediate as turn } from "node:timers/promises"
 import { Effect } from "effect"
-import { err } from "neverthrow"
+import { err, okAsync } from "neverthrow"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { commands, guards, type PrefixCommandRejection } from "../../../src/index.js"
 import { guards as nativeGuards } from "../../../src/effect.js"
@@ -320,6 +320,74 @@ describe.each(modes)("%s afterParse guards", (mode) => {
         await vi.waitFor(() => expect(executed).toEqual([targetId]))
         expect(allowFixture.replies()).toEqual([])
         expect(allowReports).toEqual([])
+
+        // Shared hierarchy workflow fetches guild, roles, target, actor and bot at most once each (5 GET calls, not 8)
+        const getPaths = allowFixture.calls.filter((call) => call.method === "GET").map((call) => call.path)
+        expect(getPaths).toHaveLength(5)
+        expect(new Set(getPaths)).toEqual(
+            new Set([
+                `/api/v1/guilds/${guildId}`,
+                `/api/v1/guilds/${guildId}/roles`,
+                `/api/v1/guilds/${guildId}/members/${targetId}`,
+                `/api/v1/guilds/${guildId}/members/${actorId}`,
+                `/api/v1/guilds/${guildId}/members/@me`,
+            ]),
+        )
+    })
+
+    test("guards.canManage deduplicates when actor targets themselves and falls back for synthetic mock clients", async () => {
+        // When actor === target, actor member is fetched once (4 GET calls total, not 5 or 8) and Fluxer hierarchy allows self-management when bot outranks target
+        const selfFixture = await commandFixture(
+            hierarchyRoutes({ actorRoles: ["102"], botRoles: ["103"], targetRoles: ["102"] }),
+        )
+        const selfConnected = await connect(mode)
+        const executed: string[] = []
+        await attach(
+            selfConnected,
+            createRouter(mode, { prefix: "!" }).register({
+                name: "kick",
+                arguments: { member: { type: "member" } },
+                afterParse: guardSet.canManage("member"),
+                execute: ({ values }: { values: { member: { userId: string } } }) =>
+                    act(mode, () => void executed.push(values.member.userId)),
+            }),
+        )
+        selfFixture.deliver(`!kick <@${actorId}>`, { guildId, authorId: actorId })
+        await vi.waitFor(() => expect(executed).toEqual([actorId]))
+        const selfGets = selfFixture.calls.filter((call) => call.method === "GET").map((call) => call.path)
+        expect(selfGets).toHaveLength(4)
+
+        // Synthetic mock client without an internal ClientOwner still works through client.members.fetchCanManage
+        const calls: Array<{ readonly actor: string | undefined; readonly target: string }> = []
+        const mockClient = {
+            members: {
+                fetchCanManage: (
+                    member: { readonly guildId: string; readonly userId: string },
+                    options?: { readonly actorUserId?: string },
+                ) => {
+                    calls.push({ actor: options?.actorUserId, target: member.userId })
+                    return mode === "default" ? okAsync(true) : Effect.succeed(true)
+                },
+            },
+        }
+        const guard = guardSet.canManage("member")
+        const context = {
+            client: mockClient,
+            message: { guildId, author: { id: actorId } },
+            values: { member: { guildId, userId: targetId } },
+            signal: new AbortController().signal,
+        }
+        const verdict =
+            mode === "default"
+                ? await (guard as (input: unknown) => Promise<unknown>)(context)
+                : await Effect.runPromise(
+                      (guard as unknown as (input: unknown) => Effect.Effect<unknown, unknown>)(context),
+                  )
+        expect(verdict).toBe(true)
+        expect(calls).toEqual([
+            { actor: actorId, target: targetId },
+            { actor: undefined, target: targetId },
+        ])
     })
 
     test("guards.canManage denies actor-outranked first and bot-outranked second", async () => {

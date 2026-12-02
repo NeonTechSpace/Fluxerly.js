@@ -12,13 +12,20 @@
  * to the client's change hub after it is applied, a replacement counting as one store. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { isDeepStrictEqual } from "node:util"
+import type { CacheSnapshotEntry } from "#sdk/cache-snapshot"
 import type { CacheDiagnostic } from "#sdk/client"
 import type { Message, MessageCore, MessageReference } from "#sdk/messages"
 import type { CacheConfiguration } from "./configuration.js"
 import { retentionAge } from "./retention-age.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
-import { BoundedExpiryStore, emptyCacheDiagnostic, jsonByteLength } from "./bounded-expiry-store.js"
+import {
+    BoundedExpiryStore,
+    emptyCacheDiagnostic,
+    jsonByteLength,
+    markBoundedKey,
+    resolveHydratedExpiry,
+} from "./bounded-expiry-store.js"
 
 export type CacheRequest = {
     readonly channel: string
@@ -47,7 +54,12 @@ const changeKey = (message: MessageReference) => `${message.channelId}:${message
 /** One client's retained observations and bounded in-flight guards, never a server-state replica */
 export class MessageCache<M extends MessageCore = Message> {
     readonly #store: BoundedExpiryStore<string, M> | undefined
+    readonly #now: () => number
     #requests = new Set<CacheRequest>()
+    readonly #liveTouched = new Set<string>()
+    readonly #liveTouchedChannels = new Set<string>()
+    readonly #liveTouchedAuthors = new Set<string>()
+    readonly #liveTouchedGuilds = new Set<string>()
     #generation = 0
     #closed = false
     #disabledMisses = 0
@@ -59,6 +71,7 @@ export class MessageCache<M extends MessageCore = Message> {
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
     ) {
+        this.#now = now
         if (settings) {
             const onRemoved = (_id: string, message: M) => {
                 if (this.changes?.active) this.changes.record("messages", "delete", changeKey(message))
@@ -98,9 +111,86 @@ export class MessageCache<M extends MessageCore = Message> {
         return this.#store?.entries(limit) ?? Object.freeze([])
     }
 
+    /** Export unexpired retained messages with wall-clock expiry timestamps without changing LRU order */
+    exportEntries(wallNow = Date.now()): readonly CacheSnapshotEntry<M>[] {
+        if (this.#closed || !this.#store) return Object.freeze([])
+        const logicalNow = this.#now()
+        return Object.freeze(
+            this.#store.snapshotEntries().map((entry) =>
+                Object.freeze({
+                    key: changeKey(entry.value),
+                    value: entry.value,
+                    expiresAt:
+                        entry.expiresAt === null
+                            ? null
+                            : wallNow + Math.max(0, Math.round(entry.expiresAt - logicalNow)),
+                }),
+            ),
+        )
+    }
+
+    /** Hydrate messages from a snapshot, letting live dispatches and REST writes win unless overwriteExisting is true */
+    importEntries(
+        entries: readonly CacheSnapshotEntry<M>[],
+        options: { readonly overwriteExisting?: boolean; readonly wallNow?: number } = {},
+    ): { readonly imported: number; readonly skipped: number } {
+        if (this.#closed || !this.settings || !this.#store) return { imported: 0, skipped: entries.length }
+        const overwriteExisting = options.overwriteExisting === true
+        const wallNow = options.wallNow ?? Date.now()
+        const logicalNow = this.#now()
+        let imported = 0
+        let skipped = 0
+        for (const entry of entries) {
+            const message = entry.value
+            if (!overwriteExisting) {
+                if (
+                    this.#liveTouched.has(message.id) ||
+                    this.#liveTouchedChannels.has(message.channelId) ||
+                    this.#liveTouchedAuthors.has(message.author.id) ||
+                    (message.guildId !== undefined && this.#liveTouchedGuilds.has(message.guildId))
+                ) {
+                    skipped++
+                    continue
+                }
+                let activeMutation = false
+                for (const request of this.#requests) {
+                    if (
+                        request.mutation &&
+                        request.channel === message.channelId &&
+                        (request.id === undefined || request.id === message.id)
+                    ) {
+                        activeMutation = true
+                        break
+                    }
+                }
+                if (activeMutation) {
+                    skipped++
+                    continue
+                }
+            }
+            const resolved = retentionAge(this.settings.maxAgeMs ?? null, message, "message cache", "message")
+            if ("error" in resolved) {
+                skipped++
+                continue
+            }
+            const logicalExpiresAt = resolveHydratedExpiry(entry.expiresAt, wallNow, logicalNow, resolved.age)
+            if (logicalExpiresAt === "expired") {
+                skipped++
+                continue
+            }
+            if (this.#store.hydrateEntry(message.id, message, logicalExpiresAt, overwriteExisting)) imported++
+            else skipped++
+        }
+        return { imported, skipped }
+    }
+
     /** Release only this client's retained snapshots and block reads that began before this point from refilling them */
     clear() {
         if (this.#closed) return
+        this.#liveTouched.clear()
+        this.#liveTouchedChannels.clear()
+        this.#liveTouchedAuthors.clear()
+        this.#liveTouchedGuilds.clear()
         this.gap()
     }
 
@@ -159,6 +249,7 @@ export class MessageCache<M extends MessageCore = Message> {
 
     observe(message: M, request?: CacheRequest) {
         if (this.#closed || !this.settings || !this.#store) return
+        markBoundedKey(this.#liveTouched, message.id)
         this.#invalidate(message, request)
         const resolved = retentionAge(this.settings.maxAgeMs ?? null, message, "message cache", "message")
         if ("error" in resolved) {
@@ -172,6 +263,7 @@ export class MessageCache<M extends MessageCore = Message> {
 
     delete(target: MessageReference, except?: CacheRequest) {
         if (this.#closed) return
+        markBoundedKey(this.#liveTouched, target.id)
         this.#invalidate(target, except)
         this.#store?.delete(target.id, (entry) => entry.channelId === target.channelId)
     }
@@ -179,6 +271,7 @@ export class MessageCache<M extends MessageCore = Message> {
     /** Remove one message by ID when its channel is unknown, and block reads already in flight from restoring it */
     deleteId(id: string) {
         if (this.#closed) return
+        markBoundedKey(this.#liveTouched, id)
         this.#generation++
         for (const request of this.#requests) if (request.id === undefined || request.id === id) request.invalid = true
         this.#store?.delete(id)
@@ -193,12 +286,14 @@ export class MessageCache<M extends MessageCore = Message> {
 
     deleteAuthor(userId: string) {
         if (this.#closed || !this.#store) return
+        markBoundedKey(this.#liveTouchedAuthors, userId)
         this.#generation++
         for (const message of this.#store.values()) if (message.author.id === userId) this.delete(message)
     }
 
     deleteChannel(channelId: string) {
         if (this.#closed) return
+        markBoundedKey(this.#liveTouchedChannels, channelId)
         // Queued REST calls have captured this generation but may not have registered a per-request guard yet
         // Preserve other channel snapshots while conservatively blocking admission of pre-deletion responses
         this.#generation++
@@ -212,6 +307,7 @@ export class MessageCache<M extends MessageCore = Message> {
      */
     deleteUnplaced(guildId: string, held: (channelId: string) => boolean) {
         if (this.#closed) return
+        markBoundedKey(this.#liveTouchedGuilds, guildId)
         // Queued REST calls have captured this generation but may not have registered a per-request guard yet
         this.#generation++
         for (const request of this.#requests) if (!held(request.channel)) request.invalid = true
@@ -234,6 +330,10 @@ export class MessageCache<M extends MessageCore = Message> {
         this.#closed = true
         this.#generation++
         for (const request of this.#requests) request.invalid = true
+        this.#liveTouched.clear()
+        this.#liveTouchedChannels.clear()
+        this.#liveTouchedAuthors.clear()
+        this.#liveTouchedGuilds.clear()
         this.#store?.dispose()
         this.#requests.clear()
         this.settings = undefined

@@ -7,11 +7,23 @@ This guide covers the website, SDK documentation authoring, local checks, publis
 Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) before adding prose
 
 - Edit caller-visible member behavior in public SDK source comments
-- Edit handwritten guides in `projects/web/content/guides/`. Its `meta.json` file is the ordered inventory for the sidebar. Use short `navTitle` sidebar labels and `title` for headings. List other words readers use for a guide's topic, such as `getting started`, under `search`. Docs search reads the `navTitle` and the `search` words as it reads the title, so `search` needs no copy of the `navTitle`
+- Edit handwritten guides in `projects/web/content/guides/`. The [meta.json](/projects/web/content/guides/meta.json) file owns sidebar groups and order, while each guide's Markdown front matter owns `title` (page heading), short `navTitle` (sidebar label), `description` and optional `search` keywords. Docs search reads `navTitle` and `search` words alongside `title`, so `search` needs no copy of `navTitle`
 - Edit the site under `projects/web/src/`, with shared values at the top of `src/styles/global.css`
 - Author release fragments through Changesets, which owns the SDK changelog that the site renders at `/docs/changelog/`
 - Edit the generated error and log codes page through its entries in `projects/sdk/src/internal/code-catalogue.ts`. Logging an uncatalogued code fails the SDK type check
 - Keep setup, verification and release operations in repository Markdown
+
+### Adding a guide
+
+1. Create `projects/web/content/guides/<slug>.md` with front matter (`title`, short `navTitle`, `description` and optional `search` keywords)
+2. Add `<slug>` to its group in [meta.json](/projects/web/content/guides/meta.json), and add it to `GuideSlug` in [links.ts](/projects/web/src/lib/links.ts) when Astro pages link to it through `guide()`
+3. Run `pnpm --filter fluxerly-docs check:ui --changed` from [projects/](/projects/) to verify rendering, search and links
+
+### Adding a feature page
+
+1. Create `projects/web/src/pages/<slug>.astro` and place any companion code snippets in `projects/web/src/components/features/snippets/`
+2. Register the page in `featurePages` inside [links.ts](/projects/web/src/lib/links.ts) (alongside the existing 10 feature pages including `/cli/`), which wires it into the Discover menu, sitemap and newest-version `llms.txt`
+3. Update screen coverage under `projects/web/scripts/checks/` when needed and run `pnpm --filter fluxerly-docs check:ui --changed`
 
 Introduce the SDK with a bot that responds to a message. Show client creation, one handler and connection before configuration, error handling and shutdown. Put advanced overview notes in JSDoc `@remarks`, not in place of precise member behavior
 
@@ -23,16 +35,46 @@ Running `pnpm --filter fluxerly-docs generate` invokes [generate.mjs](/projects/
 
 | File | Source |
 | --- | --- |
-| `reference/model.json`, `codes.json` and `links.json` | TypeDoc reads the SDK's emitted declarations in [extract.mjs](/projects/web/scripts/docs/extract.mjs). A gap in a member's comment or a type that isn't exported fails it, so fix those in SDK source. The only exception is the private Fluxer schema types inside the generated REST route and gateway payload modules, whose entries link Fluxer's docs instead |
-| `reference/endpoints.json` | [endpoints.mjs](/projects/web/scripts/docs/endpoints.mjs) matches the routes the SDK sends against Fluxer's OpenAPI document at the commit pinned in `projects/release/upstream/manifest.json`, and links each route to Fluxer's docs at `docs.fluxer.com`. It reads the OpenAPI document and the docs files the manifest lists under `endpointDocs` from raw.githubusercontent.com at that commit, never from a Fluxer host, and keeps them by content hash in `projects/release/.cache/upstream/sha256/` through [fluxer-source.mjs](/projects/web/scripts/docs/fluxer-source.mjs) and [upstream-cache.js](/projects/release/upstream-cache.js) (seeding from any verified legacy `projects/web/.cache/fluxer/` copy on read). Every file, cached or downloaded, must match the sha256 the manifest pins, and a cached file that doesn't is downloaded again. A build with an unchanged pin downloads nothing, and a new pin downloads only files whose content changed. CI's Check workflow saves `projects/release/.cache/upstream` as a cache, and the release, website and screen workflows only restore it. The docs sidebar and the docs overview show the commit from this map, so each version names the Fluxer commit it was checked against |
+| `reference/model.json`, `codes.json`, `links.json` and `permissions.json` | TypeDoc and [extract.mjs](/projects/web/scripts/docs/extract.mjs) read the SDK's emitted declarations, code catalogue and permission bits. A gap in a member's comment or an unexported type fails extraction, so fix those in SDK source. The only exception is private Fluxer schema types inside the generated REST route and gateway payload modules, whose entries link Fluxer's docs instead |
+| `reference/endpoints.json` | The [endpoints.mjs](/projects/web/scripts/docs/endpoints.mjs) script matches SDK routes against Fluxer's OpenAPI document at the commit pinned in [manifest.json](/projects/release/upstream/manifest.json) and links each route to `docs.fluxer.com`. The docs sidebar and overview show the pinned Fluxer commit from this map |
 | `examples/` | A copy of `projects/sdk/examples/`, shown by the `{{starter:file}}` and `{{example:folder/file}}` markers in guides |
 | `changelog.md` | A copy of `projects/sdk/CHANGELOG.md`. A nightly's snapshot adds its pending notes at the top |
 
-Guides use a fenced `command` block, `{{installation}}` or `{{init}}` for package manager commands, which [remark-guides.mjs](/projects/web/scripts/docs/remark-guides.mjs) renders as a chip with npm, pnpm and Bun forms. Author default API examples in TypeScript. The build derives JavaScript, and Effect examples remain TypeScript-only
+Upstream endpoint docs and generation caches avoid repeated downloads and redundant local rebuilds:
+
+- **Upstream SHA-256 cache:** The [endpoints.mjs](/projects/web/scripts/docs/endpoints.mjs) script reads pinned OpenAPI and `endpointDocs` files from `raw.githubusercontent.com` (never from a Fluxer host) through [fluxer-source.mjs](/projects/web/scripts/docs/fluxer-source.mjs) and [upstream-cache.js](/projects/release/upstream-cache.js), keeping verified copies by SHA-256 in `projects/release/.cache/upstream/sha256/` (seeding from any verified legacy `projects/web/.cache/fluxer/` copy on read)
+- **Upstream cache invalidation and CI:** Any cached file whose digest mismatches `manifest.json` is re-downloaded. CI's Check workflow saves `projects/release/.cache/upstream`, while the release, website and screen workflows only restore it
+- **Generation stamp cache:** Outside CI, [generate.mjs](/projects/web/scripts/docs/generate.mjs) hashes all SDK, script and manifest inputs into `projects/web/node_modules/.cache/docs-generate/stamp.json` and skips regeneration when every expected output is already present and current. Set `FLUXERLY_CLEAN_CACHE=1` (or `FLUXERLY_CLEAN_BUILD=1`) to force a full regeneration
+
+Guide Markdown markers and code fences are expanded by [remark-guides.mjs](/projects/web/scripts/docs/remark-guides.mjs):
+
+- **Command chips and invite builder:** Use a fenced `command` block, `{{installation}}` or `{{init}}` for package-manager command chips (npm, pnpm and Bun), and `{{invite-builder}}` for the interactive permission-based invite builder (which renders plain link and `fluxerly invite` instructions in Markdown exports)
+- **Playground links:** Add `playground`, `playground=default` or `playground=effect` metadata to a code fence to render an "Open in Playground" link encoded as a compressed `#s=z.<base64url>` share token for `/playground/`
+- **Example languages:** Author default API examples in TypeScript. The build derives JavaScript, and Effect examples remain TypeScript-only
+
+### Browser Playground
+
+The [playgroundRuntime](/projects/web/scripts/playground-runtime.mjs) Astro integration runs during `astro build` and `astro dev` to bundle the real `@neontechspace/fluxerly` SDK, `createTestBot` and Sucrase with esbuild into one self-contained browser runtime for the isolated `/playground/` iframe, with no external CDNs or server functions. Alongside it, [playground-ts-assets.mjs](/projects/web/scripts/playground-ts-assets.mjs) builds the static TypeScript 6 Language Service Web Worker and two-tier virtual `.d.ts` bundles for the CodeMirror 6 editor
 
 The site's art in `projects/web/public/art/` is cut by `pnpm --filter fluxerly-docs prepare:art` from the originals in [art-source](/projects/web/art-source/), which keeps only the files that [prepare-art.mjs](/projects/web/scripts/prepare-art.mjs) reads. The built site does not include them
 
-Each guide page names its Markdown in its head and has a Copy as Markdown button. Each served version also has files for AI tools: `llms.txt`, an index, `llms-full.txt`, with every guide, `llms-reference.txt`, a condensed reference, `api/tasks.md`, every client method by task, and each guide as `<guide>.md`. The site root serves the newest version's `llms.txt`, `llms-full.txt` and `SKILL.md`
+### Machine-readable endpoints for AI tools
+
+Each guide page advertises its plain Markdown route in its head and provides a Copy as Markdown button. Every served version exposes these endpoints under its docs base (such as `/docs/` or `/docs/nightly/`), generated by [ai-docs.ts](/projects/web/src/lib/ai-docs.ts):
+
+| Endpoint | Contents |
+| --- | --- |
+| `<guide>.md` | Plain Markdown rendering of one guide with markers expanded |
+| `codes.md` | Every SDK error code, operation reason and log record code |
+| `api/endpoints.md` | Every bot HTTP route mapped to its Fluxerly method or raw fallback |
+| `api/tasks.md` | Every client method grouped by task for both APIs |
+| `api/tasks-js.md` | Client methods grouped by task for JavaScript and TypeScript |
+| `api/tasks-effect.md` | Client methods grouped by task for the Effect API |
+| `llms.txt` | Versioned index of guides, reference endpoints and other versions |
+| `llms-full.txt` | Every guide in one Markdown document |
+| `llms-reference.txt` | Condensed API reference covering every export and member |
+
+The site root also serves `/llms.txt`, `/llms-full.txt` and `/SKILL.md` for the newest version
 
 ## Documentation placement
 
@@ -101,7 +143,7 @@ For rendered checks, install Chromium with `pnpm --filter fluxerly-docs exec pla
 
 | Command | What it does |
 | --- | --- |
-| `pnpm --filter fluxerly-docs test:browser` | Sweeps the built site across every screen in `scripts/checks/lib.mjs`, in the way a reader uses it. Its parts run side by side across a browser pool. `--changed` runs only the parts and pages the changed files can reach, as [changed.mjs](/projects/web/scripts/checks/changed.mjs) works them out |
+| `pnpm --filter fluxerly-docs test:browser` | Sweeps the built site across every screen in `scripts/checks/lib.mjs`, in the way a reader uses it. Its parts run side by side across a browser pool. Passing `--changed` runs only the parts and pages the changed files can reach, as [changed.mjs](/projects/web/scripts/checks/changed.mjs) works them out |
 | `pnpm --filter fluxerly-docs test:versions` | Builds the public site from fixture versions and checks each version's pages, links, search, redirects and search engine rules. Fixture versions are test data, not releases |
 | `pnpm --filter fluxerly-docs check:ui` | Builds the site first, then runs the Astro type check, the website's TypeScript and JavaScript tests through `pnpm test` and the browser sweep side by side. Lint, search ranking (`test:search`) and version checks run separately. With `--changed`, it stops at once when nothing on the website changed and otherwise limits the sweep to affected parts and pages |
 
@@ -113,7 +155,11 @@ A local build shows the working tree. The public site is built only from publish
 
 Snapshot creation ([snapshot.js](/projects/web/scripts/snapshot.js)) requires a prepared release version and a clean reviewed source checkout. A nightly snapshot receives its planned version through `--nightly VERSION`. The snapshot holds the guides, reference, endpoint map, examples and changelog, with the exact version and source commit. Release preparation binds it to the immutable package candidate as `docs.json`, and publication requires the [registry contract and external setup](/docs/RELEASING.md#registry-publication-contract)
 
-Release import ([fetch-releases.js](/projects/web/scripts/fetch-releases.js)) uses authenticated `gh` reads. It selects every Stable release and the newest published nightly, then checks each `docs.json` against its digest, size, tag and source commit. Snapshots written for an earlier version of the site are skipped, so that release has no pages here. A public build needs at least one current snapshot. Imports go to ignored `projects/web/released/`, which must start empty. The import keeps a copy of each asset in ignored `projects/web/.cache/releases/`, named by its digest, and uses a copy only when it matches the digest and size in the fresh release metadata, so each asset is downloaded once. With `--cache-only` it fills that cache without writing `released/`. CI's Check workflow does that on each push to `main` and saves the cache, which the Website workflow only restores. Retain every immutable `docs.json` asset
+Release import ([fetch-releases.js](/projects/web/scripts/fetch-releases.js)) uses authenticated `gh` reads:
+
+- **Selection and verification:** Selects every Stable release and the newest published nightly, checking each `docs.json` against its digest, size, tag and source commit. Snapshots written for an earlier version of the site are skipped (so that release has no pages here), and a public build needs at least one current snapshot
+- **Output and digest cache:** Imports go to ignored `projects/web/released/` (which must start empty), while each asset is cached by digest in ignored `projects/web/.cache/releases/` and reused only when it matches the digest and size in fresh release metadata so each asset downloads once
+- **CI cache warming and retention:** With `--cache-only`, it fills the cache without writing `released/`. CI's Check workflow runs this on each push to `main` and saves the cache, which the Website workflow only restores. Retain every immutable `docs.json` asset
 
 The [build-public.mjs](/projects/web/scripts/docs/build-public.mjs) script builds the site:
 
@@ -124,13 +170,24 @@ The [build-public.mjs](/projects/web/scripts/docs/build-public.mjs) script build
 | `/docs/<version>/` | Each older Stable release, with `noindex` |
 | `/docs/latest/` and the newest version's own address | A 302 redirect to `/docs/`, keeping the rest of the path, from a static `_redirects` file |
 
-Numbered nightly addresses and retired channels return 404. Each version has its own reference, changelog and search index. The sidebar's version menu lists Stable, Nightly and any older Stable releases. It keeps the same page when the destination has it, otherwise opening that version's overview. A version npm marks as deprecated says so in the menu and atop its own pages with npm's message. The public build reads npm's registry for this on every run, so deprecating a version needs only a new deploy, and a build that can't read the registry fails
+- **Versioned routes:** Numbered nightly addresses and retired channels return 404, and each version has its own reference, changelog and search index
+- **Version menu:** The sidebar's version menu lists Stable, Nightly and any older Stable releases, keeping the same page when the destination has it and otherwise opening that version's overview
+- **Deprecated versions:** A version npm marks as deprecated says so in the menu and atop its own pages with npm's message. The public build reads npm's registry on every run, so deprecating a version needs only a new deploy, and a build that can't read the registry fails
 
 ## Deployment
 
-[Website](/.github/workflows/website.yml) is started on `main` by Release publish after the GitHub release is announced, in its own run, or run by hand. It always checks out `main`, imports the published versions' snapshots, and runs `check:public`. The full screen check, `test:browser` on every screen, runs in [Screens](/.github/workflows/screens.yml) after each push to `main` that changes what the website builds from, so a deploy never waits for it. Before upload it requires the `check` job of the main-push [Check workflow](/.github/workflows/ci.yml) run for that exact checkout through [checked-source.js](/projects/web/scripts/checked-source.js), waiting up to twenty minutes and rejecting failed, cancelled, missing or mismatched evidence
+The [Website](/.github/workflows/website.yml) workflow deploys the public site from `main`:
 
-The [deploy.js](/projects/web/scripts/deploy.js) script validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects. It uploads with Wrangler from `projects/web`, then verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com`: The source marker, the `/docs/latest/` redirect and that `/docs/` is open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
+- **Trigger and build:** Started on `main` by Release publish after the GitHub release is announced (in its own run), or run by hand. It always checks out `main`, imports the published versions' snapshots and runs `check:public`
+- **Separate full screen sweep:** The full screen check (`test:browser` on every screen) runs in [Screens](/.github/workflows/screens.yml) after each push to `main` that changes what the website builds from, so a deploy never waits for it
+- **Exact-source Check gate:** Before upload, [checked-source.js](/projects/web/scripts/checked-source.js) requires the `check` job of the main-push [Check workflow](/.github/workflows/ci.yml) run for that exact checkout, waiting up to twenty minutes and rejecting failed, cancelled, missing or mismatched evidence
+
+<!-- cspell:words indexnow -->
+The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the Pages deployment:
+
+- **Pre-upload checks and upload:** Validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects, then uploads with Wrangler from `projects/web`
+- **Post-upload verification:** Verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com` for the source marker, the `/docs/latest/` redirect and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
+- **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) on a best-effort basis to submit `dist/sitemap.xml` URLs to IndexNow without failing a verified deployment if IndexNow is unavailable. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 
 Set these in GitHub Settings, Environments, `website`:
 

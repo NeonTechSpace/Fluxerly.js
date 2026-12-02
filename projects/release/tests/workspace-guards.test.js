@@ -258,10 +258,14 @@ test("network-isolation catches unauthorized fetch, WebSocket and Node network i
         join(root, "internal/transport/socket.ts"),
         'import WebSocket from "ws"\nexport const open = (u: string) => new WebSocket(u)\n',
     )
+    writeFileSync(
+        join(root, "internal/transport/coordinator-server.ts"),
+        'import { createServer } from "node:http"\nexport const make = () => createServer()\n',
+    )
     writeFileSync(join(root, "internal/rogue.ts"), 'export const leak = () => fetch("https://example.invalid")\n')
 
     const failed = checkNetworkIsolation(root)
-    assert.equal(failed.filesCount, 3)
+    assert.equal(failed.filesCount, 4)
     assert.equal(failed.problems.length, 1)
     assert.match(failed.problems[0], /internal\/rogue\.ts:1.*global fetch\(\)/)
 

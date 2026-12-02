@@ -188,7 +188,7 @@ export type BotEvents<M extends MessageCore = Message> = {
  * Prefix commands for runBot: The router options of commands.create, the commands themselves, an optional failure hook
  * and the delivery settings of the router's attach.
  * The router is attached before the gateway starts and closed when the bot stops.
- * The delivery settings concurrency, partition, partitionReady, overflow, maxPendingMessages and maxPendingBytes are passed to attach
+ * The delivery settings concurrency, partition, partitionReady, overflow, maxPendingMessages, maxPendingBytes and hungHandlerMs are passed to attach
  * unchanged and checked before any client exists. Omitted settings keep the attach defaults: Eight commands at a time
  * and overflow dropOldest, so a burst drops the oldest waiting message. With a partition, it follows the rule of the
  * overflow option, with a Warn record. With overflow "stop", a full
@@ -232,7 +232,7 @@ export interface BotCommandsOptions<
 }
 
 /**
- * Configure a bot: Client settings, event handlers, prefix commands, optional startup work and stop signals.
+ * Configure a bot: Client settings, event handlers, prefix commands, optional startup and teardown work, and stop signals.
  * A missing token or a commands-registration failure reported before client creation uses the configured logging
  * settings and masks the normalized token, including a token enclosed in matching quotes. Other misuse and
  * option-getter failures instead throw synchronously without a runner report or exit-status change
@@ -278,12 +278,20 @@ export interface BotOptions<
      * The Effect API runs setup in the bot's Scope instead, so its finalizers and scoped fibers end with the bot
      */
     readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => unknown
+    /**
+     * Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created, even if setup or
+     * client.run failed or stopped on a signal.
+     * Use it to close databases, flush metrics or release external handles after every handler has finished or stopped.
+     * A thrown error, rejected promise or Err result becomes ApplicationError with source `"runBot teardown"`,
+     * without hiding an earlier fatal failure or defect. A thrown SdkDefect remains a defect
+     */
+    readonly teardown?: (client: Client<SelectedMessage<F>>) => unknown
 }
 
 /**
  * Define a bot's runBot options without its token, so a module can export them for both runBot and createTestBot from
  * the testing entry point.
- * Returns the same object unchanged, without copying, reading or validating it. runBot and createTestBot check the
+ * Returns the same object unchanged, without copying, reading or validating it. The runBot and createTestBot functions check the
  * options when they are called, as they do for an inline object.
  * The function exists for type inference: Command arguments keep their declared types, such as a text argument's value
  * as a string, which an object annotated with BotOptions loses. TypeScript rejects a token here, so the program passes
@@ -500,32 +508,44 @@ function startBot<
 >(options: BotOptions<F, S, G>): ResultAsync<void, BotFailure> {
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "The runBot options must be an object")
-    const { events, ignoreBots, commands, setup, signal, processSignals, reportFailure, drainMs, clientOptions } =
-        readBotOptions(() => {
-            const {
-                events,
-                ignoreBots,
-                commands,
-                setup,
-                signal,
-                processSignals,
-                reportFailure,
-                drainMs,
-                ...clientOptions
-            } = options
-            return {
-                events,
-                ignoreBots,
-                commands,
-                setup,
-                signal,
-                processSignals,
-                reportFailure,
-                drainMs,
-                clientOptions,
-            }
-        })
-    readBotOptions(() => validateRunOptions({ signal, processSignals, reportFailure, drainMs }))
+    const {
+        events,
+        ignoreBots,
+        commands,
+        setup,
+        teardown,
+        signal,
+        processSignals,
+        reportFailure,
+        drainMs,
+        clientOptions,
+    } = readBotOptions(() => {
+        const {
+            events,
+            ignoreBots,
+            commands,
+            setup,
+            teardown,
+            signal,
+            processSignals,
+            reportFailure,
+            drainMs,
+            ...clientOptions
+        } = options
+        return {
+            events,
+            ignoreBots,
+            commands,
+            setup,
+            teardown,
+            signal,
+            processSignals,
+            reportFailure,
+            drainMs,
+            clientOptions,
+        }
+    })
+    readBotOptions(() => validateRunOptions({ signal, processSignals, reportFailure, drainMs, teardown }))
     const runOptions: RunBotOptions = {
         ...(signal === undefined ? {} : { signal }),
         // The default API handles process signals unless the application opts out
@@ -623,6 +643,20 @@ function startBot<
                 ),
             ),
         runOptions,
+        undefined,
+        teardown === undefined
+            ? undefined
+            : () =>
+                  // @effect-diagnostics-next-line unknownInEffectCatch:off
+                  Effect.tryPromise({
+                      try: () =>
+                          runBotTeardown<Message>(teardown as unknown as (client: Client<Message>) => unknown, client),
+                      catch: (error) => error,
+                  }).pipe(
+                      Effect.catch((error) =>
+                          error instanceof ApplicationError ? Effect.fail(error) : Effect.die(error),
+                      ),
+                  ),
     ).pipe(Effect.ensuring(Effect.suspend(() => (taken ? Effect.void : shutdownClient()))))
     // fromExit returns a single failure unchanged, including the setup ApplicationError that no client operation returns
     return new ResultAsync(
@@ -675,6 +709,18 @@ async function runBotSetup<M extends MessageCore>(
         throwIfErr(await setup(client, Object.freeze({ signal })))
     } catch (error) {
         throw error instanceof SdkDefect ? error : new ApplicationError("runBot setup", error)
+    }
+}
+
+/**
+ * Run a bot's teardown callback once after client.shutdown finishes. A throw, rejection or returned Err rejects with
+ * ApplicationError whose source is "runBot teardown" and whose cause is the original value. A thrown SdkDefect rejects unchanged
+ */
+async function runBotTeardown<M extends MessageCore>(teardown: (client: Client<M>) => unknown, client: Client<M>) {
+    try {
+        throwIfErr(await teardown(client))
+    } catch (error) {
+        throw error instanceof SdkDefect ? error : new ApplicationError("runBot teardown", error)
     }
 }
 

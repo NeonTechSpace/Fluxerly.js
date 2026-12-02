@@ -16,6 +16,7 @@ import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import { MessageError } from "#sdk/message-errors"
 import type { Message, MessageReference } from "#sdk/messages"
 import {
+    parseWebhookUrl,
     WebhookType,
     type CreatedWebhook,
     type IncomingWebhook,
@@ -30,8 +31,10 @@ import {
     type WebhookOperation,
     type WebhookMessageOperationOptions,
     type WebhookClientOptions,
+    type WebhookClientUrlOptions,
     type WebhookCredentials,
 } from "#sdk/webhooks"
+import type { Observer } from "#sdk/observer"
 import { decodeMessage, encodeForward, encodeMessage, encodeEdit, messageObject, snapshotReference } from "./message.js"
 import { unsupportedKeyHint } from "./suggest.js"
 import {
@@ -46,10 +49,11 @@ import {
     record,
 } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
-import { suspendInput } from "./defects.js"
+import { readCaller, suspendInput } from "./defects.js"
 import type { EncodedBody } from "./attachments.js"
 import { RestOwner } from "./rest.js"
 import { loggingConfiguration, type ClientLogger } from "./logging.js"
+import { setObserver } from "./observer.js"
 import { InstanceResolver, type InstanceConfiguration, instanceConfiguration } from "./instance.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { fluxerHttpUrl, normalizeText, normalizedText, withInstanceUrlRule } from "./field-text.js"
@@ -57,6 +61,15 @@ import { decodeUser } from "./users.js"
 import { type LogicalScheduler, makeLogicalScheduler } from "./logical-scheduler.js"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { omitRejectionScope } from "./rejection-scope.js"
+import {
+    defaultHttpTransport,
+    defaultUserAgent,
+    platformHttpTransport,
+    userAgentMaxLength,
+    validUserAgent,
+    withUserAgent,
+    type HttpTransport,
+} from "./transport/index.js"
 import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 
 export type WebhookRequest<A> = {
@@ -237,6 +250,30 @@ export function webhookFetch(rawId: string): WebhookValidationResult<Webhook> {
         decode: (value) => {
             const webhook = decodeWebhook(value)
             return webhook === undefined || webhook.id === id ? webhook : rejectCheck("targetMismatch")
+        },
+    }
+}
+
+export function webhookFetchCredentials(rawId: string): WebhookValidationResult<CreatedWebhook> {
+    const id = inputId(rawId)
+    if (id === undefined)
+        return inputValidationFailure(
+            "webhookId",
+            "format",
+            "Webhook IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+        )
+    return {
+        majorId: id,
+        method: "GET",
+        path: `/webhooks/${id}`,
+        status: 200,
+        decode: (value) => {
+            const webhook = decodeWebhook(value)
+            if (webhook === undefined) return undefined
+            if (webhook.id !== id) return rejectCheck("targetMismatch")
+            if (webhook.type !== WebhookType.Incoming) return rejectCheck("notIncoming")
+            if (!record(value) || !validToken(value.token)) return rejectCheck("missingToken")
+            return Object.freeze({ webhook, credentials: credentials(webhook.id, value.token) })
         },
     }
 }
@@ -723,6 +760,7 @@ class WebhookOwner {
             readonly maxBytes: number
             readonly instance: InstanceConfiguration
             readonly logging: ClientLogger
+            readonly http: HttpTransport
         },
         scope: Scope.Closeable,
         logical: LogicalScheduler,
@@ -730,7 +768,7 @@ class WebhookOwner {
         this.#token = Redacted.make(token)
         this.#scope = scope
         this.logging = settings.logging
-        this.instance = new InstanceResolver(settings.instance, scope)
+        this.instance = new InstanceResolver(settings.instance, scope, { http: settings.http })
         this.rest = new RestOwner<Message>({
             uploadMaxBytes: settings.maxBytes,
             uploadMaxBytesOption: "uploadMaxBytes",
@@ -738,6 +776,7 @@ class WebhookOwner {
             decodeMessage,
             logical,
             logging: settings.logging,
+            http: settings.http,
         })
     }
     run<A>(
@@ -785,16 +824,138 @@ class WebhookOwner {
     }
 }
 
+/** Validate HTTP-only transport settings for a webhook client, rejecting webSocket cleanly */
+function webhookTransportConfiguration(value: unknown): HttpTransport | ConfigurationError {
+    if (value === undefined) return defaultHttpTransport
+    if (!record(value)) return new ConfigurationError("transport", "The option transport must be an object")
+    const transportKeys = ["fetch", "userAgent"] as const
+    const read = readCaller(
+        ():
+            | { readonly unsupported: string }
+            | { readonly unsupported?: undefined; readonly fetch: unknown; readonly userAgent: unknown } => {
+            const unsupported = Object.keys(value).find((key) => !(transportKeys as readonly string[]).includes(key))
+            if (unsupported !== undefined) return { unsupported }
+            const { fetch, userAgent } = value
+            return { fetch, userAgent }
+        },
+    )
+    if (read.unsupported !== undefined)
+        return new ConfigurationError(
+            "transport",
+            `Unsupported webhook transport option ${JSON.stringify(read.unsupported)}`,
+            {
+                hint:
+                    read.unsupported === "webSocket"
+                        ? "Webhook clients use HTTP only and do not open gateway WebSockets. Supported options are fetch and userAgent"
+                        : unsupportedKeyHint(read.unsupported, transportKeys),
+            },
+        )
+    const { fetch, userAgent } = read
+    if (fetch !== undefined && typeof fetch !== "function")
+        return new ConfigurationError("fetch", "The option transport.fetch must be a function")
+    if (userAgent !== undefined && !validUserAgent(userAgent))
+        return new ConfigurationError(
+            "userAgent",
+            `The option transport.userAgent must contain 1 through ${userAgentMaxLength} printable ASCII characters without leading or trailing spaces`,
+        )
+    const agent = userAgent === undefined ? defaultUserAgent : () => userAgent
+    const http = fetch === undefined ? platformHttpTransport : (fetch as HttpTransport)
+    return withUserAgent(http, agent)
+}
+
+const hostedWebhookOrigins: ReadonlySet<string> = new Set([
+    "https://fluxer.com",
+    "https://api.fluxer.com",
+    "https://fluxer.app",
+    "https://api.fluxer.app",
+])
+
+/** Merge a parsed webhook URL with optional createWebhookClient.fromUrl settings */
+function webhookUrlClientOptions(
+    rawUrl: string | URL | Redacted.Redacted<string>,
+    options: WebhookClientUrlOptions | undefined,
+    native = false,
+): WebhookClientOptions {
+    const unwrapped = native && Redacted.isRedacted(rawUrl) ? Redacted.value(rawUrl) : rawUrl
+    let copied: Record<string, unknown> | undefined
+    if (options !== undefined) {
+        if (!record(options)) throw new ConfigurationError("configuration", "Webhook client options must be an object")
+        for (const forbidden of ["id", "token", "revealToken"] as const)
+            if (Object.hasOwn(options, forbidden))
+                throw new ConfigurationError(
+                    "configuration",
+                    `Webhook client fromUrl options must not set ${JSON.stringify(forbidden)}, because the URL provides credentials`,
+                )
+        copied = { ...options }
+    }
+    const parsed = parseWebhookUrl(unwrapped as string | URL)
+    const suppliedInstance =
+        copied !== undefined && Object.hasOwn(copied, "instance") ? copied.instance : options?.instance
+    let resolvedInstance: WebhookClientUrlOptions["instance"] = parsed.instance
+    if (suppliedInstance !== undefined) {
+        const validated = instanceConfiguration(suppliedInstance)
+        if (validated instanceof ConfigurationError) throw validated
+        if (parsed.instance !== undefined) {
+            if (validated.bootstrap !== parsed.instance.url)
+                throw new ConfigurationError(
+                    "instance",
+                    "Webhook client fromUrl options.instance conflicts with the self-hosted webhook URL origin",
+                )
+        } else if (!hostedWebhookOrigins.has(validated.bootstrap)) {
+            throw new ConfigurationError(
+                "instance",
+                "Webhook client fromUrl options.instance conflicts with the hosted webhook URL origin",
+            )
+        }
+        resolvedInstance = validated.allowInsecure
+            ? { url: validated.bootstrap, allowInsecure: true }
+            : { url: validated.bootstrap }
+    }
+    return {
+        ...copied,
+        id: parsed.id,
+        token: parsed.token,
+        ...(resolvedInstance === undefined ? {} : { instance: resolvedInstance }),
+    }
+}
+
+/**
+ * Parse a webhook URL and merge optional settings inside the application-input defect boundary, then create the owner
+ */
+export function makeWebhookClientFromUrl(
+    rawUrl: string | URL | Redacted.Redacted<string>,
+    options: WebhookClientUrlOptions | undefined,
+    native = false,
+): Effect.Effect<WebhookOwner, ConfigurationError> {
+    return suspendInput(() => {
+        try {
+            return Effect.succeed(webhookUrlClientOptions(rawUrl, options, native))
+        } catch (error) {
+            if (error instanceof ConfigurationError) return Effect.fail(error)
+            throw error
+        }
+    }).pipe(Effect.flatMap((resolved) => makeWebhookClient(resolved, native)))
+}
+
 /**
  * Validate webhook client options, reading each field once, then create the owner. Reading the options, including
  * calling revealToken, is marked as application input, while creating the owner is SDK work
  */
 export function makeWebhookClient(
-    options: WebhookClientOptions,
+    options: WebhookClientOptions | { readonly id: string; readonly token: string | Redacted.Redacted<string> },
     native = false,
 ): Effect.Effect<WebhookOwner, ConfigurationError> {
     return suspendInput(() => {
-        const webhookClientKeys = ["id", "token", "revealToken", "uploadMaxBytes", "instance", "logging"] as const
+        const webhookClientKeys = [
+            "id",
+            "token",
+            "revealToken",
+            "uploadMaxBytes",
+            "instance",
+            "logging",
+            "transport",
+            "observe",
+        ] as const
         if (!record(options))
             return Effect.fail(
                 new ConfigurationError(
@@ -830,7 +991,13 @@ export function makeWebhookClient(
                     "Webhook client options must supply either token or revealToken, not both",
                 ),
             )
-        const token = rawToken !== undefined ? rawToken : typeof reveal === "function" ? reveal.call(value) : undefined
+        const unwrappedToken = native && Redacted.isRedacted(rawToken) ? Redacted.value(rawToken) : rawToken
+        const token =
+            unwrappedToken !== undefined
+                ? unwrappedToken
+                : typeof reveal === "function"
+                  ? reveal.call(value)
+                  : undefined
         if (!tokenToSend(token))
             return Effect.fail(
                 new ConfigurationError(
@@ -838,7 +1005,7 @@ export function makeWebhookClient(
                     "The webhook token must be 1 through 256 letters, digits, underscores, or hyphens, supplied as token or returned by revealToken",
                 ),
             )
-        const uploadMaxBytes = options.uploadMaxBytes
+        const uploadMaxBytes = value.uploadMaxBytes
         const maxBytes = uploadMaxBytes === undefined ? 104_857_600 : uploadMaxBytes
         if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
             return Effect.fail(
@@ -847,12 +1014,18 @@ export function makeWebhookClient(
                     "The webhook client option uploadMaxBytes must be a positive safe integer number of bytes",
                 ),
             )
-        const instance = instanceConfiguration(options.instance)
+        const instance = instanceConfiguration(value.instance)
         if (instance instanceof ConfigurationError) return Effect.fail(instance)
-        const logging = loggingConfiguration(options.logging, native)
+        const logging = loggingConfiguration(value.logging, native)
         if (logging instanceof ConfigurationError) return Effect.fail(logging)
+        const observer = value.observe
+        if (observer !== undefined && typeof observer !== "function")
+            return Effect.fail(new ConfigurationError("observe", 'The option "observe" must be a function'))
+        const http = webhookTransportConfiguration(value.transport)
+        if (http instanceof ConfigurationError) return Effect.fail(http)
         logging.addSecret(token)
-        return Effect.succeed({ id, token, maxBytes, instance, logging })
+        if (observer !== undefined) setObserver(logging, observer as Observer)
+        return Effect.succeed({ id, token, maxBytes, instance, logging, http })
     }).pipe(
         Effect.flatMap(({ id, token, ...settings }) =>
             Effect.withFiber((fiber) => {

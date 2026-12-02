@@ -8,8 +8,8 @@
     --peek-violet: var(--violet-bright);
     /* Levels in the colors the terminal panels print them: quiet for trace and debug, green for a record that went
        well, gold for a warning, coral for a failure */
-    --level-trace: var(--ink-muted);
-    --level-debug: var(--ink-muted);
+    --level-trace: var(--ink-body);
+    --level-debug: var(--ink-body);
     --level-info: var(--ok);
     --level-warn: var(--gold);
     --level-error: var(--bad);
@@ -158,6 +158,11 @@ a.peek-level[data-level="fatal"],
 
 :is(.docs-prose, .ref) a.peek-code.peek-quiet {
     --quiet-tone: var(--color-ink);
+}
+
+:is(.docs-prose, .ref) a.peek.peek-quiet > code {
+    background: var(--tint);
+    box-shadow: none;
 }
 
 :is(.docs-prose, .ref) a.peek.peek-quiet:hover {

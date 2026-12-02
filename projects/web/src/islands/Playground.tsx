@@ -17,6 +17,7 @@ import {
     CopyIcon,
     DownloadSimpleIcon,
     EraserIcon,
+    FileZipIcon,
     InfoIcon,
     LightningIcon,
     PaperPlaneTiltIcon,
@@ -30,7 +31,12 @@ import {
     XIcon,
 } from "@phosphor-icons/react"
 import { getExperience, subscribeExperience } from "../lib/experience"
-import { downloadStarterFile, toRunnableBot } from "../lib/playground-export"
+import {
+    createStarterProjectFiles,
+    downloadStarterFile,
+    downloadStarterZip,
+    toRunnableBot,
+} from "../lib/playground-export"
 import { decodeShareState, encodeShareState } from "../lib/playground-share"
 import type {
     ParentToSandboxMessage,
@@ -269,11 +275,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "ready" | "too-large">("idle")
     const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
     const [downloadStatus, setDownloadStatus] = useState<"idle" | "downloaded" | "failed">("idle")
+    const [zipStatus, setZipStatus] = useState<"idle" | "downloaded" | "failed">("idle")
     const [statusAnnouncement, setStatusAnnouncement] = useState("")
     const [confirmReset, setConfirmReset] = useState(false)
     const shareTimerRef = useRef<number | undefined>(undefined)
     const copyCodeTimerRef = useRef<number | undefined>(undefined)
     const downloadTimerRef = useRef<number | undefined>(undefined)
+    const zipTimerRef = useRef<number | undefined>(undefined)
     const announceTimerRef = useRef<number | undefined>(undefined)
     const confirmResetTimerRef = useRef<number | undefined>(undefined)
 
@@ -630,6 +638,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
             if (copyCodeTimerRef.current !== undefined) window.clearTimeout(copyCodeTimerRef.current)
             if (downloadTimerRef.current !== undefined) window.clearTimeout(downloadTimerRef.current)
+            if (zipTimerRef.current !== undefined) window.clearTimeout(zipTimerRef.current)
             if (announceTimerRef.current !== undefined) window.clearTimeout(announceTimerRef.current)
             if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
         },
@@ -1245,6 +1254,22 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         downloadTimerRef.current = window.setTimeout(() => setDownloadStatus("idle"), 2000)
     }
 
+    const downloadCurrentStarterZip = () => {
+        if (zipTimerRef.current !== undefined) window.clearTimeout(zipTimerRef.current)
+        const activeSdkVersion = sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion) || undefined
+        const files = createStarterProjectFiles({
+            code,
+            mode,
+            filename: activePreset.filename,
+            sdkVersion: activeSdkVersion,
+        })
+        const archiveName = `fluxerly-${activePreset.id}-starter.zip`
+        const ok = downloadStarterZip(archiveName, files)
+        setZipStatus(ok ? "downloaded" : "failed")
+        announceStatus(ok ? `Downloaded ${archiveName}` : `Could not download ${archiveName}`)
+        zipTimerRef.current = window.setTimeout(() => setZipStatus("idle"), 2000)
+    }
+
     const sendChat = (text: string) => {
         const trimmed = text.trim()
         if (!trimmed || !interactive || sending || running) return
@@ -1674,6 +1699,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                           ? "Copy Failed"
                                           : "Copy Code"
                                 }
+                                title="Copy Code"
                             >
                                 {copyStatus === "copied" ? (
                                     <CheckIcon size={15} weight="bold" aria-hidden="true" />
@@ -1702,6 +1728,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                           ? "Download Failed"
                                           : "Download Bot"
                                 }
+                                title="Download Bot"
                             >
                                 {downloadStatus === "downloaded" ? (
                                     <CheckIcon size={15} weight="bold" aria-hidden="true" />
@@ -1720,11 +1747,41 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             </button>
                             <button
                                 type="button"
+                                className="pg-head-btn"
+                                data-error={zipStatus === "failed" ? "true" : undefined}
+                                onClick={downloadCurrentStarterZip}
+                                aria-label={
+                                    zipStatus === "downloaded"
+                                        ? "Saved Starter (.zip)"
+                                        : zipStatus === "failed"
+                                          ? "Download Failed"
+                                          : "Download Starter (.zip)"
+                                }
+                                title="Download Starter (.zip)"
+                            >
+                                {zipStatus === "downloaded" ? (
+                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : zipStatus === "failed" ? (
+                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                ) : (
+                                    <FileZipIcon size={15} weight="bold" aria-hidden="true" />
+                                )}
+                                <span className="pg-head-btn-label">
+                                    {zipStatus === "downloaded"
+                                        ? "Saved"
+                                        : zipStatus === "failed"
+                                          ? "Download Failed"
+                                          : "Starter (.zip)"}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
                                 className="pg-head-btn pg-wrap-btn"
                                 aria-pressed={wordWrap}
                                 data-active={wordWrap ? "true" : undefined}
                                 onClick={() => setWordWrap((current) => !current)}
                                 aria-label="Line Wrap"
+                                title="Line Wrap"
                             >
                                 <TextAlignLeftIcon size={15} weight="bold" aria-hidden="true" />
                                 <span className="pg-head-btn-label">Wrap</span>
@@ -1747,7 +1804,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         <CodeEditor
                             value={code}
                             filename={activePreset.filename}
-                            wordWrap={wordWrap || narrowViewport}
+                            wordWrap={wordWrap}
                             runtimeErrorLine={!bootError ? (runError?.line ?? null) : null}
                             onChange={setCode}
                             onRunShortcut={() => triggerRun()}
@@ -1951,6 +2008,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                         className="pg-head-btn"
                                         onClick={clearChat}
                                         aria-label="Clear Chat"
+                                        title="Clear Chat"
                                     >
                                         <EraserIcon size={15} weight="bold" aria-hidden="true" />
                                         <span className="pg-head-btn-label">Clear Chat</span>

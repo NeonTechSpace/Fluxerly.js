@@ -488,6 +488,10 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             padding: 0 2px;
         }
 
+        .nav-item:not(:has(.nav-icon)) {
+            padding-inline: 8px;
+        }
+
         .nav-item[aria-current="page"]::after {
             inset: auto 8px 6px;
         }
@@ -516,6 +520,13 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             position: relative;
         }
 
+        @media (max-width: 439px) {
+            .nav,
+            .modes {
+                gap: 2px;
+            }
+        }
+
         /* The narrowest phones have room for the name or the mark beside the whole row of controls, and the name
            is what a new visitor needs */
         @media (max-width: 420px) {
@@ -530,11 +541,6 @@ const current = Astro.url.pathname.replace(/\/$/, "")
 
             .home-name {
                 font-size: 21px;
-            }
-
-            .nav,
-            .modes {
-                gap: 2px;
             }
         }
 
@@ -554,6 +560,12 @@ const current = Astro.url.pathname.replace(/\/$/, "")
                 content: "";
                 position: absolute;
                 inset: 0 -4px;
+            }
+        }
+
+        @media (max-width: 359px) {
+            .nav-item:not(:has(.nav-icon)) {
+                padding-inline: 2px;
             }
         }
 

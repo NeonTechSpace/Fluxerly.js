@@ -583,7 +583,7 @@ const view = chartView(downloadHistory(snapshot.days))
         font-size: var(--type-small);
         line-height: 1;
         font-variant-numeric: tabular-nums;
-        color: rgb(195 200 230 / 0.66);
+        color: var(--color-faint);
     }
 
     .line {
@@ -696,7 +696,7 @@ const view = chartView(downloadHistory(snapshot.days))
         padding-left: 7px;
         font-size: var(--type-small);
         line-height: 1;
-        color: rgb(195 200 230 / 0.66);
+        color: var(--color-faint);
         border-left: 1px solid rgb(160 190 255 / 0.26);
     }
 
@@ -758,6 +758,25 @@ const view = chartView(downloadHistory(snapshot.days))
 
         .plot {
             min-height: 190px;
+        }
+    }
+
+    @media (max-width: 899px), (any-pointer: coarse) {
+        .where {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .name-link,
+        .org-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 44px;
+            min-height: 44px;
+            padding-inline: 6px;
+            margin-inline: -6px;
         }
     }
 </style>

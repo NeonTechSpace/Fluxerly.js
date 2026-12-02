@@ -233,6 +233,15 @@
                 "fluxer_api/src/api/instance/InstanceController.ts:374",
                 "packages/schema/src/domains/instance/InstanceSchemas.ts:463-467"
             ]
+        },
+        {
+            "route": "DELETE /stage-instances/{channel_id}",
+            "name": "disconnect_all",
+            "type": "boolean",
+            "evidence": [
+                "fluxer_api/src/api/stage/StageController.ts:109",
+                "packages/schema/src/domains/stage/StageInstanceSchemas.ts:70"
+            ]
         }
     ],
     "responses": [

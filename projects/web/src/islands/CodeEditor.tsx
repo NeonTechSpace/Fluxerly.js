@@ -34,9 +34,9 @@ import type { TsCompletionDetails, TsDiagnostic, TsDocTag } from "../playground-
 import { playgroundTsClient } from "./ts-client"
 
 const fluxerlyHighlight = HighlightStyle.define([
-    { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "#8089b3", fontStyle: "italic" },
+    { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "#959ec8", fontStyle: "italic" },
     { tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.self], color: "#b597ff" },
-    { tag: [tags.operator, tags.punctuation, tags.separator, tags.bracket, tags.brace, tags.paren], color: "#8d94bb" },
+    { tag: [tags.operator, tags.punctuation, tags.separator, tags.bracket, tags.brace, tags.paren], color: "#9ca5cf" },
     { tag: [tags.string, tags.special(tags.string)], color: "#ecc46e" },
     { tag: [tags.escape, tags.regexp], color: "#f8dfa0" },
     { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "#ff8f9c" },
@@ -70,9 +70,12 @@ const fluxerlyEditorTheme = EditorView.theme(
             fontVariantLigatures: "none",
             fontFeatureSettings: '"calt" 0, "liga" 0',
         },
+        ".cm-placeholder": {
+            color: "var(--color-faint)",
+        },
         ".cm-gutters": {
             backgroundColor: "#050820",
-            color: "rgb(195 200 230 / 0.62)",
+            color: "var(--color-faint)",
             borderRight: "1px solid rgb(160 190 255 / 0.1)",
             paddingRight: "6px",
             zIndex: "2",
@@ -99,7 +102,7 @@ const fluxerlyEditorTheme = EditorView.theme(
             color: "#c8fbff",
         },
         ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
-            backgroundColor: "rgb(70 227 239 / 0.22) !important",
+            backgroundColor: "rgb(70 227 239 / 0.16) !important",
         },
         ".cm-cursor, .cm-dropCursor": {
             borderLeftColor: "#46e3ef",

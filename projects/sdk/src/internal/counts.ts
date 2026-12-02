@@ -171,6 +171,7 @@ function channelCounts(
             !gatewayIdentifier(entry.channel_id) ||
             !nonNegativeInteger(entry.member_count) ||
             !nonNegativeInteger(entry.online_count) ||
+            (entry.listener_count !== undefined && !nonNegativeInteger(entry.listener_count)) ||
             !channelIds.includes(entry.channel_id) ||
             counts.has(entry.channel_id)
         )
@@ -182,6 +183,7 @@ function channelCounts(
                 channelId: entry.channel_id,
                 memberCount: entry.member_count,
                 onlineCount: entry.online_count,
+                ...(entry.listener_count === undefined ? {} : { listenerCount: entry.listener_count }),
             }),
         )
     }

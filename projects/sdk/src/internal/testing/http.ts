@@ -9,9 +9,10 @@
  */
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { LogRecord } from "#sdk/logging"
-import { normalizeText } from "../field-text.js"
+import { normalizeText } from "../text-normalize.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
+import { echoedEmbed } from "./world.js"
 import type {
     TestRequest,
     TestRequestFile,
@@ -37,6 +38,7 @@ interface Route {
     taken: number
     /** Pending next calls, oldest first */
     readonly waiters: Set<(request: TestRequest) => void>
+    readonly once: boolean
     active: boolean
 }
 
@@ -116,28 +118,13 @@ const isMessageSend = (request: Pick<TestRequest, "method" | "path">) =>
 const isMessageEdit = (request: Pick<TestRequest, "method" | "path">) =>
     request.method === "PATCH" && pathPattern("/channels/:channel/messages/:message")(request.path)
 
-/** Turn a request embed into the response shape, which adds the rich type, media flags and field inline defaults */
-function echoedEmbed(embed: unknown): unknown {
-    if (typeof embed !== "object" || embed === null) return embed
-    const object = (value: unknown, defaults: object) =>
-        typeof value === "object" && value !== null ? { ...defaults, ...value } : value
-    const { image, thumbnail, fields, ...rest } = embed as Record<string, unknown>
-    return {
-        type: "rich",
-        ...rest,
-        ...(image === undefined ? {} : { image: object(image, { flags: 0 }) }),
-        ...(thumbnail === undefined ? {} : { thumbnail: object(thumbnail, { flags: 0 }) }),
-        ...(Array.isArray(fields) ? { fields: fields.map((field) => object(field, { inline: false })) } : {}),
-    }
-}
-
 /** Build the message a send or edit request describes, echoing the fields a bot usually sets as Fluxer stores them */
-function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean): WireMessage {
+function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean, overrideId?: string): WireMessage {
     const [, , channelId, , messageId] = request.path.split("/")
     const body =
         typeof request.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
     const { guild_id: _, ...message } = replies.fixtures.message({
-        id: edit ? messageId! : replies.fixtures.nextId(),
+        id: edit ? messageId! : (overrideId ?? replies.fixtures.nextId()),
         channel_id: channelId!,
         author: replies.author,
         content: typeof body.content === "string" ? normalizeText(body.content) : "",
@@ -147,6 +134,17 @@ function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean
         edited_timestamp: edit ? fixtureTimestamp : null,
     })
     return Object.freeze(message)
+}
+
+/** Extract the wire message ID from a 2xx JSON response description so sentMessages preserves the server-assigned ID */
+function responseMessageId(response: TestResponse): string | undefined {
+    if (response instanceof Response || typeof response !== "object" || response === null) return undefined
+    const status = response.status ?? (response.body === undefined ? 204 : 200)
+    if (status < 200 || status >= 300) return undefined
+    const { body } = response
+    if (typeof body !== "object" || body === null) return undefined
+    const id = (body as { id?: unknown }).id
+    return typeof id === "string" ? id : undefined
 }
 
 /** Compile a string path pattern, where :name matches one segment */
@@ -258,7 +256,19 @@ async function readBody(request: Request): Promise<{ body: unknown; files: TestR
         for (const [field, value] of form) {
             if (typeof value === "string") {
                 if (field === "payload_json") body = parseJson(value)
-            } else files.push({ field, filename: value.name, contentType: value.type, size: value.size })
+            } else {
+                const raw = new Uint8Array(await value.arrayBuffer())
+                files.push(
+                    Object.freeze({
+                        field,
+                        filename: value.name,
+                        contentType: value.type,
+                        size: value.size,
+                        bytes: () => raw.slice(),
+                        text: () => new TextDecoder().decode(raw),
+                    }),
+                )
+            }
         }
         return { body, files }
     }
@@ -306,9 +316,17 @@ export class TestHttp implements TestRest {
     }
 
     respond(matcher: TestRequestMatcher, response: TestResponse | TestResponder): InternalTestRoute {
+        return this.#addRoute(matcher, response, false)
+    }
+
+    respondOnce(matcher: TestRequestMatcher, response: TestResponse | TestResponder): InternalTestRoute {
+        return this.#addRoute(matcher, response, true)
+    }
+
+    #addRoute(matcher: TestRequestMatcher, response: TestResponse | TestResponder, once: boolean): InternalTestRoute {
         const matches = compileMatcher(matcher)
         validateResponse(response)
-        const route: Route = { matches, response, answered: [], taken: 0, waiters: new Set(), active: true }
+        const route: Route = { matches, response, answered: [], taken: 0, waiters: new Set(), once, active: true }
         this.#routes.push(route)
         return Object.freeze({
             requests: () => Object.freeze([...route.answered]),
@@ -416,6 +434,8 @@ export class TestHttp implements TestRest {
                 { status: 404 },
             )
         }
+        // Disarm one-shot routes synchronously before awaiting any responder so concurrent requests cannot double-match
+        if (route.once) route.active = false
         route.answered.push(recorded)
         const waiter = route.waiters.values().next().value
         if (waiter) {
@@ -424,10 +444,19 @@ export class TestHttp implements TestRest {
         }
         const { response } = route
         // A registered Response answers every match lazily without stalling unread cancellation on its tee
-        if (typeof response !== "function")
+        if (typeof response !== "function") {
+            const messageId = isMessageSend(recorded) ? responseMessageId(response) : undefined
+            if (messageId !== undefined)
+                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
             return response instanceof Response ? cloneStaticResponse(response) : toResponse(response)
+        }
         try {
-            return toResponse(await settle(Promise.resolve(response(recorded))))
+            const resolved = await settle(Promise.resolve(response(recorded)))
+            const httpResponse = toResponse(resolved)
+            const messageId = isMessageSend(recorded) ? responseMessageId(resolved) : undefined
+            if (messageId !== undefined)
+                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
+            return httpResponse
         } catch (error) {
             if (init.signal?.aborted && error === init.signal.reason) throw error
             this.#recordFailure(

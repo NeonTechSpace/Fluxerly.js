@@ -1,7 +1,8 @@
 ---
 // Error and log codes from the SDK's code catalogue: error codes by error class, the shared operation reasons,
 // and log record codes by area. Each code is an entry like those of the troubleshooting guide: the code as the
-// console prints it, in brackets, then what it means and what to do
+// console prints it, in brackets, then what it means and what to do. The page renders in full without JavaScript,
+// and the search and paste-a-log matcher only filters and highlights entries
 import "../../styles/reference.css"
 import Docs from "../../layouts/Docs.astro"
 import Code from "../../components/docs/Code.astro"
@@ -20,6 +21,15 @@ const errorGroups = errorClasses.map((error) => {
 const areas = [...new Set(codes.logs.map((entry) => entry.code.split(".")[0]!))]
 const logGroups = areas.map((area) => ({ area, id: `log-${area.toLowerCase()}`, entries: codes.logs.filter((entry) => entry.code.split(".")[0] === area) }))
 
+const kindPills = [
+    { value: "", label: "All" },
+    { value: "error", label: "Error Codes" },
+    { value: "reason", label: "Operation Reasons" },
+    { value: "log", label: "Log Codes" },
+]
+
+const textOf = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ").toLowerCase()
+
 const toc: TocItem[] = [
     { depth: 2, text: "Error Codes", id: "error-codes" },
     ...errorGroups.map((group) => ({ depth: 3 as const, text: group.error, id: group.id })),
@@ -37,121 +47,624 @@ const toc: TocItem[] = [
     toc={toc}
     crumbs={[{ title: "Reference", href: referenceUrl }]}
 >
-    <div class="ref">
+    <div class="ref codes-page">
         <div class="ref-prose ref-summary">
-            <p>Every SDK error has a stable <code>code</code>, and every log record has a <code>code</code> too. To look one up, search this page for its first part, such as <code>guild</code> for <code>guild.notFound</code></p>
+            <p>Every SDK error and log record has a stable <code>code</code>. Type a keyword or paste a log line, JSON record or stack trace below to highlight the matching entries, or search by prefix such as <code>guild</code> for <code>guild.notFound</code></p>
             <p>A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>
         </div>
 
-        <section class="ref-group">
+        <form class="codes-tools" role="search" aria-label="Search or Match a Log" hidden data-codes-tools data-pagefind-ignore>
+            <label class="codes-field">
+                <span class="codes-label">Find a Code or Paste a Log</span>
+                <textarea
+                    name="q"
+                    rows="2"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Type a keyword or paste a log line, JSON record or stack trace (such as guild.rejected)"
+                    data-codes-query
+                ></textarea>
+            </label>
+            <div class="codes-pills" role="group" aria-label="Filter by Section" data-codes-pills>
+                {
+                    kindPills.map((pill) => (
+                        <button
+                            class="codes-pill"
+                            type="button"
+                            data-codes-kind-pick={pill.value}
+                            aria-pressed={pill.value === "" ? "true" : "false"}
+                        >
+                            {pill.label}
+                        </button>
+                    ))
+                }
+            </div>
+            <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
+            <div class="codes-status-row">
+                <p class="codes-status" role="status" aria-live="polite" data-codes-status></p>
+                <button class="codes-reset" type="button" hidden data-codes-reset>Reset</button>
+            </div>
+        </form>
+
+        <section class="ref-group" data-code-section="error">
             <Heading level={2} id="error-codes">Error Codes</Heading>
             <p class="ref-intro">The output of <code>describeError(error)</code> shows the code in brackets after the error name. In JSON log output, a record's <code>error.code</code> holds it</p>
             {
                 errorGroups.map((group) => (
-                    <section class="ref-codes">
+                    <section class="ref-codes" data-code-subgroup>
                         <Heading level={3} id={group.id} code>
                             {group.url ? <a href={group.url}>{group.error}</a> : group.error}
                         </Heading>
                         <dl class="entries ref-code-list">
-                            {group.entries.map((entry) => (
-                                <div class="entry" id={codeId("error", entry.code)}>
-                                    <dt class="entry-term" data-pagefind-weight="4">
-                                        <Code class="record" text={entry.code} />
-                                        <a class="entry-mark" href={`#${codeId("error", entry.code)}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>
-                                    </dt>
-                                    <dd class="entry-part" data-voice="sdk">
-                                        {" "}
-                                        <span class="entry-label">What it means</span>
-                                        <div class="entry-text">
-                                            <p>{entry.meaning}</p>
-                                            {entry.values &&
-                                                (allReasons(entry.values) ? (
-                                                    <p class="ref-values">
-                                                        The value is any of the <a href="#operation-reasons">operation reasons</a>
-                                                    </p>
-                                                ) : (
-                                                    <p class="ref-values">
-                                                        The value is one of{" "}
-                                                        {entry.values.map((value, index) => (
-                                                            <>
-                                                                {index > 0 && " "}
-                                                                <Code text={value} />
-                                                            </>
-                                                        ))}
-                                                    </p>
-                                                ))}
-                                        </div>
-                                    </dd>
-                                    {entry.action && (
-                                        <dd class="entry-part" data-voice="you">
+                            {group.entries.map((entry) => {
+                                const entryId = codeId("error", entry.code)
+                                const usesAllReasons = allReasons(entry.values)
+                                return (
+                                    <div
+                                        class="entry"
+                                        id={entryId}
+                                        data-code-entry
+                                        data-code-kind="error"
+                                        data-code-template={entry.code}
+                                        data-code-error={entry.error}
+                                        data-code-values={entry.values?.join(",")}
+                                        data-code-all-reasons={usesAllReasons ? "true" : undefined}
+                                        data-code-text={textOf(entry.code, entry.error, entry.meaning, entry.action, entry.values?.join(" "))}
+                                    >
+                                        <dt class="entry-term" data-pagefind-weight="4">
+                                            <Code class="record" text={entry.code} />
+                                            <a class="entry-mark" href={`#${entryId}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>
+                                        </dt>
+                                        <dd class="entry-part" data-voice="sdk">
                                             {" "}
-                                            <span class="entry-label">What to do</span>
-                                            <p>{entry.action}</p>
+                                            <span class="entry-label">What it means</span>
+                                            <div class="entry-text">
+                                                <p>{entry.meaning}</p>
+                                                {entry.values &&
+                                                    (usesAllReasons ? (
+                                                        <p class="ref-values">
+                                                            The value is any of the <a href="#operation-reasons">operation reasons</a>
+                                                        </p>
+                                                    ) : (
+                                                        <p class="ref-values">
+                                                            The value is one of{" "}
+                                                            {entry.values.map((value, index) => (
+                                                                <>
+                                                                    {index > 0 && " "}
+                                                                    <span class="codes-value" data-code-value={value}>
+                                                                        <Code text={value} />
+                                                                    </span>
+                                                                </>
+                                                            ))}
+                                                        </p>
+                                                    ))}
+                                            </div>
                                         </dd>
-                                    )}
-                                </div>
-                            ))}
+                                        {entry.action && (
+                                            <dd class="entry-part" data-voice="you">
+                                                {" "}
+                                                <span class="entry-label">What to do</span>
+                                                <p>{entry.action}</p>
+                                            </dd>
+                                        )}
+                                    </div>
+                                )
+                            })}
                         </dl>
                     </section>
                 ))
             }
         </section>
 
-        <section class="ref-group">
+        <section class="ref-group" data-code-section="reason">
             <Heading level={2} id="operation-reasons">Operation Reasons</Heading>
             <p class="ref-intro">Request failures, such as <code>guild.&lt;reason&gt;</code> and <code>message.&lt;reason&gt;</code>, share these reasons</p>
             <dl class="entries ref-code-list">
                 {
-                    codes.reasons.map((reason) => (
-                        <div class="entry" id={`reason-${reason.reason.toLowerCase()}`}>
-                            <dt class="entry-term">
-                                <Code text={reason.reason} />
-                            </dt>
-                            <dd class="entry-part">
-                                {" "}
-                                <p>{reason.meaning}</p>
-                            </dd>
-                        </div>
-                    ))
+                    codes.reasons.map((reason) => {
+                        const entryId = `reason-${reason.reason.toLowerCase()}`
+                        return (
+                            <div
+                                class="entry"
+                                id={entryId}
+                                data-code-entry
+                                data-code-kind="reason"
+                                data-code-template={reason.reason}
+                                data-code-text={textOf(reason.reason, reason.meaning, "operation reason")}
+                            >
+                                <dt class="entry-term">
+                                    <Code text={reason.reason} />
+                                </dt>
+                                <dd class="entry-part">
+                                    {" "}
+                                    <p>{reason.meaning}</p>
+                                </dd>
+                            </div>
+                        )
+                    })
                 }
             </dl>
         </section>
 
-        <section class="ref-group">
+        <section class="ref-group" data-code-section="log">
             <Heading level={2} id="log-codes">Log Record Codes</Heading>
             <p class="ref-intro">Readable console lines show the record code in brackets after the category, and JSON lines hold it in <code>code</code></p>
             {
                 logGroups.map((group) => (
-                    <section class="ref-codes">
+                    <section class="ref-codes" data-code-subgroup>
                         <Heading level={3} id={group.id} code>{group.area}</Heading>
                         <dl class="entries ref-code-list">
-                            {group.entries.map((entry) => (
-                                <div class="entry" id={codeId("log", entry.code)}>
-                                    <dt class="entry-term" data-pagefind-weight="4">
-                                        <Code class="record" text={entry.code} />
-                                        <span class="ref-levels" data-pagefind-weight="1">
-                                            {entry.levels.map((level) => <span class="ref-flag" data-level={level}>{level}</span>)}
-                                        </span>
-                                        <a class="entry-mark" href={`#${codeId("log", entry.code)}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>
-                                    </dt>
-                                    <dd class="entry-part" data-voice="sdk">
-                                        {" "}
-                                        <span class="entry-label">What it means</span>
-                                        <p>{entry.meaning}</p>
-                                    </dd>
-                                    {entry.action && (
-                                        <dd class="entry-part" data-voice="you">
+                            {group.entries.map((entry) => {
+                                const entryId = codeId("log", entry.code)
+                                return (
+                                    <div
+                                        class="entry"
+                                        id={entryId}
+                                        data-code-entry
+                                        data-code-kind="log"
+                                        data-code-template={entry.code}
+                                        data-code-text={textOf(entry.code, group.area, entry.levels.join(" "), entry.meaning, entry.action)}
+                                    >
+                                        <dt class="entry-term" data-pagefind-weight="4">
+                                            <Code class="record" text={entry.code} />
+                                            <span class="ref-levels" data-pagefind-weight="1">
+                                                {entry.levels.map((level) => <span class="ref-flag" data-level={level}>{level}</span>)}
+                                            </span>
+                                            <a class="entry-mark" href={`#${entryId}`} aria-label={`Link to ${entry.code}`} data-pagefind-ignore>#</a>
+                                        </dt>
+                                        <dd class="entry-part" data-voice="sdk">
                                             {" "}
-                                            <span class="entry-label">What to do</span>
-                                            <p>{entry.action}</p>
+                                            <span class="entry-label">What it means</span>
+                                            <p>{entry.meaning}</p>
                                         </dd>
-                                    )}
-                                </div>
-                            ))}
+                                        {entry.action && (
+                                            <dd class="entry-part" data-voice="you">
+                                                {" "}
+                                                <span class="entry-label">What to do</span>
+                                                <p>{entry.action}</p>
+                                            </dd>
+                                        )}
+                                    </div>
+                                )
+                            })}
                         </dl>
                     </section>
                 ))
             }
         </section>
+
+        <p class="codes-empty" hidden data-codes-empty>No code matches. Try a keyword such as timeout, or paste a log line or JSON record</p>
     </div>
 </Docs>
+
+<script>
+    import {
+        countMatchedCodeTokens,
+        evaluateCodeQuery,
+        formatCodeHitChips,
+        type CodeEntryKind,
+        type CodeEntryMeta,
+    } from "../../lib/codes-matcher"
+
+    const tools = document.querySelector<HTMLFormElement>("[data-codes-tools]")
+    const query = document.querySelector<HTMLTextAreaElement>("[data-codes-query]")
+    const kindPills = [...document.querySelectorAll<HTMLButtonElement>("[data-codes-kind-pick]")]
+    const hitsBox = document.querySelector<HTMLElement>("[data-codes-hits]")
+    const status = document.querySelector<HTMLElement>("[data-codes-status]")
+    const reset = document.querySelector<HTMLButtonElement>("[data-codes-reset]")
+    const empty = document.querySelector<HTMLElement>("[data-codes-empty]")
+    const sections = [...document.querySelectorAll<HTMLElement>("[data-code-section]")]
+    const subgroups = [...document.querySelectorAll<HTMLElement>("[data-code-subgroup]")]
+
+    if (tools && query && hitsBox && status && reset && empty) {
+        const entryNodes = [...document.querySelectorAll<HTMLElement>("[data-code-entry]")]
+        const entries: CodeEntryMeta[] = entryNodes.map((element) => {
+            const id = element.id
+            const kind = (element.dataset.codeKind ?? "error") as CodeEntryKind
+            const rawValues = element.dataset.codeValues
+            return {
+                id,
+                kind,
+                code: element.dataset.codeTemplate ?? "",
+                ...(element.dataset.codeError ? { errorClass: element.dataset.codeError } : {}),
+                ...(rawValues ? { values: rawValues.split(",") } : {}),
+                ...(element.dataset.codeAllReasons === "true" ? { allReasons: true } : {}),
+                text: element.dataset.codeText ?? "",
+            }
+        })
+
+        let activeKind: "" | CodeEntryKind = ""
+
+        const syncPills = () => {
+            for (const pill of kindPills) {
+                pill.setAttribute("aria-pressed", String((pill.dataset.codesKindPick ?? "") === activeKind))
+            }
+        }
+
+        let historyTimer = 0
+        const syncHistory = () => {
+            window.clearTimeout(historyTimer)
+            historyTimer = window.setTimeout(() => {
+                const params = new URLSearchParams(location.search)
+                const raw = query.value.trim()
+                // Avoid stuffing multi-line pasted logs into the address bar
+                if (raw && !raw.includes("\n") && raw.length <= 120) params.set("q", raw)
+                else params.delete("q")
+                if (activeKind) params.set("kind", activeKind)
+                else params.delete("kind")
+                const search = params.toString()
+                history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}${location.hash}`)
+            }, 250)
+        }
+
+        const apply = (sync = true) => {
+            const plan = evaluateCodeQuery(query.value, entries, activeKind)
+            let shown = 0
+            for (const element of entryNodes) {
+                const visible = plan.visibleIds.has(element.id)
+                element.hidden = !visible
+                element.toggleAttribute("data-codes-matched", plan.highlightedIds.has(element.id))
+                const matchedValues = plan.highlightedValues.get(element.id)
+                for (const badge of element.querySelectorAll<HTMLElement>("[data-code-value]")) {
+                    const value = badge.dataset.codeValue ?? ""
+                    badge.toggleAttribute("data-code-value-matched", Boolean(matchedValues?.has(value)))
+                }
+                if (visible) shown++
+            }
+
+            for (const subgroup of subgroups) {
+                subgroup.hidden = !subgroup.querySelector("[data-code-entry]:not([hidden])")
+            }
+            for (const section of sections) {
+                section.hidden = !section.querySelector("[data-code-entry]:not([hidden])")
+            }
+
+            hitsBox.replaceChildren()
+            const visibleHits = plan.hits.filter((hit) => plan.visibleIds.has(hit.entryId))
+            if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
+                const label = document.createElement("span")
+                label.className = "codes-hits-label"
+                label.textContent = "Matched:"
+                hitsBox.append(label)
+                for (const chip of formatCodeHitChips(visibleHits)) {
+                    const link = document.createElement("a")
+                    link.className = "codes-hit"
+                    link.href = `#${chip.entryId}`
+                    link.textContent = chip.label
+                    link.setAttribute("aria-label", chip.ariaLabel)
+                    hitsBox.append(link)
+                }
+                hitsBox.hidden = false
+            } else {
+                hitsBox.hidden = true
+            }
+
+            const filtering = Boolean(query.value.trim() || activeKind)
+            if (!filtering) {
+                status.textContent = ""
+            } else if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
+                const extractedCount = countMatchedCodeTokens(visibleHits)
+                status.textContent = `Extracted ${extractedCount} ${extractedCount === 1 ? "code" : "codes"}, showing ${shown} ${shown === 1 ? "entry" : "entries"}`
+            } else {
+                status.textContent = `${shown} of ${entries.length} entries`
+            }
+
+            reset.hidden = !filtering
+            empty.hidden = shown > 0
+            syncPills()
+            if (sync) syncHistory()
+        }
+
+        const params = new URLSearchParams(location.search)
+        query.value = params.get("q") ?? ""
+        const kind = params.get("kind")
+        if (kind === "error" || kind === "reason" || kind === "log") activeKind = kind
+        syncPills()
+        tools.hidden = false
+
+        query.addEventListener("input", () => apply())
+        for (const pill of kindPills) {
+            pill.addEventListener("click", () => {
+                const next = pill.dataset.codesKindPick ?? ""
+                activeKind = next === "error" || next === "reason" || next === "log" ? next : ""
+                apply()
+            })
+        }
+        reset.addEventListener("click", () => {
+            query.value = ""
+            activeKind = ""
+            apply()
+            query.focus()
+        })
+        tools.addEventListener("submit", (event) => event.preventDefault())
+        if (query.value || activeKind) apply(false)
+    }
+</script>
+
+<style>
+    .codes-page :is(.ref-summary, .ref-intro) code {
+        white-space: nowrap;
+    }
+
+    .codes-tools {
+        display: grid;
+        gap: 14px;
+        margin: 20px 0 36px;
+    }
+
+    .codes-tools[hidden] {
+        display: none;
+    }
+
+    .codes-field {
+        display: grid;
+        gap: 7px;
+        min-width: 0;
+    }
+
+    .codes-label {
+        font-size: var(--type-small);
+        font-weight: var(--weight-semibold);
+        color: var(--ink-muted);
+    }
+
+    .codes-tools textarea {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 68px;
+        max-height: 220px;
+        padding: 10px 14px;
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        line-height: 1.55;
+        color: var(--ink-high);
+        background: var(--well);
+        background-clip: padding-box;
+        border: 1px solid var(--hair-strong);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+        box-shadow: var(--well-shade);
+        field-sizing: content;
+        resize: vertical;
+        transition:
+            border-color var(--speed-fast) ease,
+            box-shadow var(--speed-fast) ease,
+            background-color var(--speed-fast) ease;
+    }
+
+    .codes-tools textarea:hover {
+        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
+        box-shadow: var(--well-shade);
+    }
+
+    .codes-tools textarea:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    .codes-tools textarea::placeholder {
+        font-family: var(--font-sans);
+        color: var(--ink-faint);
+    }
+
+    .codes-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .codes-pill {
+        min-height: 44px;
+        padding: 0 14px;
+        font: inherit;
+        font-size: var(--type-small);
+        font-weight: var(--weight-medium);
+        color: var(--ink-muted);
+        background: var(--well);
+        background-clip: padding-box;
+        border: 1px solid var(--hair-strong);
+        border-radius: var(--corner-round);
+        box-shadow: var(--well-shade);
+        cursor: pointer;
+        transition:
+            color var(--speed-fast) ease,
+            background-color var(--speed-fast) ease,
+            border-color var(--speed-fast) ease,
+            box-shadow var(--speed-fast) ease;
+    }
+
+    .codes-pill:hover {
+        color: var(--ink-high);
+        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
+        box-shadow: var(--well-shade);
+    }
+
+    .codes-pill[aria-pressed="true"] {
+        color: var(--ink-high);
+        background: color-mix(in srgb, var(--accent) 18%, var(--well));
+        border-color: color-mix(in srgb, var(--accent) 60%, var(--hair-strong));
+        box-shadow: none;
+    }
+
+    .codes-pill:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    .codes-hits {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .codes-hits:not([hidden]) {
+        padding-top: 12px;
+        border-top: 1px solid var(--hair);
+    }
+
+    .codes-hits[hidden] {
+        display: none;
+    }
+
+    .codes-hits :global(.codes-hits-label) {
+        font-size: var(--type-small);
+        font-weight: var(--weight-semibold);
+        color: var(--ink-muted);
+    }
+
+    .codes-hits :global(.codes-hit) {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        box-sizing: border-box;
+        max-width: 100%;
+        min-height: 36px;
+        padding: 6px 12px;
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        line-height: 1.4;
+        color: var(--ink-high);
+        text-decoration: none;
+        overflow-wrap: anywhere;
+        background: color-mix(in srgb, var(--accent) 16%, var(--well));
+        border: 1px solid color-mix(in srgb, var(--accent) 52%, var(--hair-strong));
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        transition:
+            color var(--speed-fast) ease,
+            background-color var(--speed-fast) ease,
+            border-color var(--speed-fast) ease;
+    }
+
+    .codes-hits :global(.codes-hit::after) {
+        content: "";
+        position: absolute;
+        inset: -4px 0;
+    }
+
+    .codes-hits :global(.codes-hit:hover),
+    .codes-hits :global(.codes-hit:focus-visible) {
+        color: var(--accent-bright);
+        background: color-mix(in srgb, var(--accent) 24%, var(--well));
+        border-color: color-mix(in srgb, var(--accent) 76%, var(--hair-strong));
+    }
+
+    .codes-status-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 14px;
+    }
+
+    /* Visually collapse when unfiltered without display: none so the polite live region stays in the accessibility tree */
+    .codes-status-row:has(.codes-status:empty):has(.codes-reset[hidden]) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .codes-page .codes-status {
+        margin: 0;
+        font-size: var(--type-small);
+        color: var(--ink-muted);
+    }
+
+    .codes-reset {
+        position: relative;
+        min-height: 36px;
+        padding: 0 12px;
+        font: inherit;
+        font-size: var(--type-small);
+        font-weight: var(--weight-medium);
+        color: var(--ink-soft);
+        background: var(--well);
+        background-clip: padding-box;
+        border: 1px solid var(--hair-strong);
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        box-shadow: var(--well-shade);
+        cursor: pointer;
+        transition:
+            color var(--speed-fast) ease,
+            background-color var(--speed-fast) ease,
+            border-color var(--speed-fast) ease;
+    }
+
+    .codes-reset::after {
+        content: "";
+        position: absolute;
+        inset: -4px 0;
+    }
+
+    .codes-reset[hidden] {
+        display: none;
+    }
+
+    .codes-reset:hover {
+        color: var(--ink-high);
+        background: color-mix(in srgb, var(--accent) 12%, var(--well));
+        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
+    }
+
+    .codes-reset:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    .codes-page .ref-group > :global(h2.ref-heading:first-child) {
+        margin-top: 20px;
+    }
+
+    .codes-page .ref-group:not([hidden]) ~ .ref-group:not([hidden]) > :global(h2.ref-heading:first-child) {
+        margin-top: 56px;
+    }
+
+    .codes-page .codes-empty {
+        margin: 36px 0 0;
+        font-size: var(--type-body);
+        color: var(--ink-muted);
+    }
+
+    .codes-page .codes-empty[hidden],
+    .codes-page [data-code-section][hidden],
+    .codes-page [data-code-subgroup][hidden],
+    .codes-page .entry[hidden] {
+        display: none;
+    }
+
+    .codes-page .entry:nth-child(1 of :not([hidden])) {
+        border-top: 0;
+    }
+
+    .codes-page .entry[data-codes-matched] {
+        margin-left: -16px;
+        padding-left: 13px;
+        border-left: 3px solid var(--accent);
+    }
+
+    .codes-value[data-code-value-matched] :global(code) {
+        color: var(--ink-high);
+        background: color-mix(in srgb, var(--accent) 24%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+
+    html[data-still] .codes-tools textarea,
+    html[data-still] .codes-pill,
+    html[data-still] .codes-hits :global(.codes-hit),
+    html[data-still] .codes-reset {
+        transition: none;
+    }
+
+    @container article (max-width: 639.98px) {
+        .codes-page .entry[data-codes-matched] {
+            margin-left: -10px;
+            padding-left: 7px;
+        }
+    }
+</style>

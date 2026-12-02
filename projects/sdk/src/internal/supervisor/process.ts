@@ -148,12 +148,19 @@ export function evaluateRestart(
     return { kind: "restart", restarts: slot.restarts, maxAttempts: restart.maxAttempts, delayMs, budgetReset }
 }
 
+/** Clear any active stale-diagnostics watchdog timer on a child slot */
+export function clearSlotWatchdogTimer(slot: ChildSlot) {
+    if (slot.watchdogTimer) clearTimeout(slot.watchdogTimer)
+    slot.watchdogTimer = undefined
+}
+
 /** Clear any active lifecycle timers belonging to one child slot */
 export function clearSlotLifecycleTimers(slot: ChildSlot) {
     if (slot.restartTimer) clearTimeout(slot.restartTimer)
     slot.restartTimer = undefined
     if (slot.startupTimer) clearTimeout(slot.startupTimer)
     slot.startupTimer = undefined
+    clearSlotWatchdogTimer(slot)
 }
 
 /** Clear any active disconnect observation timer on a child slot */
@@ -168,6 +175,7 @@ export function clearSlotExitTimers(slot: ChildSlot) {
     slot.startupTimer = undefined
     if (slot.stopTimer) clearTimeout(slot.stopTimer)
     slot.stopTimer = undefined
+    clearSlotWatchdogTimer(slot)
     clearSlotDisconnectTimer(slot)
 }
 
@@ -206,6 +214,28 @@ export function sendChildIpcMessage(options: SendChildOptions): boolean {
     }
 }
 
+/**
+ * Send one application IPC frame to an active child without failing the supervisor if the child disconnects or exits
+ * while the send is in flight. Invokes onFailure whenever delivery cannot complete
+ */
+export function sendOptionalChildIpcMessage(slot: ChildSlot, message: object, onFailure: () => void): boolean {
+    const child = slot.child
+    if (!child || !child.connected) {
+        onFailure()
+        return false
+    }
+    try {
+        child.send(message, undefined, undefined, (error) => {
+            if (error) onFailure()
+        })
+        return true
+    } catch {
+        // allow-silent: Application IPC send failures settle only the affected IPC request via onFailure
+        onFailure()
+        return false
+    }
+}
+
 export interface StopChildOptions {
     readonly slot: ChildSlot
     readonly force: boolean
@@ -218,6 +248,7 @@ export interface StopChildOptions {
 /** Request graceful shutdown of a child process or force-terminate it with SIGKILL after shutdownTimeoutMs */
 export function stopChildProcess(options: StopChildOptions) {
     const { slot, force, shutdownTimeoutMs, sendShutdown, onForceTerminate, onKillError } = options
+    clearSlotWatchdogTimer(slot)
     const child = slot.child
     if (!child) return
     if (force) {

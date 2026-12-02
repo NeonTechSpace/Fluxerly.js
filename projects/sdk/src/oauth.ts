@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from "node:crypto"
+import type { RequestOptions } from "./client.js"
 import type { InstanceOptions } from "./instance.js"
 import type { LoggingOptions } from "./logging.js"
+import type { Observer } from "./observer.js"
+import type { OAuthRestRoutes } from "./rest-routes.js"
+import type { TransportOptions } from "./rest.js"
 import type { ClientClosedError } from "./errors.js"
 import {
     operationErrorMessage,
@@ -67,6 +71,14 @@ export interface OAuthConfig {
      * route, status and duration, never its query, form, body or Authorization value
      */
     readonly logging?: LoggingOptions
+    /** Replace the HTTP fetch function or User-Agent header used by discovery and OAuth requests. WebSocket transport
+     * settings are rejected because OAuth clients use HTTP only
+     */
+    readonly transport?: Pick<TransportOptions, "fetch" | "userAgent">
+    /** Structured observation callback invoked synchronously after each finished OAuth HTTP request with route template,
+     * status, duration and attempt count, never credentials or payloads
+     */
+    readonly observe?: Observer
 }
 
 /** Build the consent URL for an authorization-code request with PKCE.
@@ -106,6 +118,12 @@ export interface OAuthAuthorizationInput {
     readonly permissions?: bigint
     /** Ask the bot-installation consent page to hide community selection. This does not establish a selected target */
     readonly disableGuildSelect?: boolean
+    /** Control whether Fluxer shows the consent screen. Passing "none" skips consent when the user already authorized
+     * this application with at least the requested scopes, or redirects with error=consent_required when consent is
+     * still needed. With the bot scope, prompt=none redirects with error=consent_required because bot installation
+     * requires explicit consent
+     */
+    readonly prompt?: "consent" | "none"
 }
 
 /** Values received or retained by the application for exchangeCode after a consent callback.
@@ -334,6 +352,49 @@ export interface OAuthRequestResponse<T = unknown> {
 }
 
 /**
+ * A route that OAuthClient.call checks at compile time, written as its method and path template, such as
+ * `GET /users/@me`. Lists every route in Fluxer's pinned API description that accepts an OAuth2 user access token
+ *
+ * @category OAuth
+ */
+export type OAuthRestRoute = keyof OAuthRestRoutes
+
+/**
+ * The route-specific fields of an OAuthClient.call for one route, with Fluxer's official parameter and query names
+ *
+ * @category OAuth
+ */
+export type OAuthRestRouteInput<R extends OAuthRestRoute> = OAuthRestRoutes[R]["input"]
+
+/**
+ * The parsed JSON response type of an OAuthClient.call for one route, from Fluxer's API description and not checked at
+ * runtime
+ *
+ * @category OAuth
+ */
+export type OAuthRestRouteResponse<R extends OAuthRestRoute> = OAuthRestRoutes[R]["response"]
+
+/**
+ * Route-specific fields and optional extra HTTP headers accepted by OAuthClient.call
+ *
+ * @category OAuth
+ */
+export type OAuthCallInput<R extends OAuthRestRoute> = OAuthRestRouteInput<R> & {
+    /** Additional HTTP request headers, subject to the same restrictions as OAuthRequestInput.headers */
+    readonly headers?: Readonly<Record<string, string>>
+}
+
+/**
+ * Arguments after the route in OAuthClient.call. Both input and options may be omitted when the route requires no field
+ *
+ * @category OAuth
+ */
+export type OAuthCallArguments<R extends OAuthRestRoute, O = RequestOptions> =
+    {} extends OAuthRestRouteInput<R>
+        ? [input?: OAuthCallInput<R>, options?: O]
+        : [input: OAuthCallInput<R>, options?: O]
+
+/**
  * Public OAuth call identified by operation-error metadata
  *
  * @category Errors
@@ -344,8 +405,11 @@ export type OAuthOperation =
     | "oauth.refresh"
     | "oauth.revoke"
     | "oauth.fetchIdentity"
+    | "oauth.fetchUser"
     | "oauth.fetchAuthorization"
     | "oauth.fetchGuilds"
+    | "oauth.fetchGuild"
+    | "oauth.fetchGuildRoles"
     | "oauth.fetchConnections"
     | "oauth.introspect"
     | "oauth.request"
@@ -353,8 +417,11 @@ export type OAuthOperation =
 /** Calls that send the user's access token. The others authenticate with the application's client ID and secret */
 const userTokenOperations: ReadonlySet<OAuthOperation> = new Set<OAuthOperation>([
     "oauth.fetchIdentity",
+    "oauth.fetchUser",
     "oauth.fetchAuthorization",
     "oauth.fetchGuilds",
+    "oauth.fetchGuild",
+    "oauth.fetchGuildRoles",
     "oauth.fetchConnections",
     "oauth.request",
 ])
@@ -367,7 +434,8 @@ export const oauthCredential = (operation: OAuthOperation, oauthError: string | 
  * A deadline expiry is also reported here.
  * Inspect outcome before deciding whether to retry a code exchange, refresh or revocation.
  * The SDK does not retry these operations automatically.
- * Failures of fetchIdentity, fetchAuthorization, fetchGuilds, fetchConnections and introspect set details.read for errors.isRetryable and do not imply a token change.
+ * Failures of fetchIdentity, fetchUser, fetchAuthorization, fetchGuilds, fetchGuild, fetchGuildRoles,
+ * fetchConnections and introspect set details.read for errors.isRetryable and do not imply a token change.
  * SDK-reported discovery and transport failures retain sanitized causes with safe transport codes when available.
  * Only reviewed error classifications are retained, not bodies, provider descriptions or credentials
  *
@@ -435,8 +503,11 @@ export class OAuthOperationError extends FluxerlyError {
         const read =
             options.read ??
             (operation === "oauth.fetchIdentity" ||
+                operation === "oauth.fetchUser" ||
                 operation === "oauth.fetchAuthorization" ||
                 operation === "oauth.fetchGuilds" ||
+                operation === "oauth.fetchGuild" ||
+                operation === "oauth.fetchGuildRoles" ||
                 operation === "oauth.fetchConnections" ||
                 operation === "oauth.introspect")
         super(

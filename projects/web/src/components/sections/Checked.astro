@@ -140,4 +140,35 @@ const facts = ["A way to every route a bot can use", "Tracked against Fluxer's s
             gap: 16px;
         }
     }
+
+    @media (max-width: 599px) {
+        .item {
+            display: grid;
+            grid-template-columns: 20px minmax(0, 1fr);
+            column-gap: 12px;
+            row-gap: 8px;
+            align-items: start;
+        }
+
+        .item .wave-mark {
+            margin-top: 7px;
+        }
+
+        .content {
+            display: contents;
+        }
+
+        .text,
+        .row {
+            grid-column: 1 / -1;
+        }
+
+        .text {
+            margin-top: 2px;
+        }
+
+        .row {
+            margin-top: 10px;
+        }
+    }
 </style>

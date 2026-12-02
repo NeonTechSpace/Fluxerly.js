@@ -15,8 +15,8 @@ Paths starting with `node_modules/@neontechspace/fluxerly/` point into the insta
 4. Read the bot token from the environment, such as `FLUXER_BOT_TOKEN`, and keep it out of code, logs and commits
 5. The SDK is ESM-only and requires Node.js 26.13 or newer with `"type": "module"` in `package.json`
 6. Use only methods declared in the installed type files, even when another method name seems likely, and report a missing method instead of inventing one
-7. Test default API bots with `createTestBot` from `@neontechspace/fluxerly/testing` and Effect bots with `createTestBot` from `@neontechspace/fluxerly/effect/testing`. Neither needs a token or network
-8. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly doctor --json --strict` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
+7. Test default API bots with `createTestBot` and `createTestWorld` from `@neontechspace/fluxerly/testing` and Effect bots with `createTestBot` and `createTestWorld` from `@neontechspace/fluxerly/effect/testing`. Neither needs a token or network
+8. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly doctor --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
 
 <!-- fluxerly-rules:end -->
 
@@ -84,7 +84,7 @@ export async function sendOnce(token: string, channelId: string, content: string
 3. Open the declaration file named in the task map below and read its JSDoc and referenced option and error types rather than reading whole files
 4. Reuse existing SDK helpers, command routing and paginated iterators before writing custom wrappers
 
-Paths below are relative to `node_modules/@neontechspace/fluxerly/`. The Effect API mirrors these modules under `dist/api/effect/`, plus `dist/api/effect/service.d.ts` (`FluxerClient`) and `dist/api/effect/hierarchy.d.ts` (`hierarchy`). Native Effect tests live in `dist/effect-testing.d.ts`
+Paths below are relative to `node_modules/@neontechspace/fluxerly/`. The Effect API mirrors these modules under `dist/api/effect/` (except `dist/api/default/options.d.ts` and `dist/api/default/results.d.ts`, which have no Effect mirror), plus Effect-only `dist/api/effect/service.d.ts` (`FluxerClient`), `dist/api/effect/hierarchy.d.ts` (`hierarchy`), `dist/api/effect/sharding.d.ts` (`EffectSessionStore`, `EffectIdentifyCoordinator`) and `dist/api/effect/failures.d.ts` (`FailureReport`). Native Effect tests live in `dist/effect-testing.d.ts`
 
 - Run a bot with events and commands: `dist/api/default/bot.d.ts` (`defineBot`, `runBot`)
 - Control a client, schedule tasks and inspect diagnostics: `dist/api/default/client.d.ts`, `dist/client.d.ts`, `dist/api/default/options.d.ts` (`createClient`, `client.run`, `client.connect`, `client.schedule`, `client.diagnostics`)
@@ -95,20 +95,20 @@ Paths below are relative to `node_modules/@neontechspace/fluxerly/`. The Effect 
 - Member moderation and hierarchy: `dist/api/default/members.d.ts` (`client.members`, `fetchCanManage` with `preferCache`)
 - Roles and role hierarchy: `dist/api/default/roles.d.ts`, `dist/role-hierarchy.d.ts` (`client.roles`, `fetchCanManage`, `hierarchy`)
 - Permissions and overwrites: `dist/api/default/permissions.d.ts`, `dist/api/default/helpers.d.ts` (`client.permissions`, `permissionBits`, `permissionBits.overwrite`)
-- Channels, threads and forums: `dist/api/default/channels.d.ts`, `dist/api/default/threads.d.ts` (`client.channels`, `client.threads`)
-- Communities, counts and settings: `dist/api/default/guilds.d.ts` (`client.guilds`)
-- Users and direct messages: `dist/api/default/users.d.ts`, `dist/api/default/direct-messages.d.ts` (`client.users`, `client.directMessages`)
+- Channels, stages, threads and forums: `dist/api/default/channels.d.ts`, `dist/api/default/stages.d.ts`, `dist/stages.d.ts`, `dist/api/default/threads.d.ts` (`client.channels`, `client.stages`, `client.threads`)
+- Communities, counts and settings: `dist/api/default/guilds.d.ts`, `dist/guilds.d.ts` (`client.guilds`, `GuildDisabledOperations`)
+- Users and direct messages: `dist/api/default/users.d.ts`, `dist/users.d.ts`, `dist/api/default/direct-messages.d.ts` (`client.users`, `UserFlags`, `client.directMessages`)
 - Invites, audit logs and discovery: `dist/api/default/invites.d.ts`, `dist/api/default/audit-logs.d.ts`, `dist/api/default/discovery.d.ts`
 - Presence, application metadata and custom instances: `dist/api/default/presence.d.ts`, `dist/api/default/application.d.ts`, `dist/api/default/instance.d.ts` (`client.presence`, `client.application.fetch`, `fetchPublic`, `client.instance`)
-- Optional local caches: `dist/api/default/cache.d.ts`, `dist/cache.d.ts` (`client.cache`)
-- Events, subscriptions, shared multi-event queues and middleware: `dist/events.d.ts`, `dist/api/default/events.d.ts` (`EventMap`, `EventContext`, `client.onMany`)
-- Gateway voice signaling: `dist/api/default/voice.d.ts`, `dist/voice.d.ts` (`client.voice`)
-- Raw REST requests and gateway commands: `dist/api/default/rest.d.ts`, `dist/rest-routes.d.ts`, `dist/api/default/gateway.d.ts`, `dist/gateway-payloads.d.ts` (`client.rest.call`, `client.rest.request`, `client.gateway.fetchBot`, `client.gateway.send`)
+- Optional local caches and L2 snapshots: `dist/api/default/cache.d.ts`, `dist/cache.d.ts`, `dist/cache-snapshot.d.ts` (`client.cache`, `createFileCacheSnapshotStore`, `serializeCacheSnapshot`, `deserializeCacheSnapshot`)
+- Events, subscriptions, shared multi-event queues and middleware: `dist/events.d.ts`, `dist/api/default/events.d.ts` (`EventMap`, `EventContext`, `client.onMany`, `client.subscribe(event, { includeContext: true })`)
+- Gateway voice signaling, voice-state cache and stage voice REST: `dist/api/default/voice.d.ts`, `dist/voice.d.ts` (`client.voice.join`, `joinAndWait`, `leave`, `updateState`, `getRegions`, `getState`, `getGuildStates`, `getChannelStates`, `getUserStates`, `fetchSelfState`, `fetchUserState`, `updateSelfState`, `updateUserState`)
+- Raw REST requests and gateway commands: `dist/api/default/rest.d.ts`, `dist/rest-routes.d.ts`, `dist/api/default/gateway.d.ts`, `dist/gateway-payloads.d.ts` (`client.rest.call`, `client.rest.request`, `client.gateway.fetchBot`, `client.gateway.requestForumUnreads`, `client.gateway.updateSubscriptions`, `client.gateway.send`)
 - Errors and Results: `dist/errors.d.ts`, `dist/api-errors.d.ts`, `dist/input-validation.d.ts`, `dist/error-tools.d.ts`, `dist/api/default/results.d.ts` (`errors`, `describeError`, `orThrow`)
-- Attachments: `dist/api/default/attachments.d.ts`, `dist/attachments.d.ts` (`client.attachments.download`, `stream`, `refreshUrls`)
-- Webhooks and OAuth2: `dist/api/default/webhooks.d.ts`, `dist/api/default/webhook-client.d.ts`, `dist/api/default/oauth.d.ts` (`client.webhooks`, `createWebhookClient`, `oauth`)
+- Attachments: `dist/api/default/attachments.d.ts`, `dist/attachments.d.ts` (`client.attachments.download`, `stream` with `refreshOnExpiry`, `refreshUrls`)
+- Webhooks and OAuth2: `dist/api/default/webhooks.d.ts`, `dist/webhooks.d.ts`, `dist/api/default/webhook-client.d.ts`, `dist/api/default/oauth.d.ts` (`client.webhooks`, `parseWebhookUrl`, `createWebhookClient.fromUrl`, `oauth`, `OAuthClient.call`)
 - Community emoji and stickers: `dist/api/default/emojis.d.ts`, `dist/api/default/stickers.d.ts`
-- Sharding and multi-process supervision: `dist/sharding.d.ts`, `dist/api/default/supervisor.d.ts` (`fileSessionStore`, `supervisor`)
+- Sharding, multi-host rate-limit coordination and multi-process supervision: `dist/sharding.d.ts`, `dist/rate-limit-coordinator.d.ts`, `dist/api/default/supervisor.d.ts`, `dist/default-supervisor.d.ts` (`fileSessionStore`, `createRateLimitCoordinatorServer`, `createHttpRateLimitCoordinator`, `supervisor` IPC, `restartChild`, `rollingRestart`)
 - Logging, failure reports and observers: `dist/logging.d.ts`, `dist/failures.d.ts`, `dist/api/default/logging.d.ts`, `dist/observer.d.ts`
 - Mentions, links, snowflakes, assets, text and colors: `dist/api/default/helpers.d.ts`, `dist/assets.d.ts` (`format`, `links`, `snowflakes`, `display`, `assets`, `text`, `colors`)
 - Zero-network tests: `dist/testing.d.ts` (`@neontechspace/fluxerly/testing`) and `dist/effect-testing.d.ts` (`@neontechspace/fluxerly/effect/testing`)
@@ -117,7 +117,8 @@ When declarations do not answer a question, consult the online AI docs (trust in
 
 - Task index: https://fluxerly.neontechspace.com/docs/where-do-i.md
 - Client method lists: https://fluxerly.neontechspace.com/docs/api/tasks-js.md, https://fluxerly.neontechspace.com/docs/api/tasks-effect.md and https://fluxerly.neontechspace.com/docs/api/tasks.md
-- Error and log code catalogue: https://fluxerly.neontechspace.com/docs/codes/
+- Error and log code catalogue (interactive matcher and Markdown): https://fluxerly.neontechspace.com/docs/codes/ and https://fluxerly.neontechspace.com/docs/codes.md
+- Endpoint coverage map (Markdown): https://fluxerly.neontechspace.com/docs/api/endpoints.md
 - Full guide index (names its SDK version on the first lines): https://fluxerly.neontechspace.com/docs/llms.txt
 
 ## Project requirements
@@ -129,17 +130,19 @@ When declarations do not answer a question, consult the online AI docs (trust in
 
 ## Build the bot
 
-- Bot runner: The `runBot` function accepts client settings, `events`, prefix `commands`, `setup` and `onError`. Default `setup` receives `(client, { signal })`, skips bot-authored messages (`ignoreBots: false` disables) and stops on SIGINT and SIGTERM (`processSignals: false` disables). Native Effect `runBot` handles signals only with `processSignals: true`
+- Bot runner: The `runBot` function accepts client settings, `events`, prefix `commands`, `setup`, `teardown` (runs once after `client.shutdown({ drainMs })` finishes) and `onError`. Default `setup` receives `(client, { signal })`, skips bot-authored messages (`ignoreBots: false` disables) and stops on SIGINT and SIGTERM (`processSignals: false` disables). Native Effect `runBot` handles signals only with `processSignals: true`
 - Fatal reporting: The `runBot` function validates options before connecting and resolves only after shutdown and cleanup finish. Unreported runtime failures that stop the bot log once and set `process.exitCode = 1` (`reportFailure: false` disables both)
-- Prefix commands: Configure `commands: { prefix, commands: { name: { arguments, guard, afterParse, cooldown, hidden, execute } } }`. Arguments support `default` on `text`, `boolean`, `choice` and `custom`, `minLength`/`maxLength` on `text` and `caseInsensitive` on `choice`. Cooldowns use `{ durationMs, per: "user" | "channel" | "guild" }`. Hidden commands still execute unless guarded
-- Guards: Use `guards.guildOnly()`, `dmOnly()`, `ownerOnly(ids?)`, `guildOwnerOnly()`, `requirePermissions(names)`, `requireBotPermissions(names)`, `requireRoles(roleIds, options?)` and post-parse `canManage(argumentName, options?)` in `afterParse`. Built-in community guards narrow `context.message.guildId` to `string` across `afterParse`, `cooldown.key` and `execute`
-- Manual clients: Register `client.on`, `client.onMany` (shared bounded per-key ordered queue across multiple event types via `{ partition }`) or `client.subscribe` before `connect()` or `run()`. The `run()` method stays pending until close, and `shutdown()` closes permanently
+- Prefix commands: Configure `commands: { prefix, cooldownStore, commands: { name: { arguments, guard, afterParse, cooldown, hidden, execute } } }`. Register command groups with `router.registerGroup({ name, guard, cooldown })` inside a `(router) => ...` callback or standalone `commands.create(...)`, and member commands inherit group guards and cooldowns
+- Arguments and cooldowns: Arguments support `default` on `text`, `boolean`, `choice` and `custom`, `minLength`/`maxLength` on `text`, `caseInsensitive` on `choice` and case-insensitive duration units (`10M`, `1H30M`, `7D`). Cooldowns use `{ durationMs, per: "user" | "channel" | "guild" }`, and hidden commands still execute unless guarded
+- Guards: Use `guards.guildOnly()`, `dmOnly()`, `channelOnly(ids)`, `ownerOnly(ids?)`, `guildOwnerOnly()`, `requirePermissions(names)`, `requireBotPermissions(names)`, `requireRoles(roleIds, options?)`, combinators `guards.all(...)`, `guards.any(...)`, `guards.not(...)` and post-parse `canManage(argumentName, options?)` in `afterParse`. Built-in community guards narrow `context.message.guildId` to `string` across `afterParse`, `cooldown.key` and `execute`
+- Manual clients: Register `client.on`, `client.onMany` (shared bounded per-key ordered queue across event types via `{ partition }`) or `client.subscribe` (pass `{ includeContext: true }` for `{ payload, context }` entries) before `connect()` or `run()`. The `run()` method stays pending until close, and `shutdown()` closes permanently
+- Stream compression and hung handlers: Pass `gateway: { compress: "zstd-stream" }` for compressed gateway streams. Set `hungHandlerMs` in `HandlerOptions` on `client.on`, `client.onMany`, `router.attach` or a `runBot` event or command block to emit `events.handlerHung` warnings
 - Startup timeouts: Startup allows 30 seconds plus 25 seconds once for the first Identify queue wait (reconnection allows 30 seconds plus 25 on Identify). Size process health checks for up to 55 seconds. Explicit `connection.startupTimeoutMs` or `connection.recovery.attemptTimeoutMs` sets a fixed deadline
 
 ## Errors and cleanup
 
 - Error model: Expected runtime failures return `Err` in the default API or fail the Effect channel. Unexpected faults throw or reject `SdkDefect` (wrapping callback faults as `ApplicationError`), and invalid local options throw `ConfigurationError` synchronously. Release clients with `await using` or `finally`
-- Inspection helpers: Every SDK error extends `FluxerlyError` with `code`, `hint`, `details` and optional `cause`. Use `errors.apiCode(error)`, `errors.isNotFound(error, resource?)` (including `"ban"` for `UNKNOWN_BAN`, noting hidden community channels also return HTTP 404 `UNKNOWN_CHANNEL`, with Effect `Cause` unwrapping), `errors.match(error, handlers)`, `errors.outcome(error)`, `errors.isRetryable(error)` and `errors.retryAfterMs(error)`
+- Inspection helpers: Every SDK error extends `FluxerlyError` with `code`, `hint`, `details` and optional `cause`. Use `errors.apiCode(error)`, `errors.status(error)`, `errors.requiredPermissions(error)`, `errors.isNotFound(error, resource?)` (including `"ban"` for `UNKNOWN_BAN`, noting hidden community channels also return HTTP 404 `UNKNOWN_CHANNEL`, with Effect `Cause` unwrapping), `errors.match(error, handlers)`, `errors.outcome(error)`, `errors.isRetryable(error)` and `errors.retryAfterMs(error)`
 - Structured fields: Read `error.hint`, `error.inputValidation` (`path`, `constraint`, `explanation`), `error.apiError` (`code`, `providerCode`, `validationErrors`), `error.details.requiredPermissions` and `error.details.streamUsed` instead of parsing message text
 - Retry safety: Only `errors.outcome(error) === "notDispatched"` proves a write was not sent. Never repeat a write whose outcome is `"unknown"` or `undefined` without checking Fluxer's current state first. Wait `errors.retryAfterMs(error)` before retrying when present, pass a fresh stream or bytes when `details.streamUsed` is true, and create a new client after a failed `client.run()`
 - Readable output: Format any error or Effect `Cause` with `describeError(error)` or `describeError(error, { color: "auto" })`, and format failure reports with `report.describe({ color: "auto" })`
@@ -193,8 +196,9 @@ pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 
 ## Tests
 
-- Test `runBot` bots with `createTestBot(bot)` from `@neontechspace/fluxerly/testing` (in-memory Fluxer, no token or network) and direct clients with `createTestClient`
-- Harness controls: `test.client`, `ready()`, `say(content)`, `emit(type, payload)`, `fixtures`, `rest.respond(matcher, response)`, `requests()`, `commands()`, `logs()`, `counters()`, `failures()`, `idle()` and `disconnect()`
+- Test `runBot` bots with `createTestBot(bot)` from `@neontechspace/fluxerly/testing` (in-memory Fluxer, no token or network), direct clients with `createTestClient`, and stateful multi-channel/persona suites with `createTestWorld(options?)`
+- Harness controls: `test.client`, `ready()`, `say(content, { persona })`, `react(target, emoji, { persona })`, `emit(type, payload)`, `fixtures`, `rest.respond(matcher, response)`, `rest.respondOnce(matcher, response)`, `gateway.onCommand(matcher, handler)`, `requests()` (with `file.bytes()` and `file.text()`), `commands()`, `logs()`, `counters()`, `failures()`, `idle()` and `disconnect()`
+- Interactive terminal testing: Run `fluxerly simulate [entry]` to chat with an exported `defineBot` offline as `owner`, `moderator`, `member` or `dm`, toggle faults and run `:export [file]` to generate a runnable `node:test` file
 - Message sends and edits without a `rest.respond` fixture receive an echoed message. Wait for requests with `route.next()` and for quiet work with `idle()` instead of sleeping
 - Pass `timeoutMs` to waits that may never settle, or run with `node --test --test-timeout=10000 --test-force-exit`
 - Unhandled handler or command failures without `onError` fail shutdown with `UnhandledTestFailuresError` unless inspected via `failures()`. Release default harnesses with `await using` or `shutdown()`
@@ -205,8 +209,11 @@ pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 - Message edits: Setting `content: null` clears message text. An edit without `flags` needs visible content, an embed or an attachment. To clear text alone, pass the message's current `flags` (except on voice notes, where supplying flags clears the voice-note flag)
 - Outbound URLs: Embed URLs, link channel URLs and webhook avatar URLs must start with lowercase `http://` or `https://`, carry no credentials and name an IP or domain (hosted Fluxer requires a TLD)
 - Attachments: Download `maxBytes` is required with no SDK ceiling. Use `client.attachments.download(attachment, { maxBytes })` for bytes or `client.attachments.stream(attachment, { maxBytes })` for large files (both support API-proxied attachments when `proxy_attachments_through_api` is enabled)
-- Caches: Check whether a method reads local cache or fetches from Fluxer. An entry absent from cache may still exist on Fluxer
-- Credentials and retries: Keep tokens out of logs, fixtures and reports. Cancellation never undoes a dispatched write, and uncertain writes must reconcile remote state before retrying
+- Caches: Check whether a method reads local cache or fetches from Fluxer. An entry absent from cache may still exist on Fluxer. Opt-in caches default off, and calling `getOrFetch` or `getAllOrFetch` coalesces concurrent cold fetches via per-client singleflight while returning cached values only when that cache is enabled
+- Stage channels: `ChannelType.Stage` is gated by Fluxer's `STAGE_CHANNELS` community feature flag and rejects stage routes with `stageChannelsUnavailable` when disabled. Manage live stages with `client.stages` (`create`, `fetch`, `edit`, `delete`) and participant hand-raise or speaker state with `client.voice.updateSelfState` and `client.voice.updateUserState`
+- Multi-host scaling: Processes sharing one bot token need a shared `rest.rateLimitCoordinator` (`createRateLimitCoordinatorServer` + `createHttpRateLimitCoordinator`) and `sharding.identify` coordinator, because local rate-limit buckets stay process-local otherwise
+- Context streams: Calling `client.subscribe(event, { includeContext: true })` delivers `{ payload, context }` pairs, while omitting `includeContext` yields bare event payloads
+- Credentials and retries: Keep tokens out of logs, fixtures and reports. Pass a fresh `AbortSignal` or `timeoutMs` on waits. Cancellation never undoes a dispatched write, and uncertain writes (`errors.outcome(error) === "unknown"`) must reconcile remote state before retrying
 
 ## Finish with evidence
 
@@ -237,15 +244,18 @@ export function sendOnce(token: string, channelId: string, content: string) {
 ```
 
 - Native `runBot`: Handlers return Effects, and `setup(client)` runs in the bot's `Scope` (matching `examples/starter/bot-effect.ts`). Pass `processSignals: true` when not using `NodeRuntime.runMain`
-- Layers and logging: `FluxerClient.layer(options)` and `FluxerClient.layerConfig({ token: Config.Redacted("FLUXER_BOT_TOKEN") })` build the service without connecting. Native logs route through the program's Effect logger with `fluxerly.*` annotations (`fluxerly.code`, `fluxerly.hint`, `fluxerly.requestId`, `fluxerly.error.*`, `fluxerly.otherErrors.*`)
+- Layers and credentials: `FluxerClient.layer(options)` and `FluxerClient.layerConfig({ token: Config.Redacted("FLUXER_BOT_TOKEN"), shutdownDrainMs: 10_000 })` build the service without connecting and optionally drain on scope close. The `createClient`, `createWebhookClient`, `oauth.create` and `supervisor` functions accept `Redacted.Redacted<string>` credentials directly, and `sharding.sessions` / `sharding.identify` accept Effect-native stores and coordinators
+- Native logging: Native logs route through the program's Effect logger with `fluxerly.*` annotations (`fluxerly.code`, `fluxerly.hint`, `fluxerly.requestId`, `fluxerly.error.*`, `fluxerly.otherErrors.*`)
 - Re-execution: Re-running an Effect can repeat a remote write. Handle typed failures separately from defects and interruption, and check declarations rather than assuming every member is an Effect
 
 ## Advanced
 
 - Command routers: Create standalone routers with `commands.create` and call `attach` on a client. Router options and methods support `use` middleware, `onReject: "reply"`, `mentionPrefix`, `cooldowns: { maxEntries }` and `router.help({ prefix, maxLength })` (with optional `command`), while command execution contexts provide `help()` (including focused `help({ command })`), `sendHelp()`, `confirm(prompt, options?)` and `paginate(pages)`
 - Event middleware: Call `client.use(middleware)` to wrap later `on` and `onMany` handlers
-- Voice signaling: Use `client.voice` (`join`, `leave`, `updateState`) with `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` events while keeping `gateway.ignoredEvents: "auto"`. Built-in audio transport is planned for Fluxer's own voice engine, and bots needing audio today pass the typed `voiceServerUpdate` grant to their own media client
-- Raw REST and gateway: Check dedicated SDK methods first because raw helpers do not validate response shapes at runtime. Use `client.rest.call("METHOD /path/{param}", { params, query, body })` for typed Fluxer routes, `client.rest.request({ method, path })` for unlisted routes, `client.gateway.send(shardId, op, d)` for raw gateway opcodes and `client.on("raw", (dispatch) => ...)` (narrowing on `dispatch.documented` and `dispatch.t`) for raw dispatches
+- Voice signaling and stages: Use `client.voice` (`join`, `joinAndWait`, `leave`, `updateState`, `getRegions`, opt-in `cache.voiceStates` lookups, `fetchSelfState`, `fetchUserState`, `updateSelfState`, `updateUserState`) and `client.stages` (`create`, `fetch`, `edit`, `delete`) alongside voice, stage and opcode 12 `gatewayError` events while keeping `gateway.ignoredEvents: "auto"`
+- Live audio today: Built-in audio transport is planned for Fluxer's upcoming native voice engine. Bots needing live media today pass the typed `voiceServerUpdate` grant to their own media client
+- Raw REST: Check dedicated SDK methods first because raw helpers skip runtime response validation. Use `client.rest.call("METHOD /path/{param}", { params, query, body })` for typed bot routes, `oauthClient.call(accessToken, "METHOD /path/{param}", ...)` for typed OAuth2 routes and `client.rest.request({ method, path })` for unlisted routes
+- Raw gateway and opcodes: Use `client.gateway.requestForumUnreads`, `updateSubscriptions` (Opcode 14, including `stageAudience` and `stageWatch`) and `send` for gateway opcodes. Listen to raw dispatches with `client.on("raw", (dispatch) => ...)`, narrowing on `dispatch.documented` and `dispatch.t`
 
 ## Keep this guide in the project
 
@@ -253,8 +263,10 @@ Run `npx --no fluxerly agents`, `pnpm exec fluxerly agents` or `bunx --no-instal
 
 Installed `fluxerly` CLI commands:
 
-- `fluxerly init` (`--template js|ts|effect`, `--dir <folder>`, `--pm npm|pnpm|bun`, `--no-install`): Scaffold a runnable starter bot project without replacing existing files
-- `fluxerly agents` (`--target agents|skill|cursor|claude|gemini|all`, `--check`, `--print`): Sync, check or print agent rules and tool-specific instruction files
-- `fluxerly doctor` (`--dir <folder>`, `--json`, `--strict`): Run offline static checks on Node.js, ESM, `tsconfig.json`, TypeScript 7, `@types/node`, Effect, `node_modules` drift, `AGENTS.md`, `.gitignore` and `.env` without printing secrets
-- `fluxerly triage` (`[problem]`, `--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`): Investigate a bot or SDK issue with a coding agent or emit a redacted triage brief
-- `fluxerly invite <applicationId>` (`--permissions <value>`, `--instance <url>`): Build a Fluxer bot installation URL offline from permission names or a decimal bitfield, optionally targeting a self-hosted instance origin
+- **Init** (`fluxerly init [dir]`): Scaffold a runnable bot project without replacing existing files (`--template js|ts|effect`, `--example starter|small-bot|moderation|reaction-roles|tickets|welcome`, `--dir <folder>`, `--pm npm|pnpm|bun`, `--no-install`)
+- **Agents** (`fluxerly agents`): Sync, check or print agent rules and tool-specific instruction files (`--dir <folder>`, `--target agents|skill|cursor|claude|gemini|all`, `--check`, `--print`)
+- **Doctor** (`fluxerly doctor`): Run offline static checks (monorepo-aware across ancestor `node_modules` and `tsconfig.json` `extends`) on Node.js, ESM, TypeScript 7, `@types/node`, Effect, `AGENTS.md`, `.gitignore` and `.env` without printing secrets (`--dir <folder>`, `--json`, `--strict`)
+- **Verify** (`fluxerly verify`): Run one opt-in read-only credential and gateway discovery check using `FLUXER_BOT_TOKEN` (`--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json`)
+- **Simulate** (`fluxerly simulate [entry]`): Run a bot in an offline terminal simulator with `:export [file]` to emit runnable `node:test` suites (`--dir <folder>`, `--mode auto|default|effect`, `--persona owner|moderator|member|dm`, `--script <file>`, `--export <file>`, `--debug`)
+- **Triage** (`fluxerly triage [problem]`): Investigate a bot or SDK issue with a coding agent or emit a redacted triage brief (`--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`)
+- **Invite** (`fluxerly invite <applicationId>`): Build a Fluxer bot installation URL offline from permission names or a decimal bitfield, optionally targeting a self-hosted instance origin (`--permissions <value>`, `--instance <url>`)

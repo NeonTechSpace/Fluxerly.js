@@ -14,10 +14,12 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import type * as Scope from "effect/Scope"
+import type { CacheSnapshotShardSession, CacheSnapshotStore, CacheSnapshotSyncOptions } from "#sdk/cache-snapshot"
 import { ClientBusyError, ClientClosedError, type ConnectError } from "#sdk/errors"
 import type { MessageOperationFailure } from "#sdk/message-errors"
-import type { MessageCore } from "#sdk/messages"
+import type { MessageCore, MessageField } from "#sdk/messages"
 import type { SessionSnapshot } from "#sdk/sharding"
+import { exportClientSnapshot } from "../cache-snapshot.js"
 import type { MessageCollector } from "../collector.js"
 import type { EventBus } from "../events.js"
 import { ownsReadinessFiber } from "../events/managed.js"
@@ -30,11 +32,20 @@ import type { ReactionCollector } from "../reaction-collector.js"
 import { omitRejectionScope } from "../rejection-scope.js"
 import type { RestOwner } from "../rest.js"
 import type { ScheduledTasks } from "../scheduled-tasks.js"
+import type { Singleflight } from "../singleflight.js"
+import type { ClientCacheStores } from "./caches.js"
 import { drainWork } from "./drain.js"
 import type { BotIdentity } from "./identity.js"
 import { closeAll, defectsOnly, formatDuration, logShutdownEnd, logShutdownStart } from "./lifetime.js"
 import { currentOwnedWorker, omitOwnedWorker, type OwnedWorker } from "./ownership.js"
 import type { ShardCoordinator } from "./sharding.js"
+import { runShardingHook } from "./sharding-hook.js"
+import {
+    hydrateClientSnapshot,
+    persistClientSnapshot,
+    snapshotScopeForPlan,
+    snapshotStoreTimeoutMs,
+} from "./snapshot-lifecycle.js"
 import type { ClientState, WorkerRun } from "./state.js"
 
 /** Time allowed for each session store save during shutdown */
@@ -42,6 +53,12 @@ const sessionSaveTimeoutMs = 5_000
 
 /** Workers whose own exit handler already logged shutdown completion */
 const workerLoggedEnd = new WeakSet<WorkerRun>()
+
+/** Workers that reached initial readiness, so a typed connection failure on exit stays retained in state.terminal */
+const workerBecameReady = new WeakSet<WorkerRun>()
+
+/** In-flight periodic snapshot save per client state so shutdown waits for it before writing the final snapshot */
+const activePeriodicSaves = new WeakMap<object, Promise<void>>()
 
 /** What lifecycle orchestration needs from its owning client */
 export interface LifecycleHost<M extends MessageCore> {
@@ -60,6 +77,12 @@ export interface LifecycleHost<M extends MessageCore> {
     readonly reactionCollectors: Set<ReactionCollector>
     readonly typingClosed: Deferred.Deferred<void>
     readonly typing: Map<symbol, Fiber.Fiber<never, MessageOperationFailure>>
+    readonly caches?: ClientCacheStores<M> | undefined
+    readonly snapshotSync?: CacheSnapshotSyncOptions | undefined
+    readonly messageFields?: readonly MessageField[] | null | undefined
+    readonly clientFingerprint?: string | undefined
+    readonly defaultShutdownDrainMs?: (() => number) | undefined
+    readonly singleflight?: Singleflight | undefined
     readonly finish: () => void
 }
 
@@ -83,6 +106,7 @@ function closeClientServices<M extends MessageCore>(host: LifecycleHost<M>): Eff
     host.events.stop()
     host.rest.stop()
     return closeAll([
+        ...(host.singleflight === undefined ? [] : [Effect.exit(host.singleflight.shutdown())]),
         Effect.exit(host.instance.shutdown()),
         Effect.exit(host.events.shutdown()),
         Effect.exit(host.tasks.shutdown()),
@@ -154,11 +178,7 @@ function saveLiveSessions<M extends MessageCore>(state: ClientState<M>, logging:
                 savedAt: Date.now(),
                 totalShards: plan.totalShards,
             })
-            // @effect-diagnostics-next-line unknownInEffectCatch:off
-            return Effect.tryPromise({
-                try: () => Promise.resolve(store.save(entry.shardId, snapshot)),
-                catch: (error) => error,
-            }).pipe(
+            return runShardingHook<void>(() => store.save(entry.shardId, snapshot), logging.context).pipe(
                 Effect.timeoutOrElse({
                     duration: sessionSaveTimeoutMs,
                     orElse: () =>
@@ -197,6 +217,101 @@ function saveLiveSessions<M extends MessageCore>(state: ClientState<M>, logging:
         },
         { concurrency: "unbounded", discard: true },
     )
+}
+
+/** Capture the resumable gateway session cursor of every currently Connected shard */
+export function captureShardSessions<M extends MessageCore>(
+    state: ClientState<M>,
+): Readonly<Record<string, CacheSnapshotShardSession>> | undefined {
+    const sessions: Record<string, CacheSnapshotShardSession> = {}
+    let count = 0
+    for (const shard of state.shards.values()) {
+        if (shard.state !== "Connected") continue
+        const { id, sequence } = shard.session
+        if (
+            typeof id === "string" &&
+            id.length > 0 &&
+            typeof sequence === "number" &&
+            Number.isSafeInteger(sequence) &&
+            sequence >= 0
+        ) {
+            sessions[String(shard.shardId)] = Object.freeze({ id, sequence })
+            count += 1
+        }
+    }
+    return count > 0 ? Object.freeze(sessions) : undefined
+}
+
+function startPeriodicSnapshotPersist<M extends MessageCore>(
+    host: LifecycleHost<M>,
+    context: Context.Context<never>,
+): void {
+    const { snapshotSync, caches, state, tasks, logging, logical } = host
+    if (snapshotSync === undefined || snapshotSync.intervalMs === undefined || caches === undefined) return
+    if (state.closingOrClosed()) return
+    const trackedStore: CacheSnapshotStore = {
+        load: (scope) => snapshotSync.store.load(scope),
+        save: (scope, snapshot) => {
+            const done = Promise.withResolvers<void>()
+            const finish = () => {
+                if (activePeriodicSaves.get(state) === done.promise) activePeriodicSaves.delete(state)
+                done.resolve()
+            }
+            let result: unknown
+            try {
+                result = snapshotSync.store.save(scope, snapshot)
+            } catch (error) {
+                finish()
+                throw error
+            }
+            activePeriodicSaves.set(state, done.promise)
+            if (Effect.isEffect(result)) {
+                return (result as Effect.Effect<void, unknown, never>).pipe(
+                    Effect.ensuring(Effect.sync(finish)),
+                ) as unknown as Promise<void>
+            }
+            const active = Promise.resolve(result as void | PromiseLike<void>)
+            // allow-silent: Save failure is observed by persistClientSnapshot, while this barrier only waits for settlement
+            void active.then(finish, finish)
+            return active
+        },
+    }
+    const run = Effect.suspend(() => {
+        const plan = state.plan
+        if (plan === undefined || state.closingOrClosed()) return Effect.void
+        const clientFingerprint = host.clientFingerprint ?? state.clientFingerprint
+        const shardSessions = captureShardSessions(state)
+        const snapshot = exportClientSnapshot(caches, {
+            totalShards: plan.totalShards,
+            shardIds: plan.shardIds,
+            messageFields: host.messageFields ?? null,
+            ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+            ...(shardSessions === undefined ? {} : { shardSessions }),
+            closingOrClosed: () => state.closingOrClosed(),
+        })
+        return persistClientSnapshot({
+            store: trackedStore,
+            scope: snapshotScopeForPlan(plan, clientFingerprint),
+            snapshot,
+            logging,
+            logical,
+            context,
+            reason: "periodic",
+        })
+    })
+    try {
+        tasks.start(
+            run,
+            {
+                delayMs: snapshotSync.intervalMs,
+                intervalMs: snapshotSync.intervalMs,
+                name: "cache-snapshot-persist",
+            },
+            context,
+        )
+    } catch (error) {
+        if (!(error instanceof ClientClosedError)) throw error
+    }
 }
 
 function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effect.Effect<void, ConnectError> {
@@ -246,7 +361,10 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
             }
             state.setLiveState("Connecting")
             const trackReady = state.subscribe((next) => {
-                if (next === "Connected") becameReady = true
+                if (next === "Connected") {
+                    becameReady = true
+                    workerBecameReady.add(run)
+                }
             })
             let cleaned = false
             const cleanupUnready = () => {
@@ -259,8 +377,23 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                 }
             }
             // Start as uninterruptible so Effect.onExit is always installed even if interrupted before the first turn
+            const clientFingerprint = host.clientFingerprint ?? state.clientFingerprint
             const fiber = yield* Effect.forkIn(
-                sharding.supervise(configuration, startup, run).pipe(
+                Effect.gen(function* () {
+                    yield* hydrateClientSnapshot({
+                        caches: host.caches,
+                        snapshotSync: host.snapshotSync,
+                        plan: state.plan,
+                        messageFields: host.messageFields ?? null,
+                        ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+                        closingOrClosed: () => state.closingOrClosed(),
+                        logging,
+                        logical,
+                        context: creator.context,
+                        onHydrated: (record) => sharding.recordHydratedSnapshot(record),
+                    })
+                    return yield* sharding.supervise(configuration, startup, run)
+                }).pipe(
                     Effect.provideService(Clock.Clock, logical.clock),
                     Effect.interruptible,
                     Effect.onExit((exit) =>
@@ -275,30 +408,20 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                                 if (closing && !defect)
                                     Deferred.doneUnsafe(startup, Effect.fail(new ClientClosedError()))
                                 else Deferred.doneUnsafe(startup, exit)
-                                const current = yield* Effect.withFiber((running) => Effect.succeed(running))
-                                const startedAt = Date.now()
-                                if (!closing) logShutdownStart(logging, current.context, true, "the connection ended")
-                                state.enterClosing()
-                                // An explicit shutdown lands here once the sockets are closed
-                                if (closing) yield* saveLiveSessions(state, logging)
-                                const services = yield* Effect.exit(closeClientServices(host))
-                                // The explicit shutdown that interrupted this worker logs the cleanup, including a socket
-                                // close that died. Otherwise this worker logs it below, even when a shutdown arrives during
-                                // the cleanup
                                 if (closing) {
+                                    // Explicit shutdown owns session saving, snapshot persistence, service teardown,
+                                    // host.finish() and state.terminal once this worker's sockets have closed
                                     const dies = Exit.isFailure(exit)
                                         ? exit.cause.reasons.filter((reason) => reason._tag === "Die")
                                         : []
-                                    run.cleanup =
-                                        dies.length > 0
-                                            ? Exit.failCause(
-                                                  Cause.combine(
-                                                      Cause.fromReasons(dies),
-                                                      Exit.isFailure(services) ? services.cause : Cause.empty,
-                                                  ),
-                                              )
-                                            : services
+                                    if (dies.length > 0) run.cleanup = Exit.failCause(Cause.fromReasons(dies))
+                                    return
                                 }
+                                const current = yield* Effect.withFiber((running) => Effect.succeed(running))
+                                const startedAt = Date.now()
+                                logShutdownStart(logging, current.context, true, "the connection ended")
+                                state.enterClosing()
+                                const services = yield* Effect.exit(closeClientServices(host))
                                 const outcome = Exit.isFailure(services)
                                     ? Exit.failCause(
                                           Cause.combine(
@@ -309,14 +432,12 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                                     : exit
                                 run.exit = outcome
                                 host.finish()
-                                if (!closing) {
-                                    workerLoggedEnd.add(run)
-                                    logShutdownEnd(logging, current.context, {
-                                        everStarted: true,
-                                        startedAt,
-                                        services,
-                                    })
-                                }
+                                workerLoggedEnd.add(run)
+                                logShutdownEnd(logging, current.context, {
+                                    everStarted: true,
+                                    startedAt,
+                                    services,
+                                })
                                 Deferred.doneUnsafe(
                                     state.terminal,
                                     interrupted && !Exit.isFailure(services) ? Effect.void : outcome,
@@ -352,7 +473,10 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
             })
             return yield* restore(Deferred.await(startup)).pipe(
                 Effect.tap(() =>
-                    Effect.sync(() => identity.logConnected({ plan: state.plan, logging, context: creator.context })),
+                    Effect.sync(() => {
+                        identity.logConnected({ plan: state.plan, logging, context: creator.context })
+                        startPeriodicSnapshotPersist(host, creator.context)
+                    }),
                 ),
                 Effect.onInterrupt(() =>
                     Effect.gen(function* () {
@@ -392,7 +516,11 @@ function matchesHost<M extends MessageCore>(host: LifecycleHost<M>, worker: Owne
 }
 
 /** The shutdown steps after any drain. A connection that ended during the drain has already closed the client */
-function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fromDrain = false): Effect.Effect<void> {
+function closeClientAfterDrain<M extends MessageCore>(
+    host: LifecycleHost<M>,
+    fromDrain = false,
+    drainDeadline?: number,
+): Effect.Effect<void> {
     const { state, events, rest, tasks, logging } = host
     return Effect.suspend(() => {
         const lifecycle = state.lifecycle
@@ -409,6 +537,29 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fr
         }
         const everStarted = lifecycle.everStarted
         const wasClosing = lifecycle.kind === "closing"
+        // Capture any shutdown cache snapshot before enterClosing clears and closes the cache stores,
+        // skipping clients that never reached Connected so startup failures never overwrite a warm disk snapshot
+        const clientFingerprint = host.clientFingerprint ?? state.clientFingerprint
+        const shutdownShardSessions = captureShardSessions(state)
+        const pendingSnapshot =
+            !wasClosing &&
+            state.everConnected &&
+            host.snapshotSync !== undefined &&
+            host.snapshotSync.persistOnShutdown !== false &&
+            host.caches !== undefined &&
+            state.plan !== undefined
+                ? {
+                      scope: snapshotScopeForPlan(state.plan, clientFingerprint),
+                      snapshot: exportClientSnapshot(host.caches, {
+                          totalShards: state.plan.totalShards,
+                          shardIds: state.plan.shardIds,
+                          messageFields: host.messageFields ?? null,
+                          ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+                          ...(shutdownShardSessions === undefined ? {} : { shardSessions: shutdownShardSessions }),
+                          closingOrClosed: () => false,
+                      }),
+                  }
+                : undefined
         // Only sessions that are live now are worth resuming later
         const saveOnClose = wasClosing
             ? undefined
@@ -427,11 +578,55 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fr
             const startedAt = Date.now()
             if (!(fromDrain && wasClosing)) logShutdownStart(logging, fiber.context, everStarted, undefined)
             if (worker) yield* Fiber.interrupt(worker.fiber)
+            // If the connection ended on its own before explicit shutdown entered closing, the worker's own exit
+            // handler has already closed services, called host.finish(), logged shutdown end and settled state.terminal
+            if (worker !== undefined && workerLoggedEnd.has(worker.run)) {
+                const terminalExit = yield* Effect.exit(Deferred.await(state.terminal))
+                if (Exit.isFailure(terminalExit) && Cause.hasDies(terminalExit.cause))
+                    return yield* Effect.failCause(
+                        Cause.fromReasons<never>(terminalExit.cause.reasons.filter((reason) => reason._tag !== "Fail")),
+                    )
+                return
+            }
             // Every shard's socket is closed now, so a saved session cannot receive further dispatches
             yield* saveLiveSessions(state, logging)
+            if (pendingSnapshot !== undefined && host.snapshotSync !== undefined) {
+                const inFlightPeriodic = activePeriodicSaves.get(state)
+                if (inFlightPeriodic !== undefined) {
+                    const waitMs =
+                        drainDeadline === undefined
+                            ? snapshotStoreTimeoutMs
+                            : Math.max(
+                                  0,
+                                  Math.min(snapshotStoreTimeoutMs, Math.floor(drainDeadline - host.logical.now())),
+                              )
+                    if (waitMs > 0) {
+                        yield* Effect.tryPromise({
+                            try: () => inFlightPeriodic,
+                            catch: () => undefined,
+                        }).pipe(
+                            Effect.timeoutOrElse({
+                                duration: waitMs,
+                                orElse: () => Effect.void,
+                            }),
+                            Effect.provideService(Clock.Clock, host.logical.clock),
+                            // allow-silent: A periodic save failure or timeout is logged by its own task and never blocks shutdown persistence
+                            Effect.ignore,
+                        )
+                    }
+                }
+                yield* persistClientSnapshot({
+                    store: host.snapshotSync.store,
+                    scope: pendingSnapshot.scope,
+                    snapshot: pendingSnapshot.snapshot,
+                    logging,
+                    logical: host.logical,
+                    context: fiber.context,
+                    reason: "shutdown",
+                })
+            }
             const services = yield* Effect.exit(closeClientServices(host))
             const exit = worker?.run.exit
-            // An interrupted worker already closed its sockets and ran the service cleanup, so its failures are logged here
             const earlier = worker?.run.cleanup
             const cleaned =
                 earlier && Exit.isFailure(earlier)
@@ -440,14 +635,11 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fr
                       )
                     : services
             host.finish()
-            const alreadyLoggedEnd = worker !== undefined && workerLoggedEnd.has(worker.run)
-            if (!alreadyLoggedEnd || Exit.isFailure(cleaned)) {
-                logShutdownEnd(logging, fiber.context, {
-                    everStarted: !alreadyLoggedEnd && everStarted,
-                    startedAt,
-                    services: cleaned,
-                })
-            }
+            logShutdownEnd(logging, fiber.context, {
+                everStarted,
+                startedAt,
+                services: cleaned,
+            })
             const exitCause =
                 exit && Exit.isFailure(exit) && Cause.hasDies(exit.cause)
                     ? Cause.fromReasons<never>(exit.cause.reasons.filter((reason) => reason._tag !== "Fail"))
@@ -461,11 +653,29 @@ function closeClientAfterDrain<M extends MessageCore>(host: LifecycleHost<M>, fr
                       : Exit.isFailure(cleaned)
                         ? cleaned.cause
                         : Cause.empty
+            const workerReadyFailure =
+                worker !== undefined &&
+                workerBecameReady.has(worker.run) &&
+                exit !== undefined &&
+                Exit.isFailure(exit) &&
+                !Cause.hasInterruptsOnly(exit.cause)
+                    ? exit.cause
+                    : undefined
             if (cleanupCause.reasons.length > 0) {
-                Deferred.doneUnsafe(state.terminal, Exit.failCause(cleanupCause))
+                Deferred.doneUnsafe(
+                    state.terminal,
+                    Exit.failCause(
+                        workerReadyFailure !== undefined
+                            ? Cause.combine(workerReadyFailure, serviceCause)
+                            : cleanupCause,
+                    ),
+                )
                 return yield* Effect.failCause(cleanupCause)
             }
-            Deferred.doneUnsafe(state.terminal, Effect.void)
+            Deferred.doneUnsafe(
+                state.terminal,
+                workerReadyFailure !== undefined ? Exit.failCause(workerReadyFailure) : Effect.void,
+            )
         })
     })
 }
@@ -492,6 +702,7 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
             } else {
                 lifecycle.explicitShutdown = done
             }
+            const drainDeadline = drainMs > 0 ? logical.now() + drainMs : undefined
             const drain =
                 drainMs > 0
                     ? Effect.withFiber((fiber) =>
@@ -519,7 +730,7 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
                       )
                     : Effect.void
             return drain.pipe(
-                Effect.andThen(closeClientAfterDrain(host, drainMs > 0)),
+                Effect.andThen(closeClientAfterDrain(host, drainMs > 0, drainDeadline)),
                 Effect.onExit((exit) => Deferred.done(done, exit)),
             )
         }),
@@ -588,7 +799,7 @@ export function runClient<M extends MessageCore>(host: LifecycleHost<M>): Effect
                 return Effect.fail(new ClientBusyError())
             state.lifecycle.managed = true
             return restore(startClientWorker(host).pipe(Effect.andThen(Deferred.await(state.terminal)))).pipe(
-                Effect.ensuring(shutdownClient(host)),
+                Effect.ensuring(Effect.suspend(() => shutdownClient(host, host.defaultShutdownDrainMs?.() ?? 0))),
             )
         }),
     )

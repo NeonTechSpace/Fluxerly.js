@@ -1,9 +1,15 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, expect, test } from "vitest"
-import { AgentsSectionError, writeAgentsSection } from "../../src/internal/agents-section.js"
+import {
+    AgentsSectionError,
+    checkInstructionLink,
+    runAgentsCommand,
+    writeAgentsSection,
+} from "../../src/internal/agents-section.js"
+import { captureCliStreams } from "../support/cli-harness.js"
 
 const sdk = fileURLToPath(new URL("../../", import.meta.url))
 const directories: string[] = []
@@ -99,4 +105,172 @@ test("a CLAUDE.md that does not mention AGENTS.md is reported but not changed", 
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain("CLAUDE.md does not mention AGENTS.md")
     expect(readFileSync(join(project, "CLAUDE.md"), "utf8")).toBe("Be brief\n")
+})
+
+test("agents --dir targets another folder for write, check and print and rejects missing or file paths", () => {
+    const root = temporary()
+    const nested = join(root, "packages/bot")
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(join(nested, "pnpm-lock.yaml"), "")
+    writeFileSync(join(root, "not-a-dir.txt"), "hello\n")
+
+    const writeStreams = captureCliStreams()
+    expect(
+        runAgentsCommand(["--dir", "packages/bot", "--target", "all"], {
+            project: root,
+            packageRoot: sdk,
+            ...writeStreams,
+        }),
+    ).toBe(0)
+    expect(existsSync(join(root, "AGENTS.md"))).toBe(false)
+    expect(existsSync(join(nested, "AGENTS.md"))).toBe(true)
+    expect(readFileSync(join(nested, "AGENTS.md"), "utf8")).toContain("pnpm exec fluxerly agents")
+
+    const checkStreams = captureCliStreams()
+    expect(
+        runAgentsCommand(["--check", "--dir=packages/bot", "--target=all"], {
+            project: root,
+            packageRoot: sdk,
+            ...checkStreams,
+        }),
+    ).toBe(0)
+    expect(checkStreams.stderr()).toBe("")
+
+    const printStreams = captureCliStreams()
+    expect(
+        runAgentsCommand(["--print", "--dir=packages/bot"], {
+            project: root,
+            packageRoot: sdk,
+            ...printStreams,
+        }),
+    ).toBe(0)
+    expect(printStreams.stdout()).toContain("pnpm exec fluxerly agents")
+
+    const missingDir = captureCliStreams()
+    expect(
+        runAgentsCommand(["--dir", "does-not-exist"], {
+            project: root,
+            packageRoot: sdk,
+            ...missingDir,
+        }),
+    ).toBe(1)
+    expect(missingDir.stderr()).toContain("was not found")
+
+    const filePath = captureCliStreams()
+    expect(
+        runAgentsCommand(["--dir", "not-a-dir.txt"], {
+            project: root,
+            packageRoot: sdk,
+            ...filePath,
+        }),
+    ).toBe(1)
+    expect(filePath.stderr()).toContain("not a directory")
+
+    const emptyDir = captureCliStreams()
+    expect(runAgentsCommand(["--dir="], { project: root, packageRoot: sdk, ...emptyDir })).toBe("usage")
+    const dupDir = captureCliStreams()
+    expect(
+        runAgentsCommand(["--dir", "packages/bot", "--dir", "packages/bot"], {
+            project: root,
+            packageRoot: sdk,
+            ...dupDir,
+        }),
+    ).toBe("usage")
+})
+
+test("agents --check works with every --target value and catches missing, stale or unlinked files", () => {
+    const pkgV1 = installedPackage("1000.0.0-rc.9")
+    const pkgV2 = installedPackage("1000.0.0-rc.10")
+
+    for (const target of ["agents", "skill", "cursor", "claude", "gemini", "all"] as const) {
+        const project = temporary()
+        const before = captureCliStreams()
+        expect(
+            runAgentsCommand(["--check", "--target", target], { project, packageRoot: pkgV1, ...before }),
+            target,
+        ).toBe(1)
+        expect(before.stderr().length, target).toBeGreaterThan(0)
+
+        const written = captureCliStreams()
+        expect(runAgentsCommand(["--target", target], { project, packageRoot: pkgV1, ...written }), target).toBe(0)
+
+        const current = captureCliStreams()
+        expect(
+            runAgentsCommand(["--check", "--target", target], { project, packageRoot: pkgV1, ...current }),
+            target,
+        ).toBe(0)
+        expect(current.stderr(), target).toBe("")
+
+        if (
+            target === "agents" ||
+            target === "cursor" ||
+            target === "claude" ||
+            target === "gemini" ||
+            target === "all"
+        ) {
+            const stale = captureCliStreams()
+            expect(
+                runAgentsCommand(["--check", "--target", target], { project, packageRoot: pkgV2, ...stale }),
+                target,
+            ).toBe(1)
+            expect(stale.stderr(), target).toContain("out of date")
+        }
+    }
+
+    // Unlinked CLAUDE.md and GEMINI.md fail --check --target claude/gemini/all
+    const linkedProject = temporary()
+    expect(
+        runAgentsCommand(["--target", "all"], { project: linkedProject, packageRoot: pkgV1, ...captureCliStreams() }),
+    ).toBe(0)
+    expect(checkInstructionLink(linkedProject, "CLAUDE.md")).toBe("current")
+    expect(checkInstructionLink(linkedProject, "GEMINI.md")).toBe("current")
+
+    writeFileSync(join(linkedProject, "CLAUDE.md"), "# Local rules only\n")
+    expect(checkInstructionLink(linkedProject, "CLAUDE.md")).toBe("unlinked")
+    const claudeFail = captureCliStreams()
+    expect(
+        runAgentsCommand(["--check", "--target", "claude"], {
+            project: linkedProject,
+            packageRoot: pkgV1,
+            ...claudeFail,
+        }),
+    ).toBe(1)
+    expect(claudeFail.stderr()).toContain("CLAUDE.md")
+
+    const allFail = captureCliStreams()
+    expect(
+        runAgentsCommand(["--check", "--target", "all"], {
+            project: linkedProject,
+            packageRoot: pkgV1,
+            ...allFail,
+        }),
+    ).toBe(1)
+    expect(allFail.stderr()).toContain("CLAUDE.md")
+
+    // Stale skill fails --check --target skill and --check --target all
+    const skillProject = temporary()
+    expect(
+        runAgentsCommand(["--target", "all"], { project: skillProject, packageRoot: pkgV1, ...captureCliStreams() }),
+    ).toBe(0)
+    writeFileSync(join(skillProject, ".agents/skills/fluxerly/SKILL.md"), "stale skill\n")
+    const skillFail = captureCliStreams()
+    expect(
+        runAgentsCommand(["--check", "--target", "skill"], {
+            project: skillProject,
+            packageRoot: pkgV1,
+            ...skillFail,
+        }),
+    ).toBe(1)
+    expect(skillFail.stderr()).toContain("SKILL.md")
+
+    // --print cannot be combined with --target
+    const printTarget = captureCliStreams()
+    expect(
+        runAgentsCommand(["--print", "--target", "skill"], {
+            project: skillProject,
+            packageRoot: pkgV1,
+            ...printTarget,
+        }),
+    ).toBe("usage")
+    expect(printTarget.stderr()).toContain("--print")
 })

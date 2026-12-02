@@ -248,4 +248,12 @@ export interface Guilds {
      * This does not fetch or keep nested members, roles or channels, or infer counts or completeness
      */
     fetch(guildId: string, options?: RequestOptions): Effect.Effect<Guild, GuildOperationFailure>
+    /**
+     * Return a community from the enabled guild cache when present, or fetch it remotely while coalescing concurrent
+     * misses for the same guildId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(guildId: string, options?: RequestOptions): Effect.Effect<Guild, GuildOperationFailure>
 }

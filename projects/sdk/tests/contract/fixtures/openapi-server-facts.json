@@ -7,14 +7,14 @@
     },
     {
         "schema": "ChannelResponse",
-        "when": { "type": [0, 2, 4, 5, 10, 11, 12, 15, 16, 998] },
+        "when": { "type": [0, 2, 4, 5, 10, 11, 12, 13, 15, 16, 998] },
         "property": "guild_id",
         "required": true,
         "evidence": "In fluxer_api/src/api/channel/ChannelMappers.ts and services/thread/ThreadMappers.ts, every community channel and thread is serialized with the guild_id of its community"
     },
     {
         "schema": "ChannelResponse",
-        "when": { "type": [0, 2, 4, 5, 15, 16, 998] },
+        "when": { "type": [0, 2, 4, 5, 13, 15, 16, 998] },
         "property": "name",
         "notNull": true,
         "evidence": "In fluxer_api/src/api/channel/ChannelMappers.ts, serializeGuildChannelFields sends name as channel.name ?? undefined, so a community channel never has a null name"

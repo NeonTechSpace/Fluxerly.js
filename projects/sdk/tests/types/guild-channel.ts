@@ -15,6 +15,7 @@ import {
     type GuildTextChannelBase,
     type GuildChannel,
     type GuildLinkChannel,
+    type GuildStageChannel,
     type GuildTextChannel,
     type GuildUnknownChannel,
     type GuildVoiceChannel,
@@ -80,6 +81,10 @@ export function describeChannel(channel: GuildChannel): string {
         case ChannelType.Voice: {
             const voice: GuildVoiceChannel = channel
             return `voice ${voice.bitrate ?? 0}`
+        }
+        case ChannelType.Stage: {
+            const stage: GuildStageChannel = channel
+            return `stage ${stage.bitrate ?? 0}`
         }
         case ChannelType.Category: {
             const category: GuildCategoryChannel = channel
@@ -167,7 +172,7 @@ export const futureChannel: GuildChannel = {
     id: "1",
     guildId: "2",
     type: "unknown",
-    rawType: 13,
+    rawType: 14,
     bitrate: 64_000,
     topic: null,
     url: null,
@@ -181,7 +186,7 @@ export const synthesizedDeleteChannel: GuildChannel = {
 }
 
 // @ts-expect-error A numeric type outside the known constants is not a GuildChannel type
-export const numericFutureChannel: GuildChannel = { id: "1", guildId: "2", type: 13 }
+export const numericFutureChannel: GuildChannel = { id: "1", guildId: "2", type: 14 }
 
 // The native entry exposes the same union and constants
 export const sameUnion: Assert<Equal<NativeGuildChannel, GuildChannel>> = true

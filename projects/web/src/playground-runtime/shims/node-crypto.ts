@@ -99,7 +99,11 @@ export function randomBytes(size: number): BrowserBuffer {
     return new BrowserBuffer(raw)
 }
 
-export function createHash(_algorithm: string) {
+export function createHash(algorithm: string) {
+    const normalized = typeof algorithm === "string" ? algorithm.trim().toLowerCase() : ""
+    if (normalized !== "sha256" && normalized !== "sha-256") {
+        throw new Error(`Hash algorithm "${String(algorithm)}" is unsupported in the browser sandbox: Only sha256 is available`)
+    }
     const chunks: Uint8Array[] = []
     return {
         update(data: string | ArrayBufferView) {
@@ -113,4 +117,15 @@ export function createHash(_algorithm: string) {
     }
 }
 
-export default { randomUUID, randomBytes, createHash }
+export function timingSafeEqual(left: ArrayBufferView, right: ArrayBufferView): boolean {
+    if (left.byteLength !== right.byteLength) {
+        throw new RangeError("Input buffers must have the same byte length")
+    }
+    const a = new Uint8Array(left.buffer, left.byteOffset, left.byteLength)
+    const b = new Uint8Array(right.buffer, right.byteOffset, right.byteLength)
+    let diff = 0
+    for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!
+    return diff === 0
+}
+
+export default { randomUUID, randomBytes, createHash, timingSafeEqual }

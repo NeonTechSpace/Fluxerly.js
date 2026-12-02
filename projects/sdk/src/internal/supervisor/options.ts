@@ -4,7 +4,9 @@
 import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
 import { ConfigurationError } from "#sdk/errors"
+import { maximumTimerMs } from "#sdk/internal/clock"
 import { normalizeToken } from "#sdk/internal/configuration"
 import { record, safeInteger, snapshotArray } from "#sdk/internal/decode/primitives"
 import { callerFields, readCaller } from "#sdk/internal/defects"
@@ -57,6 +59,8 @@ export interface SupervisorConfiguration {
     readonly minimumSpacingMs: number
     readonly coordinator: CoordinatorPermit | undefined
     readonly diagnosticsIntervalMs: number
+    /** Maximum milliseconds a running child may go without sending diagnostics, or undefined when disabled */
+    readonly watchdogMs: number | undefined
     readonly startupTimeoutMs: number
     readonly shutdownTimeoutMs: number
     readonly environment: readonly (readonly [string, string])[]
@@ -155,6 +159,7 @@ const supervisorOptionKeys: readonly string[] = [
     "restart",
     "identify",
     "diagnosticsIntervalMs",
+    "watchdogMs",
     "startupTimeoutMs",
     "shutdownTimeoutMs",
     "childEnvironment",
@@ -215,6 +220,60 @@ function registerAutomaticToken(logger: ClientLogger, automatic: AutomaticPlan |
     if (typeof token === "string") logger.addSecret(token)
 }
 
+function readAutomaticPlan(
+    field: (key: string) => unknown,
+    totalShards: number | "auto",
+    split: ProcessSplit | undefined,
+    native: boolean,
+): AutomaticPlan | undefined | ConfigurationError {
+    const rawToken = field("token")
+    const rawInstance = field("instance")
+    const rawTransport = field("transport")
+    if (totalShards !== "auto") {
+        const supplied = (
+            [
+                ["token", rawToken],
+                ["instance", rawInstance],
+                ["transport", rawTransport],
+            ] as const
+        ).find(([, value]) => value !== undefined)
+        return supplied === undefined
+            ? undefined
+            : new ConfigurationError(
+                  supplied[0],
+                  `The supervisor option ${JSON.stringify(supplied[0])} is used only to count the bot's communities when totalShards is "auto"`,
+                  { hint: 'Remove it, or set totalShards to "auto" to size the plan at start' },
+              )
+    }
+    const unwrappedToken = native && Redacted.isRedacted(rawToken) ? Redacted.value(rawToken) : rawToken
+    return countingOptions(
+        [
+            ["token", unwrappedToken],
+            ["instance", rawInstance],
+            ["transport", rawTransport],
+        ],
+        field("logging"),
+        split as ProcessSplit,
+        native,
+    )
+}
+
+function readWatchdogMs(input: unknown, diagnosticsIntervalMs: number): number | undefined | ConfigurationError {
+    if (input === undefined || input === false) return undefined
+    const minimumWatchdogMs = diagnosticsIntervalMs * 2
+    if (!positiveTimer(input) || input < minimumWatchdogMs)
+        return new ConfigurationError(
+            "watchdogMs",
+            minimumWatchdogMs > maximumTimerMs
+                ? 'The supervisor option "watchdogMs" cannot be enabled when twice diagnosticsIntervalMs exceeds 2,147,483,647 milliseconds'
+                : `The supervisor option "watchdogMs" must be false or an integer from ${minimumWatchdogMs.toLocaleString("en-US")} through 2,147,483,647 milliseconds`,
+            {
+                hint: "Set watchdogMs to false to disable it, or to an integer at least twice diagnosticsIntervalMs",
+            },
+        )
+    return input
+}
+
 /**
  * Validate and snapshot supervisor configuration without creating a child process. Each caller field is read once, and
  * only the reads of the options are marked as application input, so a fault in the surrounding validation or logger
@@ -251,21 +310,8 @@ export function supervisorSettings(
         )
     const split = processSplit(field("assignments"), field("processes"), field("shardsPerProcess"), totalShards)
     if (split instanceof ConfigurationError) return Effect.fail(split)
-    const counting = ["token", "instance", "transport"].map((key) => [key, field(key)] as const)
-    const automatic =
-        totalShards === "auto" ? countingOptions(counting, field("logging"), split as ProcessSplit, native) : undefined
+    const automatic = readAutomaticPlan(field, totalShards, split, native)
     if (automatic instanceof ConfigurationError) return Effect.fail(automatic)
-    if (totalShards !== "auto") {
-        const supplied = counting.find(([, value]) => value !== undefined)
-        if (supplied)
-            return Effect.fail(
-                new ConfigurationError(
-                    supplied[0] as "token" | "instance" | "transport",
-                    `The supervisor option ${JSON.stringify(supplied[0])} is used only to count the bot's communities when totalShards is "auto"`,
-                    { hint: 'Remove it, or set totalShards to "auto" to size the plan at start' },
-                ),
-            )
-    }
     const children =
         totalShards === "auto"
             ? Object.freeze([])
@@ -286,6 +332,8 @@ export function supervisorSettings(
                 'The supervisor option "diagnosticsIntervalMs" must be an integer from 1,000 through 2,147,483,647 milliseconds',
             ),
         )
+    const watchdogMs = readWatchdogMs(field("watchdogMs"), diagnosticsIntervalMs)
+    if (watchdogMs instanceof ConfigurationError) return Effect.fail(watchdogMs)
     const startupInput = field("startupTimeoutMs")
     const startupTimeoutMs = startupInput === undefined ? defaultStartupTimeoutMs : startupInput
     if (!positiveTimer(startupTimeoutMs))
@@ -336,6 +384,7 @@ export function supervisorSettings(
             minimumSpacingMs: identify.minimumSpacingMs,
             coordinator: identify.coordinator,
             diagnosticsIntervalMs,
+            watchdogMs,
             startupTimeoutMs,
             shutdownTimeoutMs,
             environment: Object.freeze([...environment].map((entry) => Object.freeze(entry))),

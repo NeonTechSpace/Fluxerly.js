@@ -1581,7 +1581,7 @@ const { stops } = Astro.props
         font-family: var(--font-mono);
         font-size: var(--type-micro);
         font-weight: var(--weight-semibold);
-        fill: rgb(195 200 230 / 0.5);
+        fill: rgb(195 200 230 / 0.68);
         transition: fill 500ms ease;
     }
 
@@ -1673,7 +1673,7 @@ const { stops } = Astro.props
         place-items: center;
         width: 28px;
         height: 28px;
-        border: 1px solid rgb(160 190 255 / 0.28);
+        border: 1px solid rgb(160 190 255 / 0.46);
         border-radius: 50%;
         /* Opaque enough without a backdrop blur, which would be drawn again on every frame of a scroll */
         background: rgb(4 5 26 / 0.88);
@@ -1696,12 +1696,19 @@ const { stops } = Astro.props
         order: -1;
         max-width: 0;
         overflow: hidden;
+        padding: 4px 0;
         font-size: var(--type-small);
         font-weight: var(--weight-medium);
+        line-height: 1.2;
         white-space: nowrap;
+        background: rgb(8 11 40 / 0.94);
+        border: 0 solid rgb(160 190 255 / 0.34);
+        border-radius: var(--corner-round);
+        box-shadow: 0 8px 24px -10px rgb(0 0 0 / 0.9);
         opacity: 0;
         transition:
             max-width var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
+            padding-inline var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
             opacity var(--speed-fast) ease;
     }
 
@@ -1734,7 +1741,8 @@ const { stops } = Astro.props
     .log:hover .log-label,
     .log a:focus-visible .log-label {
         max-width: 280px;
-        padding-right: 2px;
+        padding: 4px 10px;
+        border-width: 1px;
         opacity: 1;
     }
 
@@ -1746,13 +1754,15 @@ const { stops } = Astro.props
        reading at any width */
     .log a[aria-current]:not(:hover, :focus-visible) .log-label {
         max-width: 0;
-        padding-right: 0;
+        padding: 4px 0;
+        border-width: 0;
         opacity: 0;
     }
 
     .log:hover a[aria-current] .log-label {
         max-width: 280px;
-        padding-right: 2px;
+        padding: 4px 10px;
+        border-width: 1px;
         opacity: 1;
     }
 

@@ -72,6 +72,14 @@ export interface DirectMessages<M extends MessageCore = Message> {
      */
     fetch(id: string, options?: RequestOptions): Effect.Effect<DirectMessageChannel, UserOperationFailure>
     /**
+     * Return a private channel from the enabled direct-message cache when present, or fetch it remotely while coalescing
+     * concurrent misses for the same channel ID onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(id: string, options?: RequestOptions): Effect.Effect<DirectMessageChannel, UserOperationFailure>
+    /**
      * Fetch this bot's currently open one-to-one and group conversations.
      * Personal notes are excluded.
      * The list is neither an atomic snapshot nor complete message history.

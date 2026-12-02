@@ -11,6 +11,7 @@ import type * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import type { Attachment, AttachmentDownloadOptions } from "#sdk/attachments"
 import { usedAttachmentStream } from "#sdk/internal/rest"
+import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CacheKind, RequestOptions } from "#sdk/client"
 import type { MemberChunkOptions, MemberChunkQuery } from "#sdk/member-chunks"
 import { ClientClosedError, type ConfigurationError } from "#sdk/errors"
@@ -69,6 +70,16 @@ export const nativeCacheDelete =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (kind: CacheKind, key: string) =>
         owner.deleteCacheEntry(kind, key)
+
+export const nativeCacheExportSnapshot =
+    <M extends MessageCore>(owner: ClientOwner<M>) =>
+    (): CacheSnapshot<M> =>
+        owner.exportCacheSnapshot()
+
+export const nativeCacheImportSnapshot =
+    <M extends MessageCore>(owner: ClientOwner<M>) =>
+    (snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport =>
+        owner.importCacheSnapshot(snapshot, options)
 
 export const nativeMemberChunks =
     <M extends MessageCore>(owner: ClientOwner<M>) =>

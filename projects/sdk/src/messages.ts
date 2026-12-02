@@ -296,21 +296,22 @@ export interface MessageChannelMention {
 }
 
 /** Emoji information supplied beside a message's reaction count.
- * Optional values preserve both null and absence when Fluxer distinguishes them
+ * Fluxer always sends id (null for Unicode emoji). Optional values still preserve both null and absence when older or
+ * custom instances distinguish them
  *
  * @category Messages
  */
 export interface MessageReactionEmoji {
     /** Literal Unicode emoji text or the custom emoji's name */
     readonly name: string
-    /** Custom emoji ID, or null for an explicitly identified Unicode emoji. Absence means the ID field was not supplied */
+    /** Custom emoji ID, or null for an explicitly identified Unicode emoji. Fluxer always sends this field. Absence means an older or custom instance omitted it */
     readonly id?: string | null
     /** Animation flag when supplied, retaining null separately from absence */
     readonly animated?: boolean | null
 }
 
 /** Count of reactions using one emoji when Fluxer supplied this message.
- * This is not a user list or a count that updates after delivery
+ * Fluxer always sends me and emoji.id. This is not a user list or a count that updates after delivery
  *
  * @category Messages
  */
@@ -319,7 +320,7 @@ export interface MessageReactionSummary {
     readonly emoji: MessageReactionEmoji
     /** Nonnegative reaction count reported at observation time */
     readonly count: number
-    /** Whether the observing bot had reacted, when supplied. Null and absence preserve distinct response values */
+    /** Whether the observing bot had reacted. Fluxer always sends this field. Null and absence still preserve distinct values from older or custom instances */
     readonly me?: boolean | null
 }
 
@@ -501,6 +502,8 @@ export const MessageFlags: Readonly<{
      * at most 4,096. Edits and webhook forwards reject it before dispatch
      */
     readonly VoiceMessage: 8192
+    /** Server-managed bit on a StageEnd system message indicating that the stage ended automatically without a moderator ending it */
+    readonly StageEndedAutomatically: 16_777_216
 }> = Object.freeze({
     Crossposted: 1,
     IsCrosspost: 2,
@@ -510,6 +513,7 @@ export const MessageFlags: Readonly<{
     FailedToMentionSomeRolesInThread: 256,
     SuppressNotifications: 4096,
     VoiceMessage: 8192,
+    StageEndedAutomatically: 16_777_216,
 } as const)
 
 /** Fluxer's message types, the values of Message.type, such as `message.type === MessageType.UserJoin`.
@@ -551,6 +555,16 @@ export const MessageType: Readonly<{
      * referencedMessage holds it, or null once it is deleted. Fluxer builds it on read and never stores it
      */
     readonly ThreadStarterMessage: 21
+    /** A notice in a stage channel that a stage went live */
+    readonly StageStart: 27
+    /** A notice in a stage channel that a live stage ended */
+    readonly StageEnd: 28
+    /** A notice in a stage channel that a member became a speaker */
+    readonly StageSpeaker: 29
+    /** A notice in a stage channel that a member raised a hand to speak */
+    readonly StageRaiseHand: 30
+    /** A notice in a stage channel that a live stage's topic changed */
+    readonly StageTopic: 31
 }> = Object.freeze({
     Default: 0,
     RecipientAdd: 1,
@@ -564,6 +578,11 @@ export const MessageType: Readonly<{
     ThreadCreated: 18,
     Reply: 19,
     ThreadStarterMessage: 21,
+    StageStart: 27,
+    StageEnd: 28,
+    StageSpeaker: 29,
+    StageRaiseHand: 30,
+    StageTopic: 31,
 } as const)
 
 /**

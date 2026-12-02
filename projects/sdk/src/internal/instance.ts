@@ -32,7 +32,14 @@ import { readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
 import { createInstanceLinks } from "#sdk/helpers"
-import type { InstanceDomainMigration, InstanceResolveError, ResolvedInstance } from "#sdk/instance"
+import type {
+    InstanceDomainMigration,
+    InstanceLimitFilters,
+    InstanceLimitRule,
+    InstanceLimits,
+    InstanceResolveError,
+    ResolvedInstance,
+} from "#sdk/instance"
 import type { RequestOptions } from "#sdk/client"
 
 const hostedBootstrap = "https://fluxer.com"
@@ -222,11 +229,75 @@ function domainMigration(value: unknown): InstanceDomainMigration | null {
     })
 }
 
+/** Read optional instance limits from discovery: null when omitted, deep-frozen when valid, undefined when malformed */
+function parseLimits(value: unknown): InstanceLimits | null | undefined {
+    if (value === undefined) return null
+    if (
+        !record(value) ||
+        typeof value.version !== "number" ||
+        !Number.isSafeInteger(value.version) ||
+        value.version < 0 ||
+        !Array.isArray(value.traitDefinitions) ||
+        !value.traitDefinitions.every((item) => typeof item === "string") ||
+        !Array.isArray(value.rules) ||
+        typeof value.defaultsHash !== "string"
+    )
+        return undefined
+    const rules: InstanceLimitRule[] = []
+    for (const item of value.rules as readonly unknown[]) {
+        if (!record(item) || typeof item.id !== "string" || !record(item.overrides)) return undefined
+        let filters: InstanceLimitFilters | undefined
+        if (item.filters !== undefined) {
+            if (!record(item.filters)) return undefined
+            const rawTraits = item.filters.traits
+            const rawGuildFeatures = item.filters.guildFeatures
+            if (
+                (rawTraits !== undefined &&
+                    (!Array.isArray(rawTraits) || !rawTraits.every((entry) => typeof entry === "string"))) ||
+                (rawGuildFeatures !== undefined &&
+                    (!Array.isArray(rawGuildFeatures) || !rawGuildFeatures.every((entry) => typeof entry === "string")))
+            )
+                return undefined
+            filters = Object.freeze({
+                ...(rawTraits === undefined ? {} : { traits: Object.freeze([...rawTraits]) }),
+                ...(rawGuildFeatures === undefined ? {} : { guildFeatures: Object.freeze([...rawGuildFeatures]) }),
+            })
+        }
+        const overrides: Record<string, number> = {}
+        for (const [key, limitValue] of Object.entries(item.overrides)) {
+            if (typeof limitValue !== "number" || !Number.isFinite(limitValue)) return undefined
+            Object.defineProperty(overrides, key, {
+                value: limitValue,
+                enumerable: true,
+                writable: false,
+                configurable: false,
+            })
+        }
+        rules.push(
+            Object.freeze({
+                id: item.id,
+                ...(filters === undefined ? {} : { filters }),
+                overrides: Object.freeze(overrides),
+            }),
+        )
+    }
+    return Object.freeze({
+        version: value.version,
+        traitDefinitions: Object.freeze([...value.traitDefinitions]),
+        rules: Object.freeze(rules),
+        defaultsHash: value.defaultsHash,
+    })
+}
+
 function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext | undefined {
     if (!record(value) || !record(value.endpoints)) return undefined
     const apiCodeVersion = value.api_code_version
     if (typeof apiCodeVersion !== "number" || !Number.isSafeInteger(apiCodeVersion) || apiCodeVersion < 0)
         return undefined
+    // Fluxer may omit version on older or development instances, while a present non-string is an invalid document
+    const advertisedVersion = value.version
+    if (advertisedVersion !== undefined && typeof advertisedVersion !== "string") return undefined
+    const version = advertisedVersion ?? null
     const apiPublic = endpoint(value.endpoints.api_public, "http", allowInsecure)
     const gateway = endpoint(value.endpoints.gateway, "ws", allowInsecure)
     const media = endpoint(value.endpoints.media, "http", allowInsecure)
@@ -252,6 +323,8 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
     const advertisedProxyAttachments = value.features.proxy_attachments_through_api
     if (advertisedProxyAttachments !== undefined && typeof advertisedProxyAttachments !== "boolean") return undefined
     const proxyAttachmentsThroughApi = advertisedProxyAttachments ?? false
+    const limits = parseLimits(value.limits)
+    if (limits === undefined) return undefined
     const context: InstanceEndpointContext = Object.freeze({
         apiPublic,
         gateway,
@@ -268,6 +341,7 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
         context,
         value: Object.freeze({
             apiCodeVersion,
+            version,
             endpoints,
             presignedAttachmentUploads: context.presignedAttachmentUploads,
             proxyAttachmentsThroughApi,
@@ -275,6 +349,7 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
             assets: createInstanceAssets(media, staticCdn),
             links: createInstanceLinks(webapp),
             domainMigration: domainMigration(value.domain_migration),
+            limits,
         }),
     })
 }
@@ -669,8 +744,8 @@ export class InstanceResolver {
 }
 
 /** Add Fluxer's required protocol parameters to a validated advertised gateway base */
-export function gatewayUrl(endpoint: string): string {
+export function gatewayUrl(endpoint: string, compress?: "zstd-stream" | false): string {
     const url = new URL(endpoint)
-    url.search = "?v=1&encoding=json"
+    url.search = compress === "zstd-stream" ? "?v=1&encoding=json&compress=zstd-stream&stream=1" : "?v=1&encoding=json"
     return url.href
 }

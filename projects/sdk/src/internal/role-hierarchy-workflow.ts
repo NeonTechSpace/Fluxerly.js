@@ -10,10 +10,12 @@ import { ClientClosedError } from "#sdk/errors"
 import { composedStepFacts } from "#sdk/api-errors"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import type { ClientOwner } from "./client.js"
+import { clientServices } from "./client-registry.js"
 import { failures, mapFailureCause } from "./effect-failures.js"
 import { guildFetch, memberFetch, roleList } from "./guilds.js"
 import { inputId, record } from "./decode/primitives.js"
 import { suspendInput } from "./defects.js"
+import type { ClientLogger } from "./logging.js"
 import { evaluateMemberHierarchy, evaluateRoleManagement } from "./role-hierarchy.js"
 import { validateRequestOptions } from "./request-options.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
@@ -21,8 +23,39 @@ import type { RequestOptions } from "#sdk/client"
 
 type HierarchyOperation = "members.fetchCanManage" | "roles.fetchCanManage"
 
-type HierarchyOwner = Pick<ClientOwner, "guild" | "logical" | "getResource" | "getSelfMember" | "fetchSelfMember"> & {
+export type HierarchyOwner = Pick<
+    ClientOwner,
+    "guild" | "logical" | "getResource" | "getSelfMember" | "fetchSelfMember"
+> & {
     readonly defaultTimeoutMs?: number
+    readonly logging?: Pick<ClientLogger, "provide">
+}
+
+function isHierarchyOwner(value: unknown): value is HierarchyOwner {
+    return (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { guild?: unknown }).guild === "function" &&
+        typeof (value as { getResource?: unknown }).getResource === "function" &&
+        typeof (value as { getSelfMember?: unknown }).getSelfMember === "function" &&
+        typeof (value as { fetchSelfMember?: unknown }).fetchSelfMember === "function" &&
+        typeof (value as { logical?: { now?: unknown } }).logical?.now === "function"
+    )
+}
+
+/** Return the hierarchy owner registered for a public client via clientServices when available */
+export function getClientOwner(client: unknown): HierarchyOwner | undefined {
+    if (typeof client !== "object" || client === null) return undefined
+    const services = clientServices(client)
+    return isHierarchyOwner(services) ? services : undefined
+}
+
+/** Combined actor and bot role-hierarchy results evaluated from one shared set of guild reads */
+export interface CanManageBothResult {
+    /** Whether the invoking actor member outranks the target member */
+    readonly actorCanManage: boolean
+    /** Whether the bot member outranks the target member */
+    readonly botCanManage: boolean
 }
 
 const inputFailure = (operation: HierarchyOperation, failure: InputValidationFailure) =>
@@ -256,6 +289,124 @@ export function fetchCanManage(
                       }),
                   )
                 : manageable
+        })
+    })
+}
+
+/**
+ * Fetches the guild, roles and target member once, plus the invoking actor and bot members, under one shared deadline
+ * (or uses enabled caches when preferCache is true), then evaluates the actor hierarchy first and the bot hierarchy second.
+ * Performs at most 5 HTTP requests instead of 8 when both checks are enabled
+ */
+export function fetchCanManageBoth(
+    owner: HierarchyOwner,
+    input: MemberReference,
+    actorUserId: string,
+    suppliedOptions?: Omit<CanManageOptions, "actorUserId">,
+): Effect.Effect<CanManageBothResult, GuildOperationFailure> {
+    return suspendInput(() => {
+        const member = memberTarget(input)
+        const validActor = inputId(actorUserId)
+        const validOptions = options(suppliedOptions)
+        if (member instanceof InputValidationFailure) return Effect.fail(inputFailure("members.fetchCanManage", member))
+        if (validActor === undefined)
+            return Effect.fail(
+                inputFailure(
+                    "members.fetchCanManage",
+                    inputValidationFailure(
+                        "actorUserId",
+                        "format",
+                        "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        if (validOptions instanceof InputValidationFailure)
+            return Effect.fail(inputFailure("members.fetchCanManage", validOptions))
+        return Effect.gen(function* () {
+            const { preferCache, remote, readGuild, readActor, readRoles } = hierarchyReaders(
+                owner,
+                "members.fetchCanManage",
+                member.guildId,
+                { ...validOptions, actorUserId: validActor },
+            )
+            const readBot = Effect.gen(function* () {
+                return (
+                    (preferCache ? yield* closedBeforeRead(owner.getSelfMember(member.guildId)) : undefined) ??
+                    (yield* remote((budget) => owner.fetchSelfMember(member.guildId, budget)))
+                )
+            })
+            const sameActorAndTarget = validActor === member.userId
+            const readTarget = Effect.gen(function* () {
+                return (
+                    (preferCache ? yield* closedBeforeRead(owner.getResource("members", member)) : undefined) ??
+                    (yield* remote((budget) => owner.guild("members.fetch", () => memberFetch(member), budget)))
+                )
+            })
+            const readMembers = sameActorAndTarget
+                ? Effect.all([readActor, readBot], { concurrency: 2 }).pipe(
+                      Effect.map(([fetchedActor, fetchedBot]) => [fetchedActor, fetchedBot, fetchedActor] as const),
+                  )
+                : Effect.all([readActor, readBot, readTarget], { concurrency: 3 })
+            const [guild, actor, bot, targetMember, roles] = yield* (
+                preferCache
+                    ? Effect.all(
+                          [
+                              readGuild,
+                              readMembers.pipe(
+                                  Effect.flatMap(([fetchedActor, fetchedBot, fetchedTarget]) =>
+                                      readRoles([
+                                          ...fetchedActor.roleIds,
+                                          ...fetchedBot.roleIds,
+                                          ...fetchedTarget.roleIds,
+                                      ]).pipe(
+                                          Effect.map(
+                                              (fetchedRoles) =>
+                                                  [fetchedActor, fetchedBot, fetchedTarget, fetchedRoles] as const,
+                                          ),
+                                      ),
+                                  ),
+                              ),
+                          ],
+                          { concurrency: 2 },
+                      ).pipe(
+                          Effect.map(
+                              ([fetchedGuild, [fetchedActor, fetchedBot, fetchedTarget, fetchedRoles]]) =>
+                                  [fetchedGuild, fetchedActor, fetchedBot, fetchedTarget, fetchedRoles] as const,
+                          ),
+                      )
+                    : Effect.all([readGuild, readMembers, readRoles()], { concurrency: "unbounded" }).pipe(
+                          Effect.map(
+                              ([fetchedGuild, [fetchedActor, fetchedBot, fetchedTarget], fetchedRoles]) =>
+                                  [fetchedGuild, fetchedActor, fetchedBot, fetchedTarget, fetchedRoles] as const,
+                          ),
+                      )
+            ).pipe(
+                mapFailureCause(
+                    failures(GuildOperationError, ClientClosedError),
+                    remoteFailure("members.fetchCanManage"),
+                ),
+            )
+            const actorCanManage = evaluateMemberHierarchy({ guild, actor, target: targetMember, roles })
+            if (actorCanManage === undefined)
+                return yield* Effect.fail(
+                    new GuildOperationError({
+                        operation: "members.fetchCanManage",
+                        reason: "response",
+                        outcome: "unknown",
+                        read: true,
+                    }),
+                )
+            const botCanManage = evaluateMemberHierarchy({ guild, actor: bot, target: targetMember, roles })
+            if (botCanManage === undefined)
+                return yield* Effect.fail(
+                    new GuildOperationError({
+                        operation: "members.fetchCanManage",
+                        reason: "response",
+                        outcome: "unknown",
+                        read: true,
+                    }),
+                )
+            return { actorCanManage, botCanManage }
         })
     })
 }

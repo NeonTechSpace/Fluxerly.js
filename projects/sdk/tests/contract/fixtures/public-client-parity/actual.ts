@@ -28,6 +28,7 @@ export type Paired = {
     Emojis: [Default.Emojis, Native.Emojis]
     Stickers: [Default.Stickers, Native.Stickers]
     Channels: [Default.Channels, Native.Channels]
+    Stages: [Default.Stages, Native.Stages]
     Threads: [Default.Threads, Native.Threads]
     Members: [Default.Members, Native.Members]
     Attachments: [Default.Attachments, Native.Attachments]
@@ -57,6 +58,7 @@ type Exceptions = {
     // Generic over routes with a conditional rest parameter, which the signal normalization cannot map. Both APIs take
     // the same per-route input apart from the default signal, which tests/types/rest-call.ts checks route by route
     RestRequests: "call"
+    OAuthClient: "call"
     Subscription: "close"
 }
 
@@ -74,6 +76,7 @@ type Lookups = {
     ScheduledTask: "close"
     Stickers: "get"
     Users: "get" | "getSelf"
+    Voice: "getRegions" | "getState" | "getGuildStates" | "getChannelStates" | "getUserStates"
 }
 
 // Default operations report cancellation and invalid signals as failures, while native programs use interruption

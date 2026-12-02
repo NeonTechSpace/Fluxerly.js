@@ -404,10 +404,17 @@ export interface AttachmentDownloadOptions {
      * truncating. A buffered download holds that many bytes in memory, so use attachments.stream for large files
      */
     readonly maxBytes: number
-    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery and the GET.
-     * Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
+    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery, any URL refresh and
+     * the GET. Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
      */
     readonly timeoutMs?: number
+    /**
+     * Refresh the attachment URL once with `attachments.refreshUrls` when `attachment.expired` is true before the first
+     * GET, or when the first GET returns HTTP 401, 403 or 404 before any bytes are emitted.
+     * The refreshed URL is revalidated against this instance's trusted attachment paths, then GET is retried once within
+     * the original deadline. Defaults to false
+     */
+    readonly refreshOnExpiry?: boolean
 }
 
 /**

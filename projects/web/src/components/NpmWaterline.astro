@@ -315,7 +315,7 @@ const npmMark =
         background:
             linear-gradient(180deg, rgb(255 255 255 / 0.07), rgb(255 255 255 / 0) 55%),
             rgb(5 7 28 / 0.88);
-        border: 1px solid rgb(170 200 255 / 0.28);
+        border: 1px solid rgb(170 200 255 / 0.44);
         border-radius: var(--corner-medium);
         corner-shape: squircle;
         box-shadow:
@@ -357,7 +357,7 @@ const npmMark =
     }
 
     /* Clear hit layers expand each 32 px button to a 44x44 px touch target without changing its drawn size or overlapping its neighbor */
-    @media (any-pointer: coarse) {
+    @media (max-width: 899px), (any-pointer: coarse) {
         .row .chip .tool-button.pick::after {
             content: "";
             position: absolute;
@@ -691,6 +691,20 @@ const npmMark =
 
         .menu[data-side] .option {
             padding-inline: 7px;
+        }
+    }
+
+    @media (max-width: 599px) {
+        .row {
+            gap: 8px;
+        }
+
+        .chip {
+            padding: 8px 4px 8px 12px;
+        }
+
+        code {
+            padding-right: 4px;
         }
     }
 </style>

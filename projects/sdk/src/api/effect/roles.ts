@@ -18,7 +18,7 @@ import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
  * Interruption waits for owned cleanup but cannot undo write requests already sent. Success is not a gateway acknowledgement.
  * Expected failures use GuildOperationError or ClientClosedError. Defects and interruption retain Cause.
  * Inputs are copied on execution, not Effect construction. Returned roles contain bigint permissions and require explicit JSON conversion.
- * Every remote role mutation accepts AuditedRequestOptions. The fetchAll and fetchCanManage methods reject auditReason
+ * Every remote role mutation accepts AuditedRequestOptions. The fetchAll, getAllOrFetch and fetchCanManage methods reject auditReason
  *
  * @category Roles and permissions
  */
@@ -63,6 +63,14 @@ export interface Roles {
      * This always reads remotely, without pagination or background refresh
      */
     fetchAll(guildId: string, options?: RequestOptions): Effect.Effect<readonly GuildRole[], GuildOperationFailure>
+    /**
+     * Return the community's complete cached role list from roles.getAll when known complete, or fetch it remotely
+     * while coalescing concurrent misses for the same guildId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getAllOrFetch(guildId: string, options?: RequestOptions): Effect.Effect<readonly GuildRole[], GuildOperationFailure>
     /**
      * Check whether the bot, or the member named by options.actorUserId, can manage a target role in the community's role hierarchy.
      * Pass actorUserId to check a moderator who ran a command, such as `{ actorUserId: message.author.id }`.

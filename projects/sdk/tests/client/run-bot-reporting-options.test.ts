@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Logger } from "effect"
+import { Cause, Effect, Exit, Logger, Redacted } from "effect"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { runBot, SdkDefect } from "../../src/index.js"
 import { runBot as runNativeBot } from "../../src/effect.js"
@@ -191,5 +191,54 @@ describe("native runBot independent reporting getters", () => {
         expect(logs.records).toEqual([])
         expect(output).toEqual([])
         expect(process.exitCode).toBeUndefined()
+    })
+
+    test("masks Redacted tokens in pre-creation failure reports and throwing option getters", async () => {
+        const logs = captureLogs()
+        const network = transport()
+        const failure = new Error(`Commands failed for x${token}`, {
+            cause: new Error(`Nested cause for x${token}`),
+        })
+        const { error } = await nativeOutcome({
+            token: Redacted.make(` "${token}" `),
+            logging: logs.logging,
+            transport: network,
+            commands: {
+                prefix: "!",
+                commands: () => {
+                    throw failure
+                },
+            },
+        })
+        expect(error).toMatchObject({ _tag: "ApplicationError", source: "runBot commands", cause: failure })
+        const records = logs.withCode("lifecycle.botFailed")
+        expect(records).toHaveLength(1)
+        expect(JSON.stringify(records)).not.toContain(token)
+        expect(process.exitCode).toBe(1)
+        expectNoTransport(network)
+
+        // Also mask Redacted tokens when the logging getter throws and falls back to the native default logger
+        process.exitCode = undefined
+        const loggingFailure = new Error(`Logging getter failed for x${token}`)
+        const fallback = await nativeOutcome(throwingOption({ token: Redacted.make(token) }, "logging", loggingFailure))
+        expect(fallback.error).toBe(loggingFailure)
+        expect(fallback.output.join("\n")).toContain("Logging getter failed for")
+        expect(fallback.output.join("\n")).not.toContain(token)
+        expect(process.exitCode).toBe(1)
+
+        // A wiped Redacted token fails through reportBotFailure without throwing uncaught inside standaloneBotLogger
+        process.exitCode = undefined
+        const wipedLogs = captureLogs()
+        const wipedToken = Redacted.make(token)
+        Redacted.wipeUnsafe(wipedToken)
+        const wipedOutcome = await nativeOutcome({
+            token: wipedToken,
+            logging: wipedLogs.logging,
+            transport: network,
+        })
+        expect(wipedOutcome.error).toBeInstanceOf(Error)
+        expect(wipedLogs.withCode("lifecycle.botFailed")).toHaveLength(1)
+        expect(process.exitCode).toBe(1)
+        expectNoTransport(network)
     })
 })

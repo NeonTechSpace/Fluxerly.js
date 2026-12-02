@@ -270,4 +270,15 @@ export interface Guilds {
         guildId: string,
         options?: RequestOptions,
     ): ResultAsync<Guild, GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Return a community from the enabled guild cache when present, or fetch it remotely while coalescing concurrent
+     * misses for the same guildId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<Guild, GuildOperationFailure | CancelledError | ConfigurationError>
 }

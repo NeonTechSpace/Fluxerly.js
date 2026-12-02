@@ -122,6 +122,7 @@ function decodeCommonFields(
             value.voice_connection_limit !== null &&
             !int32(value.voice_connection_limit)) ||
         !optionalNullableText(value.rtc_region) ||
+        (value.rtc_p2p !== undefined && typeof value.rtc_p2p !== "boolean") ||
         (value.last_message_id !== undefined && !nullableIdentifier(value.last_message_id)) ||
         (value.last_pin_timestamp !== undefined &&
             value.last_pin_timestamp !== null &&
@@ -152,6 +153,7 @@ function decodeCommonFields(
         ...(value.user_limit === undefined ? {} : { userLimit: value.user_limit }),
         ...(value.voice_connection_limit === undefined ? {} : { voiceConnectionLimit: value.voice_connection_limit }),
         ...(value.rtc_region === undefined ? {} : { rtcRegion: value.rtc_region }),
+        ...(value.rtc_p2p === undefined ? {} : { rtcP2p: value.rtc_p2p }),
         ...(value.last_message_id === undefined ? {} : { lastMessageId: value.last_message_id }),
         ...(value.last_pin_timestamp === undefined ? {} : { lastPinTimestamp: value.last_pin_timestamp }),
         ...(permissionOverwrites === undefined ? {} : { permissionOverwrites }),
@@ -313,9 +315,11 @@ export function decodeGuildChannel(value: unknown): GuildChannel | undefined {
     const decoded = decodeCommonFields(value)
     if (!decoded) return undefined
     const type = value.type as number
-    // Fluxer sends last_pin_timestamp on forum and media channels, which hold no messages, so their shapes leave it out
+    // Fluxer sends last_pin_timestamp on forum and media channels, which hold no messages, and rtc_p2p on stage
+    // channels, which never use peer-to-peer media, so those shapes leave them out
     const { lastPinTimestamp: _lastPinTimestamp, ...withoutPins } = decoded
-    const common = forumTypes.has(type) ? withoutPins : decoded
+    const { rtcP2p: _rtcP2p, ...withoutP2p } = decoded
+    const common = forumTypes.has(type) ? withoutPins : type === ChannelType.Stage ? withoutP2p : decoded
     const specific = threadTypes.has(type)
         ? decodeThreadFields(value, type)
         : forumTypes.has(type)

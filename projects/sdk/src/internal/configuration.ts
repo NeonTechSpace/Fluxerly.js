@@ -8,7 +8,9 @@ import * as Redacted from "effect/Redacted"
 import * as Schedule from "effect/Schedule"
 import { ConfigurationError } from "#sdk/errors"
 import type { MessageCacheSettings, ResourceCacheSettings } from "#sdk/cache"
-import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
+import type { CacheSnapshotSyncOptions } from "#sdk/cache-snapshot"
+import type { Message, MessageCore, MessageField, MessageFields, SelectedMessage } from "#sdk/messages"
+import { cacheSnapshotSyncConfiguration } from "./cache-snapshot.js"
 import {
     createGatewayMessageDecoder,
     createMessageDecoder,
@@ -59,7 +61,10 @@ const cacheKinds = [
     "directMessages",
     "emojis",
     "stickers",
+    "voiceStates",
 ] as const
+
+const cacheOptionKeys = [...cacheKinds, "snapshotStore"] as const
 
 /** Settings of one cache */
 const budgetKeys: readonly string[] = ["maxEntries", "maxBytes", "maxAgeMs"]
@@ -72,10 +77,10 @@ function cacheConfiguration<M extends MessageCore = Message>(
         return new ConfigurationError("cache", "Cache settings must be an object", {
             hint: "Pass an object keyed by cache kind, enabling each with true or { maxEntries, maxBytes, maxAgeMs }",
         })
-    const unsupportedKind = Object.keys(value).find((key) => !(cacheKinds as readonly string[]).includes(key))
+    const unsupportedKind = Object.keys(value).find((key) => !(cacheOptionKeys as readonly string[]).includes(key))
     if (unsupportedKind !== undefined)
         return new ConfigurationError("cache", `Unsupported cache setting ${JSON.stringify(unsupportedKind)}`, {
-            hint: unsupportedKeyHint(unsupportedKind, cacheKinds, "settings"),
+            hint: unsupportedKeyHint(unsupportedKind, cacheOptionKeys, "settings"),
         })
     const messages = value.messages
     if (messages === undefined || messages === false) return undefined
@@ -120,6 +125,7 @@ type ResourceSettings = ResourceConfiguration & {
     channels?: Required<ResourceCacheSettings>
     users?: Required<ResourceCacheSettings>
     directMessages?: Required<ResourceCacheSettings>
+    voiceStates?: Required<ResourceCacheSettings>
 }
 
 function resourceConfiguration(value: unknown): ResourceSettings | ConfigurationError {
@@ -134,6 +140,7 @@ function resourceConfiguration(value: unknown): ResourceSettings | Configuration
         "directMessages",
         "emojis",
         "stickers",
+        "voiceStates",
     ] as const) {
         const input = value[kind]
         if (input === undefined || input === false) continue
@@ -191,6 +198,9 @@ export interface Configuration<M extends MessageCore = Message> {
     readonly resourceCache: ResourceConfiguration
     readonly channelCache: Required<ResourceCacheSettings> | undefined
     readonly userCache: Pick<ResourceSettings, "users" | "directMessages">
+    readonly voiceStateCache: Required<ResourceCacheSettings> | undefined
+    readonly cacheSnapshot: CacheSnapshotSyncOptions | undefined
+    readonly messageFields: readonly MessageField[] | null
     /** Fixed plan, or auto until the first connect computes it */
     readonly sharding: ShardPlan | "auto"
     /** Whether a 4011 (sharding required) closure moves to a larger automatic plan: For "auto" and omitted settings */
@@ -289,19 +299,20 @@ export const missingTokenMessage = "The bot token is missing or empty"
 /** Normalize a configured token: Trim whitespace and one layer of matching quotes, which .env files often add.
  * Returns a ConfigurationError that never includes the value when the token is missing or carries an auth scheme
  */
-export function normalizeToken(token: unknown): string | ConfigurationError {
+export function normalizeToken(token: unknown, native = false): string | ConfigurationError {
     const missing = () =>
         new ConfigurationError("token", missingTokenMessage, {
             hint: "Pass the bot token in the token option. In a project created by fluxerly init, set FLUXER_BOT_TOKEN in the .env file that init wrote. Otherwise set the token's environment variable for the process that starts the bot, or start it with node --env-file=.env bot.js. Check that .env is in the current folder and is not saved as .env.txt",
         })
-    if (token === undefined) return missing()
-    if (typeof token !== "string")
+    const raw = native && Redacted.isRedacted(token) ? Redacted.value(token) : token
+    if (raw === undefined) return missing()
+    if (typeof raw !== "string")
         return new ConfigurationError(
             "token",
-            `The bot token must be a string, not ${token === null ? "null" : Array.isArray(token) ? "an array" : `a value of type ${typeof token}`}`,
-            { hint: "Pass the bot token as a string" },
+            `The bot token must be a string, not ${raw === null ? "null" : Array.isArray(raw) ? "an array" : `a value of type ${typeof raw}`}`,
+            { hint: native ? "Pass the bot token as a string or Redacted string" : "Pass the bot token as a string" },
         )
-    let value = token.trim()
+    let value = raw.trim()
     if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0])
         value = value.slice(1, -1).trim()
     if (value.length === 0) return missing()
@@ -338,7 +349,7 @@ export function validateConfiguration<F extends MessageFields | undefined = unde
                     hint: unsupportedKeyHint(unsupported, supported),
                 }),
             )
-        const token = normalizeToken(option("token"))
+        const token = normalizeToken(option("token"), native)
         if (token instanceof ConfigurationError) return Effect.fail(token)
         const onError = option("onError")
         if (onError !== undefined && typeof onError !== "function")
@@ -362,7 +373,17 @@ export function validateConfiguration<F extends MessageFields | undefined = unde
         if (cache instanceof ConfigurationError) return Effect.fail(cache)
         const resourceCache = readCaller(() => resourceConfiguration(cacheInput))
         if (resourceCache instanceof ConfigurationError) return Effect.fail(resourceCache)
-        const { channels: channelCache, users, directMessages, ...guildResourceCache } = resourceCache
+        const cacheSnapshot = readCaller(() =>
+            record(cacheInput) ? cacheSnapshotSyncConfiguration(cacheInput.snapshotStore) : undefined,
+        )
+        if (cacheSnapshot instanceof ConfigurationError) return Effect.fail(cacheSnapshot)
+        const {
+            channels: channelCache,
+            users,
+            directMessages,
+            voiceStates: voiceStateCache,
+            ...guildResourceCache
+        } = resourceCache
         const logging = readLogging(option, token, native)
         if (logging instanceof ConfigurationError) return Effect.fail(logging)
         const shardingInput = option("sharding")
@@ -374,6 +395,7 @@ export function validateConfiguration<F extends MessageFields | undefined = unde
             ...(channelCache ? (["channels"] as const) : []),
             ...(users ? (["users"] as const) : []),
             ...(directMessages ? (["directMessages"] as const) : []),
+            ...(voiceStateCache ? (["voiceStates"] as const) : []),
         ]
         const gatewayInput = option("gateway")
         const gateway = readCaller(() => gatewayConfiguration(gatewayInput, cacheKinds))
@@ -396,6 +418,9 @@ export function validateConfiguration<F extends MessageFields | undefined = unde
             resourceCache: guildResourceCache,
             channelCache,
             userCache: { ...(users ? { users } : {}), ...(directMessages ? { directMessages } : {}) },
+            voiceStateCache,
+            cacheSnapshot,
+            messageFields: selectedFields ? Object.freeze([...selectedFields]) : null,
             token: Redacted.make(token),
             startupTimeoutMs: timeout ?? defaultConnectionAttemptMs,
             startupIdentifyWaitMs: timeout === undefined ? defaultIdentifyWaitMs : 0,

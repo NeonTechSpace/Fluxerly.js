@@ -71,6 +71,10 @@ export class EventSource<A = Message> {
     get pendingCount() {
         return this.#pending.length
     }
+    /** UTF-8 bytes of received frames waiting in this source's queue */
+    get pendingBytes() {
+        return this.#bytes
+    }
 
     /** Events of this key waiting in the queue, not counting one that started */
     waitingFor(key: string): number {
@@ -404,11 +408,12 @@ export class EventSource<A = Message> {
         })
     }
 
-    next(): Effect.Effect<A | null, EventReadError> {
-        return Effect.uninterruptibleMask((restore): Effect.Effect<A | null, EventReadError> => {
+    /** Read the next delivery with its shard, session epoch, receipt, byte size and previous snapshot, enforcing one pending read at a time */
+    nextDelivery(): Effect.Effect<Delivery<A> | null, EventReadError> {
+        return Effect.uninterruptibleMask((restore): Effect.Effect<Delivery<A> | null, EventReadError> => {
             if (this.#reading) return Effect.fail(new EventReadBusyError())
             this.#reading = true
-            return restore(this.take()).pipe(
+            return restore(this.takeDelivery()).pipe(
                 Effect.ensuring(
                     Effect.sync(() => {
                         this.#reading = false
@@ -416,6 +421,10 @@ export class EventSource<A = Message> {
                 ),
             )
         })
+    }
+
+    next(): Effect.Effect<A | null, EventReadError> {
+        return Effect.map(this.nextDelivery(), (delivery) => (delivery === null ? null : delivery.message))
     }
 }
 
@@ -479,6 +488,13 @@ export function emptyEventSources<M extends MessageCore>(): EventSourceMap<M> {
         callCreate: new Set(),
         callUpdate: new Set(),
         callDelete: new Set(),
+        forumUnreads: new Set(),
+        stageInstanceCreate: new Set(),
+        stageInstanceUpdate: new Set(),
+        stageInstanceDelete: new Set(),
+        stageCountsUpdate: new Set(),
+        stageVoiceStatesSync: new Set(),
+        voiceJoinQueued: new Set(),
         raw: new Set(),
         gatewayError: new Set(),
     }

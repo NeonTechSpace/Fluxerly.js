@@ -1,0 +1,14 @@
+fluxerly [owner]> !ping
+bot [1000000000000000010]: Pong!
+fluxerly [owner]> :persona member
+Switched persona to member
+fluxerly [member]> !ban @alex
+bot [1000000000000000011]: Using this command requires these permissions: Ban members
+fluxerly [member]> :react last 👍
+Reaction add 👍 on 1000000000000000011 as member
+fluxerly [member]> :fault 429
+Armed one-shot HTTP 429 fault (Retry-After: 0.35s) on the next message send
+fluxerly [member]> !ping
+bot [1000000000000000012]: Pong!
+fluxerly [member]> :export bot.test.ts
+Exported test file to bot.test.ts

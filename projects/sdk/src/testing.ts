@@ -53,23 +53,29 @@ import { installTestBot, type BotOptions } from "./api/default/bot.js"
 import { clientServices } from "./internal/client-registry.js"
 import type { CommandArgumentSchema } from "./command-arguments.js"
 import type { GatewayErrorData } from "./gateway-payloads.js"
-import { ConfigurationError } from "./errors.js"
+import { ApplicationError, ConfigurationError, SdkDefect } from "./errors.js"
 import { attachCreationClock } from "./internal/client.js"
+import { throwIfErr } from "./internal/failures.js"
 import { checkTestOptionKeys, clientWork, defaultTestSettingKeys, TestHarness } from "./internal/testing/harness.js"
 import { ManualClock } from "./internal/testing/manual-clock.js"
 import { botOptionKeys } from "./internal/bot-runner.js"
 import type {
     TestDisconnectOptions,
     TestEmitOptions,
+    TestGateway,
     TestGatewayCommand,
+    TestReactOptions,
+    TestReactionTarget,
     TestRequest,
     TestRest,
     TestSayOptions,
     TestSettings,
     TestWaitOptions,
+    TestWorld,
 } from "./internal/testing/types.js"
 import type { Fixtures, WireMessage } from "./internal/testing/fixtures.js"
 
+export { createTestWorld } from "./internal/testing/world.js"
 export {
     createFixtures,
     fixtures,
@@ -91,6 +97,16 @@ export {
     type WireVoiceSignal,
 } from "./internal/testing/fixtures.js"
 export type {
+    TestGateway,
+    TestGatewayCommand,
+    TestGatewayCommandControls,
+    TestGatewayCommandHandler,
+    TestGatewayCommandMatcher,
+    TestGatewayRoute,
+    TestPersona,
+    TestPersonaName,
+    TestReactOptions,
+    TestReactionTarget,
     TestRequest,
     TestRequestFile,
     TestRequestMatcher,
@@ -98,11 +114,18 @@ export type {
     TestResponse,
     TestRest,
     TestRoute,
+    TestWorld,
+    TestWorldApplication,
+    TestWorldDmChannel,
+    TestWorldHandledEvent,
+    TestWorldInstallOptions,
+    TestWorldOptions,
+    TestWorldReactionState,
+    TestWorldRestTarget,
 } from "./internal/testing/types.js"
 export type {
     TestDisconnectOptions,
     TestEmitOptions,
-    TestGatewayCommand,
     TestSayOptions,
     TestSettings,
     TestWaitOptions,
@@ -156,6 +179,10 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
     readonly fixtures: Fixtures
     /** Register the HTTP responses the fake Fluxer API returns */
     readonly rest: TestRest
+    /** Intercept and answer client gateway commands sent to the test gateway */
+    readonly gateway: TestGateway
+    /** Attached seeded test world when created with the world option, otherwise undefined */
+    readonly world: TestWorld | undefined
     /**
      * Connect the client to the test gateway and resolve once every shard it owns is READY, like client.connect.
      * Calling it again while connected resolves without opening another socket. With gateway.ignoredEvents set to "auto",
@@ -332,7 +359,14 @@ function openTestClient(options: TestClientOptions<MessageFields | undefined>): 
     const test = Object.freeze({
         client,
         fixtures: harness.fixtures,
-        rest: Object.freeze({ respond: harness.http.respond.bind(harness.http) }),
+        rest: Object.freeze({
+            respond: harness.http.respond.bind(harness.http),
+            respondOnce: harness.http.respondOnce.bind(harness.http),
+        }),
+        gateway: Object.freeze({
+            onCommand: harness.gateway.onCommand.bind(harness.gateway),
+        }),
+        world: harness.world,
         ready: async (options?: OperationOptions) => {
             const connected = await client.connect(options)
             if (connected.isErr()) throw connected.error
@@ -375,7 +409,7 @@ export type TestBotOptions<
     }
 
 /**
- * A test client running a bot written for runBot, with say to talk to the bot as a user would
+ * A test client running a bot written for runBot, with say and react to send user messages and reactions to the bot
  *
  * @category Testing
  */
@@ -387,8 +421,9 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      * fields the automatic reply echoes, so it shows what the bot sent even when a rest.respond handler answered,
      * including a send that handler rejected.
      * Edits, reactions and other requests are not included, and remain visible through requests().
-     * The message comes from the fixture set's default human author in its default channel and community, and
-     * options.message replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
+     * The message comes from the fixture set's default human author in its default channel and community, or from the
+     * selected world persona when options.persona is passed (which requires an attached world). The options.message
+     * field replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
      * without form feed (U+000C) or U+202E and with surrounding whitespace trimmed, so "!ping " arrives as "!ping".
      * Use emit with fixtures.message to deliver content unchanged.
      * With the manual clock, say also resolves once the bot can continue only when the clock moves, as advance does at
@@ -415,20 +450,34 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      * ```
      */
     say(content: string, options?: TestSayOptions): Promise<readonly WireMessage[]>
+    /**
+     * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
+     * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
+     * does, and resolve with the messages the bot sent meanwhile in send order. Call ready first.
+     * Accepts a Unicode emoji such as "👍", "name:id", "<:name:id>" or "<a:name:id>".
+     * Passing options.persona requires an attached world and uses that persona's account, membership and default
+     * channel. Like idle and say, react has no deadline unless options.timeoutMs is set, then rejects with
+     * TestTimeoutError when the bot is still busy after it, and rejects with ClientClosedError after shutdown.
+     * Invalid targets, emojis or options throw ConfigurationError
+     */
+    react(target: TestReactionTarget, emoji: string, options?: TestReactOptions): Promise<readonly WireMessage[]>
 }
 
 /**
- * Create a test client that runs a bot written for runBot: Its events, ignoreBots setting, commands and setup callback,
- * with the same handler contexts, delivery defaults and command router as runBot. Handlers and commands are registered at once,
- * and ready runs setup before connecting, as runBot does, so a test drives the bot exactly as Fluxer would.
- * The setup signal aborts when shutdown starts.
- * It returns the controls of createTestClient plus say, and shutdown or `await using` cleans it up. Automatic gateway
+ * Create a test client that runs a bot written for runBot: Its events, ignoreBots setting, commands, setup callback
+ * and teardown callback, with the same handler contexts, delivery defaults and command router as runBot. Handlers and
+ * commands are registered at once, and ready runs setup before connecting, as runBot does, so a test drives the bot
+ * exactly as Fluxer would.
+ * The setup signal aborts when shutdown starts, and teardown runs once after client shutdown finishes.
+ * It returns the controls of createTestClient plus say and react, and shutdown or `await using` cleans it up. Automatic gateway
  * filtering sees the bot's handlers, commands and setup registrations, and emit rejects dispatches that list suppresses
  *
  * @remarks
  * Invalid options throw ConfigurationError, as runBot does, and a commands register callback that throws throws its
  * ApplicationError. A failed setup rejects ready with ApplicationError whose source is "runBot setup", and setup runs
- * at most once however often ready is called. The runBot supervision of a stopped subscription does not apply in tests
+ * at most once however often ready is called. A failed teardown rejects shutdown with ApplicationError whose source is
+ * "runBot teardown", without hiding an earlier shutdown failure or defect. The runBot supervision of a stopped
+ * subscription does not apply in tests
  *
  * @example
  * ```ts
@@ -464,6 +513,7 @@ export function createTestBot<
         ignoreBots,
         commands,
         setup,
+        teardown,
         token,
         signal: _signal,
         processSignals: _processSignals,
@@ -471,6 +521,8 @@ export function createTestBot<
         drainMs: _drainMs,
         ...clientOptions
     } = options
+    if (teardown !== undefined && typeof teardown !== "function")
+        throw new ConfigurationError("teardown", 'The option "teardown" must be a function')
     const { test, harness } = openTestClient({
         ...clientOptions,
         ...(token === undefined ? {} : { token }),
@@ -493,13 +545,53 @@ export function createTestBot<
         await setupDone
         await test.ready(readyOptions)
     }
-    const shutdown = () => {
+    let teardownDone: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> | undefined
+    let teardownReported = false
+    const shutdown = async () => {
         stopping.abort()
-        return test.shutdown()
+        let shutdownError: unknown
+        let hasShutdownError = false
+        try {
+            await test.shutdown()
+        } catch (error) {
+            shutdownError = error
+            hasShutdownError = true
+        }
+        if (teardown !== undefined) {
+            teardownDone ??= (async () => {
+                try {
+                    throwIfErr(await (teardown as unknown as (client: Client<Message>) => unknown)(test.client))
+                    return { ok: true as const }
+                } catch (error) {
+                    return {
+                        ok: false as const,
+                        error: error instanceof SdkDefect ? error : new ApplicationError("runBot teardown", error),
+                    }
+                }
+            })()
+            const outcome = await teardownDone
+            if (hasShutdownError) {
+                teardownReported = true
+                throw shutdownError
+            }
+            if (!outcome.ok && !teardownReported) {
+                teardownReported = true
+                throw outcome.error
+            }
+            return
+        }
+        if (hasShutdownError) throw shutdownError
     }
     const say = (content: string, sayOptions?: TestSayOptions) =>
         harness.say(clientWork(test.client), content, sayOptions)
-    return Object.freeze({ ...test, ready, say, shutdown, [Symbol.asyncDispose]: shutdown }) as unknown as TestBot<
-        SelectedMessage<F>
-    >
+    const react = (target: TestReactionTarget, emoji: string, reactOptions?: TestReactOptions) =>
+        harness.react(clientWork(test.client), { target, emoji, options: reactOptions })
+    return Object.freeze({
+        ...test,
+        ready,
+        say,
+        react,
+        shutdown,
+        [Symbol.asyncDispose]: shutdown,
+    }) as unknown as TestBot<SelectedMessage<F>>
 }

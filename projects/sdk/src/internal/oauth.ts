@@ -8,9 +8,11 @@ import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import type {
     OAuthAuthorizationInput,
+    OAuthCallInput,
     OAuthCodeExchangeInput,
     OAuthConfig,
     OAuthAuthorization,
@@ -21,10 +23,13 @@ import type {
     OAuthOperationError,
     OAuthRequestInput,
     OAuthRequestResponse,
+    OAuthRestRoute,
+    OAuthRestRouteResponse,
     OAuthTokens,
 } from "#sdk/oauth"
 import { OAuthOperationError as OAuthError, oauthCredential } from "#sdk/oauth"
 import { loggingConfiguration, type ClientLogger } from "#sdk/internal/logging"
+import { emitObservation, setObserver } from "#sdk/internal/observer"
 import type * as Context from "effect/Context"
 import { apiErrorDetail, unrecognizedProviderCode } from "#sdk/api-errors"
 import { ClientClosedError, ConfigurationError, ConnectionError, RateLimitError } from "#sdk/errors"
@@ -35,16 +40,27 @@ import { validateRequestOptions } from "#sdk/internal/request-options"
 import { callerRouteTemplate } from "#sdk/internal/rate-limits"
 import { failures, mapFailureCause, TransportError, withDeadline } from "#sdk/internal/effect-failures"
 import { nowMs } from "#sdk/internal/clock"
-import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
+import {
+    defaultHttpTransport,
+    defaultUserAgent,
+    platformHttpTransport,
+    userAgentMaxLength,
+    validUserAgent,
+    withUserAgent,
+    type HttpTransport,
+} from "#sdk/internal/transport/index"
 import { InstanceResolver, instanceConfiguration } from "#sdk/internal/instance"
+import { decodeGuild, decodeRoles } from "#sdk/internal/guilds"
 import { guildList } from "#sdk/internal/guild-lifecycle"
+import { decodeUser } from "#sdk/internal/users"
 import { fieldsOnce, identifier, inputId, int32, record } from "#sdk/internal/decode/primitives"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
-import { failingFieldPath } from "#sdk/internal/decode/trace"
+import { failingFieldPath, rejectCheck } from "#sdk/internal/decode/trace"
 import { readCaller, suspendInput, suspendMarked } from "#sdk/internal/defects"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
-import type { GuildListQuery, GuildListSummary } from "#sdk/guilds"
+import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
+import type { User } from "#sdk/users"
 import {
     InputValidationFailure,
     inputValidationFailure,
@@ -279,8 +295,18 @@ function introspection(value: unknown): OAuthIntrospection | undefined {
 }
 
 /** The input failure for an unsupported key in an OAuth input object */
-function unsupportedInput(operation: OAuthOperation, failure: InputValidationFailure): OAuthOperationError {
-    return new OAuthError({ operation, reason: "input", outcome: "notDispatched", inputValidation: failure.detail })
+function unsupportedInput(
+    operation: OAuthOperation,
+    failure: InputValidationFailure,
+    read?: boolean,
+): OAuthOperationError {
+    return new OAuthError({
+        operation,
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: failure.detail,
+        read,
+    })
 }
 
 function inputError(
@@ -294,6 +320,21 @@ function inputError(
         reason: "input",
         outcome: "notDispatched",
         inputValidation: inputValidationFailure(path, constraint, explanation).detail,
+    })
+}
+
+function requestInputError(
+    path: string,
+    constraint: InputValidationConstraint,
+    explanation: string,
+    read: boolean,
+): OAuthOperationError {
+    return new OAuthError({
+        operation: "oauth.request",
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: inputValidationFailure(path, constraint, explanation).detail,
+        read,
     })
 }
 
@@ -390,56 +431,55 @@ const forbiddenRequestHeaders = new Set([
 const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const headerUnsafeValuePattern = /[\r\n\0]/
 
-function validateRequestHeaders(rawHeaders: unknown, hasBody: boolean): Record<string, string> | OAuthOperationError {
+function validateRequestHeaders(
+    rawHeaders: unknown,
+    hasBody: boolean,
+    read: boolean,
+): Record<string, string> | OAuthOperationError {
     const headers: Record<string, string> = {}
     if (rawHeaders === undefined) return headers
     if (!record(rawHeaders))
-        return inputError(
-            "oauth.request",
-            "headers",
-            "type",
-            "OAuth request headers must be an object of string values",
-        )
+        return requestInputError("headers", "type", "OAuth request headers must be an object of string values", read)
     const seen = new Set<string>()
     for (const [name, value] of Object.entries(rawHeaders)) {
         if (!headerNamePattern.test(name))
-            return inputError(
-                "oauth.request",
+            return requestInputError(
                 "headers",
                 "format",
                 "OAuth request header names must be valid HTTP header tokens",
+                read,
             )
         const lower = name.toLowerCase()
         if (seen.has(lower))
-            return inputError(
-                "oauth.request",
+            return requestInputError(
                 "headers",
                 "unique",
                 "OAuth request headers must not repeat a header name with different casing",
+                read,
             )
         seen.add(lower)
         if (forbiddenRequestHeaders.has(lower))
-            return inputError(
-                "oauth.request",
+            return requestInputError(
                 "headers",
                 "allowedValue",
                 "Reserved request headers such as Authorization, Cookie and Host are managed by the SDK and cannot be overridden",
+                read,
             )
         if (hasBody && lower === "content-type")
-            return inputError(
-                "oauth.request",
+            return requestInputError(
                 "headers",
                 "relationship",
                 "OAuth request headers cannot set Content-Type when body is provided",
+                read,
             )
         if (typeof value !== "string")
-            return inputError("oauth.request", "headers", "type", "OAuth request header values must be strings")
+            return requestInputError("headers", "type", "OAuth request header values must be strings", read)
         if (headerUnsafeValuePattern.test(value))
-            return inputError(
-                "oauth.request",
+            return requestInputError(
                 "headers",
                 "format",
                 "OAuth request header values must not contain CR, LF or NUL characters",
+                read,
             )
         headers[lower] = value
     }
@@ -745,6 +785,7 @@ export class OAuthOwner {
                     "channelId",
                     "permissions",
                     "disableGuildSelect",
+                    "prompt",
                 ],
                 "input",
                 "the OAuth authorization input",
@@ -874,6 +915,16 @@ export class OAuthOwner {
                         "The option disableGuildSelect must be a boolean",
                     ),
                 )
+            const prompt = input.prompt
+            if (prompt !== undefined && prompt !== "consent" && prompt !== "none")
+                return Effect.fail(
+                    inputError(
+                        "oauth.authorizationUrl",
+                        "prompt",
+                        "allowedValue",
+                        'OAuth prompt must be "consent" or "none"',
+                    ),
+                )
             const request = {
                 redirectUri: redirect.authorize,
                 scopes: Object.freeze(scopes),
@@ -883,6 +934,7 @@ export class OAuthOwner {
                 channelId,
                 permissions,
                 disableGuildSelect,
+                prompt,
             }
             return this.#run("oauth.authorizationUrl", options, (_api, webapp) =>
                 Effect.sync(() => {
@@ -901,6 +953,7 @@ export class OAuthOwner {
                     if (request.permissions !== undefined) query.set("permissions", request.permissions.toString())
                     if (request.disableGuildSelect !== undefined)
                         query.set("disable_guild_select", String(request.disableGuildSelect))
+                    if (request.prompt !== undefined) query.set("prompt", request.prompt)
                     url.search = query.toString()
                     return url.toString()
                 }),
@@ -944,16 +997,20 @@ export class OAuthOwner {
             ).pipe(
                 Effect.onExit((exit) =>
                     Effect.withFiber((fiber) =>
-                        Effect.sync(() =>
-                            this.#logRequest(
-                                init.method ?? "GET",
-                                settings?.logRoute ?? path.split("?")[0]!,
-                                seen.status,
-                                seen.durationMs ?? Math.round(nowMs(clock) - started),
-                                exit,
-                                fiber.context,
-                            ),
-                        ),
+                        Effect.sync(() => {
+                            const method = init.method ?? "GET"
+                            const route = settings?.logRoute ?? path.split("?")[0]!
+                            const durationMs = seen.durationMs ?? Math.round(nowMs(clock) - started)
+                            emitObservation(this.logging, {
+                                type: "rest",
+                                method,
+                                route,
+                                status: seen.status,
+                                durationMs,
+                                attempt: 1,
+                            })
+                            this.#logRequest(method, route, seen.status, durationMs, exit, fiber.context)
+                        }),
                     ),
                 ),
             )
@@ -1347,6 +1404,37 @@ export class OAuthOwner {
         )
     }
 
+    fetchUser(
+        accessToken: string,
+        options?: RequestOptions,
+    ): Effect.Effect<User, OAuthOperationError | ClientClosedError> {
+        if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
+            return Effect.fail(
+                inputError(
+                    "oauth.fetchUser",
+                    "accessToken",
+                    "format",
+                    "Access token must be a non-empty string without CR, LF or NUL characters",
+                ),
+            )
+        return this.#run(
+            "oauth.fetchUser",
+            options,
+            (api, _webapp, _secret, progress) =>
+                this.#request(
+                    "oauth.fetchUser",
+                    `${api}/v1`,
+                    "/users/@me",
+                    { method: "GET", headers: { authorization: `Bearer ${accessToken}` } },
+                    decodeUser,
+                    progress,
+                    false,
+                    { read: true, logRoute: "/users/@me" },
+                ),
+            true,
+        )
+    }
+
     fetchAuthorization(
         accessToken: string,
         options?: RequestOptions,
@@ -1406,6 +1494,97 @@ export class OAuthOwner {
                     request.decode,
                     progress,
                 ),
+            )
+        })
+    }
+
+    fetchGuild(
+        accessToken: string,
+        rawGuildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<Guild, OAuthOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
+                return Effect.fail(
+                    inputError(
+                        "oauth.fetchGuild",
+                        "accessToken",
+                        "format",
+                        "Access token must be a non-empty string without CR, LF or NUL characters",
+                    ),
+                )
+            const guildId = inputId(rawGuildId)
+            if (guildId === undefined)
+                return Effect.fail(
+                    inputError(
+                        "oauth.fetchGuild",
+                        "guildId",
+                        "format",
+                        "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                )
+            return this.#run(
+                "oauth.fetchGuild",
+                options,
+                (api, _webapp, _secret, progress) =>
+                    this.#request(
+                        "oauth.fetchGuild",
+                        `${api}/v1`,
+                        `/guilds/${guildId}`,
+                        { method: "GET", headers: { authorization: `Bearer ${accessToken}` } },
+                        (body) => {
+                            const guild = decodeGuild(body)
+                            return guild === undefined || guild.id === guildId ? guild : rejectCheck("targetMismatch")
+                        },
+                        progress,
+                        false,
+                        { read: true, logRoute: "/guilds/:id" },
+                    ),
+                true,
+            )
+        })
+    }
+
+    fetchGuildRoles(
+        accessToken: string,
+        rawGuildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<readonly GuildRole[], OAuthOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
+                return Effect.fail(
+                    inputError(
+                        "oauth.fetchGuildRoles",
+                        "accessToken",
+                        "format",
+                        "Access token must be a non-empty string without CR, LF or NUL characters",
+                    ),
+                )
+            const guildId = inputId(rawGuildId)
+            if (guildId === undefined)
+                return Effect.fail(
+                    inputError(
+                        "oauth.fetchGuildRoles",
+                        "guildId",
+                        "format",
+                        "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                )
+            return this.#run(
+                "oauth.fetchGuildRoles",
+                options,
+                (api, _webapp, _secret, progress) =>
+                    this.#request(
+                        "oauth.fetchGuildRoles",
+                        `${api}/v1`,
+                        `/guilds/${guildId}/roles`,
+                        { method: "GET", headers: { authorization: `Bearer ${accessToken}` } },
+                        (body) => decodeRoles(body, guildId),
+                        progress,
+                        false,
+                        { read: true, logRoute: "/guilds/:id/roles" },
+                    ),
+                true,
             )
         })
     }
@@ -1473,21 +1652,38 @@ export class OAuthOwner {
         options?: RequestOptions,
     ): Effect.Effect<OAuthRequestResponse<T>, OAuthOperationError | ClientClosedError> {
         return suspendInput(() => {
-            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
+            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken)) {
+                let isRead = false
+                if (record(input)) {
+                    try {
+                        isRead = input.method === "GET"
+                    } catch {
+                        // allow-silent: Invalid accessToken already fails input validation, so an unreadable input.method keeps read false
+                    }
+                }
                 return Effect.fail(
-                    inputError(
-                        "oauth.request",
+                    requestInputError(
                         "accessToken",
                         "format",
                         "Access token must be a non-empty string without CR, LF or NUL characters",
+                        isRead,
                     ),
                 )
+            }
             if (!record(input))
                 return Effect.fail(
                     inputError("oauth.request", "input", "type", "OAuth request input must be an object"),
                 )
             const unsupported = unsupportedKeyFailure(input, requestInputKeys, "input", "the OAuth request")
-            if (unsupported) return Effect.fail(unsupportedInput("oauth.request", unsupported))
+            if (unsupported) {
+                let isRead = false
+                try {
+                    isRead = input.method === "GET"
+                } catch {
+                    // allow-silent: Unsupported input keys already fail input validation, so an unreadable input.method keeps read false
+                }
+                return Effect.fail(unsupportedInput("oauth.request", unsupported, isRead))
+            }
             const field = fieldsOnce(input)
             const method = field("method")
             if (typeof method !== "string" || !(requestMethods as readonly string[]).includes(method))
@@ -1562,7 +1758,7 @@ export class OAuthOwner {
                         }),
                     )
             }
-            const validatedHeaders = validateRequestHeaders(field("headers"), jsonBody !== undefined)
+            const validatedHeaders = validateRequestHeaders(field("headers"), jsonBody !== undefined, isRead)
             if (validatedHeaders instanceof OAuthError) return Effect.fail(validatedHeaders)
             const headers: Record<string, string> = {
                 ...validatedHeaders,
@@ -1593,12 +1789,131 @@ export class OAuthOwner {
             )
         })
     }
+
+    call<R extends OAuthRestRoute>(
+        accessToken: string,
+        route: R,
+        input?: OAuthCallInput<R>,
+        options?: RequestOptions,
+    ): Effect.Effect<OAuthRequestResponse<OAuthRestRouteResponse<R>>, OAuthOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const built = oauthRouteRequest(route, input)
+            if (built instanceof InputValidationFailure) {
+                const isRead = typeof route === "string" && oauthRoutePattern.exec(route)?.[1] === "GET"
+                return Effect.fail(
+                    new OAuthError({
+                        operation: "oauth.request",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: built.detail,
+                        ...(isRead ? { read: true } : {}),
+                    }),
+                )
+            }
+            return this.request<OAuthRestRouteResponse<R>>(accessToken, built, options)
+        })
+    }
 }
 
-const oauthConfigKeys = ["clientId", "clientSecret", "instance", "logging"]
+const oauthRouteFields = ["params", "query", "body", "headers"]
+const oauthRoutePattern = /^(GET|POST|PUT|PATCH|DELETE) (\/\S*)$/
+const nameableRouteParameter = /^[A-Za-z_][\w]{0,63}$/
+
+function oauthRouteRequest(route: unknown, input: unknown): OAuthRequestInput | InputValidationFailure {
+    const match = typeof route === "string" ? oauthRoutePattern.exec(route) : null
+    if (!match)
+        return inputValidationFailure(
+            "route",
+            "format",
+            "OAuth routes must be a method and a path template, such as GET /users/@me",
+        )
+    if (input !== undefined && (!record(input) || Array.isArray(input)))
+        return inputValidationFailure("input", "type", "OAuth route requests must be objects")
+    const fields = (input ?? {}) as Record<string, unknown>
+    const unsupported = unsupportedKeyFailure(fields, oauthRouteFields, "input", "the OAuth route request")
+    if (unsupported) return unsupported
+    const read = fieldsOnce(fields)
+    const params = read("params")
+    if (params !== undefined && (!record(params) || Array.isArray(params)))
+        return inputValidationFailure("params", "type", "OAuth path parameters must be an object of strings or numbers")
+    const values = (params ?? {}) as Record<string, unknown>
+    const names: string[] = []
+    let failure: InputValidationFailure | undefined
+    const path = match[2]!.replace(/\{([^{}]*)\}/g, (_, name: string) => {
+        names.push(name)
+        const value = Object.hasOwn(values, name) ? values[name] : undefined
+        const named = nameableRouteParameter.test(name) ? ` ${name}` : ""
+        if (value === undefined)
+            failure ??= inputValidationFailure("params", "required", `The route needs the path parameter${named}`)
+        else if (
+            !(typeof value === "string" && value !== "") &&
+            !(typeof value === "number" && Number.isSafeInteger(value))
+        )
+            failure ??= inputValidationFailure(
+                "params",
+                "type",
+                `The path parameter${named} must be a non-empty string or a safe integer`,
+            )
+        else return encodeURIComponent(String(value))
+        return ""
+    })
+    if (failure) return failure
+    const extra = unsupportedKeyFailure(values, names, "params", "the route's path parameters")
+    if (extra) return extra
+    const query = read("query")
+    const body = read("body")
+    const headers = read("headers")
+    return {
+        method: match[1] as OAuthRequestInput["method"],
+        path,
+        ...(query === undefined ? {} : { query: query as NonNullable<OAuthRequestInput["query"]> }),
+        ...(body === undefined ? {} : { body }),
+        ...(headers === undefined ? {} : { headers: headers as NonNullable<OAuthRequestInput["headers"]> }),
+    }
+}
+
+const oauthTransportKeys = ["fetch", "userAgent"] as const
+
+function oauthTransportConfiguration(value: unknown): HttpTransport | ConfigurationError {
+    if (value === undefined) return defaultHttpTransport
+    if (!record(value)) return new ConfigurationError("transport", "The option transport must be an object")
+    const read = readCaller(
+        ():
+            | { readonly unsupported: string }
+            | { readonly unsupported?: undefined; readonly fetch: unknown; readonly userAgent: unknown } => {
+            const unsupported = Object.keys(value).find(
+                (key) => !(oauthTransportKeys as readonly string[]).includes(key),
+            )
+            if (unsupported !== undefined) return { unsupported }
+            const { fetch, userAgent } = value
+            return { fetch, userAgent }
+        },
+    )
+    if (read.unsupported !== undefined)
+        return new ConfigurationError("transport", `Unsupported transport option ${JSON.stringify(read.unsupported)}`, {
+            hint: unsupportedKeyHint(read.unsupported, oauthTransportKeys),
+        })
+    const { fetch, userAgent } = read
+    if (fetch !== undefined && typeof fetch !== "function")
+        return new ConfigurationError("fetch", "The option transport.fetch must be a function")
+    if (userAgent !== undefined && !validUserAgent(userAgent))
+        return new ConfigurationError(
+            "userAgent",
+            `The option transport.userAgent must contain 1 through ${userAgentMaxLength} printable ASCII characters without leading or trailing spaces`,
+        )
+    const agent = userAgent === undefined ? defaultUserAgent : () => userAgent
+    const http = fetch === undefined ? platformHttpTransport : (fetch as HttpTransport)
+    return withUserAgent(http, agent)
+}
+
+const oauthConfigKeys = ["clientId", "clientSecret", "instance", "logging", "transport", "observe"]
+
+/** Configuration accepted by makeOAuthOwner, allowing Redacted clientSecret in the Effect entry point */
+export type OAuthOwnerConfig =
+    OAuthConfig | (Omit<OAuthConfig, "clientSecret"> & { readonly clientSecret: string | Redacted.Redacted<string> })
 
 export function makeOAuthOwner(
-    config: OAuthConfig,
+    config: OAuthOwnerConfig,
     scope: Scope.Scope,
     native = false,
 ): Effect.Effect<OAuthOwner, ConfigurationError> {
@@ -1619,7 +1934,8 @@ export function makeOAuthOwner(
                 }),
             )
         const clientId = inputId(config.clientId)
-        const clientSecret = config.clientSecret
+        const rawSecret = config.clientSecret
+        const clientSecret = native && Redacted.isRedacted(rawSecret) ? Redacted.value(rawSecret) : rawSecret
         if (clientId === undefined || !text(clientSecret))
             return Effect.fail(
                 new ConfigurationError(
@@ -1632,11 +1948,17 @@ export function makeOAuthOwner(
         if (configuration instanceof ConfigurationError) return Effect.fail(configuration)
         const logging = loggingConfiguration(config.logging, native)
         if (logging instanceof ConfigurationError) return Effect.fail(logging)
+        const http = oauthTransportConfiguration(config.transport)
+        if (http instanceof ConfigurationError) return Effect.fail(http)
+        const observe = config.observe
+        if (observe !== undefined && typeof observe !== "function")
+            return Effect.fail(new ConfigurationError("observe", "The option observe must be a function"))
+        if (observe !== undefined) setObserver(logging, observe)
         logging.addSecret(clientSecret)
         return Effect.withFiber((fiber) => {
             // Native records outside an operation use the creating fiber's logger and annotations
             if (native) logging.context = omitRejectionScope(omitOwnedWorker(fiber.context))
-            return Effect.succeed(new OAuthOwner(clientId, clientSecret, configuration, scope, logging))
+            return Effect.succeed(new OAuthOwner(clientId, clientSecret, configuration, scope, logging, http))
         })
     })
 }

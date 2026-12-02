@@ -7,6 +7,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Fiber from "effect/Fiber"
@@ -15,6 +16,7 @@ import * as Redacted from "effect/Redacted"
 import { ClientClosedError } from "#sdk/errors"
 import { apiErrorHint, rejectedWebhookToken, routeAction, type ApiErrorDetail } from "#sdk/api-errors"
 import type { MessageCore } from "#sdk/messages"
+import type { RateLimitReport } from "#sdk/rate-limit-coordinator"
 import type { EncodedBody } from "../attachments.js"
 import { auditHeader } from "../audit.js"
 import type { CacheRequest } from "../cache.js"
@@ -22,6 +24,7 @@ import type { ChannelCacheGuard, ChannelCacheRequest } from "../channel-cache.js
 import { TransportError } from "../effect-failures.js"
 import type { ResourceGuard, ResourceRequest } from "../guild-cache.js"
 import type { InstanceEndpointContext } from "../instance.js"
+import type { LogicalTimer } from "../logical-scheduler.js"
 import { metrics } from "../metrics.js"
 import { emitObservation } from "../observer.js"
 import type { LogInput } from "../logging.js"
@@ -35,6 +38,7 @@ import {
     AttachmentTransferVerificationCleanupError,
     completeCleanup,
 } from "../transfer-source.js"
+import type { UserCacheGuard } from "../user-cache.js"
 import type { AdmissionRelease } from "./admission.js"
 import { classifyResponse, RestFailure, type Outcome, type RateLimitDetails, type RateLimitPause } from "./classify.js"
 import type { RestRuntime } from "./owner.js"
@@ -105,6 +109,8 @@ export type Request<A> = {
     channelCache?: ChannelCacheRequest
     /** The registered channel-cache guard, set by the owner */
     channelGuard?: ChannelCacheGuard
+    /** The registered user-cache guard, used to evict targeted entries on HTTP 404 */
+    userGuard?: UserCacheGuard
     /** Webhook ID for token-authenticated webhook routes, which carry the token in the path instead of a header */
     webhookId?: string
     /** Recipient of a direct message. The owner opens the conversation first, then sends to its channel */
@@ -233,6 +239,97 @@ function requestHeaders(
             : request.body === undefined
               ? {}
               : { "Content-Type": "application/json" }),
+    }
+}
+
+/** Parse a non-negative integer rate-limit response header */
+function parseHeaderInt(response: Response, name: string): number | undefined {
+    const text = response.headers.get(name)?.trim()
+    if (text === undefined || !/^\d{1,15}$/.test(text)) return undefined
+    const parsed = Number(text)
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+/** Parse a non-negative seconds rate-limit response header into milliseconds */
+function parseHeaderSecondsMs(response: Response, name: string): number | undefined {
+    const text = response.headers.get(name)?.trim()
+    if (text === undefined || !/^(?=.{1,32}$)\d+(?:\.\d+)?$/.test(text)) return undefined
+    const parsed = Number(text) * 1_000
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.ceil(parsed) : undefined
+}
+
+/** Report observed rate-limit headers and 429 waits fire-and-forget under the client's coordinator timeout */
+function reportToCoordinator<M extends MessageCore>(
+    runtime: RestRuntime<M>,
+    request: Pick<Request<unknown>, "method">,
+    route: RateRoute,
+    template: string,
+    response: Response,
+    context: Context.Context<never>,
+    retry?: { readonly retryAfterMs: number; readonly global: boolean },
+): void {
+    const coordinator = runtime.settings.rateLimitCoordinator
+    if (coordinator === undefined || runtime.closed) return
+    const rawBucket = response.headers.get("x-ratelimit-bucket")?.trim()
+    const bucket = rawBucket !== undefined && /^[a-zA-Z0-9_-]{1,128}$/.test(rawBucket) ? rawBucket : undefined
+    const limit = parseHeaderInt(response, "x-ratelimit-limit")
+    const remaining = parseHeaderInt(response, "x-ratelimit-remaining")
+    const resetAfterMs = parseHeaderSecondsMs(response, "x-ratelimit-reset-after")
+    const observation: RateLimitReport = {
+        method: request.method,
+        routeKey: route.key,
+        routeTemplate: template,
+        provisionalBucket: route.provisional,
+        parameters: route.parameters,
+        status: response.status,
+        ...(bucket === undefined ? {} : { bucket }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(remaining === undefined ? {} : { remaining }),
+        ...(resetAfterMs === undefined ? {} : { resetAfterMs }),
+        ...(retry === undefined ? {} : { retryAfterMs: retry.retryAfterMs, global: retry.global }),
+    }
+    const controller = new AbortController()
+    runtime.controllers.add(controller)
+    let finished = false
+    let timedOut = false
+    let timer: LogicalTimer | undefined
+    const cleanup = () => {
+        if (finished) return
+        finished = true
+        runtime.logical.clear(timer)
+        timer = undefined
+        runtime.controllers.delete(controller)
+    }
+    controller.signal.addEventListener("abort", cleanup, { once: true })
+    const timeoutMs = runtime.settings.coordinatorTimeoutMs ?? 250
+    timer = runtime.logical.set(
+        () => {
+            timedOut = true
+            controller.abort()
+            runtime.coordinatorUnavailable(
+                new Error(`The rate-limit coordinator report did not finish within ${timeoutMs} ms`),
+                context,
+            )
+        },
+        timeoutMs,
+        "REST rate-limit coordinator report",
+    )
+    try {
+        void Promise.resolve(coordinator.report(observation, controller.signal)).then(
+            () => {
+                controller.signal.removeEventListener("abort", cleanup)
+                cleanup()
+            },
+            (error) => {
+                controller.signal.removeEventListener("abort", cleanup)
+                cleanup()
+                if (!timedOut && !runtime.closed) runtime.coordinatorUnavailable(error, context)
+            },
+        )
+    } catch (error) {
+        controller.signal.removeEventListener("abort", cleanup)
+        cleanup()
+        if (!runtime.closed) runtime.coordinatorUnavailable(error, context)
     }
 }
 
@@ -471,32 +568,54 @@ export function runAttempt<A, M extends MessageCore>(
             return Effect.tryPromise({
                 try: () => {
                     const work = (async (): Promise<AttemptResult<A>> => {
-                        const classified = await classifyResponse(response, {
-                            method: request.method,
-                            retriesAsRead: retriesAsRead(request),
-                            upload: request.put !== undefined,
-                            multipart: state.putUpload === undefined && state.upload !== undefined,
-                            preparation: request.preparation === true,
-                            hasFeatureFallback: request.featureDisabled !== undefined,
-                            progress,
-                            signal: state.controller.signal,
-                            cleanupDefects: state.cleanupDefects,
-                            now: () => runtime.logical.now(),
-                            pauseGlobal: (until) => runtime.admission.pauseGlobal(until),
-                            pauseClient: (until) => runtime.admission.pauseClient(until, jitter, context.admission),
-                            responded: () => runtime.admission.responded(context.admission),
-                            pauseBucket: (until) =>
-                                runtime.admission.rates.pause(
-                                    bucket,
-                                    until,
-                                    runtime.logical.now(),
-                                    rateAttempt.sequence,
-                                ),
-                            notFound: () => {
-                                if (request.resourceGuard) runtime.resources!.missing(request.resourceGuard)
-                                if (request.channelGuard) runtime.channels!.missing(request.channelGuard)
-                            },
-                        })
+                        let classified: Awaited<ReturnType<typeof classifyResponse>>
+                        try {
+                            classified = await classifyResponse(response, {
+                                method: request.method,
+                                retriesAsRead: retriesAsRead(request),
+                                upload: request.put !== undefined,
+                                multipart: state.putUpload === undefined && state.upload !== undefined,
+                                preparation: request.preparation === true,
+                                hasFeatureFallback: request.featureDisabled !== undefined,
+                                progress,
+                                signal: state.controller.signal,
+                                cleanupDefects: state.cleanupDefects,
+                                now: () => runtime.logical.now(),
+                                pauseGlobal: (until) => runtime.admission.pauseGlobal(until),
+                                pauseClient: (until) => runtime.admission.pauseClient(until, jitter, context.admission),
+                                responded: () => runtime.admission.responded(context.admission),
+                                pauseBucket: (until) =>
+                                    runtime.admission.rates.pause(
+                                        bucket,
+                                        until,
+                                        runtime.logical.now(),
+                                        rateAttempt.sequence,
+                                    ),
+                                notFound: () => {
+                                    if (request.resourceGuard) runtime.resources!.missing(request.resourceGuard)
+                                    if (request.channelGuard) runtime.channels!.missing(request.channelGuard)
+                                    if (request.userGuard) runtime.users?.missing(request.userGuard)
+                                },
+                            })
+                        } catch (error) {
+                            if (request.put === undefined) {
+                                reportToCoordinator(runtime, request, route, template, response, fiber.context)
+                            }
+                            throw error
+                        }
+                        if (request.put === undefined) {
+                            reportToCoordinator(
+                                runtime,
+                                request,
+                                route,
+                                template,
+                                response,
+                                fiber.context,
+                                classified.kind === "retry"
+                                    ? { retryAfterMs: classified.retry, global: classified.global }
+                                    : undefined,
+                            )
+                        }
                         if (classified.kind === "retry") return { ...classified, bucket }
                         if (classified.kind === "featureDisabled")
                             return { kind: "success", value: request.featureDisabled!() }

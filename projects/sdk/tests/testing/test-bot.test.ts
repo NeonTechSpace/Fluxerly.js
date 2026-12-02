@@ -1,10 +1,19 @@
-import { Cause, Effect, Exit, Scope } from "effect"
+import { Cause, Context, Effect, Exit, Redacted, Scope } from "effect"
 import { err } from "neverthrow"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
-import { ApplicationError, ClientClosedError, type BotCommandsOptions } from "../../src/index.js"
+import {
+    ApplicationError,
+    ClientClosedError,
+    ConfigurationError,
+    defineBot as defineDefaultBot,
+    SdkDefect,
+    type BotCommandsOptions,
+} from "../../src/index.js"
+import { defineBot as defineNativeBot } from "../../src/effect.js"
 import {
     createTestBot as createDefaultTestBot,
     createTestClient as createDefaultTestClient,
+    UnhandledTestFailuresError,
     type TestRequest,
     type TestSayOptions,
     type WireMessage,
@@ -419,4 +428,266 @@ test("default createTestBot setup receives a signal that aborts when the test bo
     expect(setupSignal?.aborted).toBe(true)
     // The signal aborts before the client stops, so setup work can end with the bot
     expect(statesAtAbort).toEqual(["Connected"])
+})
+
+describe("createTestBot teardown and Effect Redacted token support", () => {
+    test.each(modes)("%s createTestBot rejects non-function teardown with ConfigurationError", async (mode) => {
+        const failure =
+            mode === "default"
+                ? await Promise.resolve()
+                      .then(() => createDefaultTestBot({ teardown: "nope" as never }))
+                      .catch((error: unknown) => error)
+                : await unwrap(Effect.scoped(createNativeTestBot({ teardown: 123 as never }))).catch(
+                      (error: unknown) => error,
+                  )
+        expect(failure).toBeInstanceOf(ConfigurationError)
+        expect(failure).toMatchObject({ _tag: "ConfigurationError", field: "teardown" })
+    })
+
+    test("default createTestBot accepts defineBot({ teardown }), runs teardown once after shutdown and preserves failures", async () => {
+        const states: string[] = []
+        const defined = defineDefaultBot({
+            commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } },
+            teardown: (client) => {
+                states.push(client.state)
+            },
+        })
+        const bot = createDefaultTestBot(defined)
+        await bot.ready()
+        expect((await bot.say("!ping")).map((message) => message.content)).toEqual(["Pong!"])
+        await bot.shutdown()
+        // Calling shutdown a second time does not re-run teardown
+        await bot.shutdown()
+        expect(states).toEqual(["Closed"])
+
+        // Teardown returning Err wraps as ApplicationError("runBot teardown", cause) and reports once
+        const cause = new Error("pool close failed")
+        const failing = createDefaultTestBot({ teardown: () => err(cause) })
+        await expect(failing.shutdown()).rejects.toMatchObject({
+            _tag: "ApplicationError",
+            source: "runBot teardown",
+            cause,
+        })
+        await expect(failing.shutdown()).resolves.toBeUndefined()
+
+        // Thrown SdkDefect stays an SdkDefect
+        const defect = new SdkDefect("shutdown", [{ kind: "Defect", defect: new Error("boom"), origin: "sdk" }])
+        const defecting = createDefaultTestBot({
+            teardown: () => {
+                throw defect
+            },
+        })
+        await expect(defecting.shutdown()).rejects.toBe(defect)
+
+        // Unhandled handler failure is not hidden by teardown, and teardown still runs
+        let teardownRan = false
+        const withFailure = createDefaultTestBot({
+            commands: {
+                prefix: "!",
+                commands: {
+                    fail: {
+                        execute: () => {
+                            throw new Error("handler boom")
+                        },
+                    },
+                },
+            },
+            teardown: () => {
+                teardownRan = true
+                throw new Error("secondary teardown error")
+            },
+        })
+        await withFailure.ready()
+        await withFailure.say("!fail")
+        await expect(withFailure.shutdown()).rejects.toBeInstanceOf(UnhandledTestFailuresError)
+        expect(teardownRan).toBe(true)
+        await expect(withFailure.shutdown()).resolves.toBeUndefined()
+
+        // Invalid options do not run teardown
+        let invalidTeardownRan = false
+        expect(() =>
+            createDefaultTestBot({
+                events: { unknownEvent: () => undefined } as never,
+                teardown: () => {
+                    invalidTeardownRan = true
+                },
+            }),
+        ).toThrow(ConfigurationError)
+        expect(invalidTeardownRan).toBe(false)
+    })
+
+    test("effect createTestBot supports defineBot({ teardown }), TeardownServices, Redacted tokens and Scope/shutdown lifecycle", async () => {
+        class PoolTag extends Context.Service<PoolTag, { readonly close: (state: string) => void }>()("TestPoolTag") {}
+
+        const closed: string[] = []
+        const defined = defineNativeBot({
+            commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } },
+            teardown: (client) =>
+                Effect.gen(function* () {
+                    const pool = yield* PoolTag
+                    pool.close(client.state)
+                }),
+        })
+
+        // Runs teardown once on Scope close with TeardownServices and accepts Redacted<string> token
+        const replies = await unwrap(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const bot = yield* createNativeTestBot({
+                        ...defined,
+                        token: Redacted.make("redacted-test-token-value"),
+                    })
+                    yield* bot.ready()
+                    return yield* bot.say("!ping")
+                }),
+            ).pipe(
+                Effect.provideService(PoolTag, {
+                    close: (state) => closed.push(state),
+                }),
+            ),
+        )
+        expect(replies.map((message) => message.content)).toEqual(["Pong!"])
+        expect(closed).toEqual(["Closed"])
+
+        // Explicit shutdown runs teardown once, reports ApplicationError and Scope close does not re-run or re-fail
+        let calls = 0
+        const teardownCause = { _tag: "PoolCloseError" as const }
+        const shutdownExit = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const bot = yield* createNativeTestBot({
+                        teardown: () =>
+                            Effect.sync(() => {
+                                calls += 1
+                            }).pipe(Effect.andThen(Effect.fail(teardownCause))),
+                    })
+                    return yield* Effect.exit(bot.shutdown())
+                }),
+            ),
+        )
+        expect(calls).toBe(1)
+        expect(Exit.isFailure(shutdownExit)).toBe(true)
+        if (Exit.isFailure(shutdownExit)) {
+            expect(Cause.squash(shutdownExit.cause)).toMatchObject({
+                _tag: "ApplicationError",
+                source: "runBot teardown",
+                cause: teardownCause,
+            })
+        }
+
+        // Teardown returning a non-Effect dies with ConfigurationError
+        const nonEffectExit = await Effect.runPromiseExit(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    yield* createNativeTestBot({ teardown: (() => "not-an-effect") as never })
+                }),
+            ),
+        )
+        expect(Exit.isFailure(nonEffectExit)).toBe(true)
+        if (Exit.isFailure(nonEffectExit)) {
+            expect(Cause.squash(nonEffectExit.cause)).toMatchObject({
+                _tag: "ConfigurationError",
+                field: "teardown",
+            })
+        }
+
+        // createTestClient also accepts Redacted<string> token cleanly
+        await unwrap(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const client = yield* createNativeTestClient({ token: Redacted.make("redacted-client-token") })
+                    yield* client.ready()
+                }),
+            ),
+        )
+    })
+
+    test("effect createTestBot runs teardown inside its own Scope on both explicit shutdown and Scope exit", async () => {
+        class PoolTag extends Context.Service<PoolTag, { readonly record: (step: string) => void }>()(
+            "ScopedTeardownPool",
+        ) {}
+
+        // Explicit bot.shutdown(): teardown acquireRelease and addFinalizer close BEFORE bot.shutdown() finishes
+        const explicitSteps: string[] = []
+        await unwrap(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const bot = yield* createNativeTestBot({
+                        teardown: (client) =>
+                            Effect.gen(function* () {
+                                const pool = yield* PoolTag
+                                yield* Effect.acquireRelease(
+                                    Effect.sync(() => {
+                                        explicitSteps.push("acquire")
+                                        return "handle"
+                                    }),
+                                    (handle) => Effect.sync(() => explicitSteps.push(`release:${handle}`)),
+                                )
+                                yield* Effect.addFinalizer(() => Effect.sync(() => explicitSteps.push("finalizer")))
+                                pool.record(`body:${client.state}`)
+                            }),
+                    })
+                    yield* bot.ready()
+                    yield* bot.shutdown()
+                    explicitSteps.push("afterShutdown")
+                }),
+            ).pipe(Effect.provideService(PoolTag, { record: (step) => explicitSteps.push(step) })),
+        )
+        expect(explicitSteps).toEqual(["acquire", "body:Closed", "finalizer", "release:handle", "afterShutdown"])
+
+        // Implicit Effect.scoped exit: teardown gets a fresh Scope (outer Scope omitted) and closes before exit completes
+        const implicitSteps: string[] = []
+        await unwrap(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const bot = yield* createNativeTestBot({
+                        teardown: (client) =>
+                            Effect.gen(function* () {
+                                const pool = yield* PoolTag
+                                yield* Effect.acquireRelease(
+                                    Effect.sync(() => {
+                                        implicitSteps.push("acquire")
+                                        return "handle"
+                                    }),
+                                    (handle) => Effect.sync(() => implicitSteps.push(`release:${handle}`)),
+                                )
+                                yield* Effect.addFinalizer(() => Effect.sync(() => implicitSteps.push("finalizer")))
+                                pool.record(`body:${client.state}`)
+                            }),
+                    })
+                    yield* bot.ready()
+                    implicitSteps.push("leavingScope")
+                }),
+            ).pipe(Effect.provideService(PoolTag, { record: (step) => implicitSteps.push(step) })),
+        )
+        expect(implicitSteps).toEqual(["leavingScope", "acquire", "body:Closed", "finalizer", "release:handle"])
+
+        // Failing teardown still runs its own Scope finalizers before returning ApplicationError
+        const failedSteps: string[] = []
+        const cause = { _tag: "ScopedTestTeardownError" as const }
+        const failedExit = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const bot = yield* createNativeTestBot({
+                        teardown: () =>
+                            Effect.gen(function* () {
+                                yield* Effect.addFinalizer(() => Effect.sync(() => failedSteps.push("finalizer")))
+                                failedSteps.push("beforeFail")
+                                return yield* Effect.fail(cause)
+                            }),
+                    })
+                    return yield* Effect.exit(bot.shutdown())
+                }),
+            ),
+        )
+        expect(failedSteps).toEqual(["beforeFail", "finalizer"])
+        expect(Exit.isFailure(failedExit)).toBe(true)
+        if (Exit.isFailure(failedExit)) {
+            expect(Cause.squash(failedExit.cause)).toMatchObject({
+                _tag: "ApplicationError",
+                source: "runBot teardown",
+                cause,
+            })
+        }
+    })
 })

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -77,6 +77,9 @@ export function build({ clean = Boolean(process.env.CI) || process.env.FLUXERLY_
     })
     if (expected) {
         for (const path of expected) assert.ok(existsSync(resolve(sdk, path)), `Incremental build is missing ${path}`)
+        // Incremental tsc leaves dist/index.js untouched when only internal modules changed, so refresh its timestamp
+        const now = new Date()
+        utimesSync(resolve(output, "index.js"), now, now)
     }
     // Every public entry point, including the testing entry points, must exist in the fresh output it maps to
     const manifest = JSON.parse(readFileSync(resolve(sdk, "package.json"), "utf8"))

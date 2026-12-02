@@ -246,8 +246,17 @@ test.each(modes)(
                 reason: "input",
                 outcome: "notDispatched",
                 inputValidation: expect.objectContaining({ path: "accessToken" }),
+                details: expect.objectContaining({ read: true }),
             })
         }
+        await expect(api.request("", { method: "POST", path: "/items", body: { ok: 1 } })).rejects.toMatchObject({
+            _tag: "OAuthOperationError",
+            operation: "oauth.request",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: expect.objectContaining({ path: "accessToken" }),
+            details: expect.objectContaining({ read: false }),
+        })
 
         const circular: Record<string, unknown> = {}
         circular.self = circular
@@ -255,6 +264,7 @@ test.each(modes)(
         const invalidInputs: [string, unknown][] = [
             ["input", null],
             ["input", { ...valid, extra: true }],
+            ["input", { method: "POST", path: "/items", extra: true }],
             ["method", { method: "TRACE", path: "/users/@me" }],
             ["path", { method: "GET", path: "users/@me" }],
             ["path", { method: "GET", path: "//evil.test/users/@me" }],
@@ -278,6 +288,10 @@ test.each(modes)(
             ["headers", { method: "GET", path: "/users/@me", headers: { "Bad Header": "1" } }],
         ]
         for (const [expectedPath, input] of invalidInputs) {
+            const expectedRead =
+                typeof input === "object" && input !== null && (input as { method?: unknown }).method === "GET"
+            const isUnsupportedKey =
+                expectedPath === "input" && typeof input === "object" && input !== null && "extra" in input
             await expect(api.request("valid-token", input as OAuthRequestInput)).rejects.toMatchObject({
                 _tag: "OAuthOperationError",
                 operation: "oauth.request",
@@ -286,6 +300,13 @@ test.each(modes)(
                 inputValidation: expect.objectContaining({
                     path: expectedPath === "input" ? expect.any(String) : expectedPath,
                 }),
+                ...(expectedPath === "headers" ||
+                expectedPath === "path" ||
+                expectedPath === "query" ||
+                expectedPath === "body" ||
+                isUnsupportedKey
+                    ? { details: expect.objectContaining({ read: expectedRead }) }
+                    : {}),
             })
         }
         expect(fetch).not.toHaveBeenCalled()

@@ -12,8 +12,10 @@ export type GuideSlug =
     | "faq"
     | "guilds-and-permissions"
     | "messages"
+    | "multi-file-bot"
     | "quick-start"
     | "reliability"
+    | "self-hosted"
     | "sharding"
     | "starter-lifetime"
     | "support-and-compatibility"
@@ -81,6 +83,14 @@ export const initCommands: PackageManagerCommands = {
     npm: packageManagers[0].init,
     pnpm: packageManagers[1].init,
     bun: packageManagers[2].init,
+}
+
+export function initCommandsFor(args: string): PackageManagerCommands {
+    return {
+        npm: `${packageManagers[0].init} ${args}`,
+        pnpm: `${packageManagers[1].init} ${args}`,
+        bun: `${packageManagers[2].init} ${args}`,
+    }
 }
 
 export function execCommands(command: string): PackageManagerCommands {
@@ -164,6 +174,14 @@ export const featurePages = [
         summary: "Never wait on an SDK release for a Fluxer feature: Every bot route is typed from OpenAPI and brand-new endpoints still share retries and rate limits",
         seoTitle: "Typed Raw Fluxer REST and Gateway Access · Fluxerly.js",
         seoDescription: "Call any bot-accessible Fluxer HTTP route with typed Fluxer field names through client.rest.call and handle typed raw gateway events",
+        accent: "cyan",
+    },
+    {
+        slug: "cli",
+        title: "CLI Tools That Ship with It",
+        summary: "Scaffold starter or example bots, check project setup offline, verify tokens on demand, simulate locally and bundle redacted agent triage",
+        seoTitle: "CLI, Setup Doctor, Simulator and Agent Triage for Fluxer Bots · Fluxerly.js",
+        seoDescription: "Scaffold Fluxer bots, check project setup offline with doctor, run opt-in token verification, simulate locally and bundle redacted agent triage",
         accent: "cyan",
     },
 ] as const

@@ -3,30 +3,48 @@
  */
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
 import type { ClientDiagnostics, ConnectionState } from "#sdk/client"
 import { ConfigurationError, ConnectionError } from "#sdk/errors"
 import { attachAccountLimits, attachIdentifyGate, type AccountLimits, type IdentifyGate } from "#sdk/internal/client"
-import { childClientOptionKeys, childClientOptionsError } from "#sdk/internal/configuration"
-import { record, safeInteger } from "#sdk/internal/decode/primitives"
+import { childClientOptionKeys, childClientOptionsError, normalizeToken } from "#sdk/internal/configuration"
+import { inputId, record, safeInteger } from "#sdk/internal/decode/primitives"
+import { readCaller, suspendMarked } from "#sdk/internal/defects"
 import type { MemberRequestSlot } from "#sdk/internal/member-chunks"
-import type { SessionStore } from "#sdk/sharding"
-import { SupervisorChildError, type SupervisorAssignment, type SupervisorChildSharding } from "#sdk/supervisor"
+import {
+    SupervisorChildError,
+    SupervisorIpcError,
+    type SupervisorAssignment,
+    type SupervisorBroadcastEntry,
+    type SupervisorChildSharding,
+} from "#sdk/supervisor"
+import { parseIpcTimeoutMs } from "./ipc.js"
 import { supervisorOptionError } from "./options.js"
 import {
+    decodeIpcForwardError,
     defaultDiagnosticsIntervalMs,
     hasExactKeys,
     isAssignmentFrame,
     isGenerationRequestFrame,
+    isIpcForwardResponseFrame,
+    isIpcRequestFrame,
+    isValidIpcTopic,
+    isWireBroadcastEntry,
+    maximumActiveIpcForwards,
     memberAnswerMs,
     parseAssignmentShards,
     positiveTimer,
+    sanitizeIpcError,
+    serializeIpcValue,
+    type IpcForwardTarget,
+    type SerializedIpcValue,
 } from "./protocol.js"
 
 /** Child options read once before the helper waits for an assignment. T is the entry point's client options type */
 export interface ChildSettings<T extends object, Configure> {
     readonly clientOptions: Omit<T, "token" | "sharding">
     /** The child's session store, added to the shards the parent assigns */
-    readonly sessions: SessionStore | undefined
+    readonly sessions: unknown
     /** The child's cache refill choice for resumed sessions, added to the shards the parent assigns */
     readonly refillCaches: unknown
     readonly token: string | undefined
@@ -37,11 +55,16 @@ export interface ChildSettings<T extends object, Configure> {
  * Read the child options once, so later getter changes cannot alter the client or configure callback. A throw here comes
  * from reading the caller options
  */
-export function readChildOptions<T extends object, Configure extends (context: never) => unknown>(options: {
-    readonly token: string | undefined
-    readonly clientOptions?: Omit<T, "token" | "sharding"> & { readonly sharding?: SupervisorChildSharding }
-    readonly configure: Configure
-}): ChildSettings<T, Configure> | ConfigurationError {
+export function readChildOptions<T extends object, Configure extends (context: never) => unknown>(
+    options: {
+        readonly token: string | Redacted.Redacted<string> | undefined
+        readonly clientOptions?: Omit<T, "token" | "sharding"> & {
+            readonly sharding?: Omit<SupervisorChildSharding, "sessions"> & { readonly sessions?: unknown }
+        }
+        readonly configure: Configure
+    },
+    native = false,
+): ChildSettings<T, Configure> | ConfigurationError {
     const invalidOptions = supervisorOptionError(
         options,
         ["token", "clientOptions", "configure"],
@@ -53,22 +76,28 @@ export function readChildOptions<T extends object, Configure extends (context: n
     const invalid = childClientOptionsError(clientOptions)
     if (invalid) return invalid
     const copied: Record<string, unknown> = {}
-    let sessions: SessionStore | undefined
+    let sessions: unknown
     let refillCaches: unknown
     for (const key of childClientOptionKeys) {
         const value = clientOptions?.[key]
         if (key === "sharding") {
-            const sharding = value as SupervisorChildSharding | undefined
+            const sharding = value as
+                (Omit<SupervisorChildSharding, "sessions"> & { readonly sessions?: unknown }) | undefined
             sessions = sharding?.sessions
             refillCaches = sharding?.refillCaches
         } else if (value !== undefined) copied[key] = value
     }
+    const rawToken = options.token
+    const token =
+        native && Redacted.isRedacted(rawToken)
+            ? (Redacted.value(rawToken) as string | undefined)
+            : (rawToken as string | undefined)
     const configure = options.configure
     return {
         sessions,
         refillCaches,
         clientOptions: copied as Omit<T, "token" | "sharding">,
-        token: options.token,
+        token,
         // Keep the options object as the receiver, as a method call on it would
         configure: ((context: never) => Reflect.apply(configure, options, [context])) as Configure,
     }
@@ -80,6 +109,9 @@ export function childClientOptions<T extends object>(
     assignment: SupervisorAssignment,
     bridge: ChildBridge,
 ): T {
+    const normalizedToken = normalizeToken(settings.token)
+    if (typeof normalizedToken === "string") bridge.addSecret?.(normalizedToken)
+    if (typeof settings.token === "string") bridge.addSecret?.(settings.token)
     // The child client validates refillCaches with its own sharding options
     const sharding = {
         ...assignment,
@@ -107,6 +139,13 @@ interface PendingPermit {
     readonly resume: (effect: Effect.Effect<void, ConnectionError>) => void
 }
 
+interface PendingChildForward {
+    readonly kind: "all" | "guild"
+    readonly topic: string
+    readonly timer: ReturnType<typeof setTimeout>
+    readonly resume: (effect: Effect.Effect<unknown, SupervisorIpcError>) => void
+}
+
 const unreachable: MemberRequestSlot = Object.freeze({ kind: "unreachable" })
 
 /** Child-side IPC bridge. It owns no process signals and reports no child output */
@@ -117,6 +156,13 @@ export class ChildBridge {
     readonly #cancelled = new Set<number>()
     /** Member request slots waiting for the parent's answer, by request ID */
     readonly #memberAnswers = new Map<number, (slot: MemberRequestSlot) => void>()
+    /** Application IPC topic handlers registered on this child */
+    readonly #ipcHandlers = new Map<string, (payload: unknown) => unknown>()
+    /** Child-originated IPC forwards awaiting parent answers, by request ID */
+    readonly #ipcForwards = new Map<number, PendingChildForward>()
+    /** Secrets masked from outbound IPC error summaries */
+    readonly #extraSecrets: string[] = []
+    #readSecrets: (() => readonly string[]) | undefined
     /** Host time at which the latest global pause the parent relayed ends */
     #globalPauseUntil = 0
     #onGlobalPause: ((waitMs: number) => void) | undefined
@@ -125,6 +171,7 @@ export class ChildBridge {
     #drainMs = 0
     #diagnosticsTimer: ReturnType<typeof setInterval> | undefined
     #nextRequestId = 0
+    #ready = false
     #stopping = false
     #ended = false
     #cleaned = false
@@ -181,7 +228,10 @@ export class ChildBridge {
     }
 
     ready() {
-        if (!this.#ended && this.#generation !== undefined) this.#send({ type: "ready", generation: this.#generation })
+        if (!this.#ended && this.#generation !== undefined) {
+            this.#ready = true
+            this.#send({ type: "ready", generation: this.#generation })
+        }
     }
 
     state(state: ConnectionState) {
@@ -214,6 +264,23 @@ export class ChildBridge {
         this.#diagnosticsTimer.unref()
     }
 
+    /** Register a secret value to mask from outbound IPC error summaries */
+    addSecret(secret: string) {
+        if (secret.length > 0 && !this.#extraSecrets.includes(secret)) this.#extraSecrets.push(secret)
+    }
+
+    /** Attach a reader for the child client logger's registered secrets */
+    setSecretReader(read: () => readonly string[]) {
+        this.#readSecrets = read
+    }
+
+    #secrets(): readonly string[] {
+        const loggerSecrets = this.#readSecrets?.()
+        if (loggerSecrets === undefined || loggerSecrets.length === 0) return this.#extraSecrets
+        if (this.#extraSecrets.length === 0) return loggerSecrets
+        return [...this.#extraSecrets, ...loggerSecrets]
+    }
+
     close() {
         if (!this.#ended) {
             this.#ended = true
@@ -222,6 +289,169 @@ export class ChildBridge {
         }
         Deferred.doneUnsafe(this.#stop, Effect.void)
         this.#cleanup(true)
+    }
+
+    /** Register one topic handler for parent and cross-shard IPC requests, returning an unsubscribe callback */
+    registerIpcHandler(topic: unknown, handler: unknown): (() => void) | ConfigurationError {
+        if (!isValidIpcTopic(topic))
+            return new ConfigurationError(
+                "configuration",
+                "The supervisor IPC topic must be a non-blank string of at most 128 characters",
+            )
+        if (typeof handler !== "function")
+            return new ConfigurationError("handler", "The supervisor IPC handler must be a function")
+        if (this.#ipcHandlers.has(topic))
+            return new ConfigurationError(
+                "configuration",
+                `An IPC handler is already registered for topic ${JSON.stringify(topic)}`,
+                { hint: "Remove the existing handler before registering another for the same topic" },
+            )
+        const registered = handler as (payload: unknown) => unknown
+        if (!this.#ended) this.#ipcHandlers.set(topic, registered)
+        let removed = false
+        return () => {
+            if (removed) return
+            removed = true
+            if (this.#ipcHandlers.get(topic) === registered) this.#ipcHandlers.delete(topic)
+        }
+    }
+
+    /** Forward a broadcast IPC request through the parent supervisor to every running child */
+    ipcBroadcast<T = unknown>(
+        topic: unknown,
+        payload: unknown,
+        options?: unknown,
+    ): Effect.Effect<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError> {
+        return suspendMarked((): Effect.Effect<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError> => {
+            if (!isValidIpcTopic(topic))
+                return Effect.fail(
+                    new SupervisorIpcError("input", {
+                        detail: "The supervisor IPC topic must be a non-blank string of at most 128 characters",
+                    }),
+                )
+            const timeoutMs = readCaller(() => parseIpcTimeoutMs(options, topic))
+            if (timeoutMs instanceof SupervisorIpcError) return Effect.fail(timeoutMs)
+            const serialized = serializeIpcValue(payload)
+            if (!serialized.ok)
+                return Effect.fail(
+                    serialized.reason === "payloadTooLarge"
+                        ? new SupervisorIpcError("payloadTooLarge", { topic })
+                        : new SupervisorIpcError("input", {
+                              topic,
+                              detail: "The supervisor IPC payload must be JSON-serializable",
+                          }),
+                )
+            return this.#forwardIpc<readonly SupervisorBroadcastEntry<T>[]>(
+                { kind: "all" },
+                topic,
+                serialized,
+                timeoutMs,
+            )
+        })
+    }
+
+    /** Forward a guild-routed IPC request through the parent supervisor to the shard owner */
+    ipcRequestForGuild<T = unknown>(
+        guildId: unknown,
+        topic: unknown,
+        payload: unknown,
+        options?: unknown,
+    ): Effect.Effect<T, SupervisorIpcError> {
+        return suspendMarked((): Effect.Effect<T, SupervisorIpcError> => {
+            const safeTopic = isValidIpcTopic(topic) ? topic : null
+            const canonicalGuildId = inputId(guildId)
+            if (canonicalGuildId === undefined)
+                return Effect.fail(
+                    new SupervisorIpcError("input", {
+                        topic: safeTopic,
+                        detail: "The community ID must be a decimal ID string",
+                    }),
+                )
+            if (safeTopic === null)
+                return Effect.fail(
+                    new SupervisorIpcError("input", {
+                        detail: "The supervisor IPC topic must be a non-blank string of at most 128 characters",
+                    }),
+                )
+            const timeoutMs = readCaller(() => parseIpcTimeoutMs(options, safeTopic))
+            if (timeoutMs instanceof SupervisorIpcError) return Effect.fail(timeoutMs)
+            const serialized = serializeIpcValue(payload)
+            if (!serialized.ok)
+                return Effect.fail(
+                    serialized.reason === "payloadTooLarge"
+                        ? new SupervisorIpcError("payloadTooLarge", { topic: safeTopic })
+                        : new SupervisorIpcError("input", {
+                              topic: safeTopic,
+                              detail: "The supervisor IPC payload must be JSON-serializable",
+                          }),
+                )
+            return this.#forwardIpc<T>({ kind: "guild", guildId: canonicalGuildId }, safeTopic, serialized, timeoutMs)
+        })
+    }
+
+    #forwardIpc<T>(
+        target: IpcForwardTarget,
+        topic: string,
+        serialized: Extract<SerializedIpcValue, { readonly ok: true }>,
+        timeoutMs: number,
+    ): Effect.Effect<T, SupervisorIpcError> {
+        const bridge = this
+        return Effect.callback<T, SupervisorIpcError>((resume) => {
+            const generation = bridge.#generation
+            if (bridge.#ended || bridge.#stopping) {
+                resume(Effect.fail(new SupervisorIpcError("disconnected", { topic })))
+                return
+            }
+            if (generation === undefined || !bridge.#ready) {
+                resume(Effect.fail(new SupervisorIpcError("notReady", { topic })))
+                return
+            }
+            if (bridge.#ipcForwards.size >= maximumActiveIpcForwards) {
+                resume(
+                    Effect.fail(
+                        new SupervisorIpcError("notReady", {
+                            topic,
+                            detail: "Too many supervisor IPC requests are already in flight",
+                        }),
+                    ),
+                )
+                return
+            }
+            const requestId = bridge.#nextRequestId++
+            const timer = setTimeout(() => {
+                if (!bridge.#ipcForwards.delete(requestId)) return
+                if (!bridge.#ended) bridge.#send({ type: "ipcForwardCancel", generation, requestId })
+                resume(Effect.fail(new SupervisorIpcError("timeout", { topic })))
+            }, timeoutMs)
+            bridge.#ipcForwards.set(requestId, {
+                kind: target.kind,
+                topic,
+                timer,
+                resume: (effect) => resume(effect as Effect.Effect<T, SupervisorIpcError>),
+            })
+            const sent = bridge.#send({
+                type: "ipcForward",
+                generation,
+                requestId,
+                target,
+                topic,
+                timeoutMs,
+                ...(serialized.hasValue ? { payload: serialized.value } : {}),
+            })
+            if (!sent) {
+                if (bridge.#ipcForwards.delete(requestId)) {
+                    clearTimeout(timer)
+                    resume(Effect.fail(new SupervisorIpcError("disconnected", { topic })))
+                }
+                return
+            }
+            return Effect.sync(() => {
+                if (bridge.#ipcForwards.delete(requestId)) {
+                    clearTimeout(timer)
+                    if (!bridge.#ended) bridge.#send({ type: "ipcForwardCancel", generation, requestId })
+                }
+            })
+        })
     }
 
     #permit(shardId: number, send: () => void): Effect.Effect<void, ConnectionError> {
@@ -307,6 +537,8 @@ export class ChildBridge {
             this.#grantMessage(message) ||
             this.#cancelledMessage(message) ||
             this.#deniedMessage(message) ||
+            this.#ipcRequestMessage(message) ||
+            this.#ipcForwardResponseMessage(message) ||
             this.#shutdownMessage(message)
         )
             return
@@ -444,6 +676,120 @@ export class ChildBridge {
         return true
     }
 
+    /** Answer one parent-routed typed JSON IPC request without letting handler failures crash the child */
+    #ipcRequestMessage(message: Record<string, unknown>): boolean {
+        if (message.type !== "ipcRequest") return false
+        if (!isIpcRequestFrame(message, this.#generation)) return false
+        const { generation, requestId, topic } = message
+        const payload = "payload" in message ? message.payload : undefined
+        const handler = this.#ipcHandlers.get(topic)
+        if (!handler) {
+            this.#send({
+                type: "ipcResponse",
+                generation,
+                requestId,
+                ok: false,
+                error: {
+                    name: "SupervisorIpcError",
+                    message: `No IPC handler is registered for topic ${JSON.stringify(topic)}`,
+                    code: "supervisor.ipc.handlerFailed",
+                },
+            })
+            return true
+        }
+        let execution: Promise<unknown>
+        try {
+            execution = Promise.resolve(handler(payload))
+        } catch (error) {
+            execution = Promise.reject(error)
+        }
+        void execution.then(
+            (value) => {
+                if (this.#ended || this.#generation !== generation) return
+                const serialized = serializeIpcValue(value)
+                if (!serialized.ok) {
+                    this.#send({
+                        type: "ipcResponse",
+                        generation,
+                        requestId,
+                        ok: false,
+                        error:
+                            serialized.reason === "payloadTooLarge"
+                                ? {
+                                      name: "SupervisorIpcError",
+                                      message: "The child IPC response exceeded the 262,144-byte JSON size limit",
+                                      code: "supervisor.ipc.payloadTooLarge",
+                                  }
+                                : {
+                                      name: "SupervisorIpcError",
+                                      message:
+                                          "The child IPC handler returned a value that cannot be serialized as JSON",
+                                      code: "supervisor.ipc.handlerFailed",
+                                  },
+                    })
+                    return
+                }
+                this.#send({
+                    type: "ipcResponse",
+                    generation,
+                    requestId,
+                    ok: true,
+                    ...(serialized.hasValue ? { value: serialized.value } : {}),
+                })
+            },
+            (error: unknown) => {
+                if (this.#ended || this.#generation !== generation) return
+                this.#send({
+                    type: "ipcResponse",
+                    generation,
+                    requestId,
+                    ok: false,
+                    error: sanitizeIpcError(error, this.#secrets()),
+                })
+            },
+        )
+        return true
+    }
+
+    /** Deliver the parent's answer to a child-originated ipcForward call */
+    #ipcForwardResponseMessage(message: Record<string, unknown>): boolean {
+        if (message.type !== "ipcForwardResponse") return false
+        if (!isIpcForwardResponseFrame(message, this.#generation)) return false
+        const pending = this.#ipcForwards.get(message.requestId)
+        if (!pending) return true
+        this.#ipcForwards.delete(message.requestId)
+        clearTimeout(pending.timer)
+        if (!message.ok) {
+            pending.resume(Effect.fail(decodeIpcForwardError(message.error, pending.topic)))
+            return true
+        }
+        if (pending.kind === "guild") {
+            pending.resume(Effect.succeed("value" in message ? message.value : undefined))
+            return true
+        }
+        const raw = "value" in message ? message.value : undefined
+        if (!Array.isArray(raw) || !raw.every(isWireBroadcastEntry)) {
+            pending.resume(Effect.fail(new SupervisorIpcError("disconnected", { topic: pending.topic })))
+            this.#protocol()
+            return true
+        }
+        const entries = raw.map((entry) =>
+            entry.ok
+                ? Object.freeze({
+                      childId: entry.childId,
+                      ok: true as const,
+                      value: "value" in entry ? entry.value : undefined,
+                  })
+                : Object.freeze({
+                      childId: entry.childId,
+                      ok: false as const,
+                      error: decodeIpcForwardError(entry.error, pending.topic, entry.childId),
+                  }),
+        )
+        pending.resume(Effect.succeed(Object.freeze(entries)))
+        return true
+    }
+
     /** Begin stopping when the parent asks. Returns false for any other message */
     #shutdownMessage(message: Record<string, unknown>): boolean {
         if (!(
@@ -495,6 +841,13 @@ export class ChildBridge {
         const answers = [...this.#memberAnswers.values()]
         this.#memberAnswers.clear()
         for (const answer of answers) answer(unreachable)
+        const forwards = [...this.#ipcForwards.values()]
+        this.#ipcForwards.clear()
+        for (const pending of forwards) {
+            clearTimeout(pending.timer)
+            pending.resume(Effect.fail(new SupervisorIpcError("disconnected", { topic: pending.topic })))
+        }
+        this.#ipcHandlers.clear()
         this.#onGlobalPause = undefined
     }
 

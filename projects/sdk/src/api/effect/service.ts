@@ -3,20 +3,59 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Redacted from "effect/Redacted"
+import type * as Scope from "effect/Scope"
+import { ConfigurationError } from "#sdk/errors"
+import { setClientDefaultShutdownDrainMs } from "#sdk/internal/client"
+import { shutdownDrainMs } from "#sdk/internal/client/drain"
 import { createClient, type Client, type ClientOptions } from "./client.js"
 
 /**
- * Client settings for FluxerClient.layerConfig: The settings of createClient, where the token and any other top-level
- * setting can instead be an Effect Config read when the layer is built.
+ * Client settings for FluxerClient.layer: The settings of createClient plus an optional `shutdownDrainMs` drain
+ * budget applied when the layer's Scope closes or when client.run() exits on interruption
+ *
+ * @category Client and lifecycle
+ */
+export type FluxerClientLayerOptions<
+    E = never,
+    R = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
+> = ClientOptions<E, R, undefined, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices> & {
+    /**
+     * Milliseconds to drain running handlers, scheduled tasks and REST requests both when the layer's Scope closes
+     * (for client.connect()) and when client.run() exits on interruption, an integer from 0 through 2,147,483,647.
+     * Defaults to 0, which shuts down without draining
+     */
+    readonly shutdownDrainMs?: number
+}
+
+/**
+ * Client settings for FluxerClient.layerConfig: The settings of FluxerClient.layer, where the token and any other
+ * top-level setting can instead be an Effect Config read when the layer is built.
  * The token can be a Config of a Redacted or plain string, such as `Config.Redacted("FLUXER_BOT_TOKEN")`, or a Redacted
  * or plain string. A Redacted token stays wrapped until it is passed to the client, and the client never logs it.
  * Nested settings are not read from Config individually. Supply a Config of the whole top-level setting instead
  *
  * @category Client and lifecycle
  */
-export type FluxerClientConfigOptions<E = never, R = never> = {
-    readonly [K in Exclude<keyof ClientOptions<E, R>, "token">]?:
-        ClientOptions<E, R>[K] | Config.Config<ClientOptions<E, R>[K]>
+export type FluxerClientConfigOptions<
+    E = never,
+    R = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
+> = {
+    readonly [
+        K in Exclude<
+            keyof FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+            "token"
+        >
+    ]?:
+        | FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>[K]
+        | Config.Config<
+              FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>[K]
+          >
 } & {
     /** Bot token, usually `Config.Redacted("FLUXER_BOT_TOKEN")`. A Config is read when the layer is built */
     readonly token:
@@ -24,19 +63,95 @@ export type FluxerClientConfigOptions<E = never, R = never> = {
 }
 
 /** Read every Config-valued top-level setting in declaration order, keeping other values unchanged */
-function resolveOptions<E, R>(
-    options: FluxerClientConfigOptions<E, R>,
-): Effect.Effect<ClientOptions<E, R>, Config.ConfigError> {
+function resolveOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(
+    options: FluxerClientConfigOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+): Effect.Effect<
+    FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+    Config.ConfigError
+> {
     return Effect.gen(function* () {
         if (typeof options !== "object" || options === null || Array.isArray(options))
             // Misuse reaches createClient unchanged, which dies with its ConfigurationError
-            return options as unknown as ClientOptions<E, R>
+            return options as unknown as FluxerClientLayerOptions<
+                E,
+                R,
+                ShardingIdentifyServices,
+                ShardingLoadServices,
+                ShardingSaveServices
+            >
         const resolved: Record<string, unknown> = {}
         for (const [key, value] of Object.entries(options))
             resolved[key] = Config.isConfig(value) ? yield* value : value
         // The Redacted wrapper is removed only here, as the token is handed to the client, which masks it in every record
         if (Redacted.isRedacted(resolved.token)) resolved.token = Redacted.value(resolved.token)
-        return resolved as unknown as ClientOptions<E, R>
+        return resolved as unknown as FluxerClientLayerOptions<
+            E,
+            R,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >
+    })
+}
+
+/** Validate optional shutdownDrainMs, create the client and register a LIFO drain finalizer before Scope close */
+function buildLayerClient<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(
+    options: FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+): Effect.Effect<
+    Client,
+    never,
+    R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices | Scope.Scope
+> {
+    return Effect.gen(function* () {
+        if (typeof options !== "object" || options === null || Array.isArray(options))
+            return yield* createClient<
+                E,
+                R,
+                undefined,
+                ShardingIdentifyServices,
+                ShardingLoadServices,
+                ShardingSaveServices
+            >(
+                options as unknown as ClientOptions<
+                    E,
+                    R,
+                    undefined,
+                    ShardingIdentifyServices,
+                    ShardingLoadServices,
+                    ShardingSaveServices
+                >,
+            )
+        const { shutdownDrainMs: rawDrain, ...clientOptions } = options as unknown as Record<string, unknown>
+        const drain = shutdownDrainMs(rawDrain === undefined ? undefined : { drainMs: rawDrain })
+        if (drain instanceof ConfigurationError)
+            return yield* Effect.die(
+                new ConfigurationError("drainMs", drain.message.replace('"drainMs"', '"shutdownDrainMs"'), {
+                    hint: drain.hint,
+                }),
+            )
+        const client = yield* createClient<
+            E,
+            R,
+            undefined,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >(
+            clientOptions as unknown as ClientOptions<
+                E,
+                R,
+                undefined,
+                ShardingIdentifyServices,
+                ShardingLoadServices,
+                ShardingSaveServices
+            >,
+        )
+        // Apply the drain budget to client.run() exits and keep a LIFO Scope finalizer for client.connect() usage
+        if (drain > 0) {
+            setClientDefaultShutdownDrainMs(client, drain)
+            yield* Effect.addFinalizer(() => client.shutdown({ drainMs: drain }))
+        }
+        return client
     })
 }
 
@@ -75,14 +190,29 @@ function resolveOptions<E, R>(
  */
 export class FluxerClient extends Context.Service<FluxerClient, Client>()("@neontechspace/fluxerly/FluxerClient") {
     /**
-     * Build the FluxerClient service from createClient settings.
+     * Build the FluxerClient service from createClient settings plus optional `shutdownDrainMs`.
      * Invalid settings, including a missing or blank token, are misuse and the layer dies with ConfigurationError.
      * Services required by the settings, such as those of an onError hook, become the layer's requirements, and native
      * logging uses the Effect logger in effect where the layer is built.
-     * The client is created without connecting and is shut down when the layer's Scope closes
+     * The client is created without connecting. When `shutdownDrainMs` is set, shutdown drains up to that budget both
+     * when the layer's Scope closes (for client.connect()) and when client.run() exits on interruption
      */
-    static layer<E = never, R = never>(options: ClientOptions<E, R>): Layer.Layer<FluxerClient, never, R> {
-        return Layer.effect(FluxerClient)(createClient<E, R>(options))
+    static layer<
+        E = never,
+        R = never,
+        ShardingIdentifyServices = never,
+        ShardingLoadServices = never,
+        ShardingSaveServices = never,
+    >(
+        options: FluxerClientLayerOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+    ): Layer.Layer<
+        FluxerClient,
+        never,
+        Exclude<R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices, Scope.Scope>
+    > {
+        return Layer.effect(FluxerClient)(
+            buildLayerClient<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(options),
+        )
     }
 
     /**
@@ -92,13 +222,30 @@ export class FluxerClient extends Context.Service<FluxerClient, Client>()("@neon
      * A missing or unparsable Config value fails the layer with ConfigError before any client exists.
      * A token that is present but blank, or another invalid setting, is misuse and the layer dies with ConfigurationError,
      * as in FluxerClient.layer. The token stays Redacted until the client receives it and is never logged.
-     * The client is created without connecting and is shut down when the layer's Scope closes
+     * The client is created without connecting. When `shutdownDrainMs` is set, shutdown drains up to that budget both
+     * when the layer's Scope closes (for client.connect()) and when client.run() exits on interruption
      */
-    static layerConfig<E = never, R = never>(
-        options: FluxerClientConfigOptions<E, R>,
-    ): Layer.Layer<FluxerClient, Config.ConfigError, R> {
+    static layerConfig<
+        E = never,
+        R = never,
+        ShardingIdentifyServices = never,
+        ShardingLoadServices = never,
+        ShardingSaveServices = never,
+    >(
+        options: FluxerClientConfigOptions<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+    ): Layer.Layer<
+        FluxerClient,
+        Config.ConfigError,
+        Exclude<R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices, Scope.Scope>
+    > {
         return Layer.effect(FluxerClient)(
-            resolveOptions(options).pipe(Effect.flatMap((resolved) => createClient<E, R>(resolved))),
+            resolveOptions(options).pipe(
+                Effect.flatMap((resolved) =>
+                    buildLayerClient<E, R, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(
+                        resolved,
+                    ),
+                ),
+            ),
         )
     }
 }

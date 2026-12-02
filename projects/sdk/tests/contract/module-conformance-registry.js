@@ -23,6 +23,7 @@ const shared = {
         "ForumSortOrder",
         "GuildContentWarningLevels",
         "GuildDefaultMessageNotifications",
+        "GuildDisabledOperations",
         "GuildExplicitContentFilters",
         "GuildFeatureToggles",
         "GuildMemberJoinSourceTypes",
@@ -37,8 +38,10 @@ const shared = {
         "MessageType",
         "OAuthScopes",
         "Permissions",
+        "StagePrivacyLevel",
         "ThreadAutoArchiveMinutes",
         "TimestampStyles",
+        "UserFlags",
         "WebhookType",
     ],
     "public error classes": [
@@ -77,6 +80,7 @@ const shared = {
         "ShardConnectionError",
         "SupervisorChildError",
         "SupervisorError",
+        "SupervisorIpcError",
         "UserOperationError",
         "VoiceError",
         "WebhookOperationError",
@@ -84,8 +88,14 @@ const shared = {
     "error tools": ["describeError", "errors"],
     "client factory": ["createClient", "runBot"],
     "bot options helper": ["defineBot"],
-    "standalone webhook factory": ["createWebhookClient"],
+    "standalone webhook factory": ["createWebhookClient", "parseWebhookUrl"],
     "session persistence": ["fileSessionStore"],
+    "cache snapshot persistence": [
+        "createFileCacheSnapshotStore",
+        "deserializeCacheSnapshot",
+        "serializeCacheSnapshot",
+    ],
+    "rate-limit coordination": ["createHttpRateLimitCoordinator", "createRateLimitCoordinatorServer"],
     "OAuth client tools": ["oauth"],
     "command tools": ["commands", "guards"],
     "supervisor factory and tools": ["supervisor"],
@@ -114,7 +124,7 @@ export const moduleConformance = Object.freeze({
     testing: Object.freeze({
         entrypoint: "@neontechspace/fluxerly/testing",
         categories: Object.freeze({
-            "test client factories": ["createTestBot", "createTestClient"],
+            "test client factories": ["createTestBot", "createTestClient", "createTestWorld"],
             "wire fixture builders": ["createFixtures", "fixtures", "fixtureToken"],
             "test wait and failure errors": ["TestTimeoutError", "UnhandledTestFailuresError"],
         }),
@@ -122,7 +132,7 @@ export const moduleConformance = Object.freeze({
     effectTesting: Object.freeze({
         entrypoint: "@neontechspace/fluxerly/effect/testing",
         categories: Object.freeze({
-            "test client factories": ["createTestBot", "createTestClient"],
+            "test client factories": ["createTestBot", "createTestClient", "createTestWorld"],
             "wire fixture builders": ["createFixtures", "fixtures", "fixtureToken"],
             "test wait and failure errors": ["TestTimeoutError", "UnhandledTestFailuresError"],
             "test client service": ["FluxerTestClient"],

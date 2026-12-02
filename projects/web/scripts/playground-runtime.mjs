@@ -33,6 +33,10 @@ const shimMap = new Map([
     ["url", join(shimsRoot, "node-misc.ts")],
     ["node:os", join(shimsRoot, "node-misc.ts")],
     ["os", join(shimsRoot, "node-misc.ts")],
+    ["node:http", join(shimsRoot, "node-misc.ts")],
+    ["http", join(shimsRoot, "node-misc.ts")],
+    ["node:zlib", join(shimsRoot, "node-misc.ts")],
+    ["zlib", join(shimsRoot, "node-misc.ts")],
     ["ws", join(shimsRoot, "node-misc.ts")],
 ])
 
@@ -46,7 +50,9 @@ function createShimPlugin(targetSdkRoot = sdkRoot) {
                     return { path: join(targetSdkRoot, "dist", file) }
                 })
             }
-            pluginBuild.onResolve({ filter: /^(?:node:|events$|crypto$|timers$|util$|fs$|url$|os$|ws$)/ }, (args) => {
+            pluginBuild.onResolve(
+                { filter: /^(?:node:|events$|crypto$|timers$|util$|fs$|path$|child_process$|url$|os$|http$|zlib$|ws$)/ },
+                (args) => {
                 const target = shimMap.get(args.path)
                 if (target) return { path: target }
                 return undefined

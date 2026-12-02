@@ -156,8 +156,8 @@ export interface Messages<M extends MessageCore = Message> {
      * The result is a frozen page or an indexing state.
      * The indexing result means Fluxer accepted the search but is not ready, and the SDK never polls.
      * The caller decides whether and when to search again.
-     * Use page numbers from 1 through 400 for later requests, keeping limit unchanged.
-     * Fluxer does not honor returned cursors, so the SDK exposes no cursor continuation
+     * Use page numbers from 1 through 400 for numbered pages, or pass the returned cursor on later community search
+     * requests when the backend supplies one (keeping limit unchanged, and never combining page and cursor)
      *
      * Recognized query fields, including inherited and nonenumerable fields, are read and their arrays copied when execution starts.
      * The results and their channel context can change and are not a stable snapshot.
@@ -180,12 +180,14 @@ export interface Messages<M extends MessageCore = Message> {
         options?: RequestOptions,
     ): ResultAsync<MessageSearchPage<M>, MessageOperationFailure | CancelledError | ConfigurationError>
     /**
-     * Read indexed search hits from the supplied community or channel context, following numbered pages without polling, prefetching or cache population.
-     * The maxItems option is required, pageSize accepts 1–25, and maxPages defaults to the pages maxItems needs at pageSize plus 100, never above 400.
+     * Read indexed search hits from the supplied community or channel context, following numbered pages up to page 400
+     * and switching to returned search cursors past page 400 when the backend provides them, without polling,
+     * prefetching or cache population.
+     * The maxItems option is required, pageSize accepts 1–25, and maxPages defaults to the pages maxItems needs at pageSize plus 100.
      * Each consumption copies the filters, including recognized inherited and nonenumerable fields and their arrays, and holds one page at a time.
      * Request capacity stays at the smaller of pageSize and maxItems throughout the scan, and at most maxItems hits are delivered.
-     * Reaching maxPages or Fluxer's 400-page ceiling with more matches fails with PaginationError pageLimit.
-     * An unexpected echoed page number or capacity fails with cursorStalled, and index changes can still skip or repeat observations.
+     * Reaching maxPages, or reaching page 400 with more matches when the backend supplies no cursor (such as single-channel search or Meilisearch), fails with PaginationError pageLimit.
+     * An unexpected echoed page number, capacity or repeated cursor fails with cursorStalled, and index changes can still skip or repeat observations.
      * An indexing response fails with PaginationError indexing rather than polling or claiming an empty result.
      * Search hits do not trigger full-message fetches.
      * Delivered hits remain with the caller after a later failure.
@@ -209,11 +211,13 @@ export interface Messages<M extends MessageCore = Message> {
      */
     iterateSearch(
         context: MessageSearchContext,
-        filters: Omit<MessageSearchQuery, "limit" | "page"> & {
+        filters: Omit<MessageSearchQuery, "limit" | "page" | "cursor"> & {
             /** Use limits.pageSize instead of filters.limit when iterating search results */
             readonly limit?: never
             /** Traversal manages page numbers automatically, so do not set filters.page */
             readonly page?: never
+            /** Traversal manages search cursors automatically, so do not set filters.cursor */
+            readonly cursor?: never
         },
         limits: MessageSearchIterationLimits,
         options?: RequestOptions,
@@ -921,6 +925,17 @@ export interface Messages<M extends MessageCore = Message> {
      * ```
      */
     fetch(
+        message: MessageReference,
+        options?: RequestOptions,
+    ): ResultAsync<M, MessageOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Return a message from the enabled message cache when present, or fetch it remotely while coalescing concurrent
+     * misses for the same channelId and id onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(
         message: MessageReference,
         options?: RequestOptions,
     ): ResultAsync<M, MessageOperationFailure | CancelledError | ConfigurationError>

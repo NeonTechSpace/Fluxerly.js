@@ -1,6 +1,7 @@
 import type * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
 import type { CacheChange, CacheObserverOptions } from "#sdk/cache"
+import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CachedResources, CacheKind } from "#sdk/client"
 import type { Message, MessageCore } from "#sdk/messages"
 
@@ -56,7 +57,7 @@ export interface ClientCache<M extends MessageCore = Message> {
     /**
      * Remove one entry from a cache category by its key, without fetching, refreshing or changing the remote resource.
      * The key uses the format described on CacheChange: `channelId:messageId` for messages, `guildId:userId` for members,
-     * `guildId:id` for roles, emojis and stickers, and the resource ID alone for communities, channels, users and direct messages.
+     * `guildId:id` for roles, emojis and stickers, `guildId:connectionId` for voiceStates, and the resource ID alone for communities, channels, users and direct messages.
      * Each ID in the key may carry surrounding whitespace, which is trimmed, as for every ID the SDK accepts.
      * Objects already returned to the caller stay unchanged.
      * Reads of this category already in flight cannot restore the removed entry and some may skip caching their other results,
@@ -109,4 +110,26 @@ export interface ClientCache<M extends MessageCore = Message> {
         listener: (change: CacheChange) => Effect.Effect<unknown, E, R>,
         options?: CacheObserverOptions,
     ): Effect.Effect<CacheObserver, never, R | Scope.Scope>
+    /**
+     * Export a frozen point-in-time snapshot of every configured cache category for persistence or warm restarts.
+     * Each exported snapshot stamps a fingerprint derived from the Fluxer instance and bot token so another bot or
+     * instance cannot import it, and rotating the bot token changes the fingerprint and invalidates prior snapshots.
+     * Expired entries are omitted, and export neither refreshes entries nor changes eviction order.
+     * No network request is made, and a closed client returns an empty snapshot.
+     * This runs immediately, takes no signal and can be repeated, including after closure
+     */
+    exportSnapshot(): CacheSnapshot<M>
+    /**
+     * Hydrate enabled local caches from a previously exported snapshot without making network requests.
+     * Incompatible envelopes, such as a mismatched version, shard count or message field selection, a missing or
+     * mismatched instance-and-token fingerprint (including after bot token rotation), or a snapshot older than
+     * options.maxAgeMs, are rejected without modifying any cache.
+     * By default, entries that already exist or were touched by live gateway events or REST writes are skipped so live
+     * state always wins. Pass overwriteExisting true to replace them. Channel entries that collide with a live entry
+     * from another community or between a thread and a non-thread channel are still skipped.
+     * A closed client rejects the import without modifying any cache.
+     * This runs immediately, takes no signal and can be repeated, including after closure.
+     * Invalid options are misuse: Both APIs throw ConfigurationError without exposing the rejected value
+     */
+    importSnapshot(snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport
 }

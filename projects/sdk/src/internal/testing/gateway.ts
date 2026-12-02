@@ -1,18 +1,33 @@
 /**
- * In-memory protocol-v1 gateway for test clients: Fake sockets shaped like ws sockets, the scripted handshake and dispatch delivery.
+ * In-memory protocol-v1 gateway for test clients: Fake sockets shaped like ws sockets, the scripted handshake,
+ * command interception routes and dispatch delivery.
  * Invariant: Every socket opens without I/O, receives HELLO after the SDK attaches its listeners, gets READY for Identify
  * (with the requested shard pair) and RESUMED for Resume, and has every heartbeat acknowledged. Dispatches carry
- * increasing sequence numbers per shard session. No timers run and closing the gateway closes every socket.
+ * increasing sequence numbers per shard session. No timers run and closing the gateway closes every socket and fails
+ * pending command waits with ClientClosedError.
  * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
  */
 import { EventEmitter } from "node:events"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { WebSocketLike, WebSocketOptions } from "#sdk/rest"
+import type { GatewayErrorData } from "../../gateway-payloads.js"
 import { CloseCode, Opcode } from "../protocol/gateway.js"
 import { SocketState } from "../transport/index.js"
 import { guildShardId } from "../sharding.js"
 import type { WireUser } from "./fixtures.js"
-import type { TestDisconnectOptions, TestEmitOptions, TestGatewayCommand } from "./types.js"
+import type { TestRecordInput } from "./http.js"
+import type {
+    TestDisconnectOptions,
+    TestEmitOptions,
+    TestGateway,
+    TestGatewayCommand,
+    TestGatewayCommandControls,
+    TestGatewayCommandHandler,
+    TestGatewayCommandMatcher,
+    TestGatewayRoute,
+    TestWaitOptions,
+} from "./types.js"
+import { timedWait, waitTimeout } from "./wait.js"
 
 interface ShardSession {
     socket: FakeSocket | undefined
@@ -23,12 +38,28 @@ interface ShardSession {
     ignoredEvents: ReadonlySet<string>
 }
 
+interface CommandRoute {
+    readonly matches: (command: TestGatewayCommand) => boolean
+    readonly handler: TestGatewayCommandHandler | undefined
+    readonly matched: TestGatewayCommand[]
+    /** How many matched commands next already returned */
+    taken: number
+    /** Pending next calls, oldest first */
+    readonly waiters: Set<(command: TestGatewayCommand) => void>
+    active: boolean
+}
+
+/** A registered gateway command route with the abort signal the native entry point passes to next for interruption */
+export interface InternalTestGatewayRoute extends TestGatewayRoute {
+    next(options?: TestWaitOptions, signal?: AbortSignal): Promise<TestGatewayCommand>
+}
+
 /** A ws-compatible socket whose server side is the test gateway */
 class FakeSocket extends EventEmitter {
     readyState: number = SocketState.open
     shardId: number | null = null
 
-    constructor(private readonly gateway: TestGateway) {
+    constructor(private readonly gateway: TestGatewayTransport) {
         super()
     }
 
@@ -112,21 +143,56 @@ function routedShard(type: string, payload: unknown, totalShards: number): numbe
     return typeof guildId === "string" && /^[0-9]+$/.test(guildId) ? guildShardId(guildId, totalShards) : 0
 }
 
-/** The scripted gateway shared by one test client's shards */
-export class TestGateway {
+function compileCommandMatcher(matcher: TestGatewayCommandMatcher): (command: TestGatewayCommand) => boolean {
+    if (typeof matcher === "number") {
+        if (!Number.isSafeInteger(matcher) || matcher < 0)
+            throw new ConfigurationError(
+                "configuration",
+                "Test gateway command opcode matchers must be non-negative integers",
+            )
+        return (command) => command.op === matcher
+    }
+    if (typeof matcher === "function") return (command) => (matcher(command) as unknown) === true
+    throw new ConfigurationError(
+        "configuration",
+        "Test gateway command matchers must be a gateway opcode number or a predicate function",
+    )
+}
+
+function withDefaultShard(
+    options: TestEmitOptions | undefined,
+    defaultShard: number | null,
+): TestEmitOptions | undefined {
+    if (options !== undefined && (typeof options !== "object" || options === null)) return options
+    if (options?.shardId !== undefined || defaultShard === null) return options
+    return { ...options, shardId: defaultShard }
+}
+
+/** The scripted gateway transport shared by one test client's shards */
+export class TestGatewayTransport implements TestGateway {
     readonly #sockets = new Set<FakeSocket>()
     readonly #shards = new Map<number, ShardSession>()
     readonly #commands: TestGatewayCommand[] = []
+    readonly #routes: CommandRoute[] = []
+    /** Pending next calls of every command route, failed with ClientClosedError when the transport closes */
+    readonly #waits = new Set<(error: unknown) => void>()
     #totalShards = 1
     #sessions = 0
+    #inFlight = 0
     #closed = false
 
     constructor(
         private readonly settings: {
             readonly user: WireUser
             readonly heartbeatIntervalMs: number
+            readonly record?: (record: TestRecordInput) => void
         },
     ) {}
+
+    /** Command handlers queued or awaiting an async promise */
+    get inFlight() {
+        return this.#inFlight
+    }
 
     /** The socket factory passed to the client's transport option */
     readonly webSocket = (_url: string, _options: WebSocketOptions): WebSocketLike => {
@@ -141,6 +207,36 @@ export class TestGateway {
             socket.deliver({ op: Opcode.hello, d: { heartbeat_interval: this.settings.heartbeatIntervalMs } }),
         )
         return socket
+    }
+
+    /** Register a route matching client gateway commands by opcode or predicate */
+    onCommand(matcher: TestGatewayCommandMatcher, handler?: TestGatewayCommandHandler): InternalTestGatewayRoute {
+        const matches = compileCommandMatcher(matcher)
+        if (handler !== undefined && typeof handler !== "function")
+            throw new ConfigurationError("configuration", "Test gateway command handler must be a function")
+        const route: CommandRoute = { matches, handler, matched: [], taken: 0, waiters: new Set(), active: true }
+        this.#routes.push(route)
+        return Object.freeze({
+            commands: () => Object.freeze([...route.matched]),
+            next: (options?: TestWaitOptions, signal?: AbortSignal) => {
+                const timeoutMs = waitTimeout(options)
+                if (route.taken < route.matched.length) return Promise.resolve(route.matched[route.taken++]!)
+                if (this.#closed) return Promise.reject(new ClientClosedError())
+                return timedWait<TestGatewayCommand>("next", timeoutMs, signal, (settle) => {
+                    const deliver = (command: TestGatewayCommand) => settle({ value: command })
+                    const fail = (error: unknown) => settle({ error })
+                    route.waiters.add(deliver)
+                    this.#waits.add(fail)
+                    return () => {
+                        route.waiters.delete(deliver)
+                        this.#waits.delete(fail)
+                    }
+                })
+            },
+            remove: () => {
+                route.active = false
+            },
+        })
     }
 
     /** Commands received so far, in order */
@@ -161,8 +257,82 @@ export class TestGateway {
         const op = typeof frame.op === "number" ? frame.op : -1
         if (op === Opcode.identify) this.#identify(socket, frame.d)
         else if (op === Opcode.resume) this.#resume(socket, frame.d)
-        this.#commands.push(Object.freeze({ shardId: socket.shardId, op, d: recordedData(op, frame.d) }))
+        const recorded: TestGatewayCommand = Object.freeze({
+            shardId: socket.shardId,
+            op,
+            d: recordedData(op, frame.d),
+        })
+        this.#commands.push(recorded)
         if (op === Opcode.heartbeat) queueMicrotask(() => socket.deliver({ op: Opcode.heartbeatAck }))
+        this.#dispatchCommandRoutes(recorded)
+    }
+
+    #dispatchCommandRoutes(recorded: TestGatewayCommand) {
+        let route: CommandRoute | undefined
+        try {
+            route = this.#routes.findLast((candidate) => candidate.active && candidate.matches(recorded))
+        } catch (error) {
+            this.#recordFailure(error, recorded, `A test gateway command matcher failed on opcode ${recorded.op}`)
+            return
+        }
+        if (!route) return
+        route.matched.push(recorded)
+        const waiter = route.waiters.values().next().value
+        if (waiter) {
+            route.taken++
+            waiter(recorded)
+        }
+        const { handler } = route
+        if (!handler) return
+        const controls: TestGatewayCommandControls = Object.freeze({
+            emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
+                this.emit(type, payload, withDefaultShard(options, recorded.shardId)),
+            emitGatewayError: (data: GatewayErrorData, options?: TestEmitOptions) =>
+                this.emitGatewayError(data, withDefaultShard(options, recorded.shardId)),
+        })
+        this.#inFlight++
+        queueMicrotask(() => {
+            let outcome: void | Promise<void>
+            try {
+                outcome = handler(recorded, controls)
+            } catch (error) {
+                this.#inFlight--
+                this.#recordFailure(
+                    error,
+                    recorded,
+                    `The test gateway command handler for opcode ${recorded.op} failed`,
+                )
+                return
+            }
+            if (outcome !== undefined && typeof (outcome as PromiseLike<unknown>).then === "function") {
+                void Promise.resolve(outcome).then(
+                    () => {
+                        this.#inFlight--
+                    },
+                    (error: unknown) => {
+                        this.#inFlight--
+                        this.#recordFailure(
+                            error,
+                            recorded,
+                            `The test gateway command handler for opcode ${recorded.op} failed`,
+                        )
+                    },
+                )
+            } else {
+                this.#inFlight--
+            }
+        })
+    }
+
+    #recordFailure(error: unknown, command: TestGatewayCommand, message: string) {
+        this.settings.record?.({
+            level: "error",
+            category: "gateway",
+            code: "testing.commandHandlerFailed",
+            message,
+            fields: { op: command.op, ...(command.shardId === null ? {} : { shardId: command.shardId }) },
+            error,
+        })
     }
 
     #identify(socket: FakeSocket, d: unknown) {
@@ -326,9 +496,10 @@ export class TestGateway {
         socket.serverClose(code)
     }
 
-    /** Close every remaining socket and refuse later connections. Returns how many sockets were still open */
+    /** Close every remaining socket, fail pending command waits and refuse later connections. Returns how many sockets were still open */
     close(): number {
         this.#closed = true
+        for (const fail of this.#waits) fail(new ClientClosedError())
         const open = [...this.#sockets]
         for (const socket of open) socket.serverClose(CloseCode.goingAway)
         return open.length

@@ -33,13 +33,20 @@ import {
     type ConnectionFailure,
 } from "#sdk/errors"
 import { makeClient } from "#sdk/internal/client"
-import { defaultMiddleware, defaultPartitionReady, type EventSource, waitForEvent } from "#sdk/internal/events"
-import { type EventReadError, type EventWaitFailure, type RegistrationError } from "#sdk/message-errors"
+import {
+    defaultMiddleware,
+    defaultPartitionReady,
+    type EventDeliverySource,
+    type EventSource,
+    waitForEvent,
+} from "#sdk/internal/events"
+import { type EventWaitFailure } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
-import type { EventBufferOptions, EventContext, EventEntry, EventMap, EventName } from "#sdk/events"
+import type { EventContext, EventEntry, EventMap, EventName, EventSubscribeOptions } from "#sdk/events"
 import {
     type Subscription,
     type EventSubscription,
+    type EventSubscriptionWithContext,
     type EventHandlerOptions,
     type EventMiddleware,
     type MiddlewareRegistration,
@@ -63,6 +70,7 @@ import { type Webhooks } from "./webhooks.js"
 import { type ClientCache } from "./cache.js"
 import { type RestRequests } from "./rest.js"
 import { type GatewayCommands } from "./gateway.js"
+import { type Stages } from "./stages.js"
 import { type Voice } from "./voice.js"
 import { type ClientLogging } from "./logging.js"
 import { type Instance } from "./instance.js"
@@ -104,7 +112,7 @@ import { type DirectMessages } from "./direct-messages.js"
  * Without a usable delay, the rejection fails instead of guessing how long to wait.
  * Waits remain within each call's original deadline. Cancelling a queued call removes only that call, not the shared pause.
  * A call whose known pause outlasts its deadline fails at once with reason rateLimit and the remaining wait as retryAfterMs instead of waiting.
- * Clients under one supervisor share pauses Fluxer declares global. Other clients do not coordinate these waits, and an unidentified limit pauses only its own client.
+ * Clients under one supervisor share pauses Fluxer declares global. Other clients do not coordinate these waits unless a shared rest.rateLimitCoordinator is configured, and an unidentified limit pauses only its own client.
  * Attachment downloads do not wait for API rate limits.
  * Writes retry only confirmed rate-limit rejection, never an uncertain outcome
  *
@@ -142,7 +150,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      */
     readonly presence: Presence
     /**
-     * Read documented fields for the authenticated bot's application, without owner details or management operations
+     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without owner details or management operations
      */
     readonly application: CurrentBotApplication
     /**
@@ -155,7 +163,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      */
     readonly directMessages: DirectMessages<M>
     /**
-     * Manage webhooks with the bot's permissions, returning metadata without tokens
+     * Manage webhooks with the bot's permissions. Read and list methods return metadata without tokens, while webhooks.create and webhooks.fetchCredentials return redacted token credentials
      */
     readonly webhooks: Webhooks
     /**
@@ -216,13 +224,17 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      */
     readonly rest: RestRequests
     /**
-     * Send gateway commands without an SDK method on this client's ready shards
+     * Read live gateway guidance with fetchBot, send typed forum unread or community subscription commands with requestForumUnreads and updateSubscriptions, or send custom gateway commands on this client's ready shards
      */
     readonly gateway: GatewayCommands
     /**
-     * Send typed gateway voice signaling commands (join, leave and state updates) on each community's owning shard, without opening a media connection or retaining a local voice-state cache
+     * Send typed gateway voice signaling commands, await voice server grants, read cached voice states and RTC regions, or manage guild voice states over REST, without opening a media connection
      */
     readonly voice: Voice
+    /**
+     * Create, read, update and end stage instances in community stage channels
+     */
+    readonly stages: Stages
     /**
      * Change the log level and per-category levels while the client runs
      */
@@ -411,16 +423,36 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      * No history is replayed and bulk events are not split into individual events.
      * Enabled cache changes happen before delivery and remain independent of this subscription and its overflow.
      * Overflow fails this subscription rather than silently dropping events.
-     * Options govern the source buffer only
+     * Set `includeContext: true` to receive `{ payload, context }` pairs carrying shard, receipt, received bytes and previous cached snapshots.
+     * Options govern the source buffer and delivery envelope only
      *
      * @remarks
      * Returns a subscription synchronously.
-     * Call next for each payload and close when finished, or use `await using`.
+     * Call next for each item and close when finished, or use `await using`.
      * Invalid arguments throw ConfigurationError, and unexpected failures throw SdkDefect.
      * Registration after shutdown began is not misuse: It returns an already-closed subscription whose next returns
      * Ok(null) and whose waitForClose succeeds, and writes a Warn log record with code events.registeredAfterShutdown
      */
-    subscribe<K extends EventName>(event: K, options?: EventBufferOptions): EventSubscription<K, M>
+    subscribe<K extends EventName>(
+        event: K,
+        options: EventSubscribeOptions & { readonly includeContext: true },
+    ): EventSubscriptionWithContext<K, M>
+    /**
+     * Receive future events of one type in receive order through a bounded buffer.
+     * No history is replayed and bulk events are not split into individual events.
+     * Enabled cache changes happen before delivery and remain independent of this subscription and its overflow.
+     * Overflow fails this subscription rather than silently dropping events.
+     * Set `includeContext: true` to receive `{ payload, context }` pairs carrying shard, receipt, received bytes and previous cached snapshots.
+     * Options govern the source buffer and delivery envelope only
+     *
+     * @remarks
+     * Returns a subscription synchronously.
+     * Call next for each item and close when finished, or use `await using`.
+     * Invalid arguments throw ConfigurationError, and unexpected failures throw SdkDefect.
+     * Registration after shutdown began is not misuse: It returns an already-closed subscription whose next returns
+     * Ok(null) and whose waitForClose succeeds, and writes a Warn log record with code events.registeredAfterShutdown
+     */
+    subscribe<K extends EventName>(event: K, options?: EventSubscribeOptions): EventSubscription<K, M>
     /**
      * Wait for the first future event of one type that passes the supplied synchronous filter.
      * Observation starts without connecting the client, reading history or cache, or making a remote request
@@ -773,24 +805,38 @@ export function createClient<const F extends MessageFields | undefined = undefin
             "onMany",
         )
     }
-    const openEventSubscription = <T>(
-        open: Effect.Effect<EventSource<T>, RegistrationError>,
-    ): Subscription & {
-        next(options?: OperationOptions): ResultAsync<T | null, EventReadError | CancelledError | ConfigurationError>
-    } =>
-        register(
-            open.pipe(
-                Effect.map((source) =>
-                    Object.freeze({
-                        ...subscription(source),
-                        next: (options?: OperationOptions) => execute(source.next(), "next", options),
-                    }),
-                ),
-            ),
+    const subscribe = (event: EventName, options?: EventSubscribeOptions) =>
+        register<unknown, unknown>(
+            suspendInput((): Effect.Effect<unknown, unknown> => {
+                const includeContext =
+                    options !== undefined && typeof options === "object" && options !== null
+                        ? (options as Record<string, unknown>).includeContext
+                        : undefined
+                if (includeContext === true)
+                    return (
+                        owner.events.openDelivery(event, options) as unknown as Effect.Effect<
+                            EventDeliverySource<unknown>,
+                            unknown
+                        >
+                    ).pipe(
+                        Effect.map((source) =>
+                            Object.freeze({
+                                ...subscription(source.source),
+                                next: (nextOptions?: OperationOptions) => execute(source.next(), "next", nextOptions),
+                            }),
+                        ),
+                    )
+                return owner.events.open(event, options).pipe(
+                    Effect.map((source) =>
+                        Object.freeze({
+                            ...subscription(source),
+                            next: (nextOptions?: OperationOptions) => execute(source.next(), "next", nextOptions),
+                        }),
+                    ),
+                )
+            }),
             "subscribe",
         )
-    const subscribe = <K extends EventName>(event: K, options?: EventBufferOptions): EventSubscription<K, M> =>
-        openEventSubscription<EventMap<M>[K]>(owner.events.open<K>(event, options))
     const waitFor = <K extends EventName>(
         event: K,
         options?: EventWaitOptions<K, M>,
@@ -822,6 +868,7 @@ export function createClient<const F extends MessageFields | undefined = undefin
         rest: namespaces.rest,
         gateway: namespaces.gateway,
         voice: namespaces.voice,
+        stages: namespaces.stages,
         logging: namespaces.logging,
         on: <K extends EventName>(
             event: K,

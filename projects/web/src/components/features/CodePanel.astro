@@ -9,23 +9,31 @@ interface Props {
     file: string
     // Accessible name of the scrollable block
     label: string
-    // What the panel holds, JavaScript unless named: a .env file, an ignore file, a shell line, a unit file or text
+    // What the panel holds, JavaScript unless named: a .env file, an ignore file, a shell line, a unit file, a transcript or text
     language?: Language
+    // Transcripts and output excerpts omit the copy button
+    copyable?: boolean
     class?: string
 }
 
-const { code, file, label, language = "js", class: className } = Astro.props
+const { code, file, label, language = "js", copyable = true, class: className } = Astro.props
 const text = code.replace(/\n$/, "")
 ---
 
 <figure class:list={["code-panel", "glass", className]}>
     <figcaption class="bar">
         <span class="file">{file}</span>
-        <button class="copy-button" type="button" aria-label={`Copy ${file}`} data-panel-copy={text}>
-            <CopyIcon className="icon-copy" size={17} aria-hidden="true" />
-            <CheckIcon className="icon-done" size={17} weight="bold" aria-hidden="true" />
-        </button>
-        <span class="sr-only" aria-live="polite" data-panel-status></span>
+        {
+            copyable && (
+                <>
+                    <button class="copy-button" type="button" aria-label={`Copy ${file}`} data-panel-copy={text}>
+                        <CopyIcon className="icon-copy" size={17} aria-hidden="true" />
+                        <CheckIcon className="icon-done" size={17} weight="bold" aria-hidden="true" />
+                    </button>
+                    <span class="sr-only" aria-live="polite" data-panel-status />
+                </>
+            )
+        }
     </figcaption>
     <CodeBlock code={text} label={label} language={language} />
 </figure>
@@ -66,6 +74,7 @@ const text = code.replace(/\n$/, "")
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+        min-height: 47px;
         padding: 6px 8px 6px 22px;
         border-bottom: 1px solid rgb(160 190 255 / 0.12);
     }
@@ -78,5 +87,16 @@ const text = code.replace(/\n$/, "")
 
     .code-panel :global(.code) {
         padding-block: 20px 22px;
+    }
+
+    .code-panel :global(.code:focus-visible) {
+        outline: 2px solid var(--accent, var(--color-cyan));
+        outline-offset: -4px;
+    }
+
+    @media (max-width: 599px) {
+        .code-panel .bar {
+            padding-left: 14px;
+        }
     }
 </style>

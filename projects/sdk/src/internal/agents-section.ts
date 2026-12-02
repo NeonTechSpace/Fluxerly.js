@@ -3,8 +3,8 @@
  * Invariant: Only the text between the Fluxerly markers is replaced, so the rest of the file stays byte for byte
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 
@@ -76,8 +76,8 @@ function packagedSection(project: string, packageRoot: string, manager?: AgentsP
 }
 
 /**
- * The AGENTS.md text that writeAgentsSection creates when `project` has none. `manager` picks the refresh command when
- * the project has no lockfile yet
+ * The AGENTS.md text that writeAgentsSection creates when `project` has none. The `manager` parameter picks the
+ * refresh command when the project has no lockfile yet
  */
 export function newAgentsFile(project: string, packageRoot: string, manager?: AgentsPackageManager): string {
     return `# Agent instructions\n\n${packagedSection(project, packageRoot, manager)}\n`
@@ -240,6 +240,16 @@ function writeCursorRule(
     return { status: writeIfChanged(file, cursorRuleContent(project, packageRoot)), file }
 }
 
+/** Read-only check that CLAUDE.md or GEMINI.md exists and references AGENTS.md */
+export function checkInstructionLink(
+    project: string,
+    name: "CLAUDE.md" | "GEMINI.md",
+): "current" | "missing" | "unlinked" {
+    const file = join(project, name)
+    if (!existsSync(file)) return "missing"
+    return readFileSync(file, "utf8").includes("AGENTS.md") ? "current" : "unlinked"
+}
+
 function linkInstructionFile(
     project: string,
     name: "CLAUDE.md" | "GEMINI.md",
@@ -267,15 +277,16 @@ const agentsMessages = {
 }
 const statusVerb = { created: "Created", updated: "Updated", current: "Already current" }
 
-function parseAgentsArgs(
-    args: readonly string[],
-):
-    | { readonly mode: "write"; readonly target: AgentsTarget }
-    | { readonly mode: "check" }
-    | { readonly mode: "print" }
+type ParsedAgentsArgs =
+    | { readonly mode: "write"; readonly target: AgentsTarget; readonly dir?: string }
+    | { readonly mode: "check"; readonly target: AgentsTarget; readonly dir?: string }
+    | { readonly mode: "print"; readonly dir?: string }
     | { readonly mode: "help" }
-    | { readonly error: string } {
+    | { readonly error: string }
+
+function parseAgentsArgs(args: readonly string[]): ParsedAgentsArgs {
     let target: AgentsTarget | undefined
+    let dir: string | undefined
     let checkOnly = false
     let printOnly = false
     for (let index = 0; index < args.length; index++) {
@@ -290,6 +301,13 @@ function parseAgentsArgs(
             if (inlineValue !== undefined) return { error: "The --print option does not take a value" }
             if (printOnly) return { error: "The --print option was passed more than once" }
             printOnly = true
+        } else if (flag === "--dir") {
+            if (dir !== undefined) return { error: "The --dir option was passed more than once" }
+            const { value: next, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (next === undefined || next.trim() === "" || next.startsWith("-"))
+                return { error: "The --dir option requires a folder path" }
+            dir = next
+            index = nextIndex
         } else if (flag === "--target") {
             if (target !== undefined) return { error: "The --target option was passed more than once" }
             const { value: next, nextIndex } = readOptionValue(args, index, inlineValue)
@@ -306,11 +324,106 @@ function parseAgentsArgs(
         } else return { error: `Unknown argument "${arg}" for agents` }
     }
     if (checkOnly && printOnly) return { error: "The --check and --print options cannot be combined" }
-    if ((checkOnly || printOnly) && target !== undefined)
-        return { error: `The ${checkOnly ? "--check" : "--print"} option cannot be combined with --target` }
-    if (printOnly) return { mode: "print" }
-    if (checkOnly) return { mode: "check" }
-    return { mode: "write", target: target ?? "agents" }
+    if (printOnly && target !== undefined) return { error: "The --print option cannot be combined with --target" }
+    const withDir = dir === undefined ? {} : { dir }
+    if (printOnly) return { mode: "print", ...withDir }
+    if (checkOnly) return { mode: "check", target: target ?? "agents", ...withDir }
+    return { mode: "write", target: target ?? "agents", ...withDir }
+}
+
+function validateAgentsDirectory(targetProject: string): string | undefined {
+    let stats
+    try {
+        stats = statSync(targetProject)
+    } catch {
+        // allow-silent: Missing or inaccessible --dir target is returned as an error message
+        return `Project folder "${targetProject}" was not found`
+    }
+    if (!stats.isDirectory()) return `Project path "${targetProject}" is not a directory`
+    return undefined
+}
+
+interface CheckAgentsTargetOptions {
+    readonly target: AgentsTarget
+    readonly project: string
+    readonly packageRoot: string
+    readonly command: string
+    readonly writeOut: (text: string, kind?: "ok" | "note") => void
+    readonly writeError: (message: string, hint?: string) => void
+}
+
+function checkAgentsTarget(options: CheckAgentsTargetOptions): 0 | 1 {
+    const { target: chosen, project, packageRoot, command, writeOut, writeError } = options
+    let allCurrent = true
+    const targetFlag = (specific: AgentsTarget): string =>
+        chosen === "all" ? " --target all" : specific === "agents" ? "" : ` --target ${specific}`
+
+    if (chosen === "agents" || chosen === "claude" || chosen === "gemini" || chosen === "all") {
+        const status = checkAgentsSection(project, packageRoot)
+        if (status === "current") {
+            writeOut("The Fluxerly section in AGENTS.md is current", "ok")
+        } else {
+            allCurrent = false
+            if (status === "broken") {
+                writeError(
+                    `AGENTS.md has broken Fluxerly markers. Repair the file so one ${start} precedes one ${end}, then run ${command}`,
+                )
+            } else {
+                const reason =
+                    status === "missing"
+                        ? "AGENTS.md has no Fluxerly section"
+                        : "The Fluxerly section in AGENTS.md is out of date"
+                writeError(`${reason}. Run ${command}${targetFlag(chosen)} to refresh it`)
+            }
+        }
+    }
+    if (chosen === "skill" || chosen === "all") {
+        const status = checkSkillFile(project, packageRoot)
+        if (status === "current") {
+            writeOut("The Fluxerly skill in .agents/skills/fluxerly/SKILL.md is current", "ok")
+        } else {
+            allCurrent = false
+            const reason =
+                status === "missing"
+                    ? "The .agents/skills/fluxerly/SKILL.md file is missing"
+                    : "The .agents/skills/fluxerly/SKILL.md file is out of date"
+            writeError(`${reason}. Run ${command}${targetFlag("skill")} to refresh it`)
+        }
+    }
+    if (chosen === "cursor" || chosen === "all") {
+        const status = checkCursorRule(project, packageRoot)
+        if (status === "current") {
+            writeOut("The Fluxerly Cursor rule in .cursor/rules/fluxerly.mdc is current", "ok")
+        } else {
+            allCurrent = false
+            const reason =
+                status === "missing"
+                    ? "The .cursor/rules/fluxerly.mdc file is missing"
+                    : "The .cursor/rules/fluxerly.mdc file is out of date"
+            writeError(`${reason}. Run ${command}${targetFlag("cursor")} to refresh it`)
+        }
+    }
+    if (chosen === "claude" || chosen === "all") {
+        const status = checkInstructionLink(project, "CLAUDE.md")
+        if (status === "current") {
+            writeOut("CLAUDE.md references AGENTS.md", "ok")
+        } else {
+            allCurrent = false
+            const reason = status === "missing" ? "CLAUDE.md is missing" : "CLAUDE.md does not reference AGENTS.md"
+            writeError(`${reason}. Run ${command}${targetFlag("claude")} to link it`)
+        }
+    }
+    if (chosen === "gemini" || chosen === "all") {
+        const status = checkInstructionLink(project, "GEMINI.md")
+        if (status === "current") {
+            writeOut("GEMINI.md references AGENTS.md", "ok")
+        } else {
+            allCurrent = false
+            const reason = status === "missing" ? "GEMINI.md is missing" : "GEMINI.md does not reference AGENTS.md"
+            writeError(`${reason}. Run ${command}${targetFlag("gemini")} to link it`)
+        }
+    }
+    return allCurrent ? 0 : 1
 }
 
 function applyAgentsTarget(
@@ -348,7 +461,7 @@ function applyAgentsTarget(
     }
 }
 
-/** Run `fluxerly agents [--target agents|skill|cursor|claude|gemini|all] [--check] [--print]` */
+/** Run `fluxerly agents [--dir <folder>] [--target agents|skill|cursor|claude|gemini|all] [--check] [--print]` */
 export function runAgentsCommand(
     args: readonly string[],
     environment: {
@@ -381,32 +494,34 @@ export function runAgentsCommand(
         return "usage"
     }
     if (parsed.mode === "help") return "help"
-    if (parsed.mode === "print") {
-        output.write(`${formatAgentsSection(project, packageRoot)}\n`)
-        return 0
-    }
-    const command = localAgentsCommand(project)
-    if (parsed.mode === "check") {
-        const status = checkAgentsSection(project, packageRoot)
-        if (status === "current") {
-            writeOut("The Fluxerly section in AGENTS.md is current", "ok")
-            return 0
-        }
-        if (status === "broken") {
-            writeError(
-                `AGENTS.md has broken Fluxerly markers. Repair the file so one ${start} precedes one ${end}, then run ${command}`,
-            )
+
+    const targetProject =
+        parsed.dir !== undefined ? (isAbsolute(parsed.dir) ? parsed.dir : resolve(project, parsed.dir)) : project
+    if (parsed.dir !== undefined) {
+        const dirError = validateAgentsDirectory(targetProject)
+        if (dirError !== undefined) {
+            writeError(dirError)
             return 1
         }
-        const reason =
-            status === "missing"
-                ? "AGENTS.md has no Fluxerly section"
-                : "The Fluxerly section in AGENTS.md is out of date"
-        writeError(`${reason}. Run ${command} to refresh it`)
-        return 1
+    }
+
+    if (parsed.mode === "print") {
+        output.write(`${formatAgentsSection(targetProject, packageRoot)}\n`)
+        return 0
+    }
+    const command = localAgentsCommand(targetProject)
+    if (parsed.mode === "check") {
+        return checkAgentsTarget({
+            target: parsed.target,
+            project: targetProject,
+            packageRoot,
+            command,
+            writeOut,
+            writeError,
+        })
     }
     try {
-        applyAgentsTarget(parsed.target, project, packageRoot, writeOut)
+        applyAgentsTarget(parsed.target, targetProject, packageRoot, writeOut)
         return 0
     } catch (error) {
         if (!(error instanceof AgentsSectionError)) throw error

@@ -53,6 +53,8 @@ export interface ChannelMemberCount extends GuildCount {
     readonly memberCount: number
     /** Nonnegative visible online members Fluxer reported for this channel, not the community total */
     readonly onlineCount: number
+    /** Rounded audience size of a stage channel, omitted for other channel types */
+    readonly listenerCount?: number
 }
 
 /**

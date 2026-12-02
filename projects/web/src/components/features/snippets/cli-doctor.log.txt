@@ -1,0 +1,8 @@
+[OK  ] (node) Node.js 26.13.0 meets >=26.13.0
+[OK  ] (esm) The package.json file enables ESM ("type": "module")
+[OK  ] (typescript) TypeScript ^7.0.0 is declared in workspace package.json
+[OK  ] (tsconfig) The tsconfig.json settings match Fluxerly's ESM and Node.js defaults
+[OK  ] (env-token) FLUXER_BOT_TOKEN is set in .env
+[WARN] (env-permissions) The .env file permissions (0644) allow group or other users to read it
+  Fix: Run chmod 600 .env so only the owner can read bot secrets
+5 passed, 1 warning, 0 failed

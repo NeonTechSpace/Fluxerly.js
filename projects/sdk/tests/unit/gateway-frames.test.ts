@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { readDispatchEnvelope, readHello, readReady } from "../../src/internal/gateway/frames.js"
+import { decodeJsonBuffer, readDispatchEnvelope, readHello, readReady } from "../../src/internal/gateway/frames.js"
 import { Opcode } from "../../src/internal/protocol/gateway.js"
 
 describe("readHello", () => {
@@ -115,5 +115,22 @@ describe("readReady", () => {
                 field: "d.shard",
             })
         }
+    })
+})
+
+describe("decodeJsonBuffer", () => {
+    test("rejects malformed UTF-8 byte sequences instead of silently substituting replacement characters", () => {
+        expect(decodeJsonBuffer(Buffer.from('{"op":11}', "utf8"))).toMatchObject({
+            rejected: false,
+            op: 11,
+            payload: { op: 11 },
+        })
+        // Invalid lone byte 0xff inside a JSON string would become U+FFFD under non-fatal UTF-8 decoding
+        const invalidUtf8 = Buffer.concat([
+            Buffer.from('{"op":0,"t":"', "utf8"),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('"}', "utf8"),
+        ])
+        expect(decodeJsonBuffer(invalidUtf8)).toMatchObject({ rejected: true })
     })
 })

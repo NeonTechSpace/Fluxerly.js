@@ -28,7 +28,9 @@ export async function readGuildMember(client: Client, guildId: string, userId: s
 
 The helper returns the community and the member, or the first failed [Result](/docs/glossary/#result) if either request fails. The returned objects are [frozen snapshots](/docs/glossary/#frozen-snapshot) that do not change afterward
 
-A member's [`user`](/docs/api/js-ts/guilds-and-members/#guildmember-user) holds the account's display name and avatar, which can differ from its nickname and avatar in this community. A community's [`badgeIds`](/docs/api/js-ts/guilds-and-members/#guild-badgeids) name its custom badges, and [`instance.fetchBadges`](/docs/api/js-ts/client-and-lifecycle/#instance-fetchbadges) reads their names and images. The community also has `rulesChannelId`, `vanityUrlCode` and `nsfwLevel`
+A member's [`user`](/docs/api/js-ts/guilds-and-members/#guildmember-user) holds the account's display name, avatar and `flags` bitfield, which can differ from the member's nickname and avatar in this community. Test account flags with `UserFlags` (such as `Staff`, `Partner`, `BugHunter`, `FriendlyBot`, `FriendlyBotManualApproval`, `Spammer` and `ProfileHidden`)
+
+A community's [`badgeIds`](/docs/api/js-ts/guilds-and-members/#guild-badgeids) name its custom badges, and [`instance.fetchBadges`](/docs/api/js-ts/client-and-lifecycle/#instance-fetchbadges) reads their names and images. Communities also carry `rulesChannelId`, `vanityUrlCode`, `nsfwLevel` and `disabledOperations`, which can be tested with `GuildDisabledOperations` (`PushNotifications`, `EveryoneMentions`, `TypingEvents`, `InstantInvites`, `SendMessage`, `Reactions` and `MemberListUpdates`) to see which actions Fluxer has temporarily paused
 
 The bot must be a member of the community for [`Guilds.fetch`](/docs/api/js-ts/guilds-and-members/#guilds-fetch) to succeed, and the result does not include the member list. The two reads are separate observations, so neither proves that a later role action will still be allowed
 
@@ -50,6 +52,8 @@ function describeChannel(channel: GuildChannel): string {
             return `#${name}: announcements, ${channel.topic ?? "no topic"}`
         case ChannelType.Voice:
             return `${name}: voice at ${channel.bitrate ?? "unknown"} bps`
+        case ChannelType.Stage:
+            return `${name}: stage channel`
         case ChannelType.Category:
             return `${name}: category`
         case ChannelType.Link:
@@ -316,7 +320,7 @@ The [`members.kick`](/docs/api/js-ts/guilds-and-members/#members-kick) and `memb
 <details>
 <summary>Compare ranks from data already held</summary>
 
-The `fetchCanManage` method fetches fresh community, member and role data for each check. When the application already holds that data, the `hierarchy` helpers compare it without a request: `hierarchy.canManage({ guild, actor, target, roles })` checks one member against another, and `hierarchy.compare` and `hierarchy.isAbove` order two roles. Like `fetchCanManage`, they check rank only, not permissions
+The `fetchCanManage` method fetches fresh community, member and role data for each check. When the application already holds that data, the `hierarchy` helpers compare it without a request: Call `hierarchy.canManage({ guild, actor, target, roles })` to check one member against another, and use `hierarchy.compare` or `hierarchy.isAbove` to order two roles. Like `fetchCanManage`, they check rank only, not permissions
 
 For roles, `hierarchy.highestRole(member, roles)` returns a member's highest explicit role, and `hierarchy.canManageRole({ guild, actor, role, roles })` checks whether the actor outranks a role. Administrator does not bypass rank, so also check the `ManageRoles` permission for the permission half
 
@@ -342,13 +346,43 @@ To check a community in advance, read the [`mfaLevel`](/docs/api/js-ts/guilds-an
 
 Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAuditLog` permission. Recorded message-deletion durations are exposed in `options.deleteMessagesMs`, rounded to whole milliseconds. A duration that would overflow the safe integer range fails the REST page rather than returning partial entries. The same invalid duration in a gateway audit event follows the configured malformed-dispatch policy. Pass `userId`, `actionType` or both. An unfiltered Fluxer read can merge message-deletion records, so the SDK requires a filter
 
+## Manage stage channels
+
+Stage channels (`ChannelType.Stage`) host moderated community talks with speakers and an audience:
+
+- **Stage instances:** Use `client.stages` (`create`, `fetch`, `edit` and `delete`, which accepts `disconnectAll`) with `StagePrivacyLevel.GuildOnly` to manage live stages. Subscribe to `stageInstanceCreate`, `stageInstanceUpdate`, `stageInstanceDelete`, `stageCountsUpdate`, `stageVoiceStatesSync` and `voiceJoinQueued` to follow stage changes, and note that raising a hand to speak requires `Permissions.RequestToSpeak`
+- **Guild voice-state REST:** Read or update stage speaker and hand-raise state over HTTP with `client.voice.fetchSelfState`, `client.voice.updateSelfState`, `client.voice.fetchUserState` and `client.voice.updateUserState`
+
+```ts
+import { StagePrivacyLevel, type Client } from "@neontechspace/fluxerly"
+
+export async function openStageAndJoin(client: Client, guildId: string, channelId: string) {
+    const stage = await client.stages.create({
+        channelId,
+        topic: "Weekly community Q&A",
+        privacyLevel: StagePrivacyLevel.GuildOnly,
+    })
+    if (stage.isErr()) return stage
+
+    const grant = await client.voice.joinAndWait({ guildId, channelId, selfDeaf: true })
+    if (grant.isErr()) return grant
+
+    // Promote the bot to speaker or invite another member with updateUserState
+    const promoted = await client.voice.updateSelfState(guildId, { channelId, suppress: false })
+    if (promoted.isErr()) return promoted
+    return grant
+}
+```
+
 ## Voice controls versus a voice connection
 
-Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) together with typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` refusal events, all while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (`members.move`, `members.disconnect`, `members.setMute`, `members.setDeaf`) also work subject to Fluxer's permissions
+Fluxerly handles gateway voice signaling through `client.voice` (`join`, `joinAndWait`, `leave` and `updateState`) together with typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` events, while keeping `gateway.ignoredEvents: "auto"` active. Calling `client.voice.joinAndWait(input, { timeoutMs?, signal? })` registers its grant, refusal and disconnect listeners before sending opcode 4, then returns the matching `VoiceServerUpdate` grant or a typed `VOICE_*` or `STAGE_*` refusal
+
+Enable `cache: { voiceStates: true }` to inspect active community voice connections (keyed by `guildId:connectionId`) without a request using `getState`, `getGuildStates`, `getChannelStates` and `getUserStates` on `client.voice`. Call `client.voice.getRegions()` to read the `RtcRegion[]` list advertised in READY, and use `members.move`, `members.disconnect`, `members.setMute` and `members.setDeaf` for member moderation controls subject to Fluxer's permissions
 
 A voice state, whether from `voiceStateUpdate`, a `voiceStateSnapshot` or a private call, also reports `isE2eeCapable` for a client that supports encrypted call media, `isPeerToPeer` for a connection that does not pass through LiveKit, and `version`, Fluxer's counter for that participant's state. An omitted flag reads as `false`. Fluxer's server issues the key for that encryption, so it is not end-to-end encryption
 
-Built-in audio transport and playback are planned for Fluxer's own upcoming voice engine so bots avoid lock-in to a temporary media layer. Bots needing audio today can pass the typed `voiceServerUpdate` grant straight to their own media client, while Fluxerly keeps signaling, shard routing and refusal handling typed and engine-agnostic. A `Connect` or `Speak` permission describes what Fluxer allows, and the bot's gateway `connect()` opens the gateway session rather than a media stream. See [voice signaling](/docs/api/js-ts/client-and-lifecycle/#voice) and [member voice controls](/docs/api/js-ts/guilds-and-members/#members-move) for the current operations
+Built-in audio transport and playback are planned for Fluxer's own upcoming voice engine so bots avoid lock-in to a temporary media layer. Bots needing audio today can pass the typed `VoiceServerUpdate` grant returned by `joinAndWait` or `voiceServerUpdate` straight to their own media client, while Fluxerly keeps signaling, shard routing, stage management and refusal handling typed and engine-agnostic. A `Connect` or `Speak` permission describes what Fluxer allows, and the bot's gateway `connect()` opens the gateway session rather than a media stream. See [voice signaling](/docs/api/js-ts/client-and-lifecycle/#voice) and [member voice controls](/docs/api/js-ts/guilds-and-members/#members-move) for the current operations
 
 ## Wire it up
 

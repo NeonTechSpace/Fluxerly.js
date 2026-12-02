@@ -143,7 +143,8 @@ const wireNames: Readonly<Record<string, string>> = {
     sortOrder: "sort_order",
     includeNsfw: "include_nsfw",
 }
-const queryKeys = ["limit", "page", ...Object.keys(filterRules)]
+const queryKeys = ["limit", "page", "cursor", ...Object.keys(filterRules)]
+const maxCursorLength = 16
 
 /** Copy one strict contextual request into Fluxer's bot-permitted current scope */
 export function encodeMessageSearch(contextInput: unknown, query?: unknown) {
@@ -187,14 +188,44 @@ export function encodeMessageSearch(contextInput: unknown, query?: unknown) {
     // Read recognized properties once, regardless of ownership or enumerability
     const input = Object.fromEntries(queryKeys.map((key) => [key, supplied[key]]))
     const limit = input.limit === undefined ? 25 : input.limit
-    const page = input.page === undefined ? 1 : input.page
+    const rawPage = input.page
+    const rawCursor = input.cursor
     if (!integer(limit, 1, 25))
         return inputValidationFailure(
             "query.limit",
             "range",
             "Message search limit must be an integer from 1 through 25",
         )
-    if (!integer(page, 1, 400))
+    if (rawCursor !== undefined && rawPage !== undefined)
+        return inputValidationFailure(
+            "query.cursor",
+            "relationship",
+            "Message search cursor cannot be combined with page",
+        )
+    let cursor: readonly string[] | undefined
+    if (rawCursor !== undefined) {
+        if (!Array.isArray(rawCursor) || rawCursor.length === 0 || rawCursor.length > maxCursorLength)
+            return inputValidationFailure(
+                "query.cursor",
+                "format",
+                `Message search cursor must be an array of 1 through ${maxCursorLength} strings`,
+            )
+        const copy: string[] = []
+        for (let index = 0; index < rawCursor.length; index++) {
+            const entry: unknown = rawCursor[index]
+            if (typeof entry !== "string")
+                return inputValidationFailure(
+                    "query.cursor",
+                    "format",
+                    `Message search cursor must be an array of 1 through ${maxCursorLength} strings`,
+                )
+            copy.push(entry)
+        }
+        cursor = Object.freeze(copy)
+        input.cursor = cursor
+    }
+    const page = cursor === undefined ? (rawPage === undefined ? 1 : rawPage) : undefined
+    if (page !== undefined && !integer(page, 1, 400))
         return inputValidationFailure(
             "query.page",
             "range",
@@ -212,7 +243,7 @@ export function encodeMessageSearch(contextInput: unknown, query?: unknown) {
             ...(context.guildId === undefined ? {} : { context_guild_id: context.guildId }),
             ...(context.channelId === undefined ? {} : { context_channel_id: context.channelId }),
             hits_per_page: limit,
-            page,
+            ...(cursor === undefined ? { page } : { cursor }),
             ...wireFields(filters, wireNames),
         }),
     })
@@ -289,6 +320,17 @@ export function decodeMessageSearchPage(
         Array.from(messageChannelIds).some((channelId) => !channelIds.has(channelId))
     )
         return undefined
+    let decodedCursor: readonly string[] | undefined
+    if (value.cursor !== undefined) {
+        if (!Array.isArray(value.cursor)) return undefined
+        const items: string[] = []
+        for (let index = 0; index < value.cursor.length; index++) {
+            const item: unknown = value.cursor[index]
+            if (typeof item !== "string") return undefined
+            items.push(item)
+        }
+        if (items.length > 0) decodedCursor = Object.freeze(items)
+    }
     return Object.freeze({
         indexing: false,
         messages: Object.freeze(messages),
@@ -297,5 +339,6 @@ export function decodeMessageSearchPage(
         total: value.total,
         hitsPerPage: value.hits_per_page,
         page: value.page,
+        ...(decodedCursor === undefined ? {} : { cursor: decodedCursor }),
     })
 }

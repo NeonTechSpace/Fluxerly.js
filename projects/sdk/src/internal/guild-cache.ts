@@ -11,6 +11,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { isDeepStrictEqual } from "node:util"
+import type { CacheSnapshotEntry } from "#sdk/cache-snapshot"
 import type { CacheDiagnostic } from "#sdk/client"
 import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
 import type { GuildEmoji, GuildSticker } from "#sdk/expressions"
@@ -31,7 +32,13 @@ import type { CacheChangeHub } from "./cache-changes.js"
 import { retentionAge } from "./retention-age.js"
 import { identifier, record } from "./decode/primitives.js"
 import { compareRoleHierarchy } from "./role-hierarchy.js"
-import { bigIntJsonByteLength, BoundedExpiryStore, emptyCacheDiagnostic } from "./bounded-expiry-store.js"
+import {
+    bigIntJsonByteLength,
+    BoundedExpiryStore,
+    emptyCacheDiagnostic,
+    markBoundedKey,
+    resolveHydratedExpiry,
+} from "./bounded-expiry-store.js"
 
 export type ResourceKind = "guilds" | "members" | "roles" | "emojis" | "stickers"
 export type Resources = {
@@ -77,12 +84,88 @@ function selectionOf(kind: ResourceKind, value: Snapshot): Selection {
     }
 }
 
+/** Exported guild-resource snapshot collections paired with guilds whose role lists are known complete */
+export interface GuildCacheSnapshotData {
+    readonly entries: Partial<{ readonly [K in ResourceKind]: readonly CacheSnapshotEntry<Resources[K]>[] }>
+    readonly completeRoleGuildIds: readonly string[]
+}
+
+function simulateRoleLru(
+    prepared: readonly {
+        readonly entryKey: string
+        readonly selection: Selection
+        readonly bytes: number
+    }[],
+    overflowGuilds: ReadonlySet<string>,
+    limits: { readonly maxEntries: number; readonly maxBytes: number },
+): ReadonlyMap<string, number> {
+    const retained = new Map<string, number>()
+    let totalBytes = 0
+    for (const item of prepared) {
+        if (overflowGuilds.has(item.selection.guildId)) continue
+        const existingBytes = retained.get(item.entryKey)
+        if (existingBytes !== undefined) {
+            retained.delete(item.entryKey)
+            totalBytes -= existingBytes
+        }
+        while (retained.size >= limits.maxEntries || totalBytes > limits.maxBytes - item.bytes) {
+            const oldest = retained.entries().next().value
+            if (oldest === undefined) break
+            retained.delete(oldest[0])
+            totalBytes -= oldest[1]
+        }
+        retained.set(item.entryKey, item.bytes)
+        totalBytes += item.bytes
+    }
+    return retained
+}
+
+function findEvictedRoleGuild(
+    activeGuilds: ReadonlySet<string>,
+    retained: ReadonlyMap<string, number>,
+    keysByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>,
+    lastSeenIndex: ReadonlyMap<string, number>,
+): string | undefined {
+    let victimGuild: string | undefined
+    let earliestEvictedIndex = Number.POSITIVE_INFINITY
+    for (const guildId of activeGuilds) {
+        const guildKeys = keysByGuild.get(guildId)
+        if (guildKeys === undefined) continue
+        let guildEarliest = Number.POSITIVE_INFINITY
+        for (const entryKey of guildKeys.keys()) {
+            if (retained.has(entryKey)) continue
+            const index = lastSeenIndex.get(entryKey) ?? Number.POSITIVE_INFINITY
+            if (index < guildEarliest) guildEarliest = index
+        }
+        if (guildEarliest < earliestEvictedIndex) {
+            earliestEvictedIndex = guildEarliest
+            victimGuild = guildId
+        }
+    }
+    return victimGuild
+}
+
 /** One client's resource observations. REST owns bounded request admission and this owner retains no historical tombstones */
 export class GuildCache {
     readonly #stores: Partial<Record<ResourceKind, BoundedExpiryStore<string, Snapshot>>> = {}
+    readonly #now: () => number
     #requests = new Set<ResourceGuard>()
     /** Guilds whose every role is retained */
     readonly #completeRoles = new Set<string>()
+    readonly #liveTouched: Record<ResourceKind, Set<string>> = {
+        guilds: new Set(),
+        members: new Set(),
+        roles: new Set(),
+        emojis: new Set(),
+        stickers: new Set(),
+    }
+    readonly #liveTouchedGuilds: Record<ResourceKind, Set<string>> = {
+        guilds: new Set(),
+        members: new Set(),
+        roles: new Set(),
+        emojis: new Set(),
+        stickers: new Set(),
+    }
     #generation = 0
     #closed = false
 
@@ -95,6 +178,7 @@ export class GuildCache {
         /** Whether a guild's shard is connected, so that its role events keep a role list read now current */
         private readonly live: (guildId: string) => boolean = () => true,
     ) {
+        this.#now = now
         for (const kind of kinds) {
             const config = settings[kind]
             if (!config) continue
@@ -159,6 +243,14 @@ export class GuildCache {
         return Object.freeze(roles.sort((left, right) => compareRoleHierarchy(right, left) ?? 0))
     }
 
+    /** Whether a guild's role list is currently known complete, without counting a lookup or promoting LRU */
+    hasCompleteRoles(guildId: string): boolean {
+        const store = this.#stores.roles
+        if (!store) return false
+        store.purge()
+        return this.#completeRoles.has(guildId)
+    }
+
     diagnostics(kind: ResourceKind): CacheDiagnostic {
         return this.#stores[kind]?.diagnostics() ?? emptyCacheDiagnostic()
     }
@@ -167,15 +259,363 @@ export class GuildCache {
         return (this.#stores[kind]?.entries(limit) ?? Object.freeze([])) as readonly Resources[K][]
     }
 
+    /** Export unexpired guild-resource entries and complete-role guild IDs without changing LRU order */
+    exportEntries(wallNow = Date.now()): GuildCacheSnapshotData {
+        if (this.#closed) return Object.freeze({ entries: Object.freeze({}), completeRoleGuildIds: Object.freeze([]) })
+        const logicalNow = this.#now()
+        const entries: Partial<Record<ResourceKind, readonly CacheSnapshotEntry<Snapshot>[]>> = {}
+        for (const kind of kinds) {
+            const store = this.#stores[kind]
+            if (!store) continue
+            entries[kind] = Object.freeze(
+                store.snapshotEntries().map((entry) =>
+                    Object.freeze({
+                        key: changeKey(selectionOf(kind, entry.value)),
+                        value: entry.value,
+                        expiresAt:
+                            entry.expiresAt === null
+                                ? null
+                                : wallNow + Math.max(0, Math.round(entry.expiresAt - logicalNow)),
+                    }),
+                ),
+            )
+        }
+        return Object.freeze({
+            entries: Object.freeze(entries) as GuildCacheSnapshotData["entries"],
+            completeRoleGuildIds: Object.freeze([...this.#completeRoles]),
+        })
+    }
+
+    /**
+     * Hydrate guild-resource entries from a snapshot, letting live dispatches and REST writes win unless
+     * overwriteExisting is true. Restores completeRoles for a guild only when every exported role for that guild was
+     * retained without eviction or conflict
+     */
+    importEntries(
+        snapshot: GuildCacheSnapshotData,
+        options: { readonly overwriteExisting?: boolean; readonly wallNow?: number } = {},
+    ): { readonly imported: number; readonly skipped: number; readonly hydratedGuildIds: ReadonlySet<string> } {
+        const hydratedGuildIds = new Set<string>()
+        if (this.#closed) {
+            let total = 0
+            for (const kind of kinds) total += snapshot.entries[kind]?.length ?? 0
+            return { imported: 0, skipped: total, hydratedGuildIds }
+        }
+        const overwriteExisting = options.overwriteExisting === true
+        const wallNow = options.wallNow ?? Date.now()
+        const logicalNow = this.#now()
+        let imported = 0
+        let skipped = 0
+        const completeRoleGuildSet = new Set(snapshot.completeRoleGuildIds)
+        const roleGuildConflict = new Set<string>()
+        const importedRolesByGuild = new Map<string, Map<string, GuildRole>>()
+        let rolesCommitNow = logicalNow
+
+        for (const kind of kinds) {
+            const list = snapshot.entries[kind]
+            if (list === undefined) continue
+            const settings = this.settings[kind]
+            const store = this.#stores[kind]
+            if (!settings || !store || settings.maxAgeMs === 0 || settings.maxEntries === 0) {
+                skipped += list.length
+                if (kind === "roles") {
+                    for (const entry of list) roleGuildConflict.add((entry.value as GuildRole).guildId)
+                }
+                continue
+            }
+            const stage = this.#prepareResourceKind(kind, list, roleGuildConflict, {
+                settings,
+                overwriteExisting,
+                wallNow,
+                logicalNow,
+            })
+            if (stage.closed) {
+                let total = 0
+                for (const resourceKind of kinds) total += snapshot.entries[resourceKind]?.length ?? 0
+                return { imported, skipped: Math.max(skipped, total - imported), hydratedGuildIds }
+            }
+            skipped += stage.skipped
+            if (kind === "roles") rolesCommitNow = stage.commitNow
+            const overflowCompleteRoleGuilds = this.#replaceCompleteRoles(kind, store, {
+                overwriteExisting,
+                completeRoleGuildSet,
+                roleGuildConflict,
+                prepared: stage.prepared,
+                validRoleBytesByGuild: stage.validRoleBytesByGuild,
+                settings,
+            })
+            for (const { entryKey, value, selection, logicalExpiresAt } of stage.prepared) {
+                if (kind === "roles" && overflowCompleteRoleGuilds.has(selection.guildId)) {
+                    skipped++
+                    continue
+                }
+                if (store.hydrateEntry(entryKey, value, logicalExpiresAt, overwriteExisting, stage.commitNow)) {
+                    imported++
+                    if (kind === "guilds") hydratedGuildIds.add(selection.guildId)
+                    if (kind === "roles") {
+                        this.#completeRoles.delete(selection.guildId)
+                        const role = value as GuildRole
+                        let bucket = importedRolesByGuild.get(selection.guildId)
+                        if (!bucket) importedRolesByGuild.set(selection.guildId, (bucket = new Map()))
+                        bucket.set(role.id, role)
+                    }
+                } else {
+                    skipped++
+                    if (kind === "roles") roleGuildConflict.add(selection.guildId)
+                }
+            }
+        }
+
+        if (snapshot.entries.roles !== undefined) {
+            this.#restoreCompleteRoles(completeRoleGuildSet, roleGuildConflict, importedRolesByGuild, {
+                overwriteExisting,
+                commitNow: rolesCommitNow,
+            })
+        }
+        return { imported, skipped, hydratedGuildIds }
+    }
+
+    #prepareResourceKind(
+        kind: ResourceKind,
+        list: readonly CacheSnapshotEntry<Snapshot>[],
+        roleGuildConflict: Set<string>,
+        options: {
+            readonly settings: Required<ResourceCacheSettings>
+            readonly overwriteExisting: boolean
+            readonly wallNow: number
+            readonly logicalNow: number
+        },
+    ): {
+        readonly closed: boolean
+        readonly skipped: number
+        readonly commitNow: number
+        readonly prepared: readonly {
+            readonly entryKey: string
+            readonly value: Snapshot
+            readonly selection: Selection
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[]
+        readonly validRoleBytesByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>
+    } {
+        let skipped = 0
+        const prevalidated: {
+            readonly entryKey: string
+            readonly value: Snapshot
+            readonly selection: Selection
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[] = []
+        for (const entry of list) {
+            const value = entry.value
+            const selection = selectionOf(kind, value)
+            const entryKey = key(selection)
+            if (
+                entry.key !== changeKey(selection) ||
+                (!options.overwriteExisting && this.#isLiveBlocked(selection, entryKey))
+            ) {
+                skipped++
+                if (kind === "roles") roleGuildConflict.add(selection.guildId)
+                continue
+            }
+            const resolved = retentionAge(options.settings.maxAgeMs, value, `${kind} cache`, "snapshot")
+            if (this.#closed)
+                return {
+                    closed: true,
+                    skipped,
+                    commitNow: options.logicalNow,
+                    prepared: [],
+                    validRoleBytesByGuild: new Map(),
+                }
+            const logicalExpiresAt =
+                "error" in resolved
+                    ? "expired"
+                    : resolveHydratedExpiry(entry.expiresAt, options.wallNow, options.logicalNow, resolved.age)
+            const bytes =
+                logicalExpiresAt === "expired" || (logicalExpiresAt !== null && logicalExpiresAt <= options.logicalNow)
+                    ? Number.POSITIVE_INFINITY
+                    : bigIntJsonByteLength(value)
+            if (logicalExpiresAt === "expired" || bytes > options.settings.maxBytes) {
+                skipped++
+                if (kind === "roles") roleGuildConflict.add(selection.guildId)
+                continue
+            }
+            prevalidated.push({ entryKey, value, selection, bytes, logicalExpiresAt })
+        }
+
+        // Re-check expiry after any maxAgeMs callbacks ran, then pin hydration and completeness checks to commitNow
+        // so clock advancement cannot expire an entry after deleteWhere
+        const commitNow = this.#now()
+        const prepared: {
+            readonly entryKey: string
+            readonly value: Snapshot
+            readonly selection: Selection
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[] = []
+        const validRoleBytesByGuild = new Map<string, Map<string, number>>()
+        for (const item of prevalidated) {
+            if (item.logicalExpiresAt !== null && item.logicalExpiresAt <= commitNow) {
+                skipped++
+                if (kind === "roles") roleGuildConflict.add(item.selection.guildId)
+                continue
+            }
+            prepared.push(item)
+            if (kind === "roles") {
+                const role = item.value as GuildRole
+                let guildBytes = validRoleBytesByGuild.get(role.guildId)
+                if (!guildBytes) validRoleBytesByGuild.set(role.guildId, (guildBytes = new Map()))
+                guildBytes.set(item.entryKey, Math.max(guildBytes.get(item.entryKey) ?? 0, item.bytes))
+            }
+        }
+        return { closed: false, skipped, commitNow, prepared, validRoleBytesByGuild }
+    }
+
+    #replaceCompleteRoles(
+        kind: ResourceKind,
+        store: BoundedExpiryStore<string, Snapshot>,
+        options: {
+            readonly overwriteExisting: boolean
+            readonly completeRoleGuildSet: ReadonlySet<string>
+            readonly roleGuildConflict: Set<string>
+            readonly prepared: readonly {
+                readonly entryKey: string
+                readonly selection: Selection
+                readonly bytes: number
+            }[]
+            readonly validRoleBytesByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>
+            readonly settings: Required<ResourceCacheSettings>
+        },
+    ): ReadonlySet<string> {
+        if (!options.overwriteExisting || kind !== "roles" || options.completeRoleGuildSet.size === 0) return new Set()
+        const { guildsToReplace, overflowGuilds } = this.#partitionCompleteRoleGuilds({
+            completeRoleGuildSet: options.completeRoleGuildSet,
+            roleGuildConflict: options.roleGuildConflict,
+            prepared: options.prepared,
+            validRoleBytesByGuild: options.validRoleBytesByGuild,
+            settings: options.settings,
+        })
+        if (guildsToReplace.size > 0) {
+            store.deleteWhere((value) => guildsToReplace.has((value as GuildRole).guildId))
+            for (const guildId of guildsToReplace) this.#completeRoles.delete(guildId)
+        }
+        return overflowGuilds
+    }
+
+    #isLiveBlocked(selection: Selection, entryKey: string): boolean {
+        if (
+            this.#liveTouched[selection.kind].has(entryKey) ||
+            this.#liveTouchedGuilds[selection.kind].has(selection.guildId)
+        )
+            return true
+        for (const guard of this.#requests) {
+            if (guard.mutation && this.#selections(guard).some((other) => overlaps(selection, other))) return true
+        }
+        return false
+    }
+
+    #partitionCompleteRoleGuilds(options: {
+        readonly completeRoleGuildSet: ReadonlySet<string>
+        readonly roleGuildConflict: Set<string>
+        readonly prepared: readonly {
+            readonly entryKey: string
+            readonly selection: Selection
+            readonly bytes: number
+        }[]
+        readonly validRoleBytesByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>
+        readonly settings: Required<ResourceCacheSettings>
+    }): { readonly guildsToReplace: ReadonlySet<string>; readonly overflowGuilds: ReadonlySet<string> } {
+        const { completeRoleGuildSet, roleGuildConflict, prepared, validRoleBytesByGuild, settings } = options
+        const activeGuilds = new Set<string>()
+        const overflowGuilds = new Set<string>()
+        for (const guildId of completeRoleGuildSet) {
+            if (roleGuildConflict.has(guildId)) continue
+            const guildBytes = validRoleBytesByGuild.get(guildId)
+            if (guildBytes === undefined || guildBytes.size === 0) continue
+            let totalBytes = 0
+            for (const entryBytes of guildBytes.values()) totalBytes += entryBytes
+            if (guildBytes.size > settings.maxEntries || totalBytes > settings.maxBytes) {
+                overflowGuilds.add(guildId)
+                roleGuildConflict.add(guildId)
+                continue
+            }
+            activeGuilds.add(guildId)
+        }
+        const lastSeenIndex = new Map<string, number>()
+        for (let index = 0; index < prepared.length; index += 1) {
+            lastSeenIndex.set(prepared[index]!.entryKey, index)
+        }
+        const limits = { maxEntries: settings.maxEntries, maxBytes: settings.maxBytes }
+        // Simulate exact forward LRU insertion until every remaining replacement guild survives without eviction
+        while (activeGuilds.size > 0) {
+            const retained = simulateRoleLru(prepared, overflowGuilds, limits)
+            const victimGuild = findEvictedRoleGuild(activeGuilds, retained, validRoleBytesByGuild, lastSeenIndex)
+            if (victimGuild === undefined) break
+            activeGuilds.delete(victimGuild)
+            overflowGuilds.add(victimGuild)
+            roleGuildConflict.add(victimGuild)
+        }
+        return { guildsToReplace: activeGuilds, overflowGuilds }
+    }
+
+    #restoreCompleteRoles(
+        completeRoleGuildSet: ReadonlySet<string>,
+        roleGuildConflict: ReadonlySet<string>,
+        importedRolesByGuild: ReadonlyMap<string, ReadonlyMap<string, GuildRole>>,
+        options: { readonly overwriteExisting: boolean; readonly commitNow: number },
+    ): void {
+        const rolesSettings = this.settings.roles
+        const rolesStore = this.#stores.roles
+        if (!rolesSettings || !rolesStore || rolesSettings.maxAgeMs === 0 || rolesSettings.maxEntries === 0) return
+        rolesStore.purge(options.commitNow)
+        const retainedRoleCountByGuild = new Map<string, number>()
+        for (const value of rolesStore.values()) {
+            const role = value as GuildRole
+            retainedRoleCountByGuild.set(role.guildId, (retainedRoleCountByGuild.get(role.guildId) ?? 0) + 1)
+        }
+        for (const guildId of completeRoleGuildSet) {
+            if (roleGuildConflict.has(guildId)) continue
+            if (!options.overwriteExisting && this.#isCompleteRolesLiveBlocked(guildId)) continue
+            const exportedRoles = importedRolesByGuild.get(guildId)
+            // Require at least one retained role, confirm none was evicted by later roles in the same import,
+            // and verify no extra pre-existing roles remain cached for this guild outside the exported set
+            if (
+                exportedRoles !== undefined &&
+                exportedRoles.size > 0 &&
+                [...exportedRoles.values()].every(
+                    (role) => rolesStore.peekRaw(key({ kind: "roles", guildId, id: role.id })) === role,
+                ) &&
+                retainedRoleCountByGuild.get(guildId) === exportedRoles.size
+            ) {
+                this.#completeRoles.add(guildId)
+            }
+        }
+    }
+
+    #isCompleteRolesLiveBlocked(guildId: string): boolean {
+        if (this.#liveTouchedGuilds.roles.has(guildId)) return true
+        const roleSelection: Selection = { kind: "roles", guildId }
+        for (const guard of this.#requests) {
+            if (guard.mutation && this.#selections(guard).some((other) => overlaps(roleSelection, other))) return true
+        }
+        return false
+    }
+
     /** Release all retained resource observations and prevent earlier reads from restoring them */
     clear() {
         if (this.#closed) return
+        for (const kind of kinds) {
+            this.#liveTouched[kind].clear()
+            this.#liveTouchedGuilds[kind].clear()
+        }
         this.gap()
     }
 
     /** Release one kind's observations and prevent earlier reads of that kind from restoring them */
     clearKind(kind: ResourceKind) {
         if (this.#closed) return
+        this.#liveTouched[kind].clear()
+        this.#liveTouchedGuilds[kind].clear()
         for (const request of this.#requests)
             if (this.#selections(request).some((selection) => selection.kind === kind)) request.invalid = true
         if (kind === "roles") this.#completeRoles.clear()
@@ -206,8 +646,13 @@ export class GuildCache {
     }
 
     #evict(selection: Selection, except?: ResourceGuard) {
+        if (selection.id !== undefined) markBoundedKey(this.#liveTouched[selection.kind], key(selection))
+        else markBoundedKey(this.#liveTouchedGuilds[selection.kind], selection.guildId)
+        if (selection.kind === "roles") {
+            markBoundedKey(this.#liveTouchedGuilds.roles, selection.guildId)
+            this.#completeRoles.delete(selection.guildId)
+        }
         this.#invalidate(selection, except)
-        if (selection.kind === "roles") this.#completeRoles.delete(selection.guildId)
         const store = this.#stores[selection.kind]
         if (!store) return
         if (selection.id !== undefined) {
@@ -279,13 +724,14 @@ export class GuildCache {
     #observe(kind: ResourceKind, value: Snapshot, except?: ResourceGuard) {
         if (this.#closed) return
         const selection = selectionOf(kind, value)
+        const entryKey = key(selection)
+        markBoundedKey(this.#liveTouched[kind], entryKey)
         this.#invalidate(selection, except)
         const settings = this.settings[kind]
         const store = this.#stores[kind]
         if (!settings || !store) return
         const resolved = retentionAge(settings.maxAgeMs, value, `${kind} cache`, "snapshot")
         if (this.#closed) return
-        const entryKey = key(selection)
         if ("error" in resolved) {
             // A role that is not retained leaves its guild's list incomplete
             if (kind === "roles") this.#completeRoles.delete(selection.guildId)
@@ -304,11 +750,16 @@ export class GuildCache {
         else if (event === "guildMemberRemove" || event === "guildBanAdd" || event === "guildBanRemove") {
             const member = value as EventMap["guildMemberRemove"]
             this.#evict({ kind: "members", guildId: member.guildId, id: member.userId })
-        } else if ((event === "guildRoleCreate" || event === "guildRoleUpdate") && "permissions" in value)
+        } else if ((event === "guildRoleCreate" || event === "guildRoleUpdate") && "permissions" in value) {
+            markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
             this.#observe("roles", value)
-        else if (event === "guildRoleUpdateBulk" && "roles" in value)
-            for (const role of value.roles) this.#observe("roles", role)
-        else if (event === "guildRoleDelete") {
+        } else if (event === "guildRoleUpdateBulk" && "roles" in value) {
+            markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
+            for (const role of value.roles) {
+                markBoundedKey(this.#liveTouchedGuilds.roles, role.guildId)
+                this.#observe("roles", role)
+            }
+        } else if (event === "guildRoleDelete") {
             const { guildId } = value as EventMap["guildRoleDelete"]
             this.#evict({ kind: "roles", guildId })
             this.#evict({ kind: "members", guildId })
@@ -440,7 +891,11 @@ export class GuildCache {
         this.#generation++
         for (const request of this.#requests) request.invalid = true
         this.#completeRoles.clear()
-        for (const kind of kinds) this.#stores[kind]?.dispose()
+        for (const kind of kinds) {
+            this.#liveTouched[kind].clear()
+            this.#liveTouchedGuilds[kind].clear()
+            this.#stores[kind]?.dispose()
+        }
         this.#requests.clear()
     }
 }

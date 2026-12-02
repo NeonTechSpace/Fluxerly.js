@@ -10,7 +10,11 @@ Fluxerly works with three kinds of credentials. A bot token runs the bot: It rea
 
 A token-authenticated webhook is an incoming webhook, identified by `WebhookType.Incoming`
 
-Store the incoming webhook ID and token in application configuration, like the bot token. Pass both to the helper, which creates a webhook client, sends one message and closes the client again
+Store the incoming webhook ID and token in application configuration, like the bot token, or pass a complete Fluxer webhook URL directly to `createWebhookClient.fromUrl(url, options?)`. To inspect a URL locally first, `parseWebhookUrl(url)` extracts `{ id, token, instance? }` without a request and sets `instance` automatically for self-hosted Fluxer URLs
+
+A bot with `ManageWebhooks` can also read an existing incoming webhook's metadata and redacted `WebhookCredentials` with `client.webhooks.fetchCredentials(id)`
+
+Pass credentials to the helper, which creates a webhook client, sends one message and closes the client again:
 
 ```ts
 import { createWebhookClient, type WebhookClientOptions } from "@neontechspace/fluxerly"
@@ -20,6 +24,17 @@ export async function sendWebhookMessage(
     content: string,
 ) {
     await using webhook = createWebhookClient(credentials)
+    return await webhook.send(content)
+}
+```
+
+Or build the client straight from a webhook URL (including self-hosted origins):
+
+```ts
+import { createWebhookClient } from "@neontechspace/fluxerly"
+
+export async function sendToWebhookUrl(url: string, content: string) {
+    await using webhook = createWebhookClient.fromUrl(url)
     return await webhook.send(content)
 }
 ```
@@ -116,12 +131,15 @@ Every step runs on the application server, which holds the client secret. The Ef
 | Turn the callback's code into tokens | [`exchangeCode`](/docs/api/js-ts/oauth/#oauthclient-exchangecode) |
 | Get a new token pair before the access token expires | [`refresh`](/docs/api/js-ts/oauth/#oauthclient-refresh) |
 | End a user's tokens for the application | [`revoke`](/docs/api/js-ts/oauth/#oauthclient-revoke) |
-| Read who the user is | [`fetchIdentity`](/docs/api/js-ts/oauth/#oauthclient-fetchidentity) |
+| Read who the user is (identity summary) | [`fetchIdentity`](/docs/api/js-ts/oauth/#oauthclient-fetchidentity) |
+| Read the full public user object (`GET /users/@me`) | [`fetchUser`](/docs/api/js-ts/oauth/#oauthclient-fetchuser) |
 | Check what a stored access token allows, without the client secret | [`fetchAuthorization`](/docs/api/js-ts/oauth/#oauthclient-fetchauthorization) |
 | List the user's communities | [`fetchGuilds`](/docs/api/js-ts/oauth/#oauthclient-fetchguilds) |
+| Read one community (`GET /guilds/{guild_id}`) | [`fetchGuild`](/docs/api/js-ts/oauth/#oauthclient-fetchguild) |
+| Read a community's roles (`GET /guilds/{guild_id}/roles`) | [`fetchGuildRoles`](/docs/api/js-ts/oauth/#oauthclient-fetchguildroles) |
 | List the user's connected accounts | [`fetchConnections`](/docs/api/js-ts/oauth/#oauthclient-fetchconnections) |
 | Check whether a token is still active, with the client secret | [`introspect`](/docs/api/js-ts/oauth/#oauthclient-introspect) |
-| Read one community, its roles or another delegated user route | [`request`](/docs/api/js-ts/oauth/#oauthclient-request), as [reading with a user token](/docs/webhooks-and-oauth/#reading-with-a-user-token) shows |
+| Call any compile-time checked OAuth2 route or a raw delegated user route | [`call`](/docs/api/js-ts/oauth/#oauthclient-call) or [`request`](/docs/api/js-ts/oauth/#oauthclient-request), as [reading with a user token](/docs/webhooks-and-oauth/#reading-with-a-user-token) shows |
 | Stop the client and release its copy of the secret | [`shutdown`](/docs/api/js-ts/oauth/#oauthclient-shutdown), or `await using` |
 
 ## Create a user-consent URL
@@ -153,7 +171,7 @@ export async function prepareOAuthAuthorization(
 }
 ```
 
-The web server redirects the user's browser to the returned URL and keeps the returned verifier with the matching state. Never put the verifier or client secret in the URL, browser code or logs. Request scopes with the `OAuthScopes` constants
+The web server redirects the user's browser to the returned URL and keeps the returned verifier with the matching state. Never put the verifier or client secret in the URL, browser code or logs. Request scopes with the `OAuthScopes` constants. Pass `prompt: "none"` to skip the consent screen when the user already granted at least the requested scopes (with `OAuthScopes.Bot`, Fluxer redirects with `error=consent_required`), or `prompt: "consent"` to show the consent screen every time
 
 <details>
 <summary>Asking to add the bot through OAuth</summary>
@@ -198,7 +216,7 @@ A rejected client ID or secret also logs one `rest.rejected` Warn record, while 
 
 To check a stored access token without the client secret, `fetchAuthorization` reads what the user authorized: The application, the granted scopes, when the token expires and, with the `identify` scope, the user. A rejected, expired or revoked token fails with reason `rejected` and HTTP 401
 
-The `fetchIdentity`, `fetchAuthorization`, `fetchGuilds`, `fetchConnections` and `introspect` methods are reads. Their failures set `details.read`, so `errors.isRetryable` can identify a transient failure without implying that tokens changed. OAuth requests are never retried automatically. Exchange, refresh and revoke requests with an unknown outcome remain unsafe to repeat. Discovery and OAuth transport failures retain only sanitized causes, including a safe transport code such as `ECONNRESET` when available, not the original error text
+The `fetchIdentity`, `fetchUser`, `fetchAuthorization`, `fetchGuilds`, `fetchGuild`, `fetchGuildRoles`, `fetchConnections` and `introspect` methods are reads. Their failures set `details.read`, so `errors.isRetryable` can identify a transient failure without implying that tokens changed. OAuth requests are never retried automatically. Exchange, refresh and revoke requests with an unknown outcome remain unsafe to repeat. Discovery and OAuth transport failures retain only sanitized causes, including a safe transport code such as `ECONNRESET` when available, not the original error text
 
 The default API returns expected webhook and OAuth failures as `Result` values. Handle an `Err` where the helper is called, for example by logging `describeError(result.error)`, and never log the webhook token, client secret or verifier. Operation details are in the [webhook client reference](/docs/api/js-ts/invites-and-webhooks/#webhookclient) and the [OAuth client reference](/docs/api/js-ts/oauth/#oauthclient)
 
@@ -206,11 +224,27 @@ Revoking a token revokes every access and refresh token for that user and applic
 
 ### Reading with a user token
 
-The dedicated OAuth helpers cover identity, authorization metadata, guild lists and connections. For another delegated user route such as `GET /guilds/{guild_id}`, `GET /guilds/{guild_id}/roles` or `GET /users/@me`, call `client.request(accessToken, { method: "GET", path })` on the OAuth client instead of `client.rest.request`, which always sends the bot token
+The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
 
-The `request` method reuses the OAuth client's instance discovery, concurrency limit, timeout, 1 MiB response cap and secret masking without retaining or logging the access token. Community routes need the `guilds` scope, and the current-user route needs `identify`, plus `email` for email fields
+```ts
+import type { OAuthClient } from "@neontechspace/fluxerly"
 
-Check the returned status and validate the body before relying on it, since the SDK neither decodes custom route payloads nor retries OAuth requests. Keep the access token out of logs, error messages and URLs
+export async function readGuildSummaryWithUserToken(oauthClient: OAuthClient, accessToken: string, guildId: string) {
+    const [user, guild, roles] = await Promise.all([
+        oauthClient.fetchUser(accessToken),
+        oauthClient.fetchGuild(accessToken, guildId),
+        oauthClient.fetchGuildRoles(accessToken, guildId),
+    ])
+    if (user.isErr()) return user
+    if (guild.isErr()) return guild
+    if (roles.isErr()) return roles
+    return { username: user.value.username, guildName: guild.value.name, roleCount: roles.value.length }
+}
+```
+
+Both `call` and `request` reuse the OAuth client's instance discovery, concurrency limit, timeout, 1 MiB response cap and secret masking without retaining or logging the access token. Community routes need the `guilds` scope, and the current-user route needs `identify`, plus `email` for email fields
+
+For `call` and `request`, check the returned status and validate the body before relying on it, since the SDK neither decodes custom route payloads at runtime nor retries OAuth requests. Keep the access token out of logs, error messages and URLs
 
 ## Wire it up
 

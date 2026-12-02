@@ -1,0 +1,23 @@
+import { orThrow, supervisor, type IdentifyCoordinator } from "@neontechspace/fluxerly"
+
+export async function coordinateWorkers(identify: IdentifyCoordinator, guildId: string) {
+    const workers = supervisor.create({
+        entry: new URL("./shard-worker.js", import.meta.url),
+        token: process.env.FLUXER_BOT_TOKEN,
+        totalShards: "auto",
+        processes: 2,
+        watchdogMs: 30_000,
+        identify: { coordinator: identify },
+    })
+
+    orThrow(await workers.start())
+    orThrow(await workers.waitForReady())
+
+    // Query every child independently or route directly to one community's shard owner
+    const stats = await workers.broadcast<{ guilds: number }>("stats")
+    const summary = await workers.requestForGuild<{ name: string }>(guildId, "guild-summary")
+
+    // Roll out updates in waves without consuming crash-restart budgets
+    orThrow(await workers.rollingRestart({ maxUnavailable: 1, delayBetweenMs: 2_000 }))
+    return { stats, summary }
+}

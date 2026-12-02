@@ -1,0 +1,19 @@
+import { createClient, orThrow, StagePrivacyLevel } from "@neontechspace/fluxerly"
+
+export async function startStageAndJoin(token: string, guildId: string, channelId: string) {
+    await using client = createClient({
+        token,
+        cache: { voiceStates: true },
+        gateway: { compress: "zstd-stream" },
+    })
+    orThrow(await client.connect())
+
+    const stage = await client.stages.create({
+        channelId,
+        topic: "Release Q&A",
+        privacyLevel: StagePrivacyLevel.GuildOnly,
+    })
+    const grant = await client.voice.joinAndWait({ guildId, channelId, selfDeaf: true })
+    const active = client.voice.getGuildStates(guildId)
+    return { stage, grant, active }
+}

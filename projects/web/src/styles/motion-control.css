@@ -7,7 +7,7 @@
     padding: 0 10px 0 8px;
     color: var(--color-cyan);
     background: rgb(70 227 239 / 0.06);
-    border: 1px solid rgb(70 227 239 / 0.3);
+    border: 1px solid rgb(70 227 239 / 0.45);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     cursor: pointer;
@@ -27,7 +27,7 @@ html[data-still] .motion {
 html[data-still] .motion:not([data-ready]) {
     color: var(--color-muted);
     background: rgb(195 200 230 / 0.04);
-    border-color: rgb(195 200 230 / 0.2);
+    border-color: rgb(195 200 230 / 0.45);
     transition: none;
 }
 
@@ -125,11 +125,11 @@ html[data-still] .motion:not([data-ready]) {
 .motion[aria-checked="false"] {
     color: var(--color-muted);
     background: rgb(195 200 230 / 0.04);
-    border-color: rgb(195 200 230 / 0.2);
+    border-color: rgb(195 200 230 / 0.45);
 }
 
 .motion[aria-checked="false"]:hover {
     color: var(--color-ink);
     background: rgb(195 200 230 / 0.09);
-    border-color: rgb(195 200 230 / 0.42);
+    border-color: rgb(195 200 230 / 0.65);
 }

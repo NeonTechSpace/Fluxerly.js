@@ -7,6 +7,8 @@ import type { InviteMetadata } from "./invites.js"
 import type { AuditLogEntry } from "./audit-logs.js"
 import type { GuildChannel, GuildThreadChannel, ThreadMember } from "./channels.js"
 import type { GatewayDispatchPayloads, GatewayErrorData } from "./gateway-payloads.js"
+import type { ForumUnreads } from "./gateway.js"
+import type { StageCounts, StageCountsUpdate, StageInstance, StageVoiceStatesSync, VoiceJoinQueued } from "./stages.js"
 import type { VoiceServerUpdate, VoiceSignal } from "./voice.js"
 
 /** Notice that the webhooks in a channel changed.
@@ -177,6 +179,10 @@ export interface GuildCreate extends Guild {
      * value. It is delivered with this event only and is not part of Guild or the guild cache
      */
     readonly joinedAt?: string | null
+    /** Active stage instances in this community supplied on startup or guild availability, when present */
+    readonly stageInstances?: readonly StageInstance[]
+    /** Stage listener and speaker counts in this community supplied on startup or guild availability, when present */
+    readonly stageCounts?: readonly StageCounts[]
 }
 
 /** Payload types for community availability, configuration and visibility events.
@@ -298,7 +304,8 @@ export type ObservedPresenceStatus = "online" | "idle" | "dnd" | "offline" | "in
  * One account's voice connection as observed in a community, without audio or video access.
  * A null `channelId` reports a disconnect. Moving channels can produce a disconnect followed by a join with a new connectionId.
  * Fluxer filters delivery by channel visibility, and connection gaps can miss changes.
- * This frozen observation is not retained as a voice-state cache and does not trigger lookups
+ * This frozen observation updates the opt-in voice-state cache when cache.voiceStates is enabled, and otherwise is not
+ * retained and does not trigger lookups
  *
  * @category Events and collectors
  */
@@ -325,6 +332,8 @@ export interface VoiceState {
     readonly isMobile: boolean
     /** Whether Fluxer reports this connection as prevented from speaking. Fluxer names it suppress */
     readonly isSuppressed: boolean
+    /** ISO 8601 timestamp when the participant requested to speak in a stage channel, or null when not requesting */
+    readonly requestToSpeakTimestamp: string | null
     /** Whether the participant is publishing camera video. An omitted flag reads as false */
     readonly isSelfVideoOn: boolean
     /**
@@ -628,7 +637,7 @@ export type PreviousSnapshot<
 > = K extends keyof PreviousSnapshots<M> ? PreviousSnapshots<M>[K] | undefined : undefined
 
 /**
- * Delivery details for one event, passed to on handlers, runBot handlers and event middleware.
+ * Delivery details for one event, passed to on and onMany handlers, subscribe streams with includeContext, runBot handlers and event middleware.
  * The object is frozen and describes how this client received the event, not Fluxer state.
  * The type parameters K and M choose the event and the client's message type that previous is typed for. A handler's
  * context has both set for its event. The defaults accept the context of any event and message selection, so a helper
@@ -686,8 +695,9 @@ export interface EventContext<K extends EventName = EventName, M extends Message
      * ```
      */
     readonly receipt: number
-    /** UTF-8 byte length of the whole received gateway frame that carried the event, the same size counted against maxPendingBytes.
-     * Events decoded from one frame, such as guildCreate and its voiceStateSnapshot, report the same value
+    /** UTF-8 byte length accounted for this event against maxPendingBytes.
+     * When one GUILD_CREATE frame emits both guildCreate and voiceStateSnapshot, its bytes are split between them so
+     * their combined accounted size never exceeds the frame length
      */
     readonly receivedBytes: number
     /**
@@ -730,7 +740,7 @@ export type EventInvocation<M extends MessageCore = Message> = {
     readonly [K in EventName]: EventInvocationOf<K, M>
 }[EventName]
 
-/** Event names and payload types accepted by on, events and waitFor.
+/** Event names and payload types accepted by on, onMany, events, subscribe and waitFor.
  * Register listeners before triggering an action to observe its event.
  * Payloads are frozen copies of data received from Fluxer. They cannot be changed and do not update as Fluxer changes.
  * A new listener does not receive earlier events from the cache.
@@ -754,9 +764,9 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
     readonly directMessageCreate: import("./users.js").DirectMessageChannel
     /** Current private conversation data, without previous values to compare. Updates its enabled private-conversation cache observation */
     readonly directMessageUpdate: import("./users.js").DirectMessageChannel
-    /** Visible initial voice connections when a community becomes available, including an explicitly supplied empty collection */
+    /** Visible initial voice connections when a community becomes available, including an explicitly supplied empty collection. Replaces the community's entries in the enabled voice-state cache when cache.voiceStates is enabled */
     readonly voiceStateSnapshot: VoiceStateSnapshot
-    /** A visible voice connection joined, changed or disconnected. A move can produce multiple phases, and no voice-state cache is updated */
+    /** A visible voice connection joined, changed or disconnected. A move can produce multiple phases. Updates or removes the connection's entry in the enabled voice-state cache when cache.voiceStates is enabled */
     readonly voiceStateUpdate: VoiceState
     /** Voice connection grant sent to this session after a voice join, move or region change, carrying endpoint/token or peer-to-peer ICE servers without opening a media connection or caching state */
     readonly voiceServerUpdate: VoiceServerUpdate
@@ -932,6 +942,22 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
     readonly callUpdate: CallUpdate
     /** A private-channel call ended, or became unavailable when unavailable is true */
     readonly callDelete: CallDelete
+    /** Forum thread unread counts returned in response to gateway.requestForumUnreads (opcode 28) */
+    readonly forumUnreads: ForumUnreads
+    /** A stage session started in a visible stage channel */
+    readonly stageInstanceCreate: StageInstance
+    /** A visible stage session's topic or settings changed */
+    readonly stageInstanceUpdate: StageInstance
+    /** A visible stage session ended */
+    readonly stageInstanceDelete: StageInstance
+    /** Updated speaker, listener and request-to-speak counts for a visible stage channel */
+    readonly stageCountsUpdate: StageCountsUpdate
+    /** Large-guild voice state replacement for one stage channel. When cache.voiceStates is enabled, replaces cached
+     * voice states for that channel except the bot's own connection
+     */
+    readonly stageVoiceStatesSync: StageVoiceStatesSync
+    /** Stage channel join admission queued the bot's voice join request and reported when to resend opcode 4 */
+    readonly voiceJoinQueued: VoiceJoinQueued
     /** Every received gateway dispatch in its wire form, including types this SDK version does not decode.
      * When documented is true, comparing t with a dispatch type gives d the type the SDK describes from Fluxer's documentation and source.
      * The body is not part of the SDK's compatibility contract. See RawDispatchEvent
@@ -974,7 +1000,7 @@ export interface RawDispatch {
  * something else. Check documented first, then compare t with a dispatch type, and TypeScript gives d that type's shape
  * with Fluxer's own field names. A dispatch type that is new, or that the SDK at its reviewed Fluxer commit does not
  * describe, still arrives, with documented false and an unknown d.
- * The types check nothing at runtime: d is still the unvalidated body Fluxer sent, which can lack a documented field or
+ * The types check nothing at runtime: The d payload is still the unvalidated body Fluxer sent, which can lack a documented field or
  * carry newer ones, so check a value before relying on it
  *
  * @example
@@ -1025,11 +1051,12 @@ export interface UndocumentedRawDispatch extends RawDispatch {
  * refuses the join. At the SDK's reviewed Fluxer commit the gateway sends VOICE_PERMISSION_DENIED,
  * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
  * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,
- * VOICE_P2P_UNAVAILABLE and VOICE_TOKEN_FAILED, while other refused joins get no frame. The connection stays open, and
- * the frame does not stop or reconnect the shard
+ * VOICE_P2P_UNAVAILABLE, VOICE_TOKEN_FAILED and stage-channel refusals such as STAGE_FULL,
+ * STAGE_CHANNELS_UNAVAILABLE, STAGE_CLIENT_UNSUPPORTED and STAGE_UNAVAILABLE, while other refused joins get no frame.
+ * The connection stays open, and the frame does not stop or reconnect the shard
  *
  * The frame is not a dispatch: It has no t or s, raw subscribers never receive it, Resume does not replay it, and a
- * frame sent while the shard is disconnected is lost. gateway.ignoredEvents never suppresses it, and subscribing does not
+ * frame sent while the shard is disconnected is lost. The gateway.ignoredEvents option never suppresses it, and subscribing does not
  * change automatic event filtering.
  * Each subscription has its own queue and limits, like every event. Frames reach a subscription in the order the shard
  * received them, but a gatewayError handler and a raw handler run independently, so either can finish first.
@@ -1057,7 +1084,7 @@ export interface GatewayErrorEvent {
 }
 
 /**
- * Event-name strings accepted by on, onMany, events and waitFor in both entry points
+ * Event-name strings accepted by on, onMany, events, subscribe and waitFor in both entry points
  *
  * @category Events and collectors
  */
@@ -1097,6 +1124,28 @@ export interface EventBufferOptions {
     readonly maxPendingMessages?: number
     /** Maximum UTF-8 bytes of waiting received JSON, including full bulk payloads. Positive safe integer, default 4,194,304 */
     readonly maxPendingBytes?: number
+}
+
+/**
+ * One event payload paired with its frozen delivery context from `client.subscribe(..., { includeContext: true })`
+ *
+ * @category Events and collectors
+ */
+export interface EventWithContext<K extends EventName = EventName, M extends MessageCore = Message> {
+    /** Frozen event payload */
+    readonly payload: EventMap<M>[K]
+    /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+    readonly context: EventContext<K, M>
+}
+
+/**
+ * Settings for `client.subscribe`, adding opt-in delivery context alongside the queue limits of EventBufferOptions
+ *
+ * @category Events and collectors
+ */
+export interface EventSubscribeOptions extends EventBufferOptions {
+    /** Pair each delivered payload with its frozen EventContext. Defaults to false */
+    readonly includeContext?: boolean
 }
 
 /** Settings for waitFor to receive one future event that passes an optional filter.
@@ -1165,7 +1214,7 @@ export interface HandlerOptions<T = unknown> extends EventBufferOptions {
     /** What happens when an event arrives while the waiting queue is full.
      * The default, dropOldest, discards the oldest waiting events to make room, and dropNewest discards the arriving event.
      * Both drop policies keep the subscription running, log a Warn record and count the drop in diagnostics().counters.eventsDropped and eventsDroppedByEvent.
-     * The policy stop ends the subscription and reports an overflow failure, so waitForClose returns EventOverflowError.
+     * The policy stop ends the subscription and reports an overflow failure, so waitForClose returns EventOverflowError
      *
      * With a partition, dropOldest discards from the longest backlog instead of the oldest event overall.
      * The backlog of the arriving event's key counts the arriving event. When another key has a longer backlog, that key
@@ -1180,4 +1229,9 @@ export interface HandlerOptions<T = unknown> extends EventBufferOptions {
      * maxPendingMessages than the default 256
      */
     readonly overflow?: "stop" | "dropOldest" | "dropNewest"
+    /**
+     * Milliseconds an invocation may run before the SDK emits a Warn log with code `events.handlerHung`, an integer
+     * from 1 through 2,147,483,647. The handler is not interrupted or cancelled when the warning fires
+     */
+    readonly hungHandlerMs?: number
 }

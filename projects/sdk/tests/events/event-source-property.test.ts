@@ -131,6 +131,7 @@ test.each(["stop", "dropOldest", "dropNewest"] as const)(
                                   return event.channelId
                               }) as never)
                             : undefined,
+                        hungHandlerMs: undefined,
                     },
                     () => {
                         released = true

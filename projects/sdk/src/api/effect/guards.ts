@@ -1,12 +1,15 @@
 import * as Effect from "effect/Effect"
-import type { PrefixCommandContext } from "#sdk/native-commands"
+import type { PrefixCommandContext, PrefixCommandGuard } from "#sdk/native-commands"
 import type {
     CanManageGuardOptions,
     GuardCacheOptions,
+    GuardCombinatorOptions,
+    GuardMessageRefinement,
     GuildMessageRefinement,
     PrefixCommandGuardResult,
     RequireRolesOptions,
 } from "#sdk/commands"
+import { ConfigurationError } from "#sdk/errors"
 import type { PermissionName } from "#sdk/helpers"
 import type { MessageCore } from "#sdk/messages"
 import type { ChannelOperationFailure } from "#sdk/channels"
@@ -19,18 +22,61 @@ import {
     canManageArgumentName,
     canManageGuardOptions,
     canManageTarget,
+    channelIds as validChannelIds,
+    combinatorOptions,
+    getClientOwner,
     guardCacheOptions,
     guardDenials,
+    guardList,
+    guardVerdict,
     hasRequiredRoles,
     inGuild,
     missingPermissions,
     notPrivateChannel,
     ownerIds as validOwnerIds,
+    pendingNativeApplicationOwners,
+    pendingNativeBotSelfIds,
     permissionNames,
     requiredRoleIds,
     requireRolesOptions,
+    singleflightEffect,
+    singleGuard,
 } from "#sdk/internal/command-guards"
 import { isUnconfirmedPermissions } from "#sdk/internal/permissions"
+import { fetchCanManageBoth } from "#sdk/internal/role-hierarchy-workflow"
+
+/**
+ * Extract the expected error type from an Effect-API command guard function
+ *
+ * @category Commands
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type NativeGuardError<G> = G extends (...args: never[]) => Effect.Effect<PrefixCommandGuardResult, infer E, any>
+    ? E
+    : never
+/**
+ * Extract the required Effect services from an Effect-API command guard function
+ *
+ * @category Commands
+ */
+export type NativeGuardServices<G> = G extends (
+    ...args: never[]
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+) => Effect.Effect<PrefixCommandGuardResult, any, infer R>
+    ? R
+    : never
+
+function runNativeGuard(
+    guard: (context: unknown) => unknown,
+    context: unknown,
+): Effect.Effect<PrefixCommandGuardResult, unknown, unknown> {
+    return Effect.suspend(() => {
+        const result: unknown = guard(context)
+        return Effect.isEffect(result)
+            ? (result as Effect.Effect<PrefixCommandGuardResult, unknown, unknown>)
+            : Effect.die(new ConfigurationError("command", "A command guard must return an Effect"))
+    })
+}
 
 /**
  * Built-in native command guard compatible with any message selection `M` and carrying optional type-level message narrowing `Narrow`
@@ -86,7 +132,7 @@ export interface Guards {
      * Allow the command only for the owner of the bot's application, as Fluxer reports it.
      * The first invocation reads the owner's user ID with application.fetch, and the guard keeps it for the rest of the
      * client's lifetime, so later invocations decide without a request and an ownership transfer applies to a new client.
-     * Invocations that start before the first read completes each read it.
+     * Concurrent invocations share the in-flight read instead of issuing duplicate requests.
      * A failed read, such as a network failure, timeout or rejection, keeps nothing and fails the guard's Effect with
      * that BotApplicationOperationFailure, which is reported with the command name, and the next invocation reads again
      */
@@ -175,17 +221,93 @@ export interface Guards {
     ): BuiltInCommandGuard<GuildOperationFailure, never, GuildMessageRefinement>
     /**
      * Allow the command in `afterParse` only when the role hierarchy permits managing the parsed `member` argument named `argumentName`.
-     * By default (`checkActor: true`, `checkBot: true`), both the invoking member and the bot must outrank the target member, checked concurrently with `client.members.fetchCanManage` using `preferCache` (default true).
+     * By default (`checkActor: true`, `checkBot: true`), both the invoking member and the bot must outrank the target member, checked under one shared read set using `preferCache` (default true).
      * Set `checkActor: false` or `checkBot: false` to skip one of the checks. At least one check must stay enabled.
      * Denies in direct messages, allows when an optional `member` argument is omitted, and fails the guard's Effect with GuildOperationFailure when a fetch fails, which is reported with the command name.
      * Invalid argument names or options throw ConfigurationError when the guard is created
      */
     canManage<const K extends string>(argumentName: K, options?: CanManageGuardOptions): CanManageGuard<K>
+    /**
+     * Allow the command only in one of the given positive decimal channel IDs.
+     * Invalid or empty channel IDs throw ConfigurationError when the guard is created
+     */
+    channelOnly(channelIds: string | readonly string[]): BuiltInCommandGuard
+    /**
+     * Allow the command only when every listed guard allows it, stopping at the first denial.
+     * Combines error and service unions and intersects message narrowings across all listed guards.
+     * Empty or non-function entries throw ConfigurationError when the guard is created
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    all<const T extends readonly [BuiltInCommandGuard<any, any, any>, ...BuiltInCommandGuard<any, any, any>[]]>(
+        list: T,
+    ): BuiltInCommandGuard<NativeGuardError<T[number]>, NativeGuardServices<T[number]>, GuardMessageRefinement<T>>
+    /**
+     * Allow the command only when every listed guard allows it, stopping at the first denial.
+     * Combines error and service unions and intersects message narrowings across all listed guards.
+     * Empty or non-function entries throw ConfigurationError when the guard is created
+     */
+    all<
+        M extends MessageCore,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const T extends readonly [PrefixCommandGuard<any, any, M, any>, ...PrefixCommandGuard<any, any, M, any>[]],
+    >(
+        list: T,
+    ): PrefixCommandGuard<NativeGuardError<T[number]>, NativeGuardServices<T[number]>, M, GuardMessageRefinement<T>>
+    /**
+     * Allow the command when at least one listed guard allows it, stopping at the first allow.
+     * Combines error and service unions and narrows the message type only when every listed guard provides that narrowing.
+     * Pass `options.deny` to supply a custom denial message when every guard denies.
+     * Empty or non-function entries throw ConfigurationError when the guard is created
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    any<const T extends readonly [BuiltInCommandGuard<any, any, any>, ...BuiltInCommandGuard<any, any, any>[]]>(
+        list: T,
+        options?: GuardCombinatorOptions,
+    ): BuiltInCommandGuard<
+        NativeGuardError<T[number]>,
+        NativeGuardServices<T[number]>,
+        GuardMessageRefinement<T[number]>
+    >
+    /**
+     * Allow the command when at least one listed guard allows it, stopping at the first allow.
+     * Combines error and service unions and narrows the message type only when every listed guard provides that narrowing.
+     * Pass `options.deny` to supply a custom denial message when every guard denies.
+     * Empty or non-function entries throw ConfigurationError when the guard is created
+     */
+    any<
+        M extends MessageCore,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const T extends readonly [PrefixCommandGuard<any, any, M, any>, ...PrefixCommandGuard<any, any, M, any>[]],
+    >(
+        list: T,
+        options?: GuardCombinatorOptions,
+    ): PrefixCommandGuard<
+        NativeGuardError<T[number]>,
+        NativeGuardServices<T[number]>,
+        M,
+        GuardMessageRefinement<T[number]>
+    >
+    /**
+     * Invert a guard: Allow when the inner guard denies, and deny when it allows.
+     * Pass `options.deny` to supply denial text when the inner guard allows.
+     * Invalid arguments throw ConfigurationError when the guard is created
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    not<E, R>(guard: BuiltInCommandGuard<E, R, any>, options?: GuardCombinatorOptions): BuiltInCommandGuard<E, R>
+    /**
+     * Invert a guard: Allow when the inner guard denies, and deny when it allows.
+     * Pass `options.deny` to supply denial text when the inner guard allows.
+     * Invalid arguments throw ConfigurationError when the guard is created
+     */
+    not<E, R, M extends MessageCore>(
+        guard: PrefixCommandGuard<E, R, M, unknown>,
+        options?: GuardCombinatorOptions,
+    ): PrefixCommandGuard<E, R, M>
 }
 
 /**
- * Built-in native command guards, namely guildOnly, dmOnly, ownerOnly, guildOwnerOnly, requirePermissions,
- * requireBotPermissions, requireRoles and canManage
+ * Built-in native command guards, namely guildOnly, dmOnly, ownerOnly, guildOwnerOnly, channelOnly, requirePermissions,
+ * requireBotPermissions, requireRoles, canManage, all, any and not
  *
  * @example
  * ```ts
@@ -234,16 +356,9 @@ export const guards: Guards = Object.freeze({
         const decide = (allowed: boolean): PrefixCommandGuardResult => allowed || { deny: guardDenials.ownerOnly }
         if (ownerIds.length === 0)
             return ({ client, message }) =>
-                Effect.suspend(() => {
-                    const known = applicationOwners.get(client)
-                    if (known !== undefined) return Effect.succeed(decide(known === message.author.id))
-                    return client.application.fetch().pipe(
-                        Effect.map(({ ownerId }) => {
-                            applicationOwners.set(client, ownerId)
-                            return decide(ownerId === message.author.id)
-                        }),
-                    )
-                })
+                singleflightEffect(applicationOwners, pendingNativeApplicationOwners, client, () =>
+                    Effect.map(client.application.fetch(), ({ ownerId }) => ownerId),
+                ).pipe(Effect.map((ownerId) => decide(ownerId === message.author.id)))
         const owners = validOwnerIds(ownerIds[0])
         return ({ message }) => Effect.succeed(decide(owners.has(message.author.id)))
     }) as Guards["ownerOnly"],
@@ -286,12 +401,11 @@ export const guards: Guards = Object.freeze({
             inGuild(message)
                 ? Effect.gen(function* () {
                       const selfUser = yield* client.users.getSelf()
-                      let botId = selfUser?.id ?? botSelfIds.get(client)
-                      if (botId === undefined) {
-                          const fetched = yield* client.users.fetchSelf()
-                          botId = fetched.id
-                          botSelfIds.set(client, botId)
-                      }
+                      const botId =
+                          selfUser?.id ??
+                          (yield* singleflightEffect(botSelfIds, pendingNativeBotSelfIds, client, () =>
+                              Effect.map(client.users.fetchSelf(), ({ id }) => id),
+                          ))
                       return yield* client.permissions
                           .fetch(
                               { guildId: message.guildId, userId: botId, channelId: message.channelId },
@@ -351,6 +465,13 @@ export const guards: Guards = Object.freeze({
                 if (target._tag === "Skip") return true
                 const { client, message } = context
                 if (checkActor && checkBot) {
+                    const owner = getClientOwner(client)
+                    if (owner !== undefined) {
+                        const both = yield* fetchCanManageBoth(owner, target.member, message.author.id, { preferCache })
+                        if (!both.actorCanManage) return { deny: guardDenials.cannotManageActor }
+                        if (!both.botCanManage) return { deny: guardDenials.cannotManageBot }
+                        return true
+                    }
                     const [actorAllowed, botAllowed] = yield* Effect.all(
                         [
                             client.members.fetchCanManage(target.member, {
@@ -376,4 +497,42 @@ export const guards: Guards = Object.freeze({
                 return allowed || { deny: guardDenials.cannotManageBot }
             })
     },
+    channelOnly: (channelIds: string | readonly string[]): BuiltInCommandGuard => {
+        const allowed = validChannelIds(channelIds)
+        const denied: PrefixCommandGuardResult = { deny: guardDenials.channelOnly }
+        return ({ message }) => Effect.succeed(allowed.has(message.channelId) || denied)
+    },
+    all: ((list: unknown): BuiltInCommandGuard<unknown, unknown> => {
+        const checks = guardList<(context: unknown) => unknown>(list, "all")
+        return (context) =>
+            Effect.gen(function* () {
+                for (const check of checks) {
+                    const verdict = guardVerdict(yield* runNativeGuard(check, context))
+                    if (verdict !== true) return verdict.reason === undefined ? false : { deny: verdict.reason }
+                }
+                return true
+            })
+    }) as Guards["all"],
+    any: ((list: unknown, options?: GuardCombinatorOptions): BuiltInCommandGuard<unknown, unknown> => {
+        const checks = guardList<(context: unknown) => unknown>(list, "any")
+        const { deny } = combinatorOptions(options, "any")
+        return (context) =>
+            Effect.gen(function* () {
+                let firstReason: string | undefined
+                for (const check of checks) {
+                    const verdict = guardVerdict(yield* runNativeGuard(check, context))
+                    if (verdict === true) return true
+                    if (firstReason === undefined && verdict.reason !== undefined) firstReason = verdict.reason
+                }
+                if (deny !== undefined) return { deny }
+                return firstReason === undefined ? false : { deny: firstReason }
+            })
+    }) as Guards["any"],
+    not: ((guard: unknown, options?: GuardCombinatorOptions): BuiltInCommandGuard<unknown, unknown> => {
+        const check = singleGuard<(context: unknown) => unknown>(guard)
+        const { deny } = combinatorOptions(options, "not")
+        const denied: PrefixCommandGuardResult = deny === undefined ? false : { deny }
+        return (context) =>
+            Effect.map(runNativeGuard(check, context), (result) => (guardVerdict(result) === true ? denied : true))
+    }) as Guards["not"],
 })

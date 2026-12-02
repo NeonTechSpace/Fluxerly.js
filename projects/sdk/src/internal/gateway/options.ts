@@ -24,12 +24,14 @@ export interface GatewayConfiguration {
     readonly onMalformedDispatch: "skip" | "terminate"
     /** Explicit upper-case deduplicated names, or auto for per-Identify derivation */
     readonly ignoredEvents: readonly string[] | "auto"
-    /** Identify flags bitfield, zero when none is set */
+    /** Identify flags bitfield, always including STAGE_CHANNELS (16) */
     readonly flags: number
     /** Initial presence intent, seeded into the presence owner */
     readonly presence: FrozenPresence | undefined
     /** Dispatch types automatic filtering keeps for the enabled cache categories and SDK owners */
     readonly automaticNeeds: ReadonlySet<string>
+    /** Bidirectional transport compression mode, defaulting to uncompressed JSON text frames */
+    readonly compress: "zstd-stream" | false
 }
 
 const dispatchName = /^[A-Za-z0-9_]{1,64}$/
@@ -39,7 +41,7 @@ export function gatewayConfiguration(
     value: unknown,
     cacheKinds: readonly FilterCacheKind[],
 ): GatewayConfiguration | ConfigurationError {
-    const allowed = ["onMalformedDispatch", "ignoredEvents", "flags", "presence"]
+    const allowed = ["onMalformedDispatch", "ignoredEvents", "flags", "presence", "compress"]
     if (value !== undefined && !record(value))
         return new ConfigurationError("gateway", "Gateway settings must be an object")
     const unsupported = value === undefined ? undefined : Object.keys(value).find((key) => !allowed.includes(key))
@@ -72,12 +74,16 @@ export function gatewayConfiguration(
             )
         presence = checked
     }
+    const compress = settings.compress ?? false
+    if (compress !== false && compress !== "zstd-stream")
+        return new ConfigurationError("compress", 'The option "gateway.compress" must be "zstd-stream" or false')
     return Object.freeze({
         onMalformedDispatch,
         ignoredEvents,
         flags,
         presence,
         automaticNeeds: automaticNeeds(cacheKinds),
+        compress,
     })
 }
 
@@ -138,7 +144,7 @@ function ignoredList(
 }
 
 function flagBits(value: unknown): number | ConfigurationError {
-    if (value === undefined) return 0
+    if (value === undefined) return IdentifyFlag.stageChannels
     if (!record(value))
         return new ConfigurationError(
             "flags",
@@ -155,5 +161,5 @@ function flagBits(value: unknown): number | ConfigurationError {
             "flags",
             'The option "gateway.flags.debounceMessageReactions" must be true or false',
         )
-    return debounce === true ? IdentifyFlag.debounceMessageReactions : 0
+    return IdentifyFlag.stageChannels | (debounce === true ? IdentifyFlag.debounceMessageReactions : 0)
 }

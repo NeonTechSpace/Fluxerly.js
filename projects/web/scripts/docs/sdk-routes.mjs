@@ -880,7 +880,16 @@ export function sdkOperations(sdk) {
     const entries = tableEntries(checker, required(findFunction(source("internal/binding/operations.ts"), "defineOperations"), "defineOperations"), "client")
     // The default API's token webhook and OAuth2 clients return their members as one frozen object. The Effect API's
     // clients have the same members, run the same owners and are checked by the SDK's public client contract
-    const webhook = required(returnedObject(required(findFunction(source("api/default/webhook-client.ts"), "createWebhookClient"), "createWebhookClient")), "the webhook client object")
+    const webhookSource = source("api/default/webhook-client.ts")
+    const webhook = required(
+        returnedObject(
+            required(
+                findFunction(webhookSource, "createWebhookClient") ?? findFunction(webhookSource, "buildWebhookClient"),
+                "createWebhookClient",
+            ),
+        ),
+        "the webhook client object",
+    )
     const oauth = required(returnedObject(required(findFunction(source("api/default/oauth.ts"), "create"), "oauth.create")), "the OAuth client object")
     for (const member of [...objectMembers(webhook, "WebhookClient"), ...objectMembers(oauth, "OAuthClient")]) entries.push({ name: member.name, kind: "op", functions: [member.fn] })
 

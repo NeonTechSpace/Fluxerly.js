@@ -1,6 +1,6 @@
 import * as Cause from "effect/Cause"
-import { FluxerlyError, type OperationOutcome } from "./errors.js"
-import { HelperError } from "./helpers.js"
+import { ConnectionError, FluxerlyError, ShardConnectionError, type OperationOutcome } from "./errors.js"
+import { HelperError, type PermissionName } from "./helpers.js"
 import type { ApiErrorCode, ApiErrorDetail, ApiProviderCode } from "./api-errors.js"
 import { supportsTerminalColor } from "#sdk/internal/cli-theme"
 import { errorInfo, errorText, isRetryableSdkError, ownRetryAfterMs } from "#sdk/internal/logging"
@@ -163,9 +163,11 @@ export type NotFoundResource =
     | "member"
     | "message"
     | "role"
+    | "stageInstance"
     | "sticker"
     | "threadMember"
     | "user"
+    | "voiceState"
     | "webhook"
 
 const notFoundCodes: Readonly<Record<NotFoundResource, ApiProviderCode>> = {
@@ -179,9 +181,11 @@ const notFoundCodes: Readonly<Record<NotFoundResource, ApiProviderCode>> = {
     member: "UNKNOWN_MEMBER",
     message: "UNKNOWN_MESSAGE",
     role: "UNKNOWN_ROLE",
+    stageInstance: "UNKNOWN_STAGE_INSTANCE",
     sticker: "UNKNOWN_STICKER",
     threadMember: "UNKNOWN_THREAD_MEMBER",
     user: "UNKNOWN_USER",
+    voiceState: "UNKNOWN_VOICE_STATE",
     webhook: "UNKNOWN_WEBHOOK",
 }
 
@@ -227,6 +231,66 @@ function apiCode(error: unknown): ApiErrorCode | undefined {
     for (const reason of cause.reasons) {
         if (reason._tag !== "Fail") continue
         const code = ownApiCode(reason.error)
+        if (code !== undefined) return code
+    }
+    return undefined
+}
+
+/** Required permissions listed in one SDK error's details.requiredPermissions, or undefined when none are recorded */
+function ownRequiredPermissions(error: unknown): readonly PermissionName[] | undefined {
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined) return undefined
+    try {
+        const raw: unknown = sdk.details.requiredPermissions
+        if (!Array.isArray(raw) || raw.length === 0) return undefined
+        const names: PermissionName[] = []
+        for (let index = 0; index < raw.length; index += 1) {
+            if (!Object.hasOwn(raw, index)) return undefined
+            const entry: unknown = raw[index]
+            if (typeof entry !== "string" || entry.length === 0) return undefined
+            names.push(entry as PermissionName)
+        }
+        return Object.freeze(names)
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads carries no readable required permissions
+        return undefined
+    }
+}
+
+/** Required permissions of an SDK error or Effect Cause, or undefined for any other value */
+function requiredPermissions(error: unknown): readonly PermissionName[] | undefined {
+    const cause = causeOf(error)
+    if (cause === undefined) return ownRequiredPermissions(error)
+    for (const reason of cause.reasons) {
+        if (reason._tag !== "Fail") continue
+        const permissions = ownRequiredPermissions(reason.error)
+        if (permissions !== undefined) return permissions
+    }
+    return undefined
+}
+
+/** HTTP status carried by one SDK error, excluding gateway ConnectionError close codes */
+function ownStatus(error: unknown): number | undefined {
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined) return undefined
+    try {
+        if (sdk instanceof ShardConnectionError) return ownStatus(sdk.failure)
+        if (sdk instanceof ConnectionError && sdk.phase === "gateway") return undefined
+        const code = (sdk as { readonly status?: unknown }).status
+        return typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads carries no readable HTTP status
+        return undefined
+    }
+}
+
+/** HTTP status of an SDK error or Effect Cause, or undefined when unavailable */
+function status(error: unknown): number | undefined {
+    const cause = causeOf(error)
+    if (cause === undefined) return ownStatus(error)
+    for (const reason of cause.reasons) {
+        if (reason._tag !== "Fail") continue
+        const code = ownStatus(reason.error)
         if (code !== undefined) return code
     }
     return undefined
@@ -395,10 +459,23 @@ export interface ErrorTools {
      * timeoutMs option instead to keep it. A default-API CancelledError carries no outcome either
      */
     readonly outcome: (error: unknown) => OperationOutcome | undefined
+    /** Required permissions recorded on an SDK missing-permission rejection in `details.requiredPermissions`, as a frozen
+     * non-empty array of PermissionName strings.
+     * For an Effect Cause, returns the first recorded permission list among its Fail reasons, ignoring defects and
+     * interruptions. Returns undefined for any other value and never throws
+     */
+    readonly requiredPermissions: (error: unknown) => readonly PermissionName[] | undefined
+    /** HTTP status code recorded on an SDK error, such as 403, 404, 429 or 503.
+     * Excludes gateway-phase ConnectionError close codes such as 4004, which are WebSocket close codes rather than HTTP
+     * statuses. For an Effect Cause, returns the first HTTP status among its Fail reasons, ignoring defects and
+     * interruptions. Returns undefined for any other value and never throws
+     */
+    readonly status: (error: unknown) => number | undefined
 }
 
 /**
- * Error helpers that classify and match errors through apiCode, isNotFound, isRetryable, retryAfterMs, outcome and match.
+ * Error helpers that classify and match errors through apiCode, isNotFound, isRetryable, retryAfterMs, outcome,
+ * requiredPermissions, status and match.
  * To print an error, use describeError
  *
  * @example
@@ -430,4 +507,13 @@ export interface ErrorTools {
  *
  * @category Errors
  */
-export const errors: ErrorTools = Object.freeze({ apiCode, isNotFound, isRetryable, match, outcome, retryAfterMs })
+export const errors: ErrorTools = Object.freeze({
+    apiCode,
+    isNotFound,
+    isRetryable,
+    match,
+    outcome,
+    requiredPermissions,
+    retryAfterMs,
+    status,
+})

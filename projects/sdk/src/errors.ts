@@ -208,8 +208,10 @@ export interface OperationErrorOptions<Operation extends string, Reason extends 
 }
 
 /**
- * @internal Suggest the next step for an operation failure from its reason, outcome and retry wait.
- * Rejections are left to apiErrorHint, which knows Fluxer's code and the HTTP status
+ * Suggest the next step for an operation failure from its reason, outcome and retry wait. Rejections are left to
+ * apiErrorHint, which knows Fluxer's code and the HTTP status
+ *
+ * @internal
  */
 export function operationHint(
     reason: string,
@@ -388,7 +390,16 @@ export class ConfigurationError extends FluxerlyError {
             | "name"
             | "embed"
             | "embedField"
-            | "tts",
+            | "tts"
+            | "teardown"
+            | "cooldownStore"
+            | "hungHandlerMs"
+            | "rateLimitCoordinator"
+            | "coordinatorTimeoutMs"
+            | "snapshotStore"
+            | "watchdogMs"
+            | "compress"
+            | "voiceStates",
         /** Explanation of the accepted setting, without its rejected value */
         message: string,
         /** Optional suggested fix and underlying cause */
@@ -417,6 +428,8 @@ export type Operation =
     | "presence.set"
     | "presence.setMembers"
     | "cache.entries"
+    | "cache.exportSnapshot"
+    | "cache.importSnapshot"
     | "users.getSelf"
     | "directMessages.send"
     | import("./application.js").BotApplicationOperation
@@ -432,6 +445,8 @@ export type Operation =
     | import("./rest.js").RestOperation
     | import("./gateway.js").GatewayOperation
     | "gateway.send"
+    | "gateway.requestForumUnreads"
+    | "gateway.updateSubscriptions"
     | import("./voice.js").VoiceOperation
     | "logging.configure"
     | "cache.onChange"
@@ -442,6 +457,10 @@ export type Operation =
     | "supervisor.waitForClose"
     | "supervisor.waitForReady"
     | "supervisor.shutdown"
+    | "supervisor.broadcast"
+    | "supervisor.requestForGuild"
+    | "supervisor.restartChild"
+    | "supervisor.rollingRestart"
     | "supervisor.child.run"
     | "commands"
     | "connect"
@@ -464,6 +483,7 @@ export type Operation =
     | "publish"
     | "fetchCrosspostSource"
     | "messages.get"
+    | "messages.getOrFetch"
     | "fetchHistory"
     | "previewCleanup"
     | "search"

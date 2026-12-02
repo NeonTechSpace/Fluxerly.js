@@ -56,8 +56,8 @@ export const operationReasonMeanings = {
     rateLimit:
         "The request was rate-limited, and the SDK could not wait and retry it, for example because the wait would pass the timeout",
 } as const satisfies Readonly<Record<(typeof operationReasons)[number], string>>
-const operationMeaning = (subject: string) =>
-    `A ${subject} request failed. The reason says why, as listed under operation reasons`
+const operationMeaning = (subject: string, article: "A" | "An" = "A") =>
+    `${article} ${subject} request failed. The reason says why, as listed under operation reasons`
 const operationAction =
     "Read the hint, and apiError or details.providerCode for a Fluxer rejection. Repeat the call only when errors.isRetryable returns true"
 
@@ -209,7 +209,7 @@ export const errorCodes = {
     "attachment.<reason>": {
         error: "AttachmentRefreshError",
         values: operationReasons,
-        meaning: operationMeaning("attachment URL refresh"),
+        meaning: operationMeaning("attachment URL refresh", "An"),
         action: operationAction,
     },
     "attachment.download.<reason>": {
@@ -222,7 +222,7 @@ export const errorCodes = {
     "oauth.<reason>": {
         error: "OAuthOperationError",
         values: ["input", "busy", "rejected", "network", "response", "timeout", "rateLimit"],
-        meaning: `${operationMeaning("OAuth")}. The oauthError field names a standard OAuth error code, such as invalid_grant`,
+        meaning: `${operationMeaning("OAuth", "An")}. The oauthError field names a standard OAuth error code, such as invalid_grant`,
         action: operationAction,
     },
     "cleanup.<reason>": {
@@ -279,10 +279,10 @@ export const errorCodes = {
     },
     "voice.<reason>": {
         error: "VoiceError",
-        values: ["input", "notOwned", "notReady", "busy"],
+        values: ["input", "notOwned", "notReady", "busy", "refused", "timeout", "connectionLost"],
         meaning:
-            "A voice signaling command was invalid, targeted a community whose shard this client does not run, or had no ready shard to send on",
-        action: "Pass valid community and channel IDs for a shard this client owns while that shard is connected, or wait for earlier queued commands to send",
+            "A voice signaling command was invalid, targeted a community whose shard this client does not run, had no ready shard to send on, was refused by Fluxer, timed out waiting for voice server credentials, or lost the shard connection before completion",
+        action: "Pass valid community and channel IDs for a shard this client owns while that shard is connected, check gatewayErrorCode for a refusal, or raise timeoutMs",
     },
     "helper.<reason>": {
         error: "HelperError",
@@ -319,6 +319,13 @@ export const errorCodes = {
         values: ["disconnected", "protocol"],
         meaning: "A supervised child lost its connection to the parent process or received an invalid message",
         action: "Start the child only through the supervisor",
+    },
+    "supervisor.ipc.<reason>": {
+        error: "SupervisorIpcError",
+        values: ["input", "notOwned", "notReady", "timeout", "handlerFailed", "disconnected", "payloadTooLarge"],
+        meaning:
+            "A supervisor inter-process request was invalid, had no ready owning child, exceeded its payload limit, timed out or failed inside the child handler",
+        action: "Check the topic, payload size and target guild ID, wait until the owning child is ready, and handle errors inside the registered child IPC handler",
     },
     "testing.unhandledFailures": {
         error: "UnhandledTestFailuresError",
@@ -763,6 +770,34 @@ export const logCodes = {
             "The supervisor force-terminates a child. Warn means the child did not exit within shutdownTimeoutMs of a stop request. Error means the child lost its message channel to the parent and kept running past shutdownTimeoutMs, so the supervisor shuts down",
         action: "Make the child's cleanup finish sooner, or raise shutdownTimeoutMs",
     },
+    "supervisor.watchdogTimeout": {
+        levels: ["warn"],
+        meaning:
+            "A supervised child stopped sending diagnostics within watchdogMs, so the supervisor stops it for restart",
+        action: "Inspect the child process for blocked event loops or deadlocks, or raise watchdogMs",
+    },
+    "events.handlerHung": {
+        levels: ["warn"],
+        meaning: "An event or command handler ran longer than hungHandlerMs without completing",
+        action: "Inspect slow I/O, missing awaits or deadlocks in the handler, or raise hungHandlerMs",
+    },
+    "ratelimit.coordinatorUnavailable": {
+        levels: ["warn"],
+        meaning:
+            "The external REST rate-limit coordinator failed or timed out, so this client proceeded with its local rate-limit state",
+        action: "Check the rate-limit coordinator server health and network latency",
+    },
+    "cache.snapshotLoadFailed": {
+        levels: ["warn"],
+        meaning:
+            "The cache snapshot store failed or timed out while hydrating startup caches, so the client started with empty caches",
+        action: "Check the cache snapshot store path, permissions or backing storage",
+    },
+    "cache.snapshotSaveFailed": {
+        levels: ["warn"],
+        meaning: "The cache snapshot store failed or timed out while saving caches",
+        action: "Check the cache snapshot store path, disk space or backing storage",
+    },
     "sdk.unknownDebugCategory": {
         levels: ["warn"],
         meaning: "FLUXERLY_DEBUG names categories that do not exist",
@@ -797,6 +832,11 @@ export const logCodes = {
         levels: ["error"],
         meaning: "A test route's matcher or responder threw, so the request failed as a network error",
         action: "If the failure was not intended, fix the matcher or responder. A responder that throws simulates a network failure",
+    },
+    "testing.commandHandlerFailed": {
+        levels: ["error"],
+        meaning: "A test gateway command handler threw or rejected while answering a client gateway command",
+        action: "Fix the test command handler so it returns cleanly or handles errors explicitly",
     },
     "testing.socketsLeftOpen": {
         levels: ["warn"],

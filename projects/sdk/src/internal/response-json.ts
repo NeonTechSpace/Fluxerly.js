@@ -30,9 +30,9 @@ export interface ReaderState {
 export interface ReadBoundedOptions {
     /** Maximum byte count accepted from the response body */
     readonly maxBytes: number
-    /** Optional abort signal. When timeoutMs is set, aborting stops a pending read immediately */
+    /** Optional abort signal. Aborting stops a pending read immediately */
     readonly signal?: AbortSignal | undefined
-    /** Optional per-read ceiling in milliseconds; racing stops the read and leaves state.done false for cancellation */
+    /** Optional per-read ceiling in milliseconds. Racing stops the read and leaves state.done false for cancellation */
     readonly timeoutMs?: number | undefined
     /** External reader state when the caller owns cancellation and release in an outer finalizer */
     readonly state?: ReaderState | undefined
@@ -123,23 +123,27 @@ type StreamOutcome =
     | { readonly kind: "stopped" }
 
 function createReadRaces(signal: AbortSignal | undefined, timeoutMs: number | undefined) {
-    if (timeoutMs === undefined) return { races: undefined, cleanup: () => undefined }
+    if (signal === undefined && timeoutMs === undefined) return { races: undefined, cleanup: () => undefined }
     let cancelListener: (() => void) | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     const races: Promise<"aborted" | "timedOut">[] = []
     if (signal !== undefined) {
         races.push(
-            new Promise<"aborted">((resolve) => {
-                cancelListener = () => resolve("aborted")
-                signal.addEventListener("abort", cancelListener, { once: true })
+            signal.aborted
+                ? Promise.resolve("aborted" as const)
+                : new Promise<"aborted">((resolve) => {
+                      cancelListener = () => resolve("aborted")
+                      signal.addEventListener("abort", cancelListener, { once: true })
+                  }),
+        )
+    }
+    if (timeoutMs !== undefined) {
+        races.push(
+            new Promise<"timedOut">((resolve) => {
+                timer = setTimeout(() => resolve("timedOut"), timeoutMs)
             }),
         )
     }
-    races.push(
-        new Promise<"timedOut">((resolve) => {
-            timer = setTimeout(() => resolve("timedOut"), timeoutMs)
-        }),
-    )
     return {
         races,
         cleanup: () => {

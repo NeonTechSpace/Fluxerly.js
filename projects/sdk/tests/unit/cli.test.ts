@@ -26,7 +26,8 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(code).toBe(0)
         expect(streams.stderr()).toBe("")
         const out = streams.stdout()
-        for (const command of ["init", "agents", "doctor", "triage", "invite"]) expect(out).toContain(command)
+        for (const command of ["init", "agents", "doctor", "verify", "simulate", "triage", "invite"])
+            expect(out).toContain(command)
         expect(out).toContain("--dir")
         expect(out).toContain("--instance")
         expect(out).not.toMatch(/\byour\b/i)
@@ -64,9 +65,11 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
     })
 
     test.each([
-        ["init", "--template"],
-        ["agents", "--target"],
+        ["init", "--example"],
+        ["agents", "--dir"],
         ["doctor", "--dir"],
+        ["verify", "--instance"],
+        ["simulate", "--persona"],
         ["triage", "--print"],
         ["invite", "--instance"],
     ] as const)("subcommand %s supports --help and -h on stdout with exit 0 without side effects", async (cmd, opt) => {
@@ -196,15 +199,27 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
 
     test.each([
         ["init", "--template="],
+        ["init", "--example="],
         ["init", "--dir="],
         ["init", "--pm="],
         ["init", "--no-install=true"],
         ["agents", "--target="],
+        ["agents", "--dir="],
         ["agents", "--check=true"],
         ["agents", "--print=1"],
         ["doctor", "--dir="],
         ["doctor", "--json=true"],
         ["doctor", "--strict=true"],
+        ["verify", "--dir="],
+        ["verify", "--instance="],
+        ["verify", "--timeout="],
+        ["verify", "--json=true"],
+        ["simulate", "--dir="],
+        ["simulate", "--mode="],
+        ["simulate", "--persona="],
+        ["simulate", "--script="],
+        ["simulate", "--export="],
+        ["simulate", "--debug=true"],
         ["triage", "--agent="],
         ["triage", "--model="],
         ["triage", "--dir="],
@@ -391,5 +406,38 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
             expect(streams.stderr(), badInstance).not.toContain("super-secret-pass")
             expect(streams.stderr(), badInstance).not.toContain("bot-user")
         }
+    })
+
+    test("verify --help documents https://fluxer.com and --timeout <duration>", async () => {
+        const streams = captureStreams()
+        const code = await runCli(["verify", "--help"], {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(0)
+        expect(streams.stderr()).toBe("")
+        expect(streams.stdout()).toContain("https://fluxer.com")
+        expect(streams.stdout()).not.toContain("https://api.fluxer.app")
+        expect(streams.stdout()).toContain("--timeout <duration>")
+        expect(streams.stdout()).toContain("Sets the request timeout (for example 10s or 5000, default 10s)")
+    })
+
+    test("simulate --help documents --debug as lowering the log level for :logs", async () => {
+        const streams = captureStreams()
+        const code = await runCli(["simulate", "--help"], {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            env: {},
+            platform: "linux",
+        })
+        expect(code).toBe(0)
+        expect(streams.stderr()).toBe("")
+        expect(streams.stdout()).toContain(
+            "Lowers the simulated client's log level to debug so :logs captures Debug records",
+        )
     })
 })

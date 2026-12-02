@@ -2,7 +2,8 @@ import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import type { EventSource } from "#sdk/internal/events"
 import { EventOverflowError } from "#sdk/message-errors"
-import type { EventInvocation, HandlerOptions } from "#sdk/events"
+import type { EventInvocation, EventSubscribeOptions, EventWithContext, HandlerOptions } from "#sdk/events"
+export type { EventSubscribeOptions, EventWithContext }
 import type { Message, MessageCore } from "#sdk/messages"
 import { type FailureReport } from "./failures.js"
 

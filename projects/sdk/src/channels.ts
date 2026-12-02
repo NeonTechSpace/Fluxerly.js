@@ -4,7 +4,7 @@ import { operationErrorFields, operationErrorSettings, operationErrorText, type 
 import { FluxerlyError, type OperationErrorOptions, type OperationOutcome, type OperationReason } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
 
-/** Choose what a new community channel does: Text messages, announcements, voice calls, a category that groups channels, or a link.
+/** Choose what a new community channel does: Text messages, announcements, voice calls, stage events, a category that groups channels, or a link.
  * Received channels use the same constants in GuildChannel.type, including threads, forum channels and media channels.
  * A future Fluxer type that this SDK version does not know arrives as a GuildUnknownChannel, whose type is "unknown"
  * and whose rawType keeps the number, or null when Fluxer omits type on a synthesized channel deletion
@@ -28,6 +28,8 @@ export const ChannelType: Readonly<{
     PublicThread: 11
     /** A thread inside a text channel, visible only to its members and to members who can manage threads */
     PrivateThread: 12
+    /** A community stage channel where speakers talk and an audience listens */
+    Stage: 13
     /** A channel that holds posts, each a public thread with its own first message, and no messages of its own */
     Forum: 15
     /** A forum channel that can also hide media download options */
@@ -42,6 +44,7 @@ export const ChannelType: Readonly<{
     AnnouncementThread: 10,
     PublicThread: 11,
     PrivateThread: 12,
+    Stage: 13,
     Forum: 15,
     Media: 16,
     Link: 998,
@@ -226,8 +229,7 @@ export interface GuildAnnouncementChannel extends GuildTextChannelBase {
 
 /**
  * A community voice-call channel, selected by `type === ChannelType.Voice`.
- * Gateway voice signaling is available through `client.voice`, whereas Fluxer's `rtc_p2p` setting is omitted while
- * built-in audio transport waits on Fluxer's own voice engine
+ * Gateway voice signaling is available through `client.voice`
  *
  * @category Channels
  */
@@ -239,6 +241,38 @@ export interface GuildVoiceChannel extends GuildChannelBase {
     /** Voice bitrate in bits per second, with null meaning no voice setting */
     readonly bitrate?: number | null
     /** Voice user limit, with null meaning no voice setting */
+    readonly userLimit?: number | null
+    /** Voice connections permitted per user, with null meaning no voice setting */
+    readonly voiceConnectionLimit?: number | null
+    /** Voice region ID, with null selecting automatic routing */
+    readonly rtcRegion?: string | null
+    /** Whether peer-to-peer voice routing is enabled for this channel. Fluxer names it rtc_p2p */
+    readonly rtcP2p?: boolean
+    /** Last message ID in the channel's text chat, with null meaning no known message. Kept from when the channel was observed. Sending messages does not update a cached channel's value, so fetch the channel for a current value */
+    readonly lastMessageId?: string | null
+    /** ISO 8601 time of the most recent pin in the channel's text chat, or null when nothing was ever pinned. Unpinning
+     * does not clear it
+     */
+    readonly lastPinTimestamp?: string | null
+    /** Slowmode delay in seconds for the channel's text chat */
+    readonly rateLimitPerUser?: number
+}
+
+/**
+ * A community stage channel where speakers talk and an audience listens, selected by `type === ChannelType.Stage`.
+ * Manage live stages through `client.stages` and voice signaling through `client.voice`.
+ * Stage channels do not support peer-to-peer voice routing
+ *
+ * @category Channels
+ */
+export interface GuildStageChannel extends GuildChannelBase {
+    /** Always ChannelType.Stage */
+    readonly type: typeof ChannelType.Stage
+    /** Topic, with null meaning none and omission meaning unavailable */
+    readonly topic?: string | null
+    /** Stage bitrate in bits per second (8,000 through 64,000), with null meaning no voice setting */
+    readonly bitrate?: number | null
+    /** Maximum stage participants (0 through 10,000, with 0 selecting the instance limit), with null meaning no setting */
     readonly userLimit?: number | null
     /** Voice connections permitted per user, with null meaning no voice setting */
     readonly voiceConnectionLimit?: number | null
@@ -557,6 +591,7 @@ export type GuildChannel =
     | GuildTextChannel
     | GuildAnnouncementChannel
     | GuildVoiceChannel
+    | GuildStageChannel
     | GuildCategoryChannel
     | GuildAnnouncementThreadChannel
     | GuildPublicThreadChannel
@@ -671,6 +706,20 @@ export interface AnnouncementChannelCreate extends ChannelCreateBase, ThreadPare
 export interface VoiceChannelCreate extends ChannelCreateBase {
     /** Voice channel type */
     readonly type: typeof ChannelType.Voice
+}
+
+/**
+ * Creates a stage channel where speakers talk and an audience listens
+ *
+ * @category Channels
+ */
+export interface StageChannelCreate extends ChannelCreateBase {
+    /** Stage channel type */
+    readonly type: typeof ChannelType.Stage
+    /** Stage audio bitrate in bits per second, integer 8,000–64,000 or null, default 64,000, never raised by community features */
+    readonly bitrate?: number | null
+    /** Maximum stage participants from 0 through 10,000, or null, with 0 selecting the instance limit */
+    readonly userLimit?: number | null
 }
 
 /**
@@ -806,6 +855,7 @@ export type ChannelCreate =
     | TextChannelCreate
     | AnnouncementChannelCreate
     | VoiceChannelCreate
+    | StageChannelCreate
     | CategoryChannelCreate
     | LinkChannelCreate
     | ForumChannelCreate
@@ -847,11 +897,11 @@ export interface ChannelEdit {
      * unchanged. No URL is fetched by this request
      */
     readonly url?: string
-    /** Voice bitrate in bits per second, integer 8,000–384,000, or null.
-     * Fluxer clamps the requested value to the community's enabled bitrate tier. Read the returned channel for the applied value
+    /** Voice or stage bitrate in bits per second, integer 8,000–384,000 (8,000–64,000 on stage channels), or null.
+     * Fluxer clamps a voice channel's requested value to the community's enabled bitrate tier. Read the returned channel for the applied value
      */
     readonly bitrate?: number | null
-    /** Maximum voice users, integer 0–99, or null. Zero requests unlimited users */
+    /** Maximum voice or stage participants, integer 0–10,000 (0–99 for voice channels and 0–10,000 for stage channels), or null. Zero selects unlimited voice users or the instance stage limit */
     readonly userLimit?: number | null
     /** Maximum simultaneous voice connections per user, integer 1–100, or null */
     readonly voiceConnectionLimit?: number | null
@@ -878,6 +928,11 @@ export interface ChannelEdit {
      * trimming, with null or an empty string selecting automatic routing. The original string is sent unchanged
      */
     readonly rtcRegion?: string | null
+    /** Whether peer-to-peer voice routing is enabled on a voice channel. Supported on channel edits only, matching
+     * Fluxer's OpenAPI schema. Fluxer rejects this setting on stage channels with validation code
+     * STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER. Fluxer names it rtc_p2p
+     */
+    readonly rtcP2p?: boolean
     /** Auto-archive period in minutes that a text, announcement, forum or media channel stores for its threads: One of
      * the ThreadAutoArchiveMinutes values, or null to clear it. Fluxer stores the value but does not apply it to a
      * new thread. Fluxer ignores it for another channel type, and on a text or announcement channel in a community
@@ -994,6 +1049,7 @@ export interface ChannelFollowerStats {
 export type ChannelOperation =
     | "channels.get"
     | "channels.fetch"
+    | "channels.getOrFetch"
     | "channels.fetchAll"
     | "channels.follow"
     | "channels.fetchFollowerStats"
@@ -1020,6 +1076,10 @@ export type ChannelOperation =
     | "threads.removeMember"
     | "threads.fetchMember"
     | "threads.fetchMembers"
+    | "stages.create"
+    | "stages.fetch"
+    | "stages.edit"
+    | "stages.delete"
 
 /** Expected failure when reading or changing community channels, threads and forum tags.
  * Check reason to identify the failure. Check outcome before retrying a change because an uncertain write may have happened.

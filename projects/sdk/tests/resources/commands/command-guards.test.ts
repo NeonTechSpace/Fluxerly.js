@@ -610,7 +610,7 @@ describe.each(modes)("%s built-in guards", (mode) => {
     })
 
     test("requirePermissions denies in an unknown channel type without overwrites, and decides a forum that has them", async () => {
-        const future = { ...channelWithoutOverwrites, id: "27", type: 13 }
+        const future = { ...channelWithoutOverwrites, id: "27", type: 14 }
         const forum = { ...channelWire, id: "26", type: 15 }
         const remote = await commandFixture((call) => {
             if (call.method === "GET" && call.path === "/api/v1/channels/26") return Response.json(forum)

@@ -436,13 +436,73 @@ function installedPackageVersion(project: string, packageName: string): string |
     return typeof manifest?.version === "string" ? manifest.version : undefined
 }
 
-function hasWorkspaceNodeModules(project: string): boolean {
-    let current = dirname(resolve(project))
+function isWorkspaceRootDir(dir: string): boolean {
+    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return true
+    const manifest = readJson(join(dir, "package.json"))
+    return manifest?.workspaces !== undefined
+}
+
+function hasGitMarker(dir: string): boolean {
+    return existsSync(join(dir, ".git"))
+}
+
+/**
+ * Locate the nearest ancestor workspace root (pnpm-workspace.yaml or package.json with workspaces)
+ * or git repository root (.git), returning undefined for standalone projects
+ */
+export function findWorkspaceRoot(project: string): string | undefined {
+    const start = resolve(project)
+    if (hasGitMarker(start)) return undefined
+    let current = dirname(start)
     for (;;) {
-        const hasWorkspaceManifest =
-            existsSync(join(current, "pnpm-workspace.yaml")) ||
-            readJson(join(current, "package.json"))?.workspaces !== undefined
-        if (hasWorkspaceManifest && existsSync(join(current, "node_modules"))) return true
+        if (isWorkspaceRootDir(current) || hasGitMarker(current)) return current
+        const parent = dirname(current)
+        if (parent === current) return undefined
+        current = parent
+    }
+}
+
+/** Walk ancestor directories up to the repository root (.git) or workspace root in nearest-first order */
+function findRepoOrWorkspaceAncestors(project: string): readonly string[] {
+    const start = resolve(project)
+    if (hasGitMarker(start)) return []
+    const ancestors: string[] = []
+    let workspaceIdx = -1
+    let gitIdx = -1
+    let current = dirname(start)
+    for (;;) {
+        ancestors.push(current)
+        if (workspaceIdx === -1 && isWorkspaceRootDir(current)) workspaceIdx = ancestors.length - 1
+        if (hasGitMarker(current)) {
+            gitIdx = ancestors.length - 1
+            break
+        }
+        const parent = dirname(current)
+        if (parent === current) break
+        current = parent
+    }
+    const stopIdx = gitIdx !== -1 ? gitIdx : workspaceIdx
+    return stopIdx === -1 ? [] : ancestors.slice(0, stopIdx + 1)
+}
+
+/** Unique ancestor workspace and repository root directories in nearest-first order */
+function findWorkspaceCheckRoots(project: string): readonly string[] {
+    const ancestors = findRepoOrWorkspaceAncestors(project)
+    if (ancestors.length === 0) return []
+    const roots: string[] = []
+    for (const dir of ancestors) {
+        if (isWorkspaceRootDir(dir) || hasGitMarker(dir)) roots.push(dir)
+    }
+    return roots
+}
+
+function hasWorkspaceNodeModules(project: string): boolean {
+    const start = resolve(project)
+    if (hasGitMarker(start)) return false
+    let current = dirname(start)
+    for (;;) {
+        if (isWorkspaceRootDir(current) && existsSync(join(current, "node_modules"))) return true
+        if (hasGitMarker(current)) return false
         const parent = dirname(current)
         if (parent === current) return false
         current = parent
@@ -537,15 +597,20 @@ function parseDotEnvValue(raw: string): string {
 
 type EnvFileTokenState = "missing" | "unreadable" | "empty" | "scheme" | "set"
 
-function readEnvFileTokenState(project: string): EnvFileTokenState {
+export type DotEnvTokenResult =
+    | { readonly state: "missing" | "unreadable" | "empty" | "scheme" }
+    | { readonly state: "set"; readonly value: string }
+
+/** Parse FLUXER_BOT_TOKEN from `<project>/.env` using last-wins semantics without throwing */
+export function readDotEnvToken(project: string): DotEnvTokenResult {
     const envPath = join(project, ".env")
-    if (!existsSync(envPath)) return "missing"
+    if (!existsSync(envPath)) return { state: "missing" }
     let text: string
     try {
         text = readFileSync(envPath, "utf8")
     } catch {
-        // allow-silent: Unreadable .env is reported through the env-token check instead of crashing
-        return "unreadable"
+        // allow-silent: Unreadable .env is reported through structured doctor or verify output instead of crashing
+        return { state: "unreadable" }
     }
     let lastValue: string | undefined
     for (const rawLine of text.split(/\r?\n/)) {
@@ -555,9 +620,13 @@ function readEnvFileTokenState(project: string): EnvFileTokenState {
         if (!match) continue
         lastValue = parseDotEnvValue(match[1] ?? "")
     }
-    if (lastValue === undefined || lastValue.length === 0) return "empty"
-    if (/^(?:bot|bearer)\s+/i.test(lastValue)) return "scheme"
-    return "set"
+    if (lastValue === undefined || lastValue.length === 0) return { state: "empty" }
+    if (/^(?:bot|bearer)\s+/i.test(lastValue)) return { state: "scheme" }
+    return { state: "set", value: lastValue }
+}
+
+function readEnvFileTokenState(project: string): EnvFileTokenState {
+    return readDotEnvToken(project).state
 }
 
 function readShellTokenState(
@@ -680,79 +749,255 @@ function checkNode(nodeVersion: string): DoctorCheck {
     }
 }
 
+function workspaceDependencyRange(workspaceRoots: readonly string[], name: string): string | undefined {
+    for (const root of workspaceRoots) {
+        const rootManifest = readJson(join(root, "package.json"))
+        if (!rootManifest) continue
+        const found = dependencyRange(rootManifest, name)
+        if (found !== undefined) return found
+    }
+    return undefined
+}
+
+function checkTypeScriptDependency(
+    project: string,
+    manifest: Record<string, unknown>,
+    workspaceRoots: readonly string[],
+): DoctorCheck {
+    const tsRange = dependencyRange(manifest, "typescript")
+    if (tsRange !== undefined) {
+        const result = checkTypeScriptRange(tsRange)
+        if (!result.ok)
+            return {
+                id: "typescript",
+                status: "fail",
+                message: `TypeScript range ${tsRange} targets TypeScript ${result.major ?? "below 7"}, while Fluxerly requires TypeScript 7`,
+                fix: "Upgrade typescript to TypeScript 7",
+            }
+        return { id: "typescript", status: "pass", message: `TypeScript ${tsRange} is declared` }
+    }
+
+    const workspaceTsRange = workspaceDependencyRange(workspaceRoots, "typescript")
+    if (workspaceTsRange !== undefined) {
+        const result = checkTypeScriptRange(workspaceTsRange)
+        if (!result.ok)
+            return {
+                id: "typescript",
+                status: "fail",
+                message: `TypeScript range ${workspaceTsRange} in workspace package.json targets TypeScript ${result.major ?? "below 7"}, while Fluxerly requires TypeScript 7`,
+                fix: "Upgrade typescript to TypeScript 7 in the workspace root",
+            }
+        return {
+            id: "typescript",
+            status: "pass",
+            message: `TypeScript ${workspaceTsRange} is declared in workspace package.json`,
+        }
+    }
+
+    const installedTs = installedPackageVersion(project, "typescript")
+    if (installedTs !== undefined) {
+        const parsedTs = parseConcreteSemver(installedTs)
+        if (parsedTs !== undefined && parsedTs.major < 7)
+            return {
+                id: "typescript",
+                status: "fail",
+                message: `Installed TypeScript ${installedTs} is below TypeScript 7, while Fluxerly requires TypeScript 7`,
+                fix: "Upgrade typescript to TypeScript 7",
+            }
+        return { id: "typescript", status: "pass", message: `TypeScript ${installedTs} is available in node_modules` }
+    }
+
+    return {
+        id: "typescript",
+        status: "warn",
+        message:
+            "TypeScript is not listed in package.json (Node.js runs .ts files, but type checking needs TypeScript 7)",
+        fix: "Install typescript@7 and @types/node as development dependencies",
+    }
+}
+
+function checkTypesNodeDependency(
+    project: string,
+    manifest: Record<string, unknown>,
+    workspaceRoots: readonly string[],
+): DoctorCheck {
+    const typesNode = dependencyRange(manifest, "@types/node")
+    if (typesNode !== undefined)
+        return {
+            id: "types-node",
+            status: "pass",
+            message: `The @types/node package (${typesNode}) is declared`,
+        }
+
+    const workspaceTypesNode = workspaceDependencyRange(workspaceRoots, "@types/node")
+    if (workspaceTypesNode !== undefined)
+        return {
+            id: "types-node",
+            status: "pass",
+            message: `The @types/node package (${workspaceTypesNode}) is declared in workspace package.json`,
+        }
+
+    const installedTypesNode = installedPackageVersion(project, "@types/node")
+    if (installedTypesNode !== undefined)
+        return {
+            id: "types-node",
+            status: "pass",
+            message: `The @types/node package (${installedTypesNode}) is available in node_modules`,
+        }
+
+    return {
+        id: "types-node",
+        status: "fail",
+        message:
+            "The @types/node package is missing from package.json (required for AbortSignal and AsyncDisposable in SDK types)",
+        fix: "Install @types/node as a development dependency",
+    }
+}
+
 function checkTypeScript(
     project: string,
     manifest: Record<string, unknown>,
     sourceFiles: readonly string[],
 ): readonly DoctorCheck[] {
     if (!hasTypeScriptSources(project, sourceFiles)) return []
-    const checks: DoctorCheck[] = []
-    const tsRange = dependencyRange(manifest, "typescript")
-    if (tsRange === undefined)
-        checks.push({
-            id: "typescript",
-            status: "warn",
-            message:
-                "TypeScript is not listed in package.json (Node.js runs .ts files, but type checking needs TypeScript 7)",
-            fix: "Install typescript@7 and @types/node as development dependencies",
-        })
-    else {
-        const result = checkTypeScriptRange(tsRange)
-        if (!result.ok)
-            checks.push({
-                id: "typescript",
-                status: "fail",
-                message: `TypeScript range ${tsRange} targets TypeScript ${result.major ?? "below 7"}, while Fluxerly requires TypeScript 7`,
-                fix: "Upgrade typescript to TypeScript 7",
-            })
-        else checks.push({ id: "typescript", status: "pass", message: `TypeScript ${tsRange} is declared` })
-    }
-
-    const typesNode = dependencyRange(manifest, "@types/node")
-    if (typesNode === undefined)
-        checks.push({
-            id: "types-node",
-            status: "fail",
-            message:
-                "The @types/node package is missing from package.json (required for AbortSignal and AsyncDisposable in SDK types)",
-            fix: "Install @types/node as a development dependency",
-        })
-    else
-        checks.push({
-            id: "types-node",
-            status: "pass",
-            message: `The @types/node package (${typesNode}) is declared`,
-        })
-
-    return checks
+    const workspaceRoots = findWorkspaceCheckRoots(project)
+    return [
+        checkTypeScriptDependency(project, manifest, workspaceRoots),
+        checkTypesNodeDependency(project, manifest, workspaceRoots),
+    ]
 }
 
 const nonEsmTsModules = new Set(["commonjs", "amd", "umd", "system"])
 const legacyModuleResolutions = new Set(["node", "node10", "classic"])
+const maxTsConfigExtendsDepth = 16
 
-function checkTsConfig(project: string): readonly DoctorCheck[] {
-    const tsConfigPath = join(project, "tsconfig.json")
-    if (!existsSync(tsConfigPath)) return []
-    const parsed = readJsonc(tsConfigPath)
-    if (!parsed)
-        return [
-            {
-                id: "tsconfig",
-                status: "fail",
-                message: "The tsconfig.json file could not be parsed as JSON",
-                fix: "Fix the syntax errors in tsconfig.json",
-            },
-        ]
-    const hasExtends =
-        typeof parsed.extends === "string" || (Array.isArray(parsed.extends) && parsed.extends.length > 0)
-    const options =
+function isExistingFile(path: string): boolean {
+    try {
+        return statSync(path).isFile()
+    } catch {
+        // allow-silent: Missing or inaccessible candidate tsconfig file is treated as not found
+        return false
+    }
+}
+
+function tryResolveTsConfigFile(candidate: string): string | undefined {
+    if (isExistingFile(candidate)) return candidate
+    if (!candidate.endsWith(".json") && isExistingFile(`${candidate}.json`)) return `${candidate}.json`
+    const nested = join(candidate, "tsconfig.json")
+    if (isExistingFile(nested)) return nested
+    return undefined
+}
+
+function resolveTsConfigExtendsPath(fromFile: string, specifier: string): string | undefined {
+    const trimmed = specifier.trim()
+    if (!trimmed) return undefined
+    const baseDir = dirname(fromFile)
+    if (isAbsolute(trimmed) || trimmed.startsWith(".")) return tryResolveTsConfigFile(resolve(baseDir, trimmed))
+
+    const parts = trimmed.split("/")
+    const packageName = trimmed.startsWith("@") ? (parts.length >= 2 ? `${parts[0]}/${parts[1]}` : undefined) : parts[0]
+    if (!packageName) return undefined
+    const subpath = trimmed.startsWith("@") ? parts.slice(2).join("/") : parts.slice(1).join("/")
+    const packageDir = findInstalledPackageDir(baseDir, packageName)
+    if (!packageDir) return undefined
+    return tryResolveTsConfigFile(subpath ? join(packageDir, subpath) : join(packageDir, "tsconfig.json"))
+}
+
+type TsConfigLoadResult =
+    | { readonly kind: "invalid"; readonly file: string }
+    | { readonly kind: "cycle"; readonly file: string }
+    | {
+          readonly kind: "ok"
+          readonly compilerOptions: Record<string, unknown>
+          readonly hasCompilerOptions: boolean
+          readonly hasExtends: boolean
+          readonly hasUnresolvedExtends: boolean
+      }
+
+function readExtendsSpecifiers(parsed: Record<string, unknown>): readonly string[] {
+    if (typeof parsed.extends === "string") return [parsed.extends]
+    if (Array.isArray(parsed.extends))
+        return parsed.extends.filter((entry): entry is string => typeof entry === "string")
+    return []
+}
+
+function loadMergedTsConfig(configPath: string, activeStack: Set<string>, depth: number): TsConfigLoadResult {
+    const canonical = resolve(configPath)
+    if (activeStack.has(canonical) || depth > maxTsConfigExtendsDepth) return { kind: "cycle", file: canonical }
+    const parsed = readJsonc(canonical)
+    if (!parsed) return { kind: "invalid", file: canonical }
+
+    const extendsList = readExtendsSpecifiers(parsed)
+    const ownOptions =
         typeof parsed.compilerOptions === "object" &&
         parsed.compilerOptions !== null &&
         !Array.isArray(parsed.compilerOptions)
             ? (parsed.compilerOptions as Record<string, unknown>)
             : undefined
-    if (!options) {
-        if (hasExtends)
+
+    activeStack.add(canonical)
+    try {
+        const merged: Record<string, unknown> = {}
+        let hasCompilerOptions = false
+        let hasUnresolvedExtends = false
+        for (const specifier of extendsList) {
+            const resolvedParent = resolveTsConfigExtendsPath(canonical, specifier)
+            if (!resolvedParent) {
+                hasUnresolvedExtends = true
+                continue
+            }
+            const parentResult = loadMergedTsConfig(resolvedParent, activeStack, depth + 1)
+            if (parentResult.kind !== "ok") return parentResult
+            if (parentResult.hasCompilerOptions) {
+                Object.assign(merged, parentResult.compilerOptions)
+                hasCompilerOptions = true
+            }
+            if (parentResult.hasUnresolvedExtends) hasUnresolvedExtends = true
+        }
+        if (ownOptions) {
+            Object.assign(merged, ownOptions)
+            hasCompilerOptions = true
+        }
+        return {
+            kind: "ok",
+            compilerOptions: merged,
+            hasCompilerOptions,
+            hasExtends: extendsList.length > 0,
+            hasUnresolvedExtends,
+        }
+    } finally {
+        activeStack.delete(canonical)
+    }
+}
+
+function checkTsConfig(project: string): readonly DoctorCheck[] {
+    const tsConfigPath = join(project, "tsconfig.json")
+    if (!existsSync(tsConfigPath)) return []
+    const loaded = loadMergedTsConfig(tsConfigPath, new Set(), 0)
+    if (loaded.kind === "cycle")
+        return [
+            {
+                id: "tsconfig",
+                status: "fail",
+                message: "The tsconfig.json file has a circular extends chain",
+                fix: "Break the circular extends reference in tsconfig.json",
+            },
+        ]
+    if (loaded.kind === "invalid") {
+        const isRoot = resolve(loaded.file) === resolve(tsConfigPath)
+        return [
+            {
+                id: "tsconfig",
+                status: "fail",
+                message: isRoot
+                    ? "The tsconfig.json file could not be parsed as JSON"
+                    : "An extended tsconfig file could not be parsed as JSON",
+                fix: "Fix the syntax errors in tsconfig.json",
+            },
+        ]
+    }
+    if (!loaded.hasCompilerOptions) {
+        if (loaded.hasUnresolvedExtends)
             return [
                 {
                     id: "tsconfig",
@@ -764,6 +1009,8 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
         return []
     }
 
+    const options = loaded.compilerOptions
+    const unresolved = loaded.hasUnresolvedExtends
     const checks: DoctorCheck[] = []
     if (typeof options.module === "string" && nonEsmTsModules.has(options.module.toLowerCase()))
         checks.push({
@@ -789,7 +1036,7 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
             message: 'The tsconfig.json file sets compilerOptions.types without "node"',
             fix: 'Include "node" in compilerOptions.types so AbortSignal and AsyncDisposable resolve',
         })
-    if (options.strict === false || (options.strict !== true && !hasExtends))
+    if (options.strict === false || (options.strict !== true && !unresolved))
         checks.push({
             id: "tsconfig-strict",
             status: "warn",
@@ -797,7 +1044,7 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
             fix: 'Set "strict": true in tsconfig.json so Result and Effect failure narrowing stays sound',
         })
     if (options.noEmit === true) {
-        if (options.erasableSyntaxOnly === false || (options.erasableSyntaxOnly !== true && !hasExtends))
+        if (options.erasableSyntaxOnly === false || (options.erasableSyntaxOnly !== true && !unresolved))
             checks.push({
                 id: "tsconfig-erasable",
                 status: "warn",
@@ -805,7 +1052,7 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
                     "The tsconfig.json file does not enable compilerOptions.erasableSyntaxOnly for direct Node.js TypeScript runs",
                 fix: 'Set "erasableSyntaxOnly": true in tsconfig.json',
             })
-        if (options.verbatimModuleSyntax === false || (options.verbatimModuleSyntax !== true && !hasExtends))
+        if (options.verbatimModuleSyntax === false || (options.verbatimModuleSyntax !== true && !unresolved))
             checks.push({
                 id: "tsconfig-verbatim-module-syntax",
                 status: "warn",
@@ -818,9 +1065,11 @@ function checkTsConfig(project: string): readonly DoctorCheck[] {
         checks.push({
             id: "tsconfig",
             status: "pass",
-            message: hasExtends
+            message: unresolved
                 ? "The tsconfig.json settings match Fluxerly's ESM and Node.js defaults (inherited settings from extends were not expanded)"
-                : "The tsconfig.json settings match Fluxerly's ESM and Node.js defaults",
+                : loaded.hasExtends
+                  ? "The tsconfig.json settings (including extends) match Fluxerly's ESM and Node.js defaults"
+                  : "The tsconfig.json settings match Fluxerly's ESM and Node.js defaults",
         })
     return checks
 }
@@ -1306,6 +1555,8 @@ function checkEffectPeer(manifest: Record<string, unknown>, peerRange: string): 
 
 const nodeModulesIgnorePattern = /^(?:\*\*\/|\/)?node_modules(?:\/(?:\*{1,2})?)?$/
 const envIgnorePattern = /^(?:\*\*\/|\/)?(?:\*\.env|\\?\.env\*?)$/
+const ancestorNodeModulesIgnorePattern = /^(?:\*\*\/)?node_modules(?:\/(?:\*{1,2})?)?$/
+const ancestorEnvIgnorePattern = /^(?:\*\*\/)?(?:\*\.env|\\?\.env\*?)$/
 
 type GlobToken =
     | { readonly kind: "star" }
@@ -1391,11 +1642,14 @@ function matchesGlobSegment(pattern: string, target: string): boolean {
     return dp[target.length] === true
 }
 
-function reincludesGitignoreTarget(line: string, target: string, isDirectory: boolean): boolean {
+function reincludesGitignoreTarget(line: string, target: string, isDirectory: boolean, isAncestor = false): boolean {
     if (!line.startsWith("!")) return false
     let pattern = line.slice(1)
     if (pattern.startsWith("**/")) pattern = pattern.slice(3)
-    else if (pattern.startsWith("/")) pattern = pattern.slice(1)
+    else if (pattern.startsWith("/")) {
+        if (isAncestor) return false
+        pattern = pattern.slice(1)
+    }
     if (pattern.endsWith("/")) {
         if (!isDirectory) return false
         pattern = pattern.slice(0, -1)
@@ -1406,43 +1660,71 @@ function reincludesGitignoreTarget(line: string, target: string, isDirectory: bo
     return matchesGlobSegment(pattern, target)
 }
 
+function applyGitignoreText(
+    text: string,
+    state: { ignoresNodeModules: boolean; ignoresEnv: boolean },
+    isAncestor: boolean,
+): void {
+    const nmPattern = isAncestor ? ancestorNodeModulesIgnorePattern : nodeModulesIgnorePattern
+    const envPattern = isAncestor ? ancestorEnvIgnorePattern : envIgnorePattern
+    for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trimEnd()
+        if (line.length === 0 || line.startsWith("#")) continue
+        if (line.startsWith("!")) {
+            if (reincludesGitignoreTarget(line, "node_modules", true, isAncestor)) state.ignoresNodeModules = false
+            if (reincludesGitignoreTarget(line, ".env", false, isAncestor)) state.ignoresEnv = false
+            continue
+        }
+        if (nmPattern.test(line)) state.ignoresNodeModules = true
+        if (envPattern.test(line)) state.ignoresEnv = true
+    }
+}
+
 function checkGitignore(project: string): DoctorCheck {
-    const gitignorePath = join(project, ".gitignore")
-    if (!existsSync(gitignorePath))
+    const projectDir = resolve(project)
+    const gitignorePath = join(projectDir, ".gitignore")
+    let localText: string | undefined
+    if (existsSync(gitignorePath)) {
+        try {
+            localText = readFileSync(gitignorePath, "utf8")
+        } catch {
+            // allow-silent: Unreadable .gitignore is reported as a doctor warning instead of crashing
+            return {
+                id: "gitignore",
+                status: "warn",
+                message: "The .gitignore file could not be read",
+                fix: "Check permissions on .gitignore and ensure node_modules and .env are ignored",
+            }
+        }
+    }
+
+    const ancestorTexts: string[] = []
+    for (const ancestorDir of [...findRepoOrWorkspaceAncestors(projectDir)].reverse()) {
+        const ancestorPath = join(ancestorDir, ".gitignore")
+        if (!existsSync(ancestorPath)) continue
+        try {
+            ancestorTexts.push(readFileSync(ancestorPath, "utf8"))
+        } catch {
+            // allow-silent: Unreadable ancestor .gitignore is skipped during monorepo ignore check
+        }
+    }
+
+    if (localText === undefined && ancestorTexts.length === 0)
         return {
             id: "gitignore",
             status: "warn",
             message: "The .gitignore file is missing",
             fix: "Add node_modules and .env to .gitignore so secrets stay out of version control",
         }
-    let text: string
-    try {
-        text = readFileSync(gitignorePath, "utf8")
-    } catch {
-        // allow-silent: Unreadable .gitignore is reported as a doctor warning instead of crashing
-        return {
-            id: "gitignore",
-            status: "warn",
-            message: "The .gitignore file could not be read",
-            fix: "Check permissions on .gitignore and ensure node_modules and .env are ignored",
-        }
-    }
-    let ignoresNodeModules = false
-    let ignoresEnv = false
-    for (const rawLine of text.split(/\r?\n/)) {
-        const line = rawLine.trimEnd()
-        if (line.length === 0 || line.startsWith("#")) continue
-        if (line.startsWith("!")) {
-            if (reincludesGitignoreTarget(line, "node_modules", true)) ignoresNodeModules = false
-            if (reincludesGitignoreTarget(line, ".env", false)) ignoresEnv = false
-            continue
-        }
-        if (nodeModulesIgnorePattern.test(line)) ignoresNodeModules = true
-        if (envIgnorePattern.test(line)) ignoresEnv = true
-    }
+
+    const state = { ignoresNodeModules: false, ignoresEnv: false }
+    for (const text of ancestorTexts) applyGitignoreText(text, state, true)
+    const coveredByAncestor = state.ignoresNodeModules || state.ignoresEnv
+    if (localText !== undefined) applyGitignoreText(localText, state, false)
+
     const missing: string[] = []
-    if (!ignoresNodeModules) missing.push("node_modules")
-    if (!ignoresEnv) missing.push(".env")
+    if (!state.ignoresNodeModules) missing.push("node_modules")
+    if (!state.ignoresEnv) missing.push(".env")
     if (missing.length > 0)
         return {
             id: "gitignore",
@@ -1450,7 +1732,19 @@ function checkGitignore(project: string): DoctorCheck {
             message: `The .gitignore file does not cover ${missing.join(" and ")}`,
             fix: `Add ${missing.join(" and ")} to .gitignore`,
         }
-    return { id: "gitignore", status: "pass", message: "The .gitignore file covers node_modules and .env" }
+    if (localText !== undefined) {
+        const localOnly = { ignoresNodeModules: false, ignoresEnv: false }
+        applyGitignoreText(localText, localOnly, false)
+        if (localOnly.ignoresNodeModules && localOnly.ignoresEnv)
+            return { id: "gitignore", status: "pass", message: "The .gitignore file covers node_modules and .env" }
+    }
+    return {
+        id: "gitignore",
+        status: "pass",
+        message: coveredByAncestor
+            ? "The .gitignore rules (including ancestor .gitignore) cover node_modules and .env"
+            : "The .gitignore file covers node_modules and .env",
+    }
 }
 
 const fluxerlyStartMarker = "<!-- fluxerly:start -->"
@@ -1474,6 +1768,85 @@ function hasValidAgentsGuide(sdkDir: string): boolean {
     }
 }
 
+function checkWorkspaceAgentsSection(
+    workspaceRoots: readonly string[],
+    agentsSdkRoot: string,
+    command: string,
+): DoctorCheck | undefined {
+    for (const root of workspaceRoots) {
+        try {
+            const status = checkAgentsSection(root, agentsSdkRoot)
+            if (status === "missing") continue
+            if (status === "current")
+                return {
+                    id: "agents",
+                    status: "pass",
+                    message: "AGENTS.md Fluxerly section is current (inherited from workspace root)",
+                }
+            if (status === "broken")
+                return {
+                    id: "agents",
+                    status: "fail",
+                    message: "Workspace AGENTS.md has malformed Fluxerly markers",
+                    fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command} --dir <workspace-root>`,
+                }
+            return {
+                id: "agents",
+                status: "warn",
+                message: "Workspace AGENTS.md Fluxerly section is out of date",
+                fix: `Run ${command} --dir <workspace-root> to sync the installed SDK's rules into AGENTS.md`,
+            }
+        } catch {
+            // allow-silent: Unreadable workspace AGENTS.md is skipped when searching ancestor roots
+        }
+    }
+    return undefined
+}
+
+function checkPrimaryAgentsSection(
+    project: string,
+    workspaceRoots: readonly string[],
+    agentsSdkRoot: string,
+    command: string,
+): DoctorCheck {
+    try {
+        const status = checkAgentsSection(project, agentsSdkRoot)
+        if (status === "current")
+            return { id: "agents", status: "pass", message: "AGENTS.md Fluxerly section is current" }
+        if (status === "broken")
+            return {
+                id: "agents",
+                status: "fail",
+                message: "AGENTS.md has malformed Fluxerly markers",
+                fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command}`,
+            }
+        if (status === "missing") {
+            const inherited = checkWorkspaceAgentsSection(workspaceRoots, agentsSdkRoot, command)
+            if (inherited) return inherited
+            return {
+                id: "agents",
+                status: "warn",
+                message: "AGENTS.md has no Fluxerly section",
+                fix: `Run ${command} to sync the installed SDK's rules into AGENTS.md`,
+            }
+        }
+        return {
+            id: "agents",
+            status: "warn",
+            message: "AGENTS.md Fluxerly section is out of date",
+            fix: `Run ${command} to sync the installed SDK's rules into AGENTS.md`,
+        }
+    } catch {
+        // allow-silent: Unreadable AGENTS.md is reported as a doctor warning instead of crashing
+        return {
+            id: "agents",
+            status: "warn",
+            message: "The AGENTS.md file could not be read",
+            fix: `Check permissions on AGENTS.md and run ${command}`,
+        }
+    }
+}
+
 function checkAgents(
     project: string,
     packageRoot: string,
@@ -1482,79 +1855,68 @@ function checkAgents(
     const checks: DoctorCheck[] = []
     const agentsSdkRoot = installedSdkDir && hasValidAgentsGuide(installedSdkDir) ? installedSdkDir : packageRoot
     const command = `${localCliPrefix(project)} agents`
+    const workspaceRoots = findWorkspaceCheckRoots(project)
+    const candidateDirs = [project, ...workspaceRoots]
 
-    try {
-        const status = checkAgentsSection(project, agentsSdkRoot)
-        if (status === "current")
-            checks.push({ id: "agents", status: "pass", message: "AGENTS.md Fluxerly section is current" })
-        else if (status === "broken")
-            checks.push({
-                id: "agents",
-                status: "fail",
-                message: "AGENTS.md has malformed Fluxerly markers",
-                fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command}`,
-            })
-        else
-            checks.push({
-                id: "agents",
-                status: "warn",
-                message:
-                    status === "missing"
-                        ? "AGENTS.md has no Fluxerly section"
-                        : "AGENTS.md Fluxerly section is out of date",
-                fix: `Run ${command} to sync the installed SDK's rules into AGENTS.md`,
-            })
-    } catch {
-        // allow-silent: Unreadable AGENTS.md is reported as a doctor warning instead of crashing
-        checks.push({
-            id: "agents",
-            status: "warn",
-            message: "The AGENTS.md file could not be read",
-            fix: `Check permissions on AGENTS.md and run ${command}`,
-        })
-    }
+    checks.push(checkPrimaryAgentsSection(project, workspaceRoots, agentsSdkRoot, command))
 
     for (const [id, fileName, target, manualFix] of [
         ["agents-claude", "CLAUDE.md", "claude", "add @AGENTS.md to CLAUDE.md"],
         ["agents-gemini", "GEMINI.md", "gemini", "reference AGENTS.md from GEMINI.md"],
     ] as const) {
-        const filePath = join(project, fileName)
-        if (!existsSync(filePath)) continue
+        const foundDir = candidateDirs.find((dir) => existsSync(join(dir, fileName)))
+        if (!foundDir) continue
         try {
-            if (!readFileSync(filePath, "utf8").includes("AGENTS.md"))
+            if (!readFileSync(join(foundDir, fileName), "utf8").includes("AGENTS.md")) {
+                const dirFlag = foundDir !== project ? " --dir <workspace-root>" : ""
                 checks.push({
                     id,
                     status: "warn",
                     message: `${fileName} does not reference AGENTS.md`,
-                    fix: `Run ${command} --target ${target} or ${manualFix}`,
+                    fix: `Run ${command}${dirFlag} --target ${target} or ${manualFix}`,
                 })
+            }
         } catch {
             // allow-silent: Skip unreadable optional tool instruction files
         }
     }
 
-    try {
-        if (checkSkillFile(project, agentsSdkRoot) === "stale")
-            checks.push({
-                id: "agents-skill",
-                status: "warn",
-                message: "The .agents/skills/fluxerly/SKILL.md file is out of date",
-                fix: `Run ${command} --target skill to refresh the installed SDK's agent skill`,
-            })
-    } catch {
-        // allow-silent: Skip unreadable optional skill file
+    for (const dir of candidateDirs) {
+        try {
+            const skillStatus = checkSkillFile(dir, agentsSdkRoot)
+            if (skillStatus === "missing") continue
+            if (skillStatus === "stale") {
+                const dirFlag = dir !== project ? " --dir <workspace-root>" : ""
+                checks.push({
+                    id: "agents-skill",
+                    status: "warn",
+                    message: "The .agents/skills/fluxerly/SKILL.md file is out of date",
+                    fix: `Run ${command}${dirFlag} --target skill to refresh the installed SDK's agent skill`,
+                })
+            }
+            break
+        } catch {
+            // allow-silent: Skip unreadable optional skill file
+        }
     }
 
-    try {
-        if (checkCursorRule(project, agentsSdkRoot) === "stale")
-            checks.push({
-                id: "agents-cursor",
-                status: "warn",
-                message: "The .cursor/rules/fluxerly.mdc file is out of date",
-                fix: `Run ${command} --target cursor to refresh the installed SDK's Cursor rule`,
-            })
-    } catch {
-        // allow-silent: Skip unreadable optional Cursor rule file
+    for (const dir of candidateDirs) {
+        try {
+            const cursorStatus = checkCursorRule(dir, agentsSdkRoot)
+            if (cursorStatus === "missing") continue
+            if (cursorStatus === "stale") {
+                const dirFlag = dir !== project ? " --dir <workspace-root>" : ""
+                checks.push({
+                    id: "agents-cursor",
+                    status: "warn",
+                    message: "The .cursor/rules/fluxerly.mdc file is out of date",
+                    fix: `Run ${command}${dirFlag} --target cursor to refresh the installed SDK's Cursor rule`,
+                })
+            }
+            break
+        } catch {
+            // allow-silent: Skip unreadable optional Cursor rule file
+        }
     }
 
     return checks

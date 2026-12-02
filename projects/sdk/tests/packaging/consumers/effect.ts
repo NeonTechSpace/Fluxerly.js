@@ -1,9 +1,14 @@
-import { Context, Effect, Stream, type Scope } from "effect"
+import { Config, Context, Effect, Layer, Redacted, Stream, type Scope } from "effect"
+import { createTestBot, FluxerTestClient } from "@neontechspace/fluxerly/effect/testing"
 import {
     type GuildCreate,
     createClient,
+    createWebhookClient,
+    defineBot,
+    FluxerClient,
     runBot,
     guards,
+    errors,
     type BotOptions,
     type BotEvents,
     type BotEventContext,
@@ -16,21 +21,41 @@ import {
     type ColorInput,
     type RgbColor,
     type PermissionBitInspection,
+    type PermissionName,
     type TextSplitOptions,
     type TextTruncateOptions,
     hierarchy,
     ChannelType,
     Permissions,
     MessageFlags,
+    StagePrivacyLevel,
+    UserFlags,
+    GuildDisabledOperations,
     EmbedBuilder,
     builders,
     commands,
     supervisor,
+    createRateLimitCoordinatorServer,
+    createHttpRateLimitCoordinator,
+    createFileCacheSnapshotStore,
     type ForwardMessageInput,
     type MessageSnapshot,
+    type User,
     type UserProfile,
+    type Guild,
+    type GuildRole,
     type GuildChannel,
     type GuildAnnouncementChannel,
+    type GuildStageChannel,
+    type StageChannelCreate,
+    type StageInstance,
+    type StageCountsUpdate,
+    type StageVoiceStatesSync,
+    type VoiceJoinQueued,
+    type ForumUnreads,
+    type GuildSubscriptionsInput,
+    type RtcRegion,
+    type VoiceServerUpdate,
     type ChannelFollowInput,
     type FollowedChannel,
     type ChannelFollowerStats,
@@ -47,6 +72,8 @@ import {
     type ShardRecoveryDiagnostic,
     type ShardState,
     type ShardingOptions,
+    type EffectIdentifyCoordinator,
+    type EffectSessionStore,
     ConfigurationError,
     type MessageReference,
     type MessageOperationFailure,
@@ -65,21 +92,31 @@ import {
     type FailureReport,
     type LogRecord,
     type ClientOptions,
+    type CacheSnapshot,
+    type CacheSnapshotImportReport,
+    type CacheSnapshotStore,
     type MessageCacheOptions,
     type MessageCacheSettings,
     type Collector,
     type CollectorOptions,
     type CollectorResult,
+    type CooldownStore,
+    type EventWithContext,
     type MemberReference,
     type VoiceConnectionReference,
     type VoiceState,
     type VoiceStateSnapshot,
     type RoleHierarchyInput,
+    type InstanceLimits,
+    type InstanceLimitRule,
     type InstanceOptions,
     type ResolvedInstance,
     type AttachmentFileSource,
     type AttachmentInput,
     type AttachmentStreamSource,
+    type RateLimitCoordinator,
+    type RateLimitCoordinatorServer,
+    type SupervisorBroadcastEntry,
     type SupervisorOptions,
     type PrefixCommandMetadata,
     type CommandHelpOptions,
@@ -871,16 +908,18 @@ export function searchIndexedMessages(
     client: Client,
     context: MessageSearchContext,
 ): Effect.Effect<MessageSearchPage, MessageOperationFailure> {
-    const filters: Omit<MessageSearchQuery, "limit" | "page"> = { content: "todo" }
+    const filters: Omit<MessageSearchQuery, "cursor" | "limit" | "page"> = { content: "todo" }
     const limits: MessageSearchIterationLimits = { maxItems: 100, pageSize: 25 }
     const stream = client.messages.iterateSearch(context, filters, limits)
     void stream
+    const cursorPage = client.messages.search(context, { cursor: ["opaque"] })
+    void cursorPage
     // @ts-expect-error Search context requires a decimal guild or channel ID
     client.messages.search({})
-    // @ts-expect-error The provider does not honor search cursors
-    client.messages.search(context, { cursor: ["opaque"] })
     // @ts-expect-error Iterator filters cannot set their own page
     client.messages.iterateSearch(context, { page: 2 }, { maxItems: 1 })
+    // @ts-expect-error Iterator filters cannot replay a provider cursor
+    client.messages.iterateSearch(context, { cursor: ["opaque"] }, { maxItems: 1 })
     // @ts-expect-error Native message search options do not accept AbortSignal
     client.messages.search(context, {}, { signal: new AbortController().signal })
     return client.messages.search(context, { content: "todo", has: ["link"] })
@@ -1282,4 +1321,380 @@ export function crosspostSourceTypes(source: CrosspostSource) {
     guild.approximateMemberCount = 0
     void invalidFeature
     return { withArtwork, futureFeature, counts, description, artwork, features, discoverable }
+}
+
+/** Packed Effect declaration coverage for stage channels, stage instances, stage events and voice signaling/state workflows */
+export function stageAndVoiceWorkflows(
+    client: Client,
+    guildId: string,
+    channelId: string,
+    target: MemberReference,
+    channel: GuildChannel,
+) {
+    return Effect.gen(function* () {
+        if (channel.type === ChannelType.Stage) {
+            const stageChannel: GuildStageChannel = channel
+            const region: string | null | undefined = stageChannel.rtcRegion
+            void region
+        }
+        const createInput: StageChannelCreate = { type: ChannelType.Stage, name: "town-hall", bitrate: 64_000 }
+        yield* client.channels.create(guildId, createInput)
+        const requestToSpeak: bigint = Permissions.RequestToSpeak
+        const started: StageInstance = yield* client.stages.create({
+            channelId,
+            topic: "Community Q&A",
+            privacyLevel: StagePrivacyLevel.GuildOnly,
+            sendStartNotification: false,
+        })
+        const fetched: StageInstance = yield* client.stages.fetch(channelId)
+        const updated: StageInstance = yield* client.stages.edit(channelId, { topic: "Updated topic" })
+        yield* client.stages.delete(channelId, { disconnectAll: true, auditReason: "Stage finished" })
+
+        yield* client.on("stageInstanceCreate", (instance) => Effect.sync(() => void instance.topic))
+        yield* client.on("stageInstanceUpdate", (instance) => Effect.sync(() => void instance.privacyLevel))
+        yield* client.on("stageInstanceDelete", (instance) => Effect.sync(() => void instance.id))
+        yield* client.on("stageCountsUpdate", (counts: StageCountsUpdate) =>
+            Effect.sync(
+                () => void [counts.speakerCount, counts.listenerCount, counts.requestCount, counts.videoEnabled],
+            ),
+        )
+        yield* client.on("stageVoiceStatesSync", (sync: StageVoiceStatesSync) =>
+            Effect.sync(() => void sync.voiceStates),
+        )
+        yield* client.on("voiceJoinQueued", (queued: VoiceJoinQueued) => Effect.sync(() => void queued.retryAfterMs))
+
+        const regions: readonly RtcRegion[] = yield* client.voice.getRegions()
+        const cachedState: VoiceState | undefined = yield* client.voice.getState(guildId, "conn-1")
+        const guildStates: readonly VoiceState[] = yield* client.voice.getGuildStates(guildId)
+        const channelStates: readonly VoiceState[] = yield* client.voice.getChannelStates(guildId, channelId)
+        const userStates: readonly VoiceState[] = yield* client.voice.getUserStates(guildId, target.userId)
+        const grant: VoiceServerUpdate = yield* client.voice.joinAndWait(
+            { guildId, channelId, selfDeaf: true },
+            { timeoutMs: 10_000 },
+        )
+        const selfState: VoiceState = yield* client.voice.fetchSelfState(guildId)
+        yield* client.voice.updateSelfState(guildId, {
+            channelId,
+            suppress: false,
+            requestToSpeakTimestamp: null,
+        })
+        const userState: VoiceState = yield* client.voice.fetchUserState(target)
+        yield* client.voice.updateUserState(target, { channelId, suppress: true })
+        return {
+            requestToSpeak,
+            started,
+            fetched,
+            updated,
+            regions,
+            cachedState,
+            guildStates,
+            channelStates,
+            userStates,
+            grant,
+            selfState,
+            userState,
+        }
+    })
+}
+
+/** Packed Effect declaration coverage for ResolvedInstance version/limits, OAuth call/reads/prompt, op28/op14 and flags */
+export function parityInstanceOAuthGatewayAndFlags(client: Client, oauthClient: OAuthClient, user: User, guild: Guild) {
+    return Effect.gen(function* () {
+        const resolved = yield* client.instance.resolve()
+        const version: string | null = resolved.version
+        const limits: InstanceLimits | null = resolved.limits
+        const rule: InstanceLimitRule | undefined = limits?.rules[0]
+        void [version, limits?.defaultsHash, rule?.overrides]
+
+        const pkce = oauth.createPkce()
+        const authUrl = yield* oauthClient.authorizationUrl({
+            redirectUri: "https://app.example.test/callback",
+            scopes: [OAuthScopes.Identify, OAuthScopes.Guilds],
+            state: oauth.createState(),
+            codeChallenge: pkce.challenge,
+            prompt: "consent",
+        })
+        const calledMe = yield* oauthClient.call("delegated-token", "GET /users/@me")
+        const calledGuild = yield* oauthClient.call("delegated-token", "GET /guilds/{guild_id}", {
+            params: { guild_id: "100" },
+        })
+        const oauthUser: User = yield* oauthClient.fetchUser("delegated-token")
+        const oauthGuild: Guild = yield* oauthClient.fetchGuild("delegated-token", "100")
+        const oauthRoles: readonly GuildRole[] = yield* oauthClient.fetchGuildRoles("delegated-token", "100")
+
+        yield* client.on("forumUnreads", (event: ForumUnreads) => Effect.sync(() => void event.threads[0]?.threadId))
+        yield* client.gateway.requestForumUnreads({
+            guildId: "100",
+            channelId: "200",
+            threads: [{ threadId: "300", ackMessageId: "400" }],
+        })
+        const subscriptionsInput: GuildSubscriptionsInput = {
+            "100": {
+                active: true,
+                sync: true,
+                typing: false,
+                memberListChannels: { "200": [[0, 99]] },
+                members: ["300"],
+                focusedChannelId: null,
+                threads: true,
+                threadMemberLists: ["400"],
+                stageAudience: { "500": [[0, 99]] },
+                stageWatch: ["500", "501"],
+            },
+        }
+        yield* client.gateway.updateSubscriptions(subscriptionsInput)
+
+        const isStaff = ((user.flags ?? 0) & UserFlags.Staff) !== 0
+        const sendDisabled = ((guild.disabledOperations ?? 0) & GuildDisabledOperations.SendMessage) !== 0
+        return { authUrl, calledMe, calledGuild, oauthUser, oauthGuild, oauthRoles, isStaff, sendDisabled }
+    })
+}
+
+/** Packed Effect declaration coverage for Effect 4 layers, Redacted credentials, sharding stores, subscribe context, teardown, guards, groups, errors, snapshots, rate-limit coordinator and supervisor IPC */
+export function effectOperationalSurfaceTypes(client: Client, entry: string, unknownError: unknown) {
+    const token = Redacted.make("fixture-only")
+    const layerDirect = FluxerClient.layer({ token, shutdownDrainMs: 5_000 })
+    const layerConfigured = FluxerClient.layerConfig({
+        token: Config.Redacted("FLUXER_BOT_TOKEN"),
+        shutdownDrainMs: Config.succeed(5_000),
+    })
+
+    const sessionStore: EffectSessionStore<never, Context.Service.Identifier<typeof BotService>> = {
+        load: () => Effect.as(BotService, undefined),
+        save: () => Effect.as(BotService, undefined),
+    }
+    const identifyCoordinator: EffectIdentifyCoordinator<never, Context.Service.Identifier<typeof BotService>> = {
+        permit: () => Effect.as(BotService, undefined),
+    }
+    const shardedClient = createClient({
+        token,
+        sharding: { totalShards: 1, sessions: sessionStore, identify: identifyCoordinator },
+    })
+    // @ts-expect-error EffectSessionStore and EffectIdentifyCoordinator services propagate to createClient
+    Effect.runPromise(Effect.scoped(shardedClient))
+
+    const redactedOAuth = oauth.create({ clientId: "100", clientSecret: Redacted.make("fixture-secret") })
+    const redactedWebhook = createWebhookClient({ id: "100", token: Redacted.make("fixture-webhook-token") })
+    const redactedWebhookUrl = createWebhookClient.fromUrl(
+        Redacted.make("https://fluxer.com/api/v1/webhooks/100/fixture-webhook-token"),
+    )
+
+    const withContextStream: Stream.Stream<
+        EventWithContext<"messageCreate">,
+        import("@neontechspace/fluxerly/effect").EventOverflowError
+    > = client.subscribe("messageCreate", { includeContext: true })
+
+    const defined = defineBot({
+        teardown: (runningClient) =>
+            Effect.gen(function* () {
+                const service = yield* BotService
+                yield* Effect.addFinalizer(() => Effect.sync(() => void [service.name, runningClient.state]))
+            }),
+    })
+    const botRun = runBot({ token, processSignals: false, ...defined })
+    // @ts-expect-error Teardown services remain required while Scope is satisfied internally by runBot
+    Effect.runPromise(botRun)
+    const providedBot = botRun.pipe(Effect.provideService(BotService, { name: "fixture" }))
+
+    const sharedCooldowns: CooldownStore = commands.memoryCooldowns({ maxEntries: 50 })
+    const combinedGuard = guards.all([
+        guards.guildOnly(),
+        guards.any([guards.channelOnly("20"), guards.channelOnly(["21", "22"])], { deny: "Wrong channel" }),
+        guards.not(guards.channelOnly("99"), { deny: "Blocked channel" }),
+    ])
+    const router = commands
+        .create({ prefix: "!", cooldownStore: sharedCooldowns })
+        .registerGroup({
+            name: "mod",
+            guard: combinedGuard,
+            cooldown: { durationMs: 5_000, per: "user", store: sharedCooldowns },
+        })
+        .register({ name: "check", execute: ({ reply }) => reply("ok") }, { group: ["mod"] })
+
+    const requiredPerms: readonly PermissionName[] | undefined = errors.requiredPermissions(unknownError)
+    const httpStatus: number | undefined = errors.status(unknownError)
+    const missingStage: boolean = errors.isNotFound(unknownError, "stageInstance")
+    const missingVoice: boolean = errors.isNotFound(unknownError, "voiceState")
+
+    const coordinatorServer: RateLimitCoordinatorServer = createRateLimitCoordinatorServer({
+        host: "127.0.0.1",
+        port: 0,
+        authToken: "secret",
+    })
+    const coordinator: RateLimitCoordinator = createHttpRateLimitCoordinator({
+        url: "http://127.0.0.1:8080",
+        authToken: "secret",
+        timeoutMs: 250,
+    })
+    const snapshotStore: CacheSnapshotStore = createFileCacheSnapshotStore("/tmp/fluxerly-cache-snapshots")
+    const coordinatedClient = createClient({
+        token,
+        rest: { rateLimitCoordinator: coordinator, coordinatorTimeoutMs: 250 },
+        cache: {
+            guilds: true,
+            voiceStates: true,
+            snapshotStore: { store: snapshotStore, hydrateOnConnect: true, persistOnShutdown: true },
+        },
+    })
+    const exported: CacheSnapshot = client.cache.exportSnapshot()
+    const imported: CacheSnapshotImportReport = client.cache.importSnapshot(exported, {
+        maxAgeMs: 60_000,
+        overwriteExisting: false,
+    })
+
+    const supervisorProgram = Effect.gen(function* () {
+        const managed = yield* supervisor.create({
+            entry,
+            totalShards: "auto",
+            processes: 2,
+            token,
+            watchdogMs: 30_000,
+        })
+        const entries: readonly SupervisorBroadcastEntry<{ readonly ok: boolean }>[] = yield* managed.broadcast<{
+            readonly ok: boolean
+        }>("health", { ping: 1 }, { timeoutMs: 5_000 })
+        const routed: number = yield* managed.requestForGuild<number>("100", "guildCount", undefined, {
+            timeoutMs: 5_000,
+        })
+        yield* managed.restartChild("process-0", { waitForReady: true, timeoutMs: 10_000 })
+        yield* managed.rollingRestart({
+            maxUnavailable: 1,
+            delayBetweenMs: 500,
+            waitForReady: true,
+            timeoutMs: 10_000,
+        })
+        return { entries, routed }
+    })
+    const childRun = supervisor.child.run({
+        token,
+        configure: ({ ipc }) =>
+            Effect.gen(function* () {
+                const off = yield* ipc.handle<{ readonly ping: number }, { readonly ok: boolean }>("health", () =>
+                    Effect.succeed({ ok: true }),
+                )
+                yield* ipc.broadcast("health")
+                yield* ipc.requestForGuild("100", "guildCount")
+                off()
+            }),
+    })
+
+    // Independent onError, identify, sessions.load and sessions.save service composition across all Effect entry points
+    const OnErrorSvc = Context.Service<{ readonly onError: true }>("packed-sharding-on-error")
+    const IdentifySvc = Context.Service<{ readonly identify: true }>("packed-sharding-identify")
+    const LoadSvc = Context.Service<{ readonly load: true }>("packed-sharding-load")
+    const SaveSvc = Context.Service<{ readonly save: true }>("packed-sharding-save")
+    type AllFourShardingServices =
+        | Context.Service.Identifier<typeof OnErrorSvc>
+        | Context.Service.Identifier<typeof IdentifySvc>
+        | Context.Service.Identifier<typeof LoadSvc>
+        | Context.Service.Identifier<typeof SaveSvc>
+
+    const shardedLayer: Layer.Layer<FluxerClient, never, AllFourShardingServices> = FluxerClient.layer({
+        token,
+        onError: () =>
+            Effect.andThen(
+                OnErrorSvc,
+                Effect.addFinalizer(() => Effect.void),
+            ),
+        sharding: {
+            totalShards: 2,
+            identify: { permit: () => Effect.as(IdentifySvc, undefined) },
+            sessions: {
+                load: () => Effect.as(LoadSvc, undefined),
+                save: () => Effect.as(SaveSvc, undefined),
+            },
+        },
+    })
+    const shardedConfigLayer: Layer.Layer<FluxerClient, Config.ConfigError, AllFourShardingServices> =
+        FluxerClient.layerConfig({
+            token: Config.Redacted("FLUXER_BOT_TOKEN"),
+            onError: () =>
+                Effect.andThen(
+                    OnErrorSvc,
+                    Effect.addFinalizer(() => Effect.void),
+                ),
+            sharding: {
+                totalShards: 2,
+                identify: { permit: () => Effect.as(IdentifySvc, undefined) },
+                sessions: {
+                    load: () => Effect.as(LoadSvc, undefined),
+                    save: () => Effect.as(SaveSvc, undefined),
+                },
+            },
+        })
+    const shardedTestLayer: Layer.Layer<FluxerTestClient | FluxerClient, never, AllFourShardingServices> =
+        FluxerTestClient.layer({
+            onError: () =>
+                Effect.andThen(
+                    OnErrorSvc,
+                    Effect.addFinalizer(() => Effect.void),
+                ),
+            sharding: {
+                totalShards: 2,
+                identify: { permit: () => Effect.as(IdentifySvc, undefined) },
+                sessions: {
+                    load: () => Effect.as(LoadSvc, undefined),
+                    save: () => Effect.as(SaveSvc, undefined),
+                },
+            },
+        })
+    const shardedDefinedBot = defineBot({
+        onError: () => Effect.as(OnErrorSvc, undefined),
+        sharding: {
+            totalShards: 2,
+            identify: { permit: () => Effect.as(IdentifySvc, undefined) },
+            sessions: {
+                load: () => Effect.as(LoadSvc, undefined),
+                save: () => Effect.as(SaveSvc, undefined),
+            },
+        },
+    })
+    const shardedBotRun = runBot({ token, processSignals: false, ...shardedDefinedBot })
+    // @ts-expect-error All four independent services remain required on runBot
+    Effect.runPromise(shardedBotRun)
+    const shardedTestBot = createTestBot({ token, ...shardedDefinedBot })
+    // @ts-expect-error All four independent services remain required on createTestBot
+    Effect.runPromise(Effect.scoped(shardedTestBot))
+    const shardedChildRun = supervisor.child.run({
+        token,
+        clientOptions: {
+            onError: () => Effect.as(OnErrorSvc, undefined),
+            sharding: {
+                sessions: {
+                    load: () => Effect.as(LoadSvc, undefined),
+                    save: () => Effect.as(SaveSvc, undefined),
+                },
+            },
+        },
+        configure: () => Effect.as(BotService, undefined),
+    })
+    // @ts-expect-error Configure, onError, load and save services remain required on supervisor.child.run
+    Effect.runPromise(shardedChildRun)
+
+    return {
+        layerDirect,
+        layerConfigured,
+        shardedClient,
+        redactedOAuth,
+        redactedWebhook,
+        redactedWebhookUrl,
+        withContextStream,
+        providedBot,
+        router,
+        requiredPerms,
+        httpStatus,
+        missingStage,
+        missingVoice,
+        coordinatorServer,
+        coordinatedClient,
+        imported,
+        supervisorProgram,
+        childRun,
+        shardedLayer,
+        shardedConfigLayer,
+        shardedTestLayer,
+        shardedBotRun,
+        shardedTestBot,
+        shardedChildRun,
+    }
 }

@@ -38,6 +38,7 @@ const handlerOptionKeys = [
     "overflow",
     "maxPendingMessages",
     "maxPendingBytes",
+    "hungHandlerMs",
     "onError",
     "partitionReady",
 ]
@@ -152,6 +153,7 @@ export const botOptionKeys = [
     "ignoreBots",
     "commands",
     "setup",
+    "teardown",
     "signal",
     "processSignals",
     "reportFailure",
@@ -190,11 +192,19 @@ function clientOptionsFailure(options: unknown, native: boolean): unknown {
     return reason?._tag === "Fail" ? reason.error : Cause.squash(validated.cause)
 }
 
+/** Validate the optional teardown callback before any client exists */
+function validateTeardown(teardown: unknown): void {
+    if (teardown !== undefined && typeof teardown !== "function")
+        throw new ConfigurationError("teardown", 'The option "teardown" must be a function')
+}
+
 /** Validate the runner settings before any client exists. Invalid settings are misuse and throw ConfigurationError */
 export function validateRunOptions(options: unknown): asserts options is RunBotOptions {
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "The runBot options must be an object")
-    const { signal, processSignals, reportFailure, drainMs } = options as RunBotOptions
+    const { signal, processSignals, reportFailure, drainMs, teardown } = options as RunBotOptions & {
+        readonly teardown?: unknown
+    }
     const signalError = operationSignalError(signal)
     if (signalError) throw signalError
     if (processSignals !== undefined && typeof processSignals !== "boolean")
@@ -203,6 +213,7 @@ export function validateRunOptions(options: unknown): asserts options is RunBotO
         throw new ConfigurationError("configuration", 'The option "reportFailure" must be true or false')
     const drain = shutdownDrainMs({ drainMs })
     if (drain instanceof ConfigurationError) throw drain
+    validateTeardown(teardown)
 }
 
 /**
@@ -253,7 +264,12 @@ export function standaloneBotLogger(clientOptions: Readonly<Record<string, unkno
         // allow-silent: A throwing logging getter is itself the misuse the caller reports through the default logger below
     }
     if (!(logger instanceof ClientLogger)) logger = loggingConfiguration(undefined, native) as ClientLogger
-    const token = normalizeToken(clientOptions.token)
+    let token: string | ConfigurationError | undefined
+    try {
+        token = normalizeToken(clientOptions.token, native)
+    } catch {
+        // allow-silent: A wiped Redacted token or throwing token getter is itself the misuse reported through this logger
+    }
     if (typeof token === "string") logger.addSecret(token)
     return logger
 }
@@ -405,7 +421,8 @@ function supervise<RunError, WorkerError>(
 }
 
 /** One lifetime algorithm for the default Result adapter and the native Effect entry point. A failure before the client
- * exists is reported through fallbackLogger, when given
+ * exists is reported through fallbackLogger, when given. When teardown is provided, it runs once after client.shutdown
+ * finishes whenever client was created, without swallowing an earlier failure or defect
  */
 export function runBotCore<
     C extends RunnerClient<RunError>,
@@ -416,23 +433,34 @@ export function runBotCore<
     WorkerError,
     CreateServices,
     InstallServices,
+    TeardownError = never,
+    TeardownServices = never,
 >(
     create: Effect.Effect<C, CreateError, CreateServices | Scope.Scope>,
     install: (client: C) => Effect.Effect<readonly W[], InstallError, InstallServices | Scope.Scope>,
     options: RunBotOptions,
     fallbackLogger?: () => ClientLogger,
+    teardown?: (client: C) => Effect.Effect<void, TeardownError, TeardownServices | Scope.Scope>,
 ): Effect.Effect<
     void,
-    ConfigurationError | CreateError | InstallError | RunError | WorkerError | CriticalWorkerStoppedError,
-    Exclude<CreateServices | InstallServices, Scope.Scope>
+    | ConfigurationError
+    | CreateError
+    | InstallError
+    | RunError
+    | WorkerError
+    | CriticalWorkerStoppedError
+    | TeardownError,
+    Exclude<CreateServices | InstallServices | TeardownServices, Scope.Scope>
 > {
     return suspendMarked(() => {
         if (readCaller(() => options.signal?.aborted)) return Effect.void
         let logger: ClientLogger | undefined
-        return Effect.scoped(
+        let createdClient: C | undefined
+        const runPhase = Effect.scoped(
             Effect.gen(function* () {
                 const stop = yield* stopSignals(options)
                 const client = yield* create
+                createdClient = client
                 logger = client.logger ?? clientServices(client)?.logging
                 stop.attach(logger)
                 yield* Effect.addFinalizer(() => client.shutdown())
@@ -468,14 +496,45 @@ export function runBotCore<
                 }
                 return yield* supervise(client, first.exit.value, stop, options.drainMs ?? defaultBotDrainMs)
             }),
-        ).pipe(Effect.onExit((exit) => reportBotFailure(exit, logger ?? fallbackLogger?.(), options))) as Effect.Effect<
+        )
+        const lifecycle =
+            teardown === undefined
+                ? runPhase
+                : Effect.uninterruptibleMask((restore) =>
+                      Effect.gen(function* () {
+                          const mainExit = yield* Effect.exit(restore(runPhase))
+                          if (createdClient === undefined)
+                              return yield* Exit.isFailure(mainExit) ? Effect.failCause(mainExit.cause) : Effect.void
+                          // runPhase's Scope already closed and finished client.shutdown before teardown starts
+                          const teardownExit = yield* Effect.exit(Effect.scoped(teardown(createdClient)))
+                          if (Exit.isSuccess(teardownExit))
+                              return yield* Exit.isFailure(mainExit) ? Effect.failCause(mainExit.cause) : Effect.void
+                          if (Exit.isSuccess(mainExit)) return yield* Effect.failCause(teardownExit.cause)
+                          return yield* combine([mainExit, teardownExit])
+                      }),
+                  )
+        return lifecycle.pipe(
+            Effect.onExit((exit) => reportBotFailure(exit, logger ?? fallbackLogger?.(), options)),
+        ) as Effect.Effect<
             void,
-            ConfigurationError | CreateError | InstallError | RunError | WorkerError | CriticalWorkerStoppedError,
-            Exclude<CreateServices | InstallServices, Scope.Scope>
+            | ConfigurationError
+            | CreateError
+            | InstallError
+            | RunError
+            | WorkerError
+            | CriticalWorkerStoppedError
+            | TeardownError,
+            Exclude<CreateServices | InstallServices | TeardownServices, Scope.Scope>
         >
     }) as Effect.Effect<
         void,
-        ConfigurationError | CreateError | InstallError | RunError | WorkerError | CriticalWorkerStoppedError,
-        Exclude<CreateServices | InstallServices, Scope.Scope>
+        | ConfigurationError
+        | CreateError
+        | InstallError
+        | RunError
+        | WorkerError
+        | CriticalWorkerStoppedError
+        | TeardownError,
+        Exclude<CreateServices | InstallServices | TeardownServices, Scope.Scope>
     >
 }

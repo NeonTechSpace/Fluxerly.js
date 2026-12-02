@@ -232,3 +232,25 @@ test("a write that fails on the last new file leaves an existing .gitignore as i
     expect(readdirSync(project)).toEqual([".gitignore"])
     expect(read(project, ".gitignore")).toBe("dist\n")
 })
+
+test("example projects scaffold their required and optional environment keys into .env and .env.example", () => {
+    const expected = [
+        ["tickets", ["FLUXER_BOT_TOKEN=", "TICKET_CATEGORY_ID=", "TICKET_STAFF_ROLE_ID="]],
+        ["welcome", ["FLUXER_BOT_TOKEN=", "WELCOME_CHANNEL_ID=", "# WELCOME_ROLE_ID="]],
+        [
+            "reaction-roles",
+            ["FLUXER_BOT_TOKEN=", "ROLE_CHANNEL_ID=", "ROLE_MESSAGE_ID=", "ROLE_ID=", "# ROLE_EMOJI=✅"],
+        ],
+        ["small-bot", ["FLUXER_BOT_TOKEN=", "# WELCOME_CHANNEL_ID="]],
+        ["moderation", ["FLUXER_BOT_TOKEN="]],
+    ] as const
+
+    for (const [example, lines] of expected) {
+        const project = temporary()
+        writeStarterProject(project, sdk, "ts", { example })
+        const envExample = read(project, ".env.example")
+        const envFile = read(project, ".env")
+        expect(envFile, example).toBe(envExample)
+        expect(envExample, example).toBe(`${lines.join("\n")}\n`)
+    }
+})

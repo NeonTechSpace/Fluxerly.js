@@ -158,4 +158,5 @@ export const featureIcons = {
     production: "production-server",
     data: "data-database",
     raw: "api-book",
+    cli: "toolbox",
 } as const satisfies Record<string, IconName>

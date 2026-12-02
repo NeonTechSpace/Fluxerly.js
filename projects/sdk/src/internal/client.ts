@@ -24,7 +24,8 @@ import type {
     RefreshedAttachmentUrl,
 } from "#sdk/attachments"
 import type { MessageBuilder } from "#sdk/builders"
-import type { ChannelOperation } from "#sdk/channels"
+import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
+import { ChannelOperationError, type ChannelOperation, type GuildChannel } from "#sdk/channels"
 import type {
     AuditedRequestOptions,
     CacheEntriesOptions,
@@ -35,16 +36,25 @@ import type {
     RequestOptions,
 } from "#sdk/client"
 import { ClientClosedError, type ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
-import type { GatewaySendFailure } from "#sdk/gateway"
-import type { GuildOperation, MemberReference, RoleReference } from "#sdk/guilds"
+import type { ForumUnreadsRequest, GatewaySendFailure, GuildSubscriptionsInput } from "#sdk/gateway"
+import {
+    GuildOperationError,
+    type Guild,
+    type GuildMember,
+    type GuildOperation,
+    type GuildRole,
+    type MemberReference,
+    type RoleReference,
+} from "#sdk/guilds"
 import { InputValidationFailure } from "#sdk/input-validation"
-import { MessageError, type MessageOperationFailure } from "#sdk/message-errors"
+import { MessageError, MessageOperationError, type MessageOperationFailure } from "#sdk/message-errors"
 import type { MessageSearchContext, MessageSearchQuery } from "#sdk/message-search"
 import type {
     EditMessageInput,
     ForwardMessageInput,
     Message,
     MessageCore,
+    MessageField,
     MessageFields,
     MessageHistoryQuery,
     MessageInput,
@@ -57,43 +67,65 @@ import type { ReactionEmojiInput, ReactionUsersQuery } from "#sdk/reactions"
 import type { RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import type { RestRequest, RestRequestFailure, RestResponse } from "#sdk/rest"
 import type { ShardState } from "#sdk/sharding"
-import type { UserOperation } from "#sdk/users"
+import { UserOperationError, type DirectMessageChannel, type User, type UserOperation } from "#sdk/users"
 import type { VoiceFailure, VoiceJoinInput, VoiceStateUpdateInput } from "#sdk/voice"
 import type { WebhookOperation } from "#sdk/webhooks"
 import type { BotApplicationRequest } from "./application.js"
 import type { MessageCache } from "./cache.js"
 import { CacheChangeHub } from "./cache-changes.js"
+import { exportClientSnapshot, importClientSnapshot } from "./cache-snapshot.js"
 import type { ChannelCache } from "./channel-cache.js"
-import type { ChannelRequest } from "./channels.js"
+import { channelFetch, type ChannelRequest } from "./channels.js"
 import type { MessageCollector } from "./collector.js"
+import { clientServices } from "./client-registry.js"
 import type { Configuration } from "./configuration.js"
 import type { CountOwner } from "./counts.js"
 import { inputId } from "./decode/primitives.js"
 import { validateVoiceJoin, validateVoiceLeave, validateVoiceStateUpdate } from "./decode/voice.js"
 import { suspendInput } from "./defects.js"
+import { failures, mapFailureCause, withDeadline } from "./effect-failures.js"
 import { EventBus } from "./events.js"
 import type { FailureReporter } from "./failures.js"
 import { GatewayRequestBudget } from "./gateway-requests.js"
+import { requestForumUnreadsOperation, updateSubscriptionsOperation } from "./gateway-workflow.js"
 import type { GuildCache, ResourceKind } from "./guild-cache.js"
 import { guildDeleteOwnMessages, guildLeave, ownDeletionOptions } from "./guild-lifecycle.js"
-import { memberSelf, type GuildRequest } from "./guilds.js"
+import { guildFetch, memberFetch, memberSelf, roleList, type GuildRequest } from "./guilds.js"
 import type { InstanceResolver } from "./instance.js"
 import type { ClientLogger } from "./logging.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { MemberChunkOwner } from "./member-chunks.js"
-import { replyInput } from "./message.js"
+import { replyInput, snapshotReference } from "./message.js"
 import type { PresenceOwner } from "./presence.js"
 import type { ReactionCollector } from "./reaction-collector.js"
+import { validateRequestOptions } from "./request-options.js"
+import { linkRejectionError } from "./rejection-scope.js"
 import type { AttachmentDownloadSource, RestOwner } from "./rest.js"
 import { closedBeforeSend } from "./rest/closed.js"
 import type { ScheduledTasks } from "./scheduled-tasks.js"
+import { singleflightKey, type Singleflight } from "./singleflight.js"
 import { defaultTransport, type Transport } from "./transport/index.js"
 import type { UserCache } from "./user-cache.js"
-import { userFetch, type UserRequest } from "./users.js"
+import { directMessageFetch, userFetch, type UserRequest } from "./users.js"
+import type { VoiceStateCache } from "./voice-cache.js"
+import {
+    getCachedChannelVoiceStates,
+    getCachedGuildVoiceStates,
+    getCachedUserVoiceStates,
+    getCachedVoiceState,
+    getVoiceRegions,
+    joinVoiceAndWait,
+} from "./voice-workflow.js"
 import type { WebhookRequest } from "./webhooks.js"
 import { buildClientDiagnostics, clearClientCache, deleteClientCacheEntry, readCacheEntries } from "./client/caches.js"
 import { BotIdentity } from "./client/identity.js"
-import { connectClient, runClient, shutdownClient, type LifecycleHost } from "./client/lifecycle.js"
+import {
+    captureShardSessions,
+    connectClient,
+    runClient,
+    shutdownClient,
+    type LifecycleHost,
+} from "./client/lifecycle.js"
 import * as ops from "./client/operations.js"
 import {
     prepareClientCreation,
@@ -114,6 +146,8 @@ export {
 } from "./client/setup.js"
 
 type GuildBuild<A> = () => GuildRequest<A> | InputValidationFailure
+
+const messageFetchFailures = failures(MessageOperationError, ClientClosedError)
 
 /** Marks a JSON encoding failure that this module detected itself, so it is not mistaken for a caller throw */
 class CommandDataUnencodable {
@@ -173,9 +207,15 @@ export class ClientOwner<M extends MessageCore = Message> {
     readonly resources: GuildCache | undefined
     readonly channelCache: ChannelCache | undefined
     readonly userCache: UserCache
+    readonly voiceStates: VoiceStateCache | undefined
     /** Client-wide cache change notifications, shared by every cache this client owns */
     readonly cacheChanges = new CacheChangeHub()
     readonly #identity = new BotIdentity()
+    readonly #singleflight: Singleflight
+    #selfUserCacheId: string | undefined
+    readonly #messageFields: readonly MessageField[] | null
+    readonly #clientFingerprint: string
+    #defaultShutdownDrainMs = 0
     readonly #state: ClientState<M>
     readonly #sharding: ShardCoordinator<M>
     readonly #typingClosed = Deferred.makeUnsafe<void>()
@@ -216,6 +256,7 @@ export class ClientOwner<M extends MessageCore = Message> {
             cachesView: this,
             shardIdForGuild: (guildId) => this.shardIdForGuild(guildId),
             isGuildConnected: (guildId) => this.gatewayState(guildId) === "Connected",
+            defaultShutdownDrainMs: () => this.#defaultShutdownDrainMs,
             guild: (operation, build, options) => this.guild(operation, build, options),
             channel: (operation, build, options) => this.channel(operation, build, options),
         })
@@ -227,6 +268,10 @@ export class ClientOwner<M extends MessageCore = Message> {
         this.resources = wired.resources
         this.channelCache = wired.channelCache
         this.userCache = wired.userCache
+        this.voiceStates = wired.voiceStates
+        this.#singleflight = wired.singleflight
+        this.#messageFields = configuration.messageFields
+        this.#clientFingerprint = wired.clientFingerprint
         this.instance = wired.instance
         this.rest = wired.rest
         this.#state = wired.state
@@ -289,6 +334,33 @@ export class ClientOwner<M extends MessageCore = Message> {
     /** The public cache.delete: One entry by its validated CacheChange key */
     deleteCacheEntry(kind: CacheKind, key: string) {
         deleteClientCacheEntry(this, kind, key)
+    }
+    /** Export a frozen conflict-fenced snapshot of every enabled cache */
+    exportCacheSnapshot(): CacheSnapshot<M> {
+        const shardSessions = captureShardSessions(this.#state)
+        return exportClientSnapshot(this, {
+            totalShards: this.#state.plan?.totalShards ?? null,
+            shardIds: this.#state.plan?.shardIds ?? [],
+            messageFields: this.#messageFields,
+            clientFingerprint: this.#clientFingerprint,
+            ...(shardSessions === undefined ? {} : { shardSessions }),
+            closingOrClosed: () => this.#state.closingOrClosed(),
+        })
+    }
+    /** Hydrate enabled caches from a conflict-fenced snapshot */
+    importCacheSnapshot(snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport {
+        return importClientSnapshot(
+            this,
+            {
+                totalShards: this.#state.plan?.totalShards ?? null,
+                shardIds: this.#state.plan?.shardIds ?? [],
+                messageFields: this.#messageFields,
+                clientFingerprint: this.#clientFingerprint,
+                closingOrClosed: () => this.#state.closingOrClosed(),
+            },
+            snapshot,
+            options,
+        )
     }
     shardIdForGuild(guildId: string): number | undefined {
         return this.#state.shardIdForGuild(guildId)
@@ -374,9 +446,53 @@ export class ClientOwner<M extends MessageCore = Message> {
     gatewaySend(shardId: number, op: number, d: unknown, options?: unknown): Effect.Effect<void, GatewaySendFailure> {
         return ops.submitGatewayCommand(this.#operations, { shardId, op, options, encode: () => encodeCommandData(d) })
     }
+    /** Request forum thread unread counts over opcode 28 on the community's owning shard */
+    gatewayRequestForumUnreads(
+        input: ForumUnreadsRequest,
+        options?: unknown,
+        allowSignal = false,
+    ): Effect.Effect<void, GatewaySendFailure> {
+        return requestForumUnreadsOperation({ state: this.#state }, input, options, allowSignal)
+    }
+    /** Send full opcode 14 guild subscriptions across owning shards */
+    gatewayUpdateSubscriptions(
+        subscriptions: GuildSubscriptionsInput,
+        options?: unknown,
+        allowSignal = false,
+    ): Effect.Effect<void, GatewaySendFailure> {
+        return updateSubscriptionsOperation({ state: this.#state }, subscriptions, options, allowSignal)
+    }
     /** Request joining a community voice channel by sending opcode 4 on the community's owning shard */
     voiceJoin(input: VoiceJoinInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
         return ops.sendVoiceState(this.#operations, "voice.join", () => validateVoiceJoin(input), options)
+    }
+    /** Join a community voice channel and await Fluxer's matching voiceServerUpdate grant or refusal */
+    voiceJoinAndWait(input: VoiceJoinInput, options?: unknown, allowSignal = false) {
+        return joinVoiceAndWait({ state: this.#state, events: this.events }, input, options, allowSignal)
+    }
+    /** Read the frozen RTC region list from the latest READY payload */
+    voiceGetRegions() {
+        return getVoiceRegions({
+            state: this.#state,
+            voiceStates: this.voiceStates,
+            getRtcRegions: () => this.#identity.getRtcRegions(),
+        })
+    }
+    /** Look up one cached voice state by guildId and connectionId */
+    voiceGetState(guildId: string, connectionId: string) {
+        return getCachedVoiceState({ state: this.#state, voiceStates: this.voiceStates }, guildId, connectionId)
+    }
+    /** Look up all cached voice states for a community */
+    voiceGetGuildStates(guildId: string) {
+        return getCachedGuildVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId)
+    }
+    /** Look up all cached voice states for a community channel */
+    voiceGetChannelStates(guildId: string, channelId: string) {
+        return getCachedChannelVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId, channelId)
+    }
+    /** Look up all cached voice states for a user in a community */
+    voiceGetUserStates(guildId: string, userId: string) {
+        return getCachedUserVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId, userId)
     }
     /** Request leaving voice in a community by sending opcode 4 with channel_id null on the owning shard */
     voiceLeave(guildId: string, options?: unknown): Effect.Effect<void, VoiceFailure> {
@@ -385,6 +501,411 @@ export class ClientOwner<M extends MessageCore = Message> {
     /** Request updating, moving or disconnecting the bot's voice state on the community's owning shard */
     voiceUpdateState(input: VoiceStateUpdateInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
         return ops.sendVoiceState(this.#operations, "voice.updateState", () => validateVoiceStateUpdate(input), options)
+    }
+
+    /** Coalesce concurrent cache misses onto one shared read while preserving each waiter's own deadline */
+    #coalesceRead<A, E>(
+        kind: string,
+        canonicalKey: string,
+        options: RequestOptions | undefined,
+        invalidInput: (failure: InputValidationFailure) => E,
+        timeoutError: () => E,
+        cached: () => A | undefined,
+        remote: (options: RequestOptions) => Effect.Effect<A, E | ClientClosedError>,
+    ): Effect.Effect<A, E | ClientClosedError> {
+        return suspendInput(() => {
+            const validOptions = validateRequestOptions(options, {
+                keys: ["timeoutMs", "signal"],
+                validateSignal: true,
+                label: "the request options",
+                objectMessage: "Request options must be an object",
+                timeoutMessage: "Request timeoutMs must be an integer from 1 through 2,147,483,647 milliseconds",
+                signalMessage: "Request signal must be an AbortSignal",
+            })
+            if (validOptions instanceof InputValidationFailure) return Effect.fail(invalidInput(validOptions))
+            if (this.#state.closingOrClosed()) return Effect.fail(closedBeforeSend())
+            const hit = cached()
+            if (hit !== undefined) return Effect.succeed(hit)
+            const requestedTimeoutMs = validOptions.timeoutMs
+            const callerTimeoutMs = requestedTimeoutMs ?? this.defaultTimeoutMs
+            const effectiveRemoteTimeoutMs = Math.max(this.defaultTimeoutMs, callerTimeoutMs)
+            const flightKey = singleflightKey(kind, canonicalKey)
+            const callerDeadline = this.logical.now() + callerTimeoutMs
+            let startedOwnFlight = false
+            let deadlineFired = false
+            const boundRemaining = <X, Y>(effect: Effect.Effect<X, Y>): Effect.Effect<X, Y | E> =>
+                Effect.suspend(() => {
+                    const remainingMs = Math.floor(callerDeadline - this.logical.now())
+                    if (remainingMs <= 0) {
+                        deadlineFired = true
+                        return Effect.fail(timeoutError())
+                    }
+                    return effect.pipe(
+                        withDeadline(remainingMs, () => {
+                            deadlineFired = true
+                            return timeoutError()
+                        }),
+                        Effect.provideService(Clock.Clock, this.logical.clock),
+                    )
+                })
+            const runShared = (remoteTimeoutMs: number, trackOwned = false): Effect.Effect<A, E | ClientClosedError> =>
+                this.#singleflight.run(
+                    flightKey,
+                    () => {
+                        if (trackOwned) startedOwnFlight = true
+                        return remote({ timeoutMs: remoteTimeoutMs })
+                    },
+                    requestedTimeoutMs === undefined ? { boundJoined: boundRemaining } : undefined,
+                )
+            const shared = runShared(effectiveRemoteTimeoutMs, true).pipe(
+                Effect.catchIf(
+                    (error) =>
+                        !startedOwnFlight &&
+                        !deadlineFired &&
+                        typeof error === "object" &&
+                        error !== null &&
+                        "reason" in error &&
+                        (error as { readonly reason?: unknown }).reason === "timeout",
+                    (error) => {
+                        if (this.#state.closingOrClosed()) return Effect.fail(closedBeforeSend())
+                        const remainingMs = Math.floor(callerDeadline - this.logical.now())
+                        if (remainingMs <= 0) return Effect.fail(error)
+                        const retry = runShared(
+                            requestedTimeoutMs === undefined
+                                ? remainingMs
+                                : Math.max(this.defaultTimeoutMs, remainingMs),
+                        )
+                        return requestedTimeoutMs === undefined ? boundRemaining(retry) : retry
+                    },
+                ),
+            )
+            return requestedTimeoutMs === undefined
+                ? shared
+                : shared.pipe(
+                      withDeadline(requestedTimeoutMs, timeoutError),
+                      Effect.provideService(Clock.Clock, this.logical.clock),
+                  )
+        })
+    }
+
+    getOrFetchGuild(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<Guild, GuildOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = guildFetch(guildId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new GuildOperationError({
+                        operation: "guilds.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(guildId)!
+            return this.#coalesceRead(
+                "guild",
+                id,
+                options,
+                (failure) =>
+                    new GuildOperationError({
+                        operation: "guilds.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new GuildOperationError({
+                        operation: "guilds.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.resources?.get("guilds", id, id),
+                (remoteOptions) => this.guild("guilds.getOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getOrFetchChannel(
+        channelId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<GuildChannel, ChannelOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = channelFetch(channelId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new ChannelOperationError({
+                        operation: "channels.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(channelId)!
+            return this.#coalesceRead(
+                "channel",
+                id,
+                options,
+                (failure) =>
+                    new ChannelOperationError({
+                        operation: "channels.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new ChannelOperationError({
+                        operation: "channels.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.channelCache?.get(id),
+                (remoteOptions) => this.channel("channels.getOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getOrFetchMember(
+        member: MemberReference,
+        options?: RequestOptions,
+    ): Effect.Effect<GuildMember, GuildOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = memberFetch(member)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new GuildOperationError({
+                        operation: "members.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const selection = request.cache?.selection
+            const guildId = selection?.guildId ?? inputId(member.guildId)!
+            const userId = selection?.id ?? inputId(member.userId)!
+            return this.#coalesceRead(
+                "member",
+                `${guildId}:${userId}`,
+                options,
+                (failure) =>
+                    new GuildOperationError({
+                        operation: "members.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new GuildOperationError({
+                        operation: "members.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.resources?.get("members", guildId, userId),
+                (remoteOptions) => this.guild("members.getOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getAllOrFetchRoles(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<readonly GuildRole[], GuildOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = roleList(guildId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new GuildOperationError({
+                        operation: "roles.getAllOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(guildId)!
+            return this.#coalesceRead(
+                "roles",
+                id,
+                options,
+                (failure) =>
+                    new GuildOperationError({
+                        operation: "roles.getAllOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new GuildOperationError({
+                        operation: "roles.getAllOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.resources?.getRoles(id),
+                (remoteOptions) => this.guild("roles.getAllOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getOrFetchUser(
+        userId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<User, UserOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = userFetch(userId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new UserOperationError({
+                        operation: "users.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(userId)
+            const isSelf = id === undefined
+            const canonicalKey = isSelf ? "@me" : id
+            return this.#coalesceRead(
+                "user",
+                canonicalKey,
+                options,
+                (failure) =>
+                    new UserOperationError({
+                        operation: "users.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new UserOperationError({
+                        operation: "users.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => {
+                    if (!isSelf) return this.userCache.get("users", id)
+                    const selfId = this.#identity.botUserId ?? this.#selfUserCacheId
+                    return selfId === undefined ? undefined : this.userCache.get("users", selfId)
+                },
+                (remoteOptions) => {
+                    const read = this.user("users.getOrFetch", () => request, remoteOptions)
+                    return isSelf
+                        ? read.pipe(
+                              Effect.tap((user) =>
+                                  Effect.sync(() => {
+                                      this.#selfUserCacheId = user.id
+                                  }),
+                              ),
+                          )
+                        : read
+                },
+            )
+        })
+    }
+
+    getOrFetchDirectMessage(
+        channelId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<DirectMessageChannel, UserOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = directMessageFetch(channelId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new UserOperationError({
+                        operation: "directMessages.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(channelId)!
+            return this.#coalesceRead(
+                "directMessage",
+                id,
+                options,
+                (failure) =>
+                    new UserOperationError({
+                        operation: "directMessages.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new UserOperationError({
+                        operation: "directMessages.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.userCache.get("directMessages", id),
+                (remoteOptions) => this.user("directMessages.getOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getOrFetchMessage(target: MessageReference, options?: RequestOptions): Effect.Effect<M, MessageOperationFailure> {
+        return suspendInput(() => {
+            const reference = snapshotReference(target)
+            if (reference === undefined)
+                return Effect.fail(
+                    new MessageOperationError({
+                        operation: "messages.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: {
+                            path: "target",
+                            constraint: "format",
+                            explanation: "Message target requires decimal id and channelId strings",
+                        },
+                    }),
+                )
+            return this.#coalesceRead(
+                "message",
+                `${reference.channelId}:${reference.id}`,
+                options,
+                (failure) =>
+                    new MessageOperationError({
+                        operation: "messages.getOrFetch",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new MessageOperationError({
+                        operation: "messages.getOrFetch",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.cache?.get(reference),
+                (remoteOptions) =>
+                    this.fetch(reference, remoteOptions).pipe(
+                        mapFailureCause(messageFetchFailures, (error) =>
+                            error instanceof MessageOperationError
+                                ? linkRejectionError(
+                                      new MessageOperationError({
+                                          operation: "messages.getOrFetch",
+                                          reason: error.reason,
+                                          outcome: error.outcome,
+                                          status: error.status,
+                                          retryAfterMs: error.retryAfterMs,
+                                          apiError: error.apiError,
+                                          inputValidation: error.inputValidation,
+                                          ...(typeof error.details.providerCode === "string"
+                                              ? { providerCode: error.details.providerCode }
+                                              : {}),
+                                          ...(typeof error.details.responseField === "string"
+                                              ? { responseField: error.details.responseField }
+                                              : {}),
+                                          ...(error.details.read === true ? { read: true } : {}),
+                                          ...(error.details.streamUsed === true ? { streamUsed: true } : {}),
+                                          ...(error.details.uploadSlotsBusy === true ? { uploadSlotsBusy: true } : {}),
+                                          ...(error.cause === undefined ? {} : { cause: error.cause }),
+                                      }),
+                                      error,
+                                  )
+                                : error,
+                        ),
+                    ),
+            )
+        })
     }
 
     webhook<A>(
@@ -578,9 +1099,19 @@ export class ClientOwner<M extends MessageCore = Message> {
     shutdown(drainMs = 0): Effect.Effect<void> {
         return shutdownClient(this.#lifecycleHost, drainMs)
     }
+    /** Set the default shutdown drain budget applied when run() exits */
+    setDefaultShutdownDrainMs(drainMs: number): void {
+        this.#defaultShutdownDrainMs = drainMs
+    }
     run(): Effect.Effect<void, ConnectError> {
         return runClient(this.#lifecycleHost)
     }
+}
+
+/** Configure the default run() shutdown drain budget for a created client without changing its public shape */
+export function setClientDefaultShutdownDrainMs(client: unknown, drainMs: number): void {
+    const services = clientServices(client)
+    if (services instanceof ClientOwner) services.setDefaultShutdownDrainMs(drainMs)
 }
 
 export function makeClient<F extends MessageFields | undefined = undefined>(

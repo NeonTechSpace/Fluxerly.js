@@ -1,5 +1,5 @@
 // Browser shims for node:fs, node:url, node:os and ws used only by metadata lookups or real-socket fallbacks
-import { sdkMeta } from "./install-globals"
+import { sdkMeta } from "./install-globals.ts"
 
 export function readFileSync(path: string | URL): string {
     const target = typeof path === "string" ? path : path.href
@@ -23,11 +23,23 @@ const unavailable = (name: string) => () => {
 }
 
 export const fork = unavailable("child_process.fork")
+export const createServer = unavailable("http.createServer")
+export const createZstdCompress = unavailable("zlib.createZstdCompress")
+export const createZstdDecompress = unavailable("zlib.createZstdDecompress")
+export const constants: Readonly<Record<string, number>> = Object.freeze({
+    ZSTD_e_continue: 0,
+    ZSTD_e_flush: 1,
+    ZSTD_e_end: 2,
+    ZSTD_c_windowLog: 101,
+    ZSTD_d_windowLogMax: 100,
+})
 export const mkdir = unavailable("fs/promises.mkdir")
 export const open = unavailable("fs/promises.open")
 export const readFile = unavailable("fs/promises.readFile")
 export const rename = unavailable("fs/promises.rename")
 export const rm = unavailable("fs/promises.rm")
+
+export const sep = "/"
 
 export function isAbsolute(value: string): boolean {
     return value.startsWith("/")
@@ -38,7 +50,25 @@ export function join(...parts: string[]): string {
 }
 
 export function resolve(...parts: string[]): string {
-    return join("/", ...parts)
+    const stack: string[] = []
+    for (const part of parts) {
+        if (!part) continue
+        if (part.startsWith("/")) stack.length = 0
+        for (const segment of part.split("/")) {
+            if (!segment || segment === ".") continue
+            if (segment === "..") stack.pop()
+            else stack.push(segment)
+        }
+    }
+    return `/${stack.join("/")}`
+}
+
+export function relative(from: string, to: string): string {
+    const fromParts = resolve(from).split("/").filter(Boolean)
+    const toParts = resolve(to).split("/").filter(Boolean)
+    let common = 0
+    while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) common += 1
+    return [...Array(fromParts.length - common).fill(".."), ...toParts.slice(common)].join("/")
 }
 
 export default class BrowserWebSocketStub {

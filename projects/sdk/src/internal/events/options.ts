@@ -13,6 +13,7 @@ import type {
     EventMap,
     EventName,
     EventWaitOptions,
+    EventWithContext,
     HandlerOptions,
     PreviousSnapshot,
 } from "#sdk/events"
@@ -54,8 +55,9 @@ export type Group = string | typeof failedKeys
 export const groupOf = (delivery: Delivery<unknown>): Group =>
     typeof delivery.key === "string" ? delivery.key : failedKeys
 
-export type Limits = Required<Omit<HandlerOptions, "partition">> & {
+export type Limits = Required<Omit<HandlerOptions, "partition" | "hungHandlerMs">> & {
     readonly partition: HandlerOptions["partition"]
+    readonly hungHandlerMs: number | undefined
 }
 
 /**
@@ -129,6 +131,16 @@ export function eventContext<K extends EventName, M extends MessageCore>(
         receipt: delivery.receipt,
         receivedBytes: delivery.bytes,
         previous: delivery.previous as PreviousSnapshot<K, M>,
+    })
+}
+
+/** Frozen payload and EventContext pair for context-bearing subscriptions */
+export function eventWithContext<K extends EventName, M extends MessageCore>(
+    delivery: Delivery<EventMap<M>[K]>,
+): EventWithContext<K, M> {
+    return Object.freeze({
+        payload: delivery.message,
+        context: eventContext<K, M>(delivery),
     })
 }
 
@@ -232,8 +244,8 @@ export function eventWaitSettings<K extends EventName, M extends MessageCore = M
     }
 }
 
-/** Options a subscription or collector accepts */
-export const subscriptionOptionKeys: readonly string[] = ["maxPendingMessages", "maxPendingBytes"]
+/** Options a subscription accepts */
+export const subscriptionOptionKeys: readonly string[] = ["maxPendingMessages", "maxPendingBytes", "includeContext"]
 
 /** Options a handler registration accepts, including the hooks client.on reads before the bus opens its source */
 export const handlerOptionKeys: readonly string[] = [
@@ -242,6 +254,7 @@ export const handlerOptionKeys: readonly string[] = [
     "overflow",
     "maxPendingMessages",
     "maxPendingBytes",
+    "hungHandlerMs",
     "onError",
     "partitionReady",
 ]
@@ -261,11 +274,26 @@ export function limits(
         return new ConfigurationError("eventOptions", `Unsupported event option ${JSON.stringify(unsupported)}`, {
             hint: unsupportedKeyHint(unsupported, supported),
         })
+    const includeContext = options.includeContext
+    if (includeContext !== undefined && typeof includeContext !== "boolean")
+        return new ConfigurationError("eventOptions", 'The event option "includeContext" must be a boolean')
     const partition = options.partition
     if (partition !== undefined && partition !== "guild" && partition !== "channel" && typeof partition !== "function")
         return new ConfigurationError(
             "partition",
             'The event option "partition" must be "guild", "channel" or a function',
+        )
+    const hungHandlerMs = options.hungHandlerMs
+    if (
+        hungHandlerMs !== undefined &&
+        (typeof hungHandlerMs !== "number" ||
+            !Number.isSafeInteger(hungHandlerMs) ||
+            hungHandlerMs <= 0 ||
+            hungHandlerMs > maximumTimerMs)
+    )
+        return new ConfigurationError(
+            "hungHandlerMs",
+            `The event option "hungHandlerMs" must be a positive safe integer of at most ${maximumTimerMs} ms`,
         )
     const hasMessageCreate = Array.isArray(event) ? event.includes("messageCreate") : event === "messageCreate"
     const defaults = {
@@ -290,7 +318,12 @@ export function limits(
             "overflow",
             'The event option "overflow" must be "stop", "dropOldest" or "dropNewest"',
         )
-    return { ...defaults, overflow, partition: partition as Limits["partition"] }
+    return {
+        ...defaults,
+        overflow,
+        partition: partition as Limits["partition"],
+        hungHandlerMs: hungHandlerMs as number | undefined,
+    }
 }
 
 /** Count events per name in arrival order for accurate per-event drop totals on multi-event sources */

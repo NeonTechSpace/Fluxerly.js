@@ -23,8 +23,8 @@ import { openClient } from "./client.js"
  * holds the other children's REST requests until the same time. Member requests from all children share one count of 12 in
  * any 11 seconds, and a members.iterateChunks request past it fails at once with reason rateLimit and retryAfterMs.
  * A child that gets no answer from the parent within one second counts only its own member requests and logs
- * supervisor.memberRequestsLocal once. Per-route REST rate limits stay per child, and other processes using the same
- * token are not counted.
+ * supervisor.memberRequestsLocal once. Per-route REST rate limits stay per child unless a shared rest.rateLimitCoordinator
+ * is configured, and other processes using the same token are not counted.
  * It installs no signal handlers and does not terminate the process.
  * After the configured graceful deadline, the parent can terminate only its own unresponsive child and still waits for its exit.
  * A crashed child restarts by default, up to three times in a row with exponentially increasing delays.

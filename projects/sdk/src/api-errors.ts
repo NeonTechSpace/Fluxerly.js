@@ -236,6 +236,66 @@ export const apiErrorMappings = {
         code: "userNotInVoice",
         explanation: "Fluxer reports that the member is not connected to voice",
     },
+    CHANNEL_MUST_BE_STAGE: {
+        code: "stageChannelRequired",
+        explanation: "Fluxer requires a stage channel for this operation",
+    },
+    STAGE_ALREADY_OPEN: {
+        code: "stageAlreadyOpen",
+        explanation: "The stage channel already has a live stage instance",
+    },
+    UNKNOWN_STAGE_INSTANCE: {
+        code: "unknownStageInstance",
+        explanation: "The stage channel has no live stage instance",
+    },
+    UNKNOWN_VOICE_STATE: {
+        code: "unknownVoiceState",
+        explanation: "The requested member is not connected to voice, or is in a channel this bot cannot access",
+    },
+    USER_NOT_IN_STAGE: {
+        code: "userNotInStage",
+        explanation: "Fluxer reports that the member is not connected to this stage channel",
+    },
+    STAGE_SPEAKERS_FULL: {
+        code: "stageSpeakersFull",
+        explanation: "The stage channel has reached its speaker limit",
+    },
+    STAGE_REQUEST_QUEUE_FULL: {
+        code: "stageRequestQueueFull",
+        explanation: "The stage channel has reached its raised-hand request limit",
+    },
+    STAGE_FULL: {
+        code: "stageFull",
+        explanation: "The stage channel has reached its participant limit",
+    },
+    STAGE_PRIVACY_LEVEL_UNSUPPORTED: {
+        code: "stagePrivacyLevelUnsupported",
+        explanation: "Fluxer rejected the requested stage privacy level",
+    },
+    UNKNOWN_GUILD_SCHEDULED_EVENT: {
+        code: "unknownGuildScheduledEvent",
+        explanation: "The requested community scheduled event was not found",
+    },
+    REQUEST_TO_SPEAK_TIMESTAMP_INVALID: {
+        code: "requestToSpeakTimestampInvalid",
+        explanation: "Fluxer rejected the request-to-speak timestamp",
+    },
+    CANNOT_CHANGE_CHANNEL_TYPE: {
+        code: "cannotChangeChannelType",
+        explanation: "Fluxer does not allow changing the type of this channel",
+    },
+    STAGE_CHANNELS_UNAVAILABLE: {
+        code: "stageChannelsUnavailable",
+        explanation: "Stage channels are not enabled for this community or Fluxer instance",
+    },
+    STAGE_CLIENT_UNSUPPORTED: {
+        code: "stageClientUnsupported",
+        explanation: "Fluxer rejected the voice join because the session does not advertise stage channel support",
+    },
+    STAGE_UNAVAILABLE: {
+        code: "stageUnavailable",
+        explanation: "Fluxer's stage media service is temporarily unavailable",
+    },
     NSFW_CONTENT_AGE_RESTRICTED: {
         code: "nsfwContentAgeRestricted",
         explanation:
@@ -319,6 +379,8 @@ export const validationErrorMappings = {
     TIMEOUT_CANNOT_EXCEED_365_DAYS: "The requested timeout exceeds Fluxer's limit",
     RECIPIENT_IDS_CANNOT_BE_EMPTY: "At least one recipient identifier is required",
     DUPLICATE_RECIPIENTS_NOT_ALLOWED: "Recipient identifiers must be unique",
+    STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER: "A stage channel cannot use peer-to-peer voice",
+    UPLOADED_PARTS_MISSING: "One or more multipart attachment upload parts are missing",
     VANITY_URL_CODE_ALREADY_TAKEN: "The vanity URL code is already taken",
     VANITY_URL_CODE_LENGTH_INVALID: "The vanity URL code has an invalid length",
     VANITY_URL_INVALID_CHARACTERS: "The vanity URL code has invalid characters",
@@ -411,6 +473,21 @@ export type ApiErrorCode =
     | "invitesDisabled"
     | "featureNotAvailableSelfHosted"
     | "userNotInVoice"
+    | "stageChannelRequired"
+    | "stageAlreadyOpen"
+    | "unknownStageInstance"
+    | "unknownVoiceState"
+    | "userNotInStage"
+    | "stageSpeakersFull"
+    | "stageRequestQueueFull"
+    | "stageFull"
+    | "stagePrivacyLevelUnsupported"
+    | "unknownGuildScheduledEvent"
+    | "requestToSpeakTimestampInvalid"
+    | "cannotChangeChannelType"
+    | "stageChannelsUnavailable"
+    | "stageClientUnsupported"
+    | "stageUnavailable"
     | "nsfwContentAgeRestricted"
     | "singleCommunityCannotLeave"
     | "discoveryDisabled"
@@ -511,6 +588,21 @@ export type ApiProviderCode =
     | "INVITES_DISABLED"
     | "FEATURE_NOT_AVAILABLE_SELF_HOSTED"
     | "USER_NOT_IN_VOICE"
+    | "CHANNEL_MUST_BE_STAGE"
+    | "STAGE_ALREADY_OPEN"
+    | "UNKNOWN_STAGE_INSTANCE"
+    | "UNKNOWN_VOICE_STATE"
+    | "USER_NOT_IN_STAGE"
+    | "STAGE_SPEAKERS_FULL"
+    | "STAGE_REQUEST_QUEUE_FULL"
+    | "STAGE_FULL"
+    | "STAGE_PRIVACY_LEVEL_UNSUPPORTED"
+    | "UNKNOWN_GUILD_SCHEDULED_EVENT"
+    | "REQUEST_TO_SPEAK_TIMESTAMP_INVALID"
+    | "CANNOT_CHANGE_CHANNEL_TYPE"
+    | "STAGE_CHANNELS_UNAVAILABLE"
+    | "STAGE_CLIENT_UNSUPPORTED"
+    | "STAGE_UNAVAILABLE"
     | "NSFW_CONTENT_AGE_RESTRICTED"
     | "SINGLE_COMMUNITY_CANNOT_LEAVE"
     | "DISCOVERY_DISABLED"
@@ -565,6 +657,8 @@ export type ApiValidationCode =
     | "TIMEOUT_CANNOT_EXCEED_365_DAYS"
     | "RECIPIENT_IDS_CANNOT_BE_EMPTY"
     | "DUPLICATE_RECIPIENTS_NOT_ALLOWED"
+    | "STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER"
+    | "UPLOADED_PARTS_MISSING"
     | "VANITY_URL_CODE_ALREADY_TAKEN"
     | "VANITY_URL_CODE_LENGTH_INVALID"
     | "VANITY_URL_INVALID_CHARACTERS"
@@ -777,6 +871,26 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
         "Fluxer's media check found explicit content in an attachment, and this community's explicit content filter blocks it, or the recipient of a direct message blocks sensitive media. Send different media. In a community, an admin can give the bot a role or change the filter. A discoverable community always blocks it",
     userNotInVoice:
         "Check that the member is connected to voice before moving or disconnecting them. Fluxer also refuses a move into an occupied channel whose participants all use peer-to-peer voice, and retrying does not help while it stays that way",
+    stageChannelRequired: "Use a community stage channel for this operation",
+    stageAlreadyOpen: "Read the live stage with stages.fetch or update it with stages.edit instead of starting another",
+    unknownStageInstance: "Start a live stage with stages.create first, or check that the stage has not already ended",
+    unknownVoiceState:
+        "Check that the member is connected to voice in a channel where the bot has ViewChannel and Connect",
+    userNotInStage:
+        "Check that the member is currently connected to the stage channel before updating their stage voice state",
+    stageSpeakersFull: "Move an existing speaker to the audience before promoting another member",
+    stageRequestQueueFull: "Wait for stage moderators to clear existing speaker requests before raising a hand",
+    stageFull: "Wait for participants to leave or raise the stage channel user limit",
+    stagePrivacyLevelUnsupported: "Omit privacyLevel or set it to StagePrivacyLevel.GuildOnly (2)",
+    unknownGuildScheduledEvent:
+        "Omit guildScheduledEventId or set it to null, because Fluxer does not currently accept scheduled events on stages",
+    requestToSpeakTimestampInvalid:
+        "Use an ISO 8601 timestamp with timezone offset that is not more than 7 days in the future, or null to clear the request",
+    cannotChangeChannelType: "Create a new channel of the desired type instead of converting this channel",
+    stageChannelsUnavailable:
+        "Stage channels are unavailable here, so retrying does not help until the community or instance enables them",
+    stageClientUnsupported: "Connect a session with stage channel support before joining a stage channel",
+    stageUnavailable: "Fluxer's stage service had a temporary problem. Retry later",
     nsfwContentAgeRestricted:
         "Forward age-restricted content only into an age-restricted channel or community, or forward a different message",
     singleCommunityCannotLeave:
@@ -873,8 +987,10 @@ const credentialHints: Readonly<Record<Exclude<RequestCredential, "bot">, string
 }
 
 /**
- * @internal What a rejected REST route does, so a logged missing-permission hint names what that route needs.
- * Operation errors name the permissions of their operation instead
+ * What a rejected REST route does, so a logged missing-permission hint names what that route needs. Operation errors
+ * name the permissions of their operation instead
+ *
+ * @internal
  */
 export type RequestAction =
     "message" | "moderation" | "memberRole" | "unban" | "setOverwrite" | "removeOverwrite" | "other"
@@ -912,8 +1028,10 @@ export function routeAction(template: string, method: string): RequestAction {
 }
 
 /**
- * @internal Whether Fluxer refused a token-authenticated webhook request because its ID and token do not match.
- * Fluxer answers a wrong or deleted webhook token with UNKNOWN_WEBHOOK and HTTP 404, not with 401
+ * Whether Fluxer refused a token-authenticated webhook request because its ID and token do not match. Fluxer answers a
+ * wrong or deleted webhook token with UNKNOWN_WEBHOOK and HTTP 404, not with 401
+ *
+ * @internal
  */
 export function rejectedWebhookToken(apiError: ApiErrorDetail | null): boolean {
     return apiError?.providerCode === "UNKNOWN_WEBHOOK"
@@ -944,9 +1062,11 @@ function retryAfterHint(
 }
 
 /**
- * @internal The suggested fix for a Fluxer rejection, from its recognized category or else its HTTP status.
- * A rejected credential is described for the credential the request sent, which defaults to the bot token, and a
- * missing permission for the action the request tried
+ * The suggested fix for a Fluxer rejection, from its recognized category or else its HTTP status. A rejected
+ * credential is described for the credential the request sent, which defaults to the bot token, and a missing
+ * permission for the action the request tried
+ *
+ * @internal
  */
 export function apiErrorHint(
     apiError: ApiErrorDetail | null,

@@ -17,7 +17,7 @@ import type { AuditedRequestOptions, RequestOptions } from "./options.js"
  * Abort returns CancelledError after cleanup.
  * Unexpected failures reject with SdkDefect.
  * Client shutdown rejects new work and waits for active request cleanup.
- * Separate clients do not coordinate rate limits
+ * Separate clients do not coordinate rate limits unless a shared rest.rateLimitCoordinator is configured
  *
  * @category Invites and webhooks
  */
@@ -42,6 +42,16 @@ export interface Webhooks {
         id: string,
         options?: RequestOptions,
     ): ResultAsync<Webhook, WebhookOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Fetch an incoming webhook by decimal ID together with its redacted token credentials.
+     * Returns both metadata and separate WebhookCredentials suitable for createWebhookClient.
+     * Fails with WebhookOperationError reason response when the target is a channel follower or when Fluxer omits the
+     * token. Keep credentials private and out of logs
+     */
+    fetchCredentials(
+        id: string,
+        options?: RequestOptions,
+    ): ResultAsync<CreatedWebhook, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
      * List the channel's accessible incoming, follower and unknown-kind webhook metadata without pagination.
      * No tokens are retained and no webhook cache is filled

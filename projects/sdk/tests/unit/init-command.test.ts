@@ -11,6 +11,7 @@ import {
     runCommand,
     runInit,
     selectStarterTemplate,
+    starterExamples,
     templateQuestion,
     type PackageManager,
 } from "../../src/internal/init-command.js"
@@ -51,11 +52,18 @@ test("without a terminal and without --template, init writes the JavaScript star
 
 test.each([
     [[], { template: undefined, install: true }],
+    [["my-bot"], { template: undefined, install: true, dir: "my-bot" }],
     [["--template", "ts"], { template: "ts", install: true }],
+    [["--template", "ts", "my-bot"], { template: "ts", install: true, dir: "my-bot" }],
     [
         ["--template=ts", "--dir=./bot", "--pm=pnpm", "--no-install"],
         { template: "ts", install: false, dir: "./bot", manager: "pnpm" },
     ],
+    [
+        ["./bot", "--template=effect", "--example=moderation", "--no-install"],
+        { template: "effect", install: false, dir: "./bot", example: "moderation" },
+    ],
+    [["--example", "tickets"], { template: undefined, install: true, example: "tickets" }],
     [["--no-install"], { template: undefined, install: false }],
     [["--no-install", "--template", "effect"], { template: "effect", install: false }],
     [["--template", "js", "--no-install"], { template: "js", install: false }],
@@ -73,9 +81,16 @@ test.each([
     ["an empty inline template", ["--template="]],
     ["an empty inline dir", ["--dir="]],
     ["an empty inline pm", ["--pm="]],
+    ["an empty inline example", ["--example="]],
+    ["a missing example", ["--example"]],
+    ["an unknown example", ["--example", "nonexistent"]],
+    ["a repeated example", ["--example", "starter", "--example=tickets"]],
     ["a value for --no-install", ["--no-install=true"]],
-    ["a template without the option", ["ts"]],
-    ["an extra argument", ["--template", "ts", "extra"]],
+    ["both positional dir and --dir", ["my-bot", "--dir", "other-bot"]],
+    ["both --dir and positional dir", ["--dir", "other-bot", "my-bot"]],
+    ["extra positional arguments", ["dir-a", "dir-b"]],
+    ["extra positional arguments after options", ["--template", "ts", "dir-a", "dir-b"]],
+    ["an empty positional dir", ["   "]],
     ["a repeated option", ["--no-install", "--no-install"]],
     ["a second template", ["--template", "ts", "--template=js"]],
 ])("%s is invalid", (_, args) => {
@@ -481,4 +496,109 @@ test.each([
 ])("the install runner reports a command that exits with %i as succeeded: %s", async (code, succeeded) => {
     // A bare command name, as the package managers are, resolves through the PATH on every platform
     await expect(runCommand("node", ["-e", `process.exit(${code})`], sdk)).resolves.toBe(succeeded)
+})
+
+test("positional [dir] creates the target folder, scaffolds into it and runs installs there", async () => {
+    const { outcome, project, commands, errors } = await init(["nested/my-bot", "--template", "ts"], userAgents.pnpm)
+    const target = join(project, "nested/my-bot")
+    expect(outcome).toBe(0)
+    expect(errors).toBe("")
+    expect(readdirSync(target)).toEqual(
+        expect.arrayContaining(["package.json", "tsconfig.json", "bot.ts", "bot.test.ts"]),
+    )
+    expect(commands.every((command) => command.cwd === target)).toBe(true)
+})
+
+test("combining positional [dir] with --dir or extra positionals fails without writing files", async () => {
+    for (const args of [
+        ["bot-a", "--dir", "bot-b"],
+        ["--dir", "bot-a", "bot-b"],
+        ["bot-a", "bot-b"],
+    ]) {
+        const { outcome, project, commands, errors } = await init(args)
+        expect(outcome, args.join(" ")).toBe("usage")
+        expect(errors.length, args.join(" ")).toBeGreaterThan(0)
+        expect(readdirSync(project)).toEqual([])
+        expect(commands).toEqual([])
+    }
+})
+
+test("invalid --example lists all available examples, writes nothing and runs nothing", async () => {
+    const { outcome, project, commands, errors } = await init(["--example", "does-not-exist"])
+    expect(outcome).toBe("usage")
+    expect(errors).toContain("--example")
+    expect(errors).toContain("does-not-exist")
+    for (const example of starterExamples) expect(errors).toContain(example)
+    expect(readdirSync(project)).toEqual([])
+    expect(commands).toEqual([])
+})
+
+test.each(
+    starterExamples.flatMap((example) =>
+        (["js", "ts", "effect"] as const).map((template) => [example, template] as const),
+    ),
+)("--example %s with --template %s copies the shipped bot and matching test file", async (example, template) => {
+    const { outcome, project, errors } = await init(["--example", example, "--template", template, "--no-install"])
+    expect(outcome).toBe(0)
+    expect(errors).toBe("")
+    const botName = template === "js" ? "bot.js" : "bot.ts"
+    const testName = template === "js" ? "bot.test.js" : "bot.test.ts"
+    const sourceBotFile = template === "effect" ? "bot-effect.ts" : botName
+    expect(readFileSync(join(project, botName), "utf8")).toBe(
+        readFileSync(join(sdk, "examples", example, sourceBotFile), "utf8"),
+    )
+    const writtenTest = readFileSync(join(project, testName), "utf8")
+    expect(writtenTest).toContain(`./${botName}`)
+    expect(writtenTest).not.toContain("./bot-effect.ts")
+    if (example !== "starter") {
+        const sourceTestFile = template === "effect" ? "bot-effect.test.ts" : testName
+        const expectedTest = readFileSync(join(sdk, "examples", example, sourceTestFile), "utf8").replace(
+            /(["'])\.\/bot-effect\.ts\1/g,
+            "$1./bot.ts$1",
+        )
+        expect(writtenTest).toBe(expectedTest)
+    }
+})
+
+test("existing files stop --example init atomically before writing anything", async () => {
+    const { outcome, project, commands, errors } = await init(
+        ["--example", "moderation", "--template", "effect", "--no-install"],
+        undefined,
+        { existing: { "bot.test.ts": "own test\n" } },
+    )
+    expect(outcome).toBe(1)
+    expect(errors).toContain("bot.test.ts")
+    expect(readdirSync(project)).toEqual(["bot.test.ts"])
+    expect(readFileSync(join(project, "bot.test.ts"), "utf8")).toBe("own test\n")
+    expect(commands).toEqual([])
+})
+
+test("init handles AgentsSectionError and --dir targeting a regular file cleanly with exit 1", async () => {
+    const brokenAgents = "Mine\n<!-- fluxerly:start -->\nhalf a section\n"
+    const broken = await init(["--template", "js", "--no-install"], undefined, {
+        existing: { "AGENTS.md": brokenAgents },
+    })
+    expect(broken.outcome).toBe(1)
+    expect(broken.errors).toContain("AGENTS.md")
+    expect(broken.errors).toContain("wrote nothing")
+    expect(readFileSync(join(broken.project, "AGENTS.md"), "utf8")).toBe(brokenAgents)
+    expect(readdirSync(broken.project)).toEqual(["AGENTS.md"])
+
+    // --dir pointing directly to a regular file or beneath a regular file fails cleanly instead of crashing
+    const directFile = await init(["--template", "js", "--dir", "existing-file.txt", "--no-install"], undefined, {
+        existing: { "existing-file.txt": "keep me\n" },
+    })
+    expect(directFile.outcome).toBe(1)
+    expect(directFile.errors).toContain("not a directory")
+    expect(readFileSync(join(directFile.project, "existing-file.txt"), "utf8")).toBe("keep me\n")
+
+    const nestedUnderFile = await init(
+        ["--template", "js", "--dir", "existing-file.txt/sub", "--no-install"],
+        undefined,
+        {
+            existing: { "existing-file.txt": "keep me\n" },
+        },
+    )
+    expect(nestedUnderFile.outcome).toBe(1)
+    expect(nestedUnderFile.errors).toContain("not a directory")
 })

@@ -28,6 +28,7 @@ import type {
 } from "#sdk/guilds"
 import { GuildNsfwLevels, GuildVerificationLevels } from "#sdk/guilds"
 import type { GuildCreate, VoiceState, VoiceStateSnapshot } from "#sdk/events"
+import type { StageCounts, StageInstance } from "#sdk/stages"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import {
     count as nonNegativeInt32,
@@ -48,6 +49,7 @@ import type { InstanceEndpointContext } from "./instance.js"
 import { timestamp } from "./decode/timestamp.js"
 import { memberNickname, normalizedText as text } from "./field-text.js"
 import { decodeUser } from "./users.js"
+import { decodeStageCounts, decodeStageInstance } from "./stages.js"
 import { memberProfileBodyLimit } from "./request-body-limits.js"
 
 /** Validated request description. The shared REST owner retains admission, cleanup and rate state */
@@ -156,20 +158,56 @@ function guildCreateDetails(
     }
 }
 
+function decodeGuildStageInstances(value: unknown, guildId: string): readonly StageInstance[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const instances: StageInstance[] = []
+    const ids = new Set<string>()
+    const channelIds = new Set<string>()
+    for (const item of value as readonly unknown[]) {
+        const instance = decodeStageInstance(item, guildId)
+        if (!instance || ids.has(instance.id) || channelIds.has(instance.channelId)) return undefined
+        ids.add(instance.id)
+        channelIds.add(instance.channelId)
+        instances.push(instance)
+    }
+    return Object.freeze(instances)
+}
+
+function decodeGuildStageCounts(value: unknown): readonly StageCounts[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const counts: StageCounts[] = []
+    const channelIds = new Set<string>()
+    for (const item of value as readonly unknown[]) {
+        const entry = decodeStageCounts(item)
+        if (!entry || channelIds.has(entry.channelId)) return undefined
+        channelIds.add(entry.channelId)
+        counts.push(entry)
+    }
+    return Object.freeze(counts)
+}
+
+function decodeGuildCreateEvent(value: unknown): GuildCreate | undefined {
+    if (!record(value) || (Object.hasOwn(value, "unavailable") && value.unavailable !== false)) return undefined
+    const guild = decodeGuildSnapshot(value)
+    const details = guild && guildCreateDetails(value)
+    if (!guild || !details) return undefined
+    const stageInstances =
+        value.stage_instances === undefined ? undefined : decodeGuildStageInstances(value.stage_instances, guild.id)
+    if (value.stage_instances !== undefined && stageInstances === undefined) return undefined
+    const stageCounts = value.stage_counts === undefined ? undefined : decodeGuildStageCounts(value.stage_counts)
+    if (value.stage_counts !== undefined && stageCounts === undefined) return undefined
+    return Object.freeze({
+        ...guild,
+        isNewJoin: !Object.hasOwn(value, "unavailable"),
+        ...details,
+        ...(stageInstances === undefined ? {} : { stageInstances }),
+        ...(stageCounts === undefined ? {} : { stageCounts }),
+    }) as GuildCreate
+}
+
 /** Decodes the documented complete snapshot/update forms without retaining gateway collections */
 export function decodeGuildLifecycleEvent(event: keyof typeof guildLifecycleEvents, value: unknown) {
-    if (event === "GUILD_CREATE") {
-        if (!record(value) || (Object.hasOwn(value, "unavailable") && value.unavailable !== false)) return undefined
-        const guild = decodeGuildSnapshot(value)
-        const details = guild && guildCreateDetails(value)
-        return guild && details
-            ? Object.freeze({
-                  ...guild,
-                  isNewJoin: !Object.hasOwn(value, "unavailable"),
-                  ...details,
-              } satisfies GuildCreate)
-            : undefined
-    }
+    if (event === "GUILD_CREATE") return decodeGuildCreateEvent(value)
     if (event === "GUILD_DELETE") {
         if (
             !record(value) ||
@@ -224,6 +262,9 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
         typeof value.self_deaf !== "boolean" ||
         typeof value.is_mobile !== "boolean" ||
         typeof value.suppress !== "boolean" ||
+        (value.request_to_speak_timestamp !== undefined &&
+            value.request_to_speak_timestamp !== null &&
+            !timestamp(value.request_to_speak_timestamp)) ||
         (value.self_video !== undefined && typeof value.self_video !== "boolean") ||
         (value.self_stream !== undefined && typeof value.self_stream !== "boolean") ||
         (value.e2ee_capable !== undefined && typeof value.e2ee_capable !== "boolean") ||
@@ -251,6 +292,8 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
         isSelfDeafened: value.self_deaf,
         isMobile: value.is_mobile,
         isSuppressed: value.suppress,
+        requestToSpeakTimestamp:
+            typeof value.request_to_speak_timestamp === "string" ? value.request_to_speak_timestamp : null,
         isSelfVideoOn: value.self_video === true,
         isSelfStreaming: value.self_stream === true,
         isE2eeCapable: value.e2ee_capable === true,
@@ -260,7 +303,7 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
             Array.isArray(value.viewer_stream_keys) ? ([...value.viewer_stream_keys] as string[]) : [],
         ),
         ...(member ? { member } : {}),
-    })
+    }) as VoiceState
 }
 
 export function decodeVoiceStateSnapshot(value: unknown): VoiceStateSnapshot | undefined {
@@ -300,6 +343,7 @@ export function decodeGuild(value: unknown): Guild | undefined {
         !optionalNullableText(value.vanity_url_code) ||
         (value.nsfw_level !== undefined && !guildNsfwLevel(value.nsfw_level)) ||
         (value.badge_ids !== undefined && !identifierList(value.badge_ids)) ||
+        (value.disabled_operations !== undefined && !nonNegativeInt32(value.disabled_operations)) ||
         (value.afk_channel_id !== undefined && value.afk_channel_id !== null && !identifier(value.afk_channel_id)) ||
         (value.afk_timeout !== undefined && !nonNegativeInt32(value.afk_timeout)) ||
         (value.default_message_notifications !== undefined &&
@@ -314,7 +358,8 @@ export function decodeGuild(value: unknown): Guild | undefined {
         (value.explicit_content_filter !== undefined && !guildExplicitContentFilter(value.explicit_content_filter)) ||
         (value.message_history_cutoff !== undefined &&
             value.message_history_cutoff !== null &&
-            !timestamp(value.message_history_cutoff))
+            !timestamp(value.message_history_cutoff)) ||
+        (value.max_stage_video_channel_users !== undefined && !nonNegativeInt32(value.max_stage_video_channel_users))
     )
         return undefined
     return Object.freeze({
@@ -379,6 +424,10 @@ export function decodeGuild(value: unknown): Guild | undefined {
         ...(value.badge_ids === undefined
             ? {}
             : { badgeIds: Object.freeze([...(value.badge_ids as readonly string[])]) }),
+        ...(value.disabled_operations === undefined ? {} : { disabledOperations: value.disabled_operations as number }),
+        ...(value.max_stage_video_channel_users === undefined
+            ? {}
+            : { maxStageVideoChannelUsers: value.max_stage_video_channel_users as number }),
     })
 }
 

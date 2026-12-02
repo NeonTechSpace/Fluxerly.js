@@ -186,6 +186,114 @@ const hints: Record<GatewaySendError["reason"], string> = {
 }
 
 /**
+ * One post entry inside a FORUM_UNREADS gateway dispatch, answering opcode 28 Request Forum Unreads.
+ * Carries either count (messages after the requested ackMessageId, capped at 25 by Fluxer) or `missing: true` when the
+ * request supplied no valid ackMessageId for that post
+ *
+ * @category Events and collectors
+ */
+export interface ForumUnreadEntry {
+    /** Forum or media post thread ID */
+    readonly threadId: string
+    /** Unread message count after ackMessageId, capped at 25 by Fluxer. Omitted when missing is true */
+    readonly count?: number
+    /** True when the request supplied no valid ackMessageId for this post. Omitted when count is present */
+    readonly missing?: true
+}
+
+/**
+ * Frozen FORUM_UNREADS gateway dispatch returned in answer to opcode 28 Request Forum Unreads
+ *
+ * @category Events and collectors
+ */
+export interface ForumUnreads {
+    /** Community ID owning the forum or media channel */
+    readonly guildId: string
+    /** Forum or media channel ID */
+    readonly channelId: string
+    /** One frozen unread entry per requested post found in the channel */
+    readonly threads: readonly ForumUnreadEntry[]
+}
+
+/**
+ * One post target inside a client.gateway.requestForumUnreads command
+ *
+ * @category Client and lifecycle
+ */
+export interface ForumUnreadsThreadInput {
+    /** Post thread ID inside the forum or media channel, as a positive canonical decimal ID */
+    readonly threadId: string
+    /** Optional last-acknowledged message ID in the post, as a positive canonical decimal ID */
+    readonly ackMessageId?: string
+}
+
+/**
+ * Input for client.gateway.requestForumUnreads, sending opcode 28 Request Forum Unreads on the community's owning shard
+ *
+ * @category Client and lifecycle
+ */
+export interface ForumUnreadsRequest {
+    /** Community ID owning the forum or media channel, as a positive canonical decimal ID */
+    readonly guildId: string
+    /** Forum or media channel ID, as a positive canonical decimal ID */
+    readonly channelId: string
+    /** Between 1 and 40 unique posts to check */
+    readonly threads: readonly ForumUnreadsThreadInput[]
+}
+
+/**
+ * Inclusive zero-based member list window [start, end] for an opcode 14 Lazy Request channel subscription.
+ * Requires 0 <= start <= end <= 100,000 and end - start <= 99
+ *
+ * @category Client and lifecycle
+ */
+export type GuildMemberListRange = readonly [start: number, end: number]
+
+/**
+ * Per-community subscription options for opcode 14 Lazy Request through client.gateway.updateSubscriptions.
+ * Covers all ten Fluxer guild subscription fields
+ *
+ * @category Client and lifecycle
+ */
+export interface GuildSubscriptionInput {
+    /** Whether the community is active for this session */
+    readonly active?: boolean
+    /** Whether to request a GUILD_SYNC dispatch for this community */
+    readonly sync?: boolean
+    /** Whether to receive TYPING_START dispatches for this community, overriding active */
+    readonly typing?: boolean
+    /** Member list viewport ranges keyed by channel ID. At most 50 channels per community, at most 10 ranges per
+     * channel, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. Maps to wire
+     * member_list_channels
+     */
+    readonly memberListChannels?: Readonly<Record<string, readonly GuildMemberListRange[]>>
+    /** Explicit member user IDs to subscribe to for presence and updates, at most 1,000 per community */
+    readonly members?: readonly string[]
+    /** Open channel or public thread ID for a visiting session, or null to clear it. Maps to wire focused_channel_id */
+    readonly focusedChannelId?: string | null
+    /** Whether to subscribe to thread events in this community */
+    readonly threads?: boolean
+    /** Thread IDs whose full member lists to subscribe to, at most 10 per community. Maps to wire thread_member_lists */
+    readonly threadMemberLists?: readonly string[]
+    /** Stage audience list viewport ranges keyed by stage channel ID. At most 1 stage channel per community and at most
+     * 3 ranges, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. An empty object drops the
+     * subscription. Maps to wire stage_audience
+     */
+    readonly stageAudience?: Readonly<Record<string, readonly GuildMemberListRange[]>>
+    /** Stage channel IDs to watch in a large community, at most 2 per community. Each update replaces the list, and an
+     * empty array clears it. Maps to wire stage_watch
+     */
+    readonly stageWatch?: readonly string[]
+}
+
+/**
+ * Community-keyed map of opcode 14 Lazy Request subscription updates passed to client.gateway.updateSubscriptions
+ *
+ * @category Client and lifecycle
+ */
+export type GuildSubscriptionsInput = Readonly<Record<string, GuildSubscriptionInput>>
+
+/**
  * Expected gateway.send failures in both APIs
  *
  * @category Errors

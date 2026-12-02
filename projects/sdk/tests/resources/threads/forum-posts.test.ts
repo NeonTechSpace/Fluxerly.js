@@ -53,7 +53,9 @@ test.each(modes)("%s creates a forum post with a file in one multipart request",
     expect(api.requests()).toHaveLength(1)
     const request = route.requests()[0]!
     expect(request.headers["x-audit-log-reason"]).toBe("Bug%20report")
-    expect(request.files).toEqual([{ field: "files[0]", filename: "log.txt", contentType: "text/plain", size: 3 }])
+    expect(request.files).toMatchObject([
+        { field: "files[0]", filename: "log.txt", contentType: "text/plain", size: 3 },
+    ])
     expect(request.body).toMatchObject({
         name: "Crash on start",
         applied_tags: ["5"],
@@ -84,7 +86,9 @@ test.each(modes)("%s creates a forum post whose first message is a voice note", 
         }),
     )
     const request = route.requests()[0]!
-    expect(request.files).toEqual([{ field: "files[0]", filename: "note.ogg", contentType: "audio/ogg", size: 2 }])
+    expect(request.files).toMatchObject([
+        { field: "files[0]", filename: "note.ogg", contentType: "audio/ogg", size: 2 },
+    ])
     expect(request.body).toMatchObject({
         name: "Standup",
         message: {

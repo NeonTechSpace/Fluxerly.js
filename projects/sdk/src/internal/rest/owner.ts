@@ -52,6 +52,7 @@ import { mapFailureCause } from "#sdk/internal/effect-failures"
 import type { GuildRequest } from "#sdk/internal/guilds"
 import { snapshotReference } from "#sdk/internal/message"
 import type { MessageDecoder } from "#sdk/internal/message-fields"
+import type { UserCacheGuard } from "#sdk/internal/user-cache"
 import type { UserRequest } from "#sdk/internal/users"
 import type { WebhookRequest } from "#sdk/internal/webhooks"
 import type { Request } from "./attempt.js"
@@ -427,8 +428,9 @@ export class RestOwner<M extends MessageCore = Message> {
         operation: UserOperation,
         build: () => UserRequest<A> | InputValidationFailure,
         options?: RequestOptions,
+        userGuard?: UserCacheGuard,
     ) {
-        return this.#executeBuilt(token, () => buildUserRequest(operation, build), options).pipe(
+        return this.#executeBuilt(token, () => buildUserRequest(operation, build, userGuard), options).pipe(
             mapFailureCause(restFailures, (error) => operationFailure(error, UserOperationError, operation)),
         )
     }
@@ -496,6 +498,7 @@ export class RestOwner<M extends MessageCore = Message> {
         const runtime = this.#runtime
         runtime.closed = true
         runtime.instance = undefined
+        runtime.detachCoordinator()
         runtime.admission.close()
         for (const source of runtime.downloads) source.fail(new ClientClosedError())
         for (const controller of runtime.controllers) controller.abort()

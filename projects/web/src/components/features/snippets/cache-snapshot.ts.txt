@@ -1,0 +1,28 @@
+import {
+    createFileCacheSnapshotStore,
+    fileSessionStore,
+    runBot,
+    type IdentifyCoordinator,
+} from "@neontechspace/fluxerly"
+
+export async function startWarmShards(identify: IdentifyCoordinator) {
+    await runBot({
+        token: process.env.FLUXER_BOT_TOKEN,
+        gateway: { compress: "zstd-stream" },
+        sharding: {
+            totalShards: 4,
+            shardIds: [0, 1],
+            sessions: fileSessionStore("sessions"),
+            identify,
+        },
+        cache: {
+            guilds: true,
+            channels: true,
+            snapshotStore: {
+                store: createFileCacheSnapshotStore("cache-snapshots"),
+                intervalMs: 60_000,
+                maxSnapshotAgeMs: 300_000,
+            },
+        },
+    })
+}

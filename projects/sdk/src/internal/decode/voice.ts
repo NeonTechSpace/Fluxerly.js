@@ -5,8 +5,9 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
-import type { VoiceIceServer, VoiceServerUpdate, VoiceSignal } from "#sdk/voice"
-import { identifier, inputGatewayId, record } from "./primitives.js"
+import type { RtcRegion, VoiceIceServer, VoiceServerUpdate, VoiceSignal } from "#sdk/voice"
+import { isValidTimeoutMs } from "../request-options.js"
+import { count as nonNegativeInt32, identifier, inputGatewayId, record } from "./primitives.js"
 
 /** Maximum nesting depth accepted inside an opaque VOICE_SIGNAL data object */
 const maxSignalDataDepth = 64
@@ -14,6 +15,10 @@ const maxSignalDataDepth = 64
 const maxSignalDataNodes = 4_096
 /** Maximum code points accepted for an outbound voice connection ID */
 const maxConnectionIdLength = 64
+/** Maximum Unicode code points accepted for a Fluxer voice connection ID in cache keys and lookups */
+const maxVoiceCacheConnectionIdLength = 32
+/** Default deadline in milliseconds for voice.joinAndWait */
+const defaultVoiceJoinWaitTimeoutMs = 15_000
 
 /** Outbound opcode 4 VOICE_STATE_UPDATE wire payload */
 export interface GatewayVoiceStateUpdate {
@@ -57,7 +62,9 @@ export function decodeVoiceServerUpdate(value: unknown): VoiceServerUpdate | und
         !optionalNullableNonEmptyString(value.token) ||
         (value.p2p !== undefined && typeof value.p2p !== "boolean") ||
         (value.ice_servers !== undefined && !Array.isArray(value.ice_servers)) ||
-        !optionalNullableNonEmptyString(value.e2ee_key)
+        !optionalNullableNonEmptyString(value.e2ee_key) ||
+        !optionalNullableNonEmptyString(value.room) ||
+        (value.shard !== undefined && value.shard !== null && !nonNegativeInt32(value.shard))
     )
         return undefined
     const iceServers: VoiceIceServer[] = []
@@ -77,6 +84,8 @@ export function decodeVoiceServerUpdate(value: unknown): VoiceServerUpdate | und
         p2p: value.p2p === true,
         iceServers: Object.freeze(iceServers),
         e2eeKey: typeof value.e2ee_key === "string" ? value.e2ee_key : null,
+        room: typeof value.room === "string" ? value.room : null,
+        shard: typeof value.shard === "number" ? value.shard : null,
     })
 }
 
@@ -315,4 +324,64 @@ export function validateVoiceOptions(options: unknown): InputValidationFailure |
     if (options === undefined) return undefined
     if (!record(options)) return inputValidationFailure("options", "type", "Voice command options must be an object")
     return unsupportedKeyFailure(options, ["signal"], "options", "the voice command options")
+}
+
+/** Validate options passed to client.voice.joinAndWait, reading each property once */
+export function validateVoiceJoinWaitOptions(
+    options: unknown,
+    allowSignal = false,
+): { readonly timeoutMs: number } | InputValidationFailure {
+    if (options === undefined) return { timeoutMs: defaultVoiceJoinWaitTimeoutMs }
+    if (!record(options)) return inputValidationFailure("options", "type", "Voice join wait options must be an object")
+    const allowed = allowSignal ? ["timeoutMs", "signal"] : ["timeoutMs"]
+    const unsupported = unsupportedKeyFailure(options, allowed, "options", "the voice join wait options")
+    if (unsupported) return unsupported
+    const timeoutMs = options.timeoutMs
+    if (timeoutMs !== undefined && !isValidTimeoutMs(timeoutMs))
+        return inputValidationFailure(
+            "timeoutMs",
+            "range",
+            "The option timeoutMs must be an integer from 1 through 2,147,483,647 milliseconds",
+        )
+    return { timeoutMs: timeoutMs ?? defaultVoiceJoinWaitTimeoutMs }
+}
+
+/** Whether a string is a valid Fluxer voice connection ID (1 through 32 well-formed Unicode code points) */
+export function isValidVoiceCacheConnectionId(value: unknown): value is string {
+    if (typeof value !== "string" || value.length === 0 || !value.isWellFormed()) return false
+    // oxlint-disable-next-line typescript/no-misused-spread -- the length limit counts Unicode code points
+    const length = [...value].length
+    return length >= 1 && length <= maxVoiceCacheConnectionIdLength
+}
+
+/** Validate a required voice connection ID for cache lookups */
+export function validateVoiceCacheConnectionId(value: unknown): string | InputValidationFailure {
+    if (typeof value !== "string")
+        return inputValidationFailure("connectionId", "type", "Voice connection IDs must be strings")
+    if (!isValidVoiceCacheConnectionId(value))
+        return inputValidationFailure(
+            "connectionId",
+            "format",
+            `Voice connection IDs must contain 1 through ${maxVoiceCacheConnectionIdLength} well-formed Unicode code points`,
+        )
+    return value
+}
+
+/** Decode READY.rtc_regions into a frozen list of voice regions, or undefined when malformed */
+export function decodeRtcRegions(value: unknown): readonly RtcRegion[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const regions: RtcRegion[] = []
+    for (const item of value as readonly unknown[]) {
+        if (
+            !record(item) ||
+            typeof item.id !== "string" ||
+            item.id.length === 0 ||
+            typeof item.name !== "string" ||
+            item.name.length === 0 ||
+            typeof item.emoji !== "string"
+        )
+            return undefined
+        regions.push(Object.freeze({ id: item.id, name: item.name, emoji: item.emoji }))
+    }
+    return Object.freeze(regions)
 }

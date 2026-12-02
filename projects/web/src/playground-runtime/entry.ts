@@ -10,13 +10,22 @@ import * as fluxerlyTesting from "../../../sdk/dist/testing.js"
 import * as fluxerlyEffect from "../../../sdk/dist/effect.js"
 import * as fluxerlyEffectTesting from "../../../sdk/dist/effect-testing.js"
 import * as Cause from "effect/Cause"
+import * as Console from "effect/Console"
 import * as Context from "effect/Context"
+import * as Data from "effect/Data"
+import * as DateTime from "effect/DateTime"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
 import * as Layer from "effect/Layer"
+import * as Match from "effect/Match"
+import * as Option from "effect/Option"
+import * as Queue from "effect/Queue"
+import * as Ref from "effect/Ref"
 import * as Schedule from "effect/Schedule"
 import * as Scope from "effect/Scope"
+import * as Stream from "effect/Stream"
 import { transform } from "sucrase"
 import type {
     ParentToSandboxMessage,
@@ -37,16 +46,29 @@ import type {
     SandboxValidationError,
 } from "./protocol"
 
-const effectNamespace = Object.freeze({
+const effectModules = Object.freeze({
     Cause,
+    Console,
     Context,
+    Data,
+    DateTime,
     Duration,
     Effect,
     Exit,
+    Fiber,
     Layer,
+    Match,
+    Option,
+    Queue,
+    Ref,
     Schedule,
     Scope,
+    Stream,
 })
+
+const effectModuleAliases: readonly (readonly [string, unknown])[] = Object.entries(effectModules).map(
+    ([name, mod]) => [`effect/${name}`, mod] as const,
+)
 
 const gatewayOpNames: Readonly<Record<number, string>> = {
     0: "DISPATCH",
@@ -61,6 +83,8 @@ const gatewayOpNames: Readonly<Record<number, string>> = {
     10: "HELLO",
     11: "HEARTBEAT_ACK",
     12: "GATEWAY_ERROR",
+    14: "LAZY_REQUEST",
+    28: "FORUM_UNREADS",
 }
 
 const maxConsoleEntriesPerRun = 100
@@ -69,11 +93,14 @@ const maxPrettyJsonChars = 16_384
 
 type DefaultTestBot = fluxerlyTesting.TestBot
 type DefaultTestClient = fluxerlyTesting.TestClient
-type EchoedWireMessage = Omit<fluxerlyTesting.WireMessage, "guild_id">
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 
 interface SandboxTestRest {
     respond(
+        matcher: fluxerlyTesting.TestRequestMatcher,
+        response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
+    ): { remove(): void }
+    respondOnce(
         matcher: fluxerlyTesting.TestRequestMatcher,
         response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
     ): { remove(): void }
@@ -84,33 +111,22 @@ const personaKeys: readonly SandboxPersona[] = ["owner", "moderator", "member", 
 interface RequestMeta {
     readonly status?: number
     readonly faultInjected: boolean
+    readonly handled?: boolean
     readonly responseBody?: string
-    readonly sentMessage?: EchoedWireMessage
-    readonly editedMessage?: EchoedWireMessage
+    readonly sentMessage?: fluxerlyTesting.WireMessage
+    readonly editedMessage?: fluxerlyTesting.WireMessage
     readonly deletedId?: string
     readonly minLogIndex?: number
     readonly completedSeq?: number
 }
 
-interface PersonaFixture {
-    readonly user: fluxerlyTesting.WireUser
-    readonly member?: fluxerlyTesting.WireMember
-    readonly channelId: string
-    readonly guildId?: string
-}
-
-interface ReactionBucket {
-    bot: boolean
-    readonly users: Set<string>
-}
-
 interface SandboxBotState {
     readonly rest: SandboxTestRest
+    readonly world: fluxerlyTesting.TestWorld
     readonly requestMeta: WeakMap<object, RequestMeta>
-    readonly sentMessagesById: Map<string, EchoedWireMessage>
-    readonly reactionsByMessage: Map<string, Map<string, ReactionBucket>>
-    readonly personas: Record<SandboxPersona, PersonaFixture>
+    readonly trackedReactionMessageIds: Set<string>
     readonly usesEchoResponders: boolean
+    readonly worldInstalledByHarness: boolean
     completedSeq: number
 }
 
@@ -245,28 +261,6 @@ function normalizeMessageText(text: string): string {
     return text.replaceAll("\f", "").replaceAll("\u202e", "").trim()
 }
 
-function decodeEmojiSegment(segment: string): string {
-    try {
-        return decodeURIComponent(segment)
-    } catch {
-        return segment
-    }
-}
-
-function echoedEmbed(embed: unknown): unknown {
-    if (typeof embed !== "object" || embed === null) return embed
-    const object = (value: unknown, defaults: object) =>
-        typeof value === "object" && value !== null ? { ...defaults, ...value } : value
-    const { image, thumbnail, fields, ...rest } = embed as Record<string, unknown>
-    return {
-        type: "rich",
-        ...rest,
-        ...(image === undefined ? {} : { image: object(image, { flags: 0 }) }),
-        ...(thumbnail === undefined ? {} : { thumbnail: object(thumbnail, { flags: 0 }) }),
-        ...(Array.isArray(fields) ? { fields: fields.map((field) => object(field, { inline: false })) } : {}),
-    }
-}
-
 function serializeEmbed(raw: unknown): SandboxEmbed | undefined {
     if (typeof raw !== "object" || raw === null) return undefined
     const item = raw as Record<string, unknown>
@@ -296,18 +290,19 @@ function serializeEmbed(raw: unknown): SandboxEmbed | undefined {
 }
 
 function snapshotMessageReactions(state: SandboxBotState, messageId: string): readonly SandboxReaction[] {
-    const map = state.reactionsByMessage.get(messageId)
-    if (!map || map.size === 0) return []
+    const entries = state.world.reactions(messageId)
+    if (entries.length === 0) return []
     const list: SandboxReaction[] = []
-    for (const [emoji, bucket] of map) {
-        const count = (bucket.bot ? 1 : 0) + bucket.users.size
-        if (count <= 0) continue
-        const actors = personaKeys.filter((personaName) => bucket.users.has(state.personas[personaName].user.id))
+    for (const entry of entries) {
+        if (entry.count <= 0) continue
+        const userSet = new Set(entry.userIds)
+        const actors = personaKeys.filter((personaName) => userSet.has(state.world.personas[personaName].user.id))
+        const byUser = entry.userIds.some((id) => id !== state.world.botUser.id)
         list.push({
-            emoji,
-            count,
-            byBot: bucket.bot,
-            byUser: bucket.users.size > 0,
+            emoji: entry.emoji,
+            count: entry.count,
+            byBot: entry.byBot,
+            byUser,
             actors,
         })
     }
@@ -316,43 +311,10 @@ function snapshotMessageReactions(state: SandboxBotState, messageId: string): re
 
 function snapshotAllReactions(state: SandboxBotState): Readonly<Record<string, readonly SandboxReaction[]>> {
     const out: Record<string, readonly SandboxReaction[]> = {}
-    for (const messageId of state.reactionsByMessage.keys()) {
+    for (const messageId of state.trackedReactionMessageIds) {
         out[messageId] = snapshotMessageReactions(state, messageId)
     }
     return out
-}
-
-const botReactionActor = "__bot__"
-
-function mutateReaction(
-    state: SandboxBotState,
-    messageId: string,
-    emoji: string,
-    actor: string,
-    action: "add" | "remove",
-): void {
-    let map = state.reactionsByMessage.get(messageId)
-    if (!map) {
-        if (action === "remove") return
-        map = new Map()
-        state.reactionsByMessage.set(messageId, map)
-    }
-    let bucket = map.get(emoji)
-    if (!bucket) {
-        if (action === "remove") return
-        bucket = { bot: false, users: new Set() }
-        map.set(emoji, bucket)
-    }
-    if (actor === botReactionActor) {
-        bucket.bot = action === "add"
-    } else if (action === "add") {
-        bucket.users.add(actor)
-    } else {
-        bucket.users.delete(actor)
-    }
-    if (!bucket.bot && bucket.users.size === 0) {
-        map.delete(emoji)
-    }
 }
 
 function serializeReply(
@@ -417,6 +379,10 @@ function isMessageSendPath(method: string, path: string): boolean {
 
 function isMessageEditPath(method: string, path: string): boolean {
     return method === "PATCH" && /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path)
+}
+
+function isMessageDeletePath(method: string, path: string): boolean {
+    return method === "DELETE" && /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path)
 }
 
 interface MatchedRestLog {
@@ -657,6 +623,7 @@ async function disposeActive(): Promise<void> {
 }
 
 async function waitForGatewayRecovery(
+    getState: () => string,
     getCounters: () => { readonly resumes: number; readonly reconnects: number },
     beforeResumes: number,
     beforeReconnects: number,
@@ -664,7 +631,9 @@ async function waitForGatewayRecovery(
     const deadline = performance.now() + 4_000
     while (performance.now() < deadline) {
         const current = getCounters()
-        if (current.resumes > beforeResumes || current.reconnects > beforeReconnects) return
+        if ((current.resumes > beforeResumes || current.reconnects > beforeReconnects) && getState() === "Connected") {
+            return
+        }
         await new Promise((resolve) => globalThis.setTimeout(resolve, 40))
     }
 }
@@ -728,77 +697,6 @@ async function waitForBotSettle(
     // Prevent unhandled rejections if the collector pause resolves before a later teardown aborts idle
     void idlePromise.catch(() => {})
     await Promise.race([idlePromise, collectorQuietPromise])
-}
-
-function buildPersonas(fixtures: DefaultTestBot["fixtures"]): {
-    readonly personas: Record<SandboxPersona, PersonaFixture>
-    readonly roles: readonly fluxerlyTesting.WireRole[]
-    readonly botMember: fluxerlyTesting.WireMember
-    readonly dmChannel: Record<string, unknown>
-    readonly guildChannel: fluxerlyTesting.WireChannel
-    readonly guildObj: fluxerlyTesting.WireGuild
-    readonly appObj: Record<string, unknown>
-} {
-    const { guild, channel, user, bot } = fixtures.ids
-    const P = fluxerly.Permissions
-    const basePerms = P.ViewChannel | P.SendMessages | P.ReadMessageHistory | P.AddReactions
-    const modPerms = basePerms | P.KickMembers | P.BanMembers | P.ManageMessages | P.ModerateMembers
-
-    const modRoleId = fixtures.nextId()
-    const botRoleId = fixtures.nextId()
-    const modUserId = fixtures.nextId()
-    const memberUserId = fixtures.nextId()
-    const dmChannelId = fixtures.nextId()
-
-    const ownerUser = fixtures.user({ id: user, username: "owner", global_name: "Owner" })
-    const modUser = fixtures.user({ id: modUserId, username: "moderator", global_name: "Moderator" })
-    const memberUser = fixtures.user({ id: memberUserId, username: "member", global_name: "Member" })
-    const botUser = fixtures.botUser()
-
-    const ownerMember = fixtures.member({ user: ownerUser, roles: [] })
-    const modMember = fixtures.member({ user: modUser, roles: [modRoleId] })
-    const memberMember = fixtures.member({ user: memberUser, roles: [] })
-    const botMember = fixtures.member({ user: botUser, roles: [botRoleId] })
-
-    const everyoneRole = fixtures.role({ id: guild, name: "@everyone", position: 0, permissions: basePerms.toString() })
-    const modRole = fixtures.role({ id: modRoleId, name: "Moderator", position: 2, permissions: modPerms.toString() })
-    const botRole = fixtures.role({ id: botRoleId, name: "Bot", position: 3, permissions: P.Administrator.toString() })
-
-    const guildObj = fixtures.guild({ owner_id: ownerUser.id })
-    const guildChannel = fixtures.channel({ id: channel, guild_id: guild })
-    const dmChannel = {
-        id: dmChannelId,
-        type: 1,
-        recipients: [ownerUser],
-        name: null,
-        icon: null,
-        owner_id: null,
-        last_message_id: null,
-    }
-    const appObj = {
-        id: bot,
-        name: "fluxerly-bot",
-        icon: null,
-        description: "Offline Fluxerly.js sandbox bot",
-        bot_public: true,
-        bot_require_code_grant: false,
-        owner: ownerUser,
-    }
-
-    return {
-        personas: {
-            owner: { user: ownerUser, member: ownerMember, channelId: channel, guildId: guild },
-            moderator: { user: modUser, member: modMember, channelId: channel, guildId: guild },
-            member: { user: memberUser, member: memberMember, channelId: channel, guildId: guild },
-            dm: { user: ownerUser, channelId: dmChannelId },
-        },
-        roles: [everyoneRole, modRole, botRole],
-        botMember,
-        dmChannel,
-        guildChannel,
-        guildObj,
-        appObj,
-    }
 }
 
 const nullBodyStatuses = new Set([204, 205, 304])
@@ -935,276 +833,305 @@ function cloneStaticResponse(response: Response): Response {
     })
 }
 
-function wrapSandboxRest(
-    rest: SandboxTestRest,
+function wrapSandboxRest<R extends SandboxTestRest>(
+    rest: R,
     getLogs: () => readonly unknown[],
     state: SandboxBotState,
-): SandboxTestRest {
-    return Object.freeze({
-        respond(
-            matcher: fluxerlyTesting.TestRequestMatcher,
-            response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
-        ) {
-            // Preserve eager SDK validation on invalid static responses (consumed Response or invalid description)
-            let responder: fluxerlyTesting.TestResponder
-            if (typeof response === "function") {
-                responder = response
-            } else if (response instanceof Response) {
-                if (response.bodyUsed) return rest.respond(matcher, response)
-                responder = () => cloneStaticResponse(response)
-            } else if (isValidTestResponseDescription(response)) {
-                responder = () => response
-            } else {
-                return rest.respond(matcher, response)
+): R {
+    const register = (
+        method: "respond" | "respondOnce",
+        matcher: fluxerlyTesting.TestRequestMatcher,
+        response: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder,
+    ) => {
+        const apply = (nextResponse: fluxerlyTesting.TestResponse | fluxerlyTesting.TestResponder) =>
+            method === "respondOnce" ? rest.respondOnce(matcher, nextResponse) : rest.respond(matcher, nextResponse)
+        // Preserve eager SDK validation on invalid static responses (consumed Response or invalid description)
+        let responder: fluxerlyTesting.TestResponder
+        if (typeof response === "function") {
+            responder = response
+        } else if (response instanceof Response) {
+            if (response.bodyUsed) return apply(response)
+            responder = () => cloneStaticResponse(response)
+        } else if (isValidTestResponseDescription(response)) {
+            responder = () => response
+        } else {
+            return apply(response)
+        }
+        return apply((request) => {
+            const recordCompletion = (
+                result?: unknown,
+                overrideMinLogIndex?: number,
+                extraMeta?: Pick<RequestMeta, "responseBody" | "sentMessage">,
+            ) => {
+                const existing = state.requestMeta.get(request)
+                let resolvedStatus = existing?.status
+                if (resolvedStatus === undefined) {
+                    if (result instanceof Response) {
+                        resolvedStatus = result.status
+                    } else if (typeof result === "object" && result !== null) {
+                        const desc = result as { readonly status?: unknown; readonly body?: unknown }
+                        if (
+                            typeof desc.status === "number" &&
+                            Number.isSafeInteger(desc.status) &&
+                            desc.status >= 200 &&
+                            desc.status <= 599
+                        ) {
+                            resolvedStatus = desc.status
+                        } else if (desc.status === undefined) {
+                            resolvedStatus = desc.body === undefined ? 204 : 200
+                        }
+                    }
+                }
+                const responseBody = existing?.responseBody ?? extraMeta?.responseBody
+                const sentMessage = existing?.sentMessage ?? extraMeta?.sentMessage
+                state.requestMeta.set(request, {
+                    ...(existing ?? { faultInjected: false }),
+                    ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
+                    ...(responseBody !== undefined ? { responseBody } : {}),
+                    ...(sentMessage !== undefined ? { sentMessage } : {}),
+                    minLogIndex: overrideMinLogIndex ?? getLogs().length,
+                    completedSeq: ++state.completedSeq,
+                })
             }
-            return rest.respond(matcher, (request) => {
-                const recordCompletion = (result?: unknown, overrideMinLogIndex?: number) => {
-                    const existing = state.requestMeta.get(request)
-                    let resolvedStatus = existing?.status
-                    if (resolvedStatus === undefined) {
-                        if (result instanceof Response) {
-                            resolvedStatus = result.status
-                        } else if (typeof result === "object" && result !== null) {
-                            const desc = result as { readonly status?: unknown; readonly body?: unknown }
-                            if (
-                                typeof desc.status === "number" &&
-                                Number.isSafeInteger(desc.status) &&
-                                desc.status >= 200 &&
-                                desc.status <= 599
-                            ) {
-                                resolvedStatus = desc.status
-                            } else if (desc.status === undefined) {
-                                resolvedStatus = desc.body === undefined ? 204 : 200
-                            }
-                        }
+            const finalize = (resolved: fluxerlyTesting.TestResponse): fluxerlyTesting.TestResponse => {
+                const headersLogIndex = getLogs().length
+                if (resolved instanceof Response) {
+                    if (resolved.bodyUsed) {
+                        recordCompletion(resolved)
+                        return resolved
                     }
-                    state.requestMeta.set(request, {
-                        ...(existing ?? { faultInjected: false }),
-                        ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
-                        minLogIndex: overrideMinLogIndex ?? getLogs().length,
-                        completedSeq: ++state.completedSeq,
-                    })
+                    return trackResponseBody(resolved, headersLogIndex, (overrideMinLogIndex) =>
+                        recordCompletion(resolved, overrideMinLogIndex),
+                    )
                 }
-                const finalize = (resolved: fluxerlyTesting.TestResponse): fluxerlyTesting.TestResponse => {
-                    const headersLogIndex = getLogs().length
-                    if (resolved instanceof Response) {
-                        if (resolved.bodyUsed) {
-                            recordCompletion(resolved)
-                            return resolved
-                        }
-                        return trackResponseBody(resolved, headersLogIndex, (overrideMinLogIndex) =>
-                            recordCompletion(resolved, overrideMinLogIndex),
-                        )
+                if (isValidTestResponseDescription(resolved)) {
+                    const status = resolved.status ?? (resolved.body === undefined ? 204 : 200)
+                    const bodyText = resolved.body === undefined ? null : JSON.stringify(resolved.body)
+                    const responseBody = resolved.body === undefined ? undefined : safeJsonPretty(resolved.body)
+                    const sentMessage =
+                        isMessageSendPath(request.method, request.path) &&
+                        status >= 200 &&
+                        status < 300 &&
+                        typeof resolved.body === "object" &&
+                        resolved.body !== null &&
+                        typeof (resolved.body as { id?: unknown }).id === "string"
+                            ? (resolved.body as fluxerlyTesting.WireMessage)
+                            : undefined
+                    const extraMeta = {
+                        ...(responseBody !== undefined ? { responseBody } : {}),
+                        ...(sentMessage !== undefined ? { sentMessage } : {}),
                     }
-                    if (isValidTestResponseDescription(resolved)) {
-                        const status = resolved.status ?? (resolved.body === undefined ? 204 : 200)
-                        const bodyText = resolved.body === undefined ? null : JSON.stringify(resolved.body)
-                        const headers =
-                            resolved.body === undefined
-                                ? { ...resolved.headers }
-                                : { "content-type": "application/json", ...resolved.headers }
-                        const wrapped = new Response(bodyText, { status, headers })
-                        return trackResponseBody(wrapped, headersLogIndex, (overrideMinLogIndex) =>
-                            recordCompletion(wrapped, overrideMinLogIndex),
-                        )
-                    }
-                    recordCompletion(resolved)
-                    return resolved
+                    const headers =
+                        resolved.body === undefined
+                            ? { ...resolved.headers }
+                            : { "content-type": "application/json", ...resolved.headers }
+                    const wrapped = new Response(bodyText, { status, headers })
+                    return trackResponseBody(wrapped, headersLogIndex, (overrideMinLogIndex) =>
+                        recordCompletion(wrapped, overrideMinLogIndex, extraMeta),
+                    )
                 }
-                try {
-                    const out = responder(request)
-                    if (
-                        out !== null &&
-                        (typeof out === "object" || typeof out === "function") &&
-                        "then" in out &&
-                        typeof (out as PromiseLike<unknown>).then === "function"
-                    ) {
-                        return (out as Promise<fluxerlyTesting.TestResponse>).then(
-                            (resolved) => {
-                                try {
-                                    return finalize(resolved)
-                                } catch (error) {
-                                    recordCompletion()
-                                    throw error
-                                }
-                            },
-                            (error) => {
+                recordCompletion(resolved)
+                return resolved
+            }
+            try {
+                const out = responder(request)
+                if (
+                    out !== null &&
+                    (typeof out === "object" || typeof out === "function") &&
+                    "then" in out &&
+                    typeof (out as PromiseLike<unknown>).then === "function"
+                ) {
+                    return (out as Promise<fluxerlyTesting.TestResponse>).then(
+                        (resolved) => {
+                            try {
+                                return finalize(resolved)
+                            } catch (error) {
                                 recordCompletion()
                                 throw error
-                            },
-                        )
-                    }
-                    return finalize(out as fluxerlyTesting.TestResponse)
-                } catch (error) {
-                    recordCompletion()
-                    throw error
+                            }
+                        },
+                        (error) => {
+                            recordCompletion()
+                            throw error
+                        },
+                    )
                 }
-            })
-        },
+                return finalize(out as fluxerlyTesting.TestResponse)
+            } catch (error) {
+                recordCompletion()
+                throw error
+            }
+        })
+    }
+    const wrapped: SandboxTestRest = {
+        respond: (matcher, response) => register("respond", matcher, response),
+        respondOnce: (matcher, response) => register("respondOnce", matcher, response),
+    }
+    return Object.freeze(wrapped) as R
+}
+
+const reactionMutationPathPattern = /^\/channels\/[^/]+\/messages\/([^/]+)\/reactions(?:\/|$)/
+const testWorldBrand = Symbol.for("fluxerly.testing.world")
+const supportedWorldOptionKeys = new Set(["fixtures", "guild", "botUser", "roles", "channels", "members", "messages"])
+
+function isTestWorldObject(value: unknown): value is fluxerlyTesting.TestWorld {
+    return typeof value === "object" && value !== null && (value as Record<symbol, unknown>)[testWorldBrand] === true
+}
+
+function recordWorldHandled(state: SandboxBotState, event: fluxerlyTesting.TestWorldHandledEvent): void {
+    const responseBody = event.body === undefined ? undefined : safeJsonPretty(event.body)
+    state.requestMeta.set(event.request, {
+        status: event.status,
+        faultInjected: false,
+        handled: true,
+        ...(responseBody !== undefined ? { responseBody } : {}),
+        ...(event.sentMessage ? { sentMessage: event.sentMessage } : {}),
+        ...(event.editedMessage ? { editedMessage: event.editedMessage } : {}),
+        ...(event.deletedMessageId ? { deletedId: event.deletedMessageId } : {}),
     })
+    if (event.deletedMessageId) {
+        state.trackedReactionMessageIds.delete(event.deletedMessageId)
+        return
+    }
+    if (
+        event.status >= 200 &&
+        event.status < 300 &&
+        (event.request.method === "PUT" || event.request.method === "DELETE")
+    ) {
+        const match = reactionMutationPathPattern.exec(event.request.path)
+        if (match?.[1]) state.trackedReactionMessageIds.add(match[1])
+    }
+}
+
+interface PreparedHarnessWorld {
+    readonly options: Record<string, unknown>
+    readonly state: SandboxBotState
+    readonly realWorld: fluxerlyTesting.TestWorld
+    bindLogs(getLogs: () => readonly unknown[]): void
+}
+
+function prepareHarnessWorldOptions(rawOptions: Record<string, unknown> | undefined): PreparedHarnessWorld | undefined {
+    if (typeof rawOptions !== "object" || rawOptions === null || Array.isArray(rawOptions)) return undefined
+    const rawWorld = rawOptions.world
+    if (rawWorld === undefined || rawWorld === false) return undefined
+    const rawUser = rawOptions.user
+    if (
+        rawUser !== undefined &&
+        (typeof rawUser !== "object" || rawUser === null || typeof (rawUser as { id?: unknown }).id !== "string")
+    ) {
+        return undefined
+    }
+    const botUserOverride = rawUser as fluxerlyTesting.WireUser | undefined
+
+    let realWorld: fluxerlyTesting.TestWorld
+    if (rawWorld === true) {
+        realWorld = fluxerlyTesting.createTestWorld(botUserOverride === undefined ? {} : { botUser: botUserOverride })
+    } else if (isTestWorldObject(rawWorld)) {
+        realWorld = rawWorld
+    } else if (typeof rawWorld === "object" && rawWorld !== null && !Array.isArray(rawWorld)) {
+        const keys = Object.keys(rawWorld)
+        if (keys.some((key) => !supportedWorldOptionKeys.has(key))) return undefined
+        const worldOpts = rawWorld as fluxerlyTesting.TestWorldOptions
+        try {
+            realWorld = fluxerlyTesting.createTestWorld({
+                ...worldOpts,
+                ...(botUserOverride !== undefined && worldOpts.botUser === undefined
+                    ? { botUser: botUserOverride }
+                    : {}),
+            })
+        } catch {
+            return undefined
+        }
+    } else {
+        return undefined
+    }
+
+    let getLogs: () => readonly unknown[] = () => []
+    const state: SandboxBotState = {
+        rest: {
+            respond: () => ({ remove: () => {} }),
+            respondOnce: () => ({ remove: () => {} }),
+        },
+        world: realWorld,
+        requestMeta: new WeakMap<object, RequestMeta>(),
+        trackedReactionMessageIds: new Set<string>(),
+        usesEchoResponders: false,
+        worldInstalledByHarness: true,
+        completedSeq: 0,
+    }
+    const worldWrapper = Object.create(realWorld, {
+        install: {
+            value: (rest: SandboxTestRest, installOptions?: fluxerlyTesting.TestWorldInstallOptions) => {
+                const trackedRest = wrapSandboxRest(rest, () => getLogs(), state)
+                ;(state as { rest: SandboxTestRest }).rest = trackedRest
+                return realWorld.install(rest as unknown as fluxerlyTesting.TestWorldRestTarget, {
+                    ...installOptions,
+                    onHandled: (event) => {
+                        recordWorldHandled(state, event)
+                        installOptions?.onHandled?.(event)
+                    },
+                })
+            },
+            enumerable: true,
+        },
+    }) as fluxerlyTesting.TestWorld
+
+    return {
+        options: { ...rawOptions, world: worldWrapper },
+        state,
+        realWorld,
+        bindLogs: (fn) => {
+            getLogs = fn
+        },
+    }
+}
+
+function findTrackedState(
+    value: unknown,
+    trackedStates: WeakMap<object, SandboxBotState>,
+): SandboxBotState | undefined {
+    let current: unknown = value
+    while (typeof current === "object" && current !== null) {
+        const found = trackedStates.get(current)
+        if (found) return found
+        current = Object.getPrototypeOf(current)
+    }
+    return undefined
 }
 
 function installDefaultSandboxFixtures(
     target: {
         readonly fixtures: DefaultTestBot["fixtures"]
         readonly rest: SandboxTestRest
+        readonly world?: fluxerlyTesting.TestWorld
         logs(): readonly unknown[]
     },
     options: { readonly installEchoResponders?: boolean } = {},
 ): SandboxBotState {
     const requestMeta = new WeakMap<object, RequestMeta>()
-    const sentMessagesById = new Map<string, EchoedWireMessage>()
-    const reactionsByMessage = new Map<string, Map<string, ReactionBucket>>()
-    const { guild, channel, bot } = target.fixtures.ids
-    const built = buildPersonas(target.fixtures)
-    const { personas, roles, botMember, dmChannel, guildChannel, guildObj, appObj } = built
+    const trackedReactionMessageIds = new Set<string>()
+    const worldInstalledByHarness = target.world !== undefined
+    const world = target.world ?? fluxerlyTesting.createTestWorld({ fixtures: target.fixtures })
+    const statefulMessages = options.installEchoResponders === true && !worldInstalledByHarness
 
     const state: SandboxBotState = {
         rest: target.rest,
+        world,
         requestMeta,
-        sentMessagesById,
-        reactionsByMessage,
-        personas,
-        usesEchoResponders: options.installEchoResponders === true,
+        trackedReactionMessageIds,
+        usesEchoResponders: statefulMessages,
+        worldInstalledByHarness,
         completedSeq: 0,
     }
     const trackedRest = wrapSandboxRest(target.rest, () => target.logs(), state)
     ;(state as { rest: SandboxTestRest }).rest = trackedRest
 
-    const respondFixture = (matcher: string, body: unknown, status = 200) => {
-        const pretty = body === undefined ? undefined : safeJsonPretty(body)
-        trackedRest.respond(matcher, (request) => {
-            requestMeta.set(request, {
-                status,
-                faultInjected: false,
-                ...(pretty !== undefined ? { responseBody: pretty } : {}),
-            })
-            return body === undefined ? { status } : { status, body }
-        })
-    }
-
-    respondFixture(`GET /guilds/${guild}`, guildObj)
-    respondFixture(`GET /guilds/${guild}/members/${personas.owner.user.id}`, personas.owner.member)
-    respondFixture(`GET /guilds/${guild}/members/${personas.moderator.user.id}`, personas.moderator.member)
-    respondFixture(`GET /guilds/${guild}/members/${personas.member.user.id}`, personas.member.member)
-    respondFixture(`GET /guilds/${guild}/members/${bot}`, botMember)
-    respondFixture(`GET /guilds/${guild}/roles`, roles)
-    respondFixture(`GET /channels/${channel}`, guildChannel)
-    respondFixture(`GET /channels/${personas.dm.channelId}`, dmChannel)
-    respondFixture(`GET /users/${personas.owner.user.id}`, personas.owner.user)
-    respondFixture(`GET /users/${personas.moderator.user.id}`, personas.moderator.user)
-    respondFixture(`GET /users/${personas.member.user.id}`, personas.member.user)
-    respondFixture("GET /users/@me", target.fixtures.botUser())
-    respondFixture("GET /oauth2/applications/@me", appObj)
-
-    // Default 204 reaction and message-delete responders installed before user/fault routes so overrides still win
-    trackedRest.respond("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
-        const [, , , , messageId, , rawEmoji] = request.path.split("/")
-        if (messageId && rawEmoji)
-            mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "add")
-        requestMeta.set(request, { status: 204, faultInjected: false })
-        return { status: 204 }
-    })
-    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
-        const [, , , , messageId, , rawEmoji] = request.path.split("/")
-        if (messageId && rawEmoji)
-            mutateReaction(state, messageId, decodeEmojiSegment(rawEmoji), botReactionActor, "remove")
-        requestMeta.set(request, { status: 204, faultInjected: false })
-        return { status: 204 }
-    })
-    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request) => {
-        const [, , , , messageId, , rawEmoji, userId] = request.path.split("/")
-        if (messageId && rawEmoji && userId) {
-            mutateReaction(
-                state,
-                messageId,
-                decodeEmojiSegment(rawEmoji),
-                userId === "@me" || userId === bot ? botReactionActor : userId,
-                "remove",
-            )
-        }
-        requestMeta.set(request, { status: 204, faultInjected: false })
-        return { status: 204 }
-    })
-    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji", (request) => {
-        const [, , , , messageId, , rawEmoji] = request.path.split("/")
-        if (messageId && rawEmoji) state.reactionsByMessage.get(messageId)?.delete(decodeEmojiSegment(rawEmoji))
-        requestMeta.set(request, { status: 204, faultInjected: false })
-        return { status: 204 }
-    })
-    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId/reactions", (request) => {
-        const [, , , , messageId] = request.path.split("/")
-        if (messageId) state.reactionsByMessage.get(messageId)?.clear()
-        requestMeta.set(request, { status: 204, faultInjected: false })
-        return { status: 204 }
-    })
-    trackedRest.respond("DELETE /channels/:channelId/messages/:messageId", (request) => {
-        const [, , , , messageId] = request.path.split("/")
-        if (messageId) {
-            state.sentMessagesById.delete(messageId)
-            state.reactionsByMessage.delete(messageId)
-        }
-        requestMeta.set(request, { status: 204, faultInjected: false, ...(messageId ? { deletedId: messageId } : {}) })
-        return { status: 204 }
-    })
-
-    if (options.installEchoResponders) {
-        const botAuthor = target.fixtures.botUser()
-        trackedRest.respond("POST /channels/:channelId/messages", (request) => {
-            const [, , channelId] = request.path.split("/")
-            const body =
-                typeof request.body === "object" && request.body !== null
-                    ? (request.body as Record<string, unknown>)
-                    : {}
-            const { guild_id: _, ...message } = target.fixtures.message({
-                id: target.fixtures.nextId(),
-                channel_id: channelId!,
-                author: botAuthor,
-                content: typeof body.content === "string" ? normalizeMessageText(body.content) : "",
-                embeds: Array.isArray(body.embeds) ? body.embeds.map(echoedEmbed) : [],
-                flags: typeof body.flags === "number" ? body.flags : 0,
-                tts: body.tts === true,
-                edited_timestamp: null,
-            })
-            const id = String(message.id)
-            sentMessagesById.set(id, message)
-            const responseBody = safeJsonPretty(message)
-            requestMeta.set(request, { status: 200, faultInjected: false, responseBody, sentMessage: message })
-            return { status: 200, body: message }
-        })
-
-        trackedRest.respond("PATCH /channels/:channelId/messages/:messageId", (request) => {
-            const [, , channelId, , messageId] = request.path.split("/")
-            const body =
-                typeof request.body === "object" && request.body !== null
-                    ? (request.body as Record<string, unknown>)
-                    : {}
-            const previous = messageId ? sentMessagesById.get(messageId) : undefined
-            const nextContent =
-                typeof body.content === "string"
-                    ? normalizeMessageText(body.content)
-                    : typeof previous?.content === "string"
-                      ? previous.content
-                      : ""
-            const nextEmbeds = Array.isArray(body.embeds)
-                ? body.embeds.map(echoedEmbed)
-                : Array.isArray(previous?.embeds)
-                  ? previous.embeds
-                  : []
-            const { guild_id: _, ...message } = target.fixtures.message({
-                id: messageId!,
-                channel_id: channelId!,
-                author: botAuthor,
-                content: nextContent,
-                embeds: nextEmbeds,
-                flags: typeof body.flags === "number" ? body.flags : 0,
-                tts: body.tts === true,
-                edited_timestamp: new Date().toISOString(),
-            })
-            if (messageId) sentMessagesById.set(messageId, message)
-            const responseBody = safeJsonPretty(message)
-            requestMeta.set(request, { status: 200, faultInjected: false, responseBody, editedMessage: message })
-            return { status: 200, body: message }
+    // When TestHarness already created and installed TestWorld routes (e.g. createTestBot({ world: true })),
+    // avoid double-installing the 21 routes on top of the harness's registrations
+    if (!worldInstalledByHarness) {
+        world.install(target.rest, {
+            statefulMessages,
+            onHandled: (event) => recordWorldHandled(state, event),
         })
     }
 
@@ -1225,8 +1152,35 @@ function collectTurnDelta(
     for (const item of slice) {
         const req = item as Record<string, unknown>
         const meta = state.requestMeta.get(req)
+        const isHttpFailure = meta?.status !== undefined && (meta.status < 200 || meta.status >= 300)
         if (meta?.sentMessage) {
             replies.push(serializeReply(meta.sentMessage, botName, state, requestLogs?.get(req)?.requestId))
+        } else if (
+            !state.usesEchoResponders &&
+            !meta?.handled &&
+            !isHttpFailure &&
+            fallbackReplies === undefined &&
+            req.matched === false &&
+            typeof req.method === "string" &&
+            typeof req.path === "string" &&
+            isMessageSendPath(req.method, req.path)
+        ) {
+            const [, , channelId] = req.path.split("/")
+            const body =
+                typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
+            replies.push(
+                serializeReply(
+                    {
+                        id: state.world.fixtures.nextId(),
+                        ...(channelId ? { channel_id: channelId } : {}),
+                        content: typeof body.content === "string" ? normalizeMessageText(body.content) : "",
+                        embeds: Array.isArray(body.embeds) ? body.embeds : [],
+                    },
+                    botName,
+                    state,
+                    requestLogs?.get(req)?.requestId,
+                ),
+            )
         }
         if (meta?.editedMessage) {
             const edited = meta.editedMessage
@@ -1241,26 +1195,65 @@ function collectTurnDelta(
             })
         } else if (
             !state.usesEchoResponders &&
+            !meta?.handled &&
+            !isHttpFailure &&
             typeof req.method === "string" &&
             typeof req.path === "string" &&
             isMessageEditPath(req.method, req.path)
         ) {
             const [, , channelId, , messageId] = req.path.split("/")
-            const body = typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
-            if (messageId) {
-                const embeds = Array.isArray(body.embeds)
-                    ? body.embeds.map(serializeEmbed).filter((embed): embed is SandboxEmbed => embed !== undefined)
-                    : undefined
+            const stored = messageId ? state.world.messages.get(messageId) : undefined
+            if (stored) {
+                const embeds = Array.isArray(stored.embeds)
+                    ? stored.embeds.map(serializeEmbed).filter((embed): embed is SandboxEmbed => embed !== undefined)
+                    : []
                 edits.push({
-                    id: messageId,
-                    ...(channelId ? { channelId } : {}),
-                    ...(typeof body.content === "string" ? { content: normalizeMessageText(body.content) } : {}),
-                    ...(embeds !== undefined ? { embeds } : {}),
+                    id: String(stored.id),
+                    ...(typeof stored.channel_id === "string" ? { channelId: stored.channel_id } : {}),
+                    content: typeof stored.content === "string" ? stored.content : "",
+                    embeds,
                 })
+            } else {
+                const body =
+                    typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
+                if (messageId) {
+                    const embeds = Array.isArray(body.embeds)
+                        ? body.embeds.map(serializeEmbed).filter((embed): embed is SandboxEmbed => embed !== undefined)
+                        : undefined
+                    edits.push({
+                        id: messageId,
+                        ...(channelId ? { channelId } : {}),
+                        ...(typeof body.content === "string" ? { content: normalizeMessageText(body.content) } : {}),
+                        ...(embeds !== undefined ? { embeds } : {}),
+                    })
+                }
             }
         }
         if (meta?.deletedId) {
             deletedIds.push(meta.deletedId)
+        } else if (
+            !state.usesEchoResponders &&
+            !meta?.handled &&
+            !isHttpFailure &&
+            typeof req.method === "string" &&
+            typeof req.path === "string" &&
+            isMessageDeletePath(req.method, req.path)
+        ) {
+            const [, , , , messageId] = req.path.split("/")
+            if (messageId) {
+                deletedIds.push(messageId)
+                state.trackedReactionMessageIds.delete(messageId)
+            }
+        }
+        if (
+            !state.usesEchoResponders &&
+            !meta?.handled &&
+            !isHttpFailure &&
+            (req.method === "PUT" || req.method === "DELETE") &&
+            typeof req.path === "string"
+        ) {
+            const match = reactionMutationPathPattern.exec(req.path)
+            if (match?.[1]) state.trackedReactionMessageIds.add(match[1])
         }
     }
 
@@ -1273,17 +1266,31 @@ function collectTurnDelta(
     }
 }
 
+function stripMessageMemberFields(
+    member: fluxerlyTesting.WireMember,
+): Omit<fluxerlyTesting.WireMember, "guild_id" | "user"> {
+    const { guild_id: _, user: __, ...rest } = member
+    return rest
+}
+
 function buildPersonaMessageOverrides(state: SandboxBotState, persona: SandboxPersona): Record<string, unknown> {
-    const target = state.personas[persona] ?? state.personas.owner
+    const target = state.world.personas[persona] ?? state.world.personas.owner
     return {
         author: target.user,
         channel_id: target.channelId,
         guild_id: target.guildId,
+        ...(target.member !== undefined ? { member: stripMessageMemberFields(target.member) } : {}),
     }
 }
 
-function buildReactionEmojiWire(emoji: string): { readonly name: string; readonly id?: string } {
-    const customMatch = /^([A-Za-z0-9_-]{1,32}):(\d+)$/.exec(emoji)
+function buildReactionEmojiWire(emoji: string): {
+    readonly name: string
+    readonly id?: string
+    readonly animated?: boolean
+} {
+    const markupMatch = /^<(a)?:([A-Za-z0-9_-]{1,32}):(\d+)>$/.exec(emoji.trim())
+    if (markupMatch) return { name: markupMatch[2]!, id: markupMatch[3]!, animated: markupMatch[1] === "a" }
+    const customMatch = /^([A-Za-z0-9_-]{1,32}):(\d+)$/.exec(emoji.trim())
     if (customMatch) return { name: customMatch[1]!, id: customMatch[2]! }
     return { name: emoji }
 }
@@ -1319,6 +1326,7 @@ function snapshotBotDiagnostics(bot: {
 
 interface SandboxTestBotLike {
     readonly client: {
+        readonly state: string
         diagnostics(): {
             readonly rest: {
                 readonly activeRequests: number
@@ -1358,7 +1366,11 @@ function createBotHandle(adapter: {
     idle(timeoutMs: number): Promise<void>
     disconnect(code: number): Promise<void> | void
     dispose(): Promise<void>
-    sayFallback?(content: string, overrides: Record<string, unknown>): Promise<readonly unknown[]>
+    sayFallback?(
+        content: string,
+        overrides: Record<string, unknown>,
+        persona: SandboxPersona,
+    ): Promise<readonly unknown[]>
 }): ActiveBotHandle {
     const { bot, state } = adapter
     const botName = bot.fixtures.botUser().username ?? "fluxerly-bot"
@@ -1375,7 +1387,15 @@ function createBotHandle(adapter: {
             const beforeReqs = bot.requests().length
             const overrides = buildPersonaMessageOverrides(state, persona)
             if (state.usesEchoResponders || !adapter.sayFallback) {
-                const wireMsg = bot.fixtures.message({ ...overrides, content: normalizeMessageText(content) })
+                const rawMsg = bot.fixtures.message({ ...overrides, content: normalizeMessageText(content) })
+                const wireMsg =
+                    rawMsg.guild_id === undefined
+                        ? (() => {
+                              const { guild_id: _, ...dmMessage } = rawMsg
+                              return dmMessage
+                          })()
+                        : rawMsg
+                state.world.messages.set(wireMsg.id, wireMsg)
                 await adapter.emit("MESSAGE_CREATE", wireMsg)
                 await waitForBotSettle(
                     () => adapter.idle(8_000),
@@ -1386,16 +1406,21 @@ function createBotHandle(adapter: {
                 return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
             }
             const beforeSendCount = countSends()
-            const rawReplies = await adapter.sayFallback(content, overrides)
+            const rawReplies = await adapter.sayFallback(content, overrides, persona)
             const allReqs = bot.requests()
             const slice = allReqs.slice(beforeReqs)
             const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
-            const acceptedSendRequestIds = slice
-                .filter((req) => isMessageSendPath(req.method, req.path))
-                .filter((_req, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
+            const sendRequests = slice.filter((req) => isMessageSendPath(req.method, req.path))
+            const isFailedSend = (req: object | undefined, offset: number) => {
+                if (rejectedSendIndexes.has(beforeSendCount + offset)) return true
+                const status = req ? state.requestMeta.get(req)?.status : undefined
+                return status !== undefined && (status < 200 || status >= 300)
+            }
+            const acceptedSendRequestIds = sendRequests
+                .filter((req, offset) => !isFailedSend(req, offset))
                 .map((req) => logMatches.get(req)?.requestId)
             const fallbackReplies = rawReplies
-                .filter((_message, offset) => !rejectedSendIndexes.has(beforeSendCount + offset))
+                .filter((_message, offset) => !isFailedSend(sendRequests[offset], offset))
                 .map((message, idx) => serializeReply(message, botName, state, acceptedSendRequestIds[idx]))
             return collectTurnDelta(slice, botName, state, logMatches, fallbackReplies)
         },
@@ -1407,20 +1432,25 @@ function createBotHandle(adapter: {
             persona: SandboxPersona,
         ) {
             const beforeReqs = bot.requests().length
-            const target = state.personas[persona] ?? state.personas.owner
-            const resolvedChannelId = channelId ?? target.channelId
-            const inDm = resolvedChannelId === state.personas.dm.channelId || target.guildId === undefined
-            mutateReaction(state, messageId, emoji, target.user.id, action)
+            const target = state.world.personas[persona] ?? state.world.personas.owner
+            const storedMessage = state.world.messages.get(messageId)
+            const resolvedChannelId = channelId ?? storedMessage?.channel_id ?? target.channelId
+            const inDm = state.world.dmChannels.has(resolvedChannelId)
+            const resolvedGuildId = inDm ? undefined : (storedMessage?.guild_id ?? target.guildId ?? state.world.guild.id)
+            const resolvedMember =
+                resolvedGuildId === undefined ? undefined : (target.member ?? state.world.members.get(target.user.id))
             const eventType = action === "add" ? "MESSAGE_REACTION_ADD" : "MESSAGE_REACTION_REMOVE"
             await adapter.emit(eventType, {
                 user_id: target.user.id,
                 channel_id: resolvedChannelId,
                 message_id: messageId,
                 emoji: buildReactionEmojiWire(emoji),
-                ...(!inDm && target.guildId
-                    ? { guild_id: target.guildId, ...(target.member ? { member: target.member } : {}) }
+                ...(resolvedGuildId !== undefined
+                    ? { guild_id: resolvedGuildId, ...(resolvedMember ? { member: resolvedMember } : {}) }
                     : {}),
             })
+            state.trackedReactionMessageIds.add(messageId)
+            state.world.recordReaction(messageId, emoji, target.user.id, action)
             await waitForBotSettle(
                 () => adapter.idle(8_000),
                 () => snapshotBotDiagnostics(bot),
@@ -1432,7 +1462,12 @@ function createBotHandle(adapter: {
         async disconnect() {
             const before = bot.counters()
             await adapter.disconnect(4000)
-            await waitForGatewayRecovery(() => bot.counters(), before.resumes, before.reconnects)
+            await waitForGatewayRecovery(
+                () => bot.client.state,
+                () => bot.counters(),
+                before.resumes,
+                before.reconnects,
+            )
             await adapter.idle(5_000)
         },
         telemetry() {
@@ -1469,7 +1504,10 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
             bot.disconnect({ code })
         },
         dispose: () => bot.shutdown(),
-        sayFallback: (content, overrides) => bot.say(content, { message: overrides, timeoutMs: 8_000 }),
+        sayFallback: (content, overrides, persona) =>
+            state.worldInstalledByHarness
+                ? bot.say(content, { persona, timeoutMs: 8_000 })
+                : bot.say(content, { message: overrides, timeoutMs: 8_000 }),
     })
 }
 
@@ -1503,6 +1541,12 @@ async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBo
             idle: (timeoutMs) => Effect.runPromise(bot.idle({ timeoutMs })),
             disconnect: (code) => Effect.runPromise(bot.disconnect({ code })),
             dispose: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+            sayFallback: (content, overrides, persona) =>
+                Effect.runPromise(
+                    state.worldInstalledByHarness
+                        ? bot.say(content, { persona, timeoutMs: 8_000 })
+                        : bot.say(content, { message: overrides, timeoutMs: 8_000 }),
+                ),
         })
     } catch (error) {
         await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => {})
@@ -1625,25 +1669,51 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         }) as unknown as typeof fluxerlyEffect.runBot,
     })
 
+    const wrapCreatedTestHarness = <T extends DefaultTestClient>(
+        bot: T,
+        prepared: PreparedHarnessWorld | undefined,
+    ): T => {
+        let state: SandboxBotState
+        if (prepared) {
+            prepared.bindLogs(() => bot.logs())
+            state = prepared.state
+        } else {
+            state = installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+        }
+        const wrapped = Object.freeze(
+            Object.defineProperties(
+                {},
+                {
+                    ...Object.getOwnPropertyDescriptors(bot),
+                    rest: { value: state.rest, enumerable: true, configurable: false, writable: false },
+                    ...(prepared
+                        ? { world: { value: prepared.realWorld, enumerable: true, configurable: false, writable: false } }
+                        : {}),
+                },
+            ),
+        ) as T
+        trackedStates.set(bot, state)
+        trackedStates.set(wrapped, state)
+        trackedBots.push(bot as unknown as DefaultTestBot)
+        return wrapped
+    }
+
     const sandboxTesting = Object.freeze({
         ...fluxerlyTesting,
         createTestBot: ((options: Record<string, unknown> | undefined) => {
-            const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options ?? {}) as never)
-            const state = installDefaultSandboxFixtures(bot, { installEchoResponders: false })
-            const wrapped = Object.freeze(
-                Object.defineProperties(
-                    {},
-                    {
-                        ...Object.getOwnPropertyDescriptors(bot),
-                        rest: { value: state.rest, enumerable: true, configurable: false, writable: false },
-                    },
-                ),
-            ) as DefaultTestBot
-            trackedStates.set(bot, state)
-            trackedStates.set(wrapped, state)
-            trackedBots.push(bot)
-            return wrapped
+            const prepared = prepareHarnessWorldOptions(options)
+            const bot = fluxerlyTesting.createTestBot<undefined>(
+                withDebugLogging(prepared?.options ?? options ?? {}) as never,
+            )
+            return wrapCreatedTestHarness(bot, prepared)
         }) as unknown as typeof fluxerlyTesting.createTestBot,
+        createTestClient: ((options: Record<string, unknown> | undefined) => {
+            const prepared = prepareHarnessWorldOptions(options)
+            const client = fluxerlyTesting.createTestClient<undefined>(
+                withDebugLogging(prepared?.options ?? options ?? {}) as never,
+            )
+            return wrapCreatedTestHarness(client, prepared)
+        }) as unknown as typeof fluxerlyTesting.createTestClient,
     })
 
     const nodeTestRunner = createNodeTestRunner((level, text) => emitConsole(level, [text], runId))
@@ -1653,15 +1723,8 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         ["@neontechspace/fluxerly/testing", sandboxTesting as unknown],
         ["@neontechspace/fluxerly/effect", sandboxFluxerlyEffect as unknown],
         ["@neontechspace/fluxerly/effect/testing", fluxerlyEffectTesting as unknown],
-        ["effect", effectNamespace],
-        ["effect/Effect", Effect],
-        ["effect/Cause", Cause],
-        ["effect/Context", Context],
-        ["effect/Duration", Duration],
-        ["effect/Exit", Exit],
-        ["effect/Layer", Layer],
-        ["effect/Schedule", Schedule],
-        ["effect/Scope", Scope],
+        ["effect", effectModules],
+        ...effectModuleAliases,
         ["node:timers/promises", nodeTimersPromises],
         ["node:assert/strict", nodeAssertStrictModule],
         ["node:assert", nodeAssertStrictModule],
@@ -1716,7 +1779,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         const candidate = mod.exports.default ?? mod.exports.bot
         if (isTestClientLike(candidate)) {
             await candidate.ready()
-            nextHandle = wrapDefaultTestBot(candidate as DefaultTestBot, trackedStates.get(candidate))
+            nextHandle = wrapDefaultTestBot(candidate as DefaultTestBot, findTrackedState(candidate, trackedStates))
         } else if (isBotConfigLike(candidate)) {
             const hasEffectSourceImport =
                 /\b(?:from\s*|import\s*\()["'](?:effect(?:\/[^"']*)?|@neontechspace\/fluxerly\/effect(?:\/[^"']*)?)["']/.test(
@@ -1930,8 +1993,7 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
         }
 
         activeFault?.route.remove()
-        const route = handle.rest.respond("POST /channels/:id/messages", (request) => {
-            route.remove()
+        const route = handle.rest.respondOnce("POST /channels/:id/messages", (request) => {
             if (activeFault?.route === route) activeFault = undefined
             // Use the unsliced REST count so rejected indexes stay aligned with say() after 80+ requests
             const sendCount = handle.totalSendCount()

@@ -112,6 +112,9 @@ const oauthErrors = [
 const responseFields = ["body", "status", "tooMany", "order", "channelMismatch", "idMismatch", "targetMismatch", "id"]
 
 test("code catalogue meanings and actions follow the wording rules", () => {
+    expect(errorCodes["attachment.<reason>"].meaning).toMatch(/^An attachment URL refresh request failed\./)
+    expect(errorCodes["oauth.<reason>"].meaning).toMatch(/^An OAuth request failed\./)
+    expect(errorCodes["user.<reason>"].meaning).toMatch(/^A user request failed\./)
     expect(
         problemsIn([
             ...Object.entries(operationReasonMeanings).map(([reason, text]) => [`reason ${reason}`, text] as const),

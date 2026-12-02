@@ -1366,7 +1366,7 @@ async function main() {
                         "CHANGELOG.md",
                     ].includes(file) ||
                     file.startsWith("dist/") ||
-                    file.startsWith("examples/starter/") ||
+                    file.startsWith("examples/") ||
                     file.startsWith("src/"),
             ),
         )
@@ -1376,10 +1376,18 @@ async function main() {
         assert.ok(files.includes("LICENSE"))
         assert.ok(files.includes("esm-only.cjs"))
         assert.ok(!files.includes("AGENTS.md"), "Contributor instructions must not ship as consumer guidance")
+        const expectedExampleFiles = [
+            ...["bot-effect.ts", "bot.js", "bot.ts"].map((file) => `examples/starter/${file}`),
+            ...["moderation", "reaction-roles", "small-bot", "tickets", "welcome"].flatMap((folder) =>
+                ["bot-effect.test.ts", "bot-effect.ts", "bot.js", "bot.test.js", "bot.test.ts", "bot.ts"].map(
+                    (file) => `examples/${folder}/${file}`,
+                ),
+            ),
+        ].toSorted()
         assert.deepEqual(
-            files.filter((file) => file.startsWith("examples/starter/")).toSorted(),
-            ["bot-effect.ts", "bot.js", "bot.ts"].map((file) => `examples/starter/${file}`),
-            "The package must ship only the standalone bot examples",
+            files.filter((file) => file.startsWith("examples/")).toSorted(),
+            expectedExampleFiles,
+            "The package must ship only the documented bot examples",
         )
 
         // Consumer fixtures import ../hosted-discovery.mjs, which resolves only in this packed layout

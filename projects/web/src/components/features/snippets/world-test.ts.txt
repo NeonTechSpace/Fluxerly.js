@@ -1,0 +1,38 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+import { botOptions } from "./bot-options.ts"
+
+test("personas, reactions, one-shot faults and gateway commands", async () => {
+    const world = createTestWorld()
+    await using bot = createTestBot({ ...botOptions, world })
+    await bot.ready()
+
+    const [reply] = await bot.say("!ping", { persona: "member" })
+    assert.ok(reply)
+    await bot.react(reply, "👍", { persona: "moderator" })
+
+    // Fail only the next message send with 429, then let the retry succeed
+    const rateLimited = bot.rest.respondOnce("POST /channels/:id/messages", {
+        status: 429,
+        headers: { "retry-after": "0.05" },
+        body: { code: "RATE_LIMITED", message: "Slow down", retry_after: 0.05 },
+    })
+
+    const replies = await bot.say("!ping", { persona: "owner" })
+    assert.deepEqual(bot.failures(), [])
+    assert.equal(rateLimited.requests().length, 1)
+    assert.equal(replies.at(-1)?.content, "Pong!")
+
+    // Answer outgoing opcode 4 voice join commands from the fake gateway
+    bot.gateway.onCommand(4, (_command, controls) => {
+        controls.emitGatewayError({ code: "VOICE_CHANNEL_FULL", message: "Voice channel is full" })
+    })
+
+    const joined = await bot.client.voice.joinAndWait({
+        guildId: world.guild.id,
+        channelId: world.channel.id,
+    })
+    assert.equal(joined.isErr(), true)
+    if (joined.isErr()) assert.equal(joined.error._tag, "VoiceError")
+})

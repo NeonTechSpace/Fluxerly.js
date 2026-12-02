@@ -14,7 +14,7 @@ General vouching needs public PR creation because the workflow checks submission
 collaborator-only PR access would stop vouched contributors from submitting. Normal branch review and merge requirements
 always apply
 
-The [Ideas form](/.github/DISCUSSION_TEMPLATE/ideas.yml) matches the `ideas` Discussions category. Q&A uses the normal discussion editor
+The [Ideas form](/.github/DISCUSSION_TEMPLATE/ideas.yml) matches the `ideas` Discussions category, and Q&A uses the normal discussion editor. Issue reporting uses the [SDK bug](/.github/ISSUE_TEMPLATE/bug_report.yml), [documentation](/.github/ISSUE_TEMPLATE/documentation.yml) and [triage report](/.github/ISSUE_TEMPLATE/via-triage.yml) forms
 
 ## Permission commands
 
@@ -45,14 +45,9 @@ Full issue URLs and standalone `Fixes`, `Closes`, or `Resolves` references also
 work. Quoted text, fenced code, hidden instructions, and cross-repository links
 do not count
 
-Closing an issue suspends its grants and causes open PRs to be checked again.
-Reopening restores those grants until explicitly revoked. Removing general trust
-does not remove separate issue grants. Authors without write access cannot
-reopen a PR or issue that the workflow closed. When it is edited and the edited
-version passes, the workflow reopens it. This applies only when the
-latest closure came from the workflow with its explanation comment, so a
-maintainer's own closure is never undone. Other closed PRs are never reopened
-automatically. `/recheck` refreshes an open PR
+- Issue closure and trust changes: Closing an issue suspends its grants and causes open PRs to be checked again, while reopening restores those grants until explicitly revoked. Removing general trust does not remove separate issue grants
+- Automatic reopening: Authors without write access cannot reopen a PR or issue that the workflow closed. When it is edited and the edited version passes, the workflow reopens it only when the latest closure came from the workflow with its explanation comment, so a maintainer's own closure is never undone. Other closed PRs are never reopened automatically
+- Manual refresh: Posting `/recheck` refreshes an open PR
 
 Permission permits submission, not feature scope or merging. Maintainers record
 approved feature direction and scope separately, using `scope:approved` as a
@@ -67,8 +62,9 @@ on issues. These labels display permission records and never grant authority
 
 The `help wanted` and `good first issue` labels identify suitable work. Implementation
 still requires permission. The `needs-triage`, `needs-info`, and `confirmed` labels
-describe review progress. The `out-of-scope`, `not-planned`, and `duplicate` labels
-explain disposition.
+describe review progress, and `via-triage` marks issues drafted with `fluxerly triage`
+through the [triage report](/.github/ISSUE_TEMPLATE/via-triage.yml) form. The
+`out-of-scope`, `not-planned`, and `duplicate` labels explain disposition.
 Release targeting belongs in milestones and exact version fields
 
 The `keep-open` label is a maintainer override. While it is present, neither the
@@ -96,11 +92,13 @@ never re-checks their models, so a list change cannot close existing work
 
 ## Checks and recovery
 
-From the repository root, run:
+From [projects/](/projects/), run:
 
 ```sh
-node --test .github/tests/*.test.mjs
+pnpm check:contributions
 ```
+
+This runs `.github/tests/*.test.mjs` under the offline Fluxer network guard (equivalent to `node --import ./scripts/no-fluxer-network.mjs --test ../.github/tests/*.test.mjs`)
 
 The [aggregate check](/docs/REPOSITORY.md#development-checks) also runs these tests.
 CI checks the contribution behavior and workflow syntax. The privileged workflow

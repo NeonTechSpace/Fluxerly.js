@@ -18,10 +18,11 @@ import * as Redacted from "effect/Redacted"
 import { ConnectionError } from "#sdk/errors"
 import { TransportError } from "../effect-failures.js"
 import type { ClientLogger } from "../logging.js"
-import type { GatewayPresenceMemberSubscriptions, GatewayPresenceUpdate } from "../presence.js"
-import { Opcode, opcodeName } from "../protocol/gateway.js"
+import type { GatewayGuildSubscriptions, GatewayPresenceUpdate } from "../presence.js"
+import { CloseCode, Opcode, opcodeName } from "../protocol/gateway.js"
 import { SocketState, type GatewaySocket } from "../transport/index.js"
 import type { Session } from "./session.js"
+import { ZstdCodecError, type ZstdCodec } from "./zstd.js"
 
 /** Paced sends one session may make in any rolling commandWindowMs window, leaving 100 of Fluxer's 600 for control */
 const applicationCommandBudget = 500
@@ -30,12 +31,24 @@ const commandWindowMs = 60_000
 /** Most gateway.send commands one socket holds while they wait for the pacing budget */
 const maxPendingApplicationCommands = 500
 
-/** Send one command. Failures are reported through the session, never thrown. Returns whether the socket took the frame */
-export type SendCommand = (op: number, d: unknown) => boolean
+/**
+ * Send one command. Failures are reported through the session, never thrown.
+ * Calls settled once the socket takes or rejects the frame, synchronously for uncompressed sockets and after
+ * compression for zstd-stream sockets. When isCancelled returns true before the frame reaches the socket, the send is
+ * skipped and settled receives false. Returns whether the command was accepted for sending
+ */
+export type SendCommand = (
+    op: number,
+    d: unknown,
+    settled?: (sent: boolean) => void,
+    isCancelled?: () => boolean,
+) => boolean
 
 /** A failed send, reported with the transport failure as its cause when one exists */
 export interface SendFailure {
     readonly error: ConnectionError
+    readonly retry?: boolean | undefined
+    readonly end?: "sendFailed" | "protocol" | undefined
 }
 
 /** Build the session's send path over one socket */
@@ -47,34 +60,15 @@ export function commandSender(options: {
     readonly shardId: number | undefined
     /** True once the session started closing, after which sends are skipped */
     readonly stopping: () => boolean
-    /** End the attempt as a retryable send failure */
+    /** End the attempt as a retryable send failure or a terminal protocol failure */
     readonly failed: (failure: SendFailure) => void
+    /** Optional per-socket persistent zstd codec when gateway.compress is "zstd-stream" */
+    readonly zstd?: ZstdCodec | undefined
 }): SendCommand {
-    const { socket, logger, context, shardId, stopping, failed } = options
-    return (op, d) => {
-        if (stopping()) return false
-        if (socket.readyState !== SocketState.open) {
-            failed({
-                error: new ConnectionError("gateway", "network", null, {
-                    details: { detail: "the socket was not open for a gateway command" },
-                }),
-            })
-            return false
-        }
-        if (logger?.enabled("trace", "gateway"))
-            logger.log(
-                {
-                    level: "trace",
-                    category: "gateway",
-                    code: "gateway.send",
-                    message: `Sent opcode ${op} (${opcodeName(op) ?? "UNKNOWN"})`,
-                    shardId,
-                    fields: { opcode: op },
-                },
-                context,
-            )
-        logger?.payload("gateway", "gateway.payloadSent", `Sent opcode ${op} payload`, { op, d }, { shardId }, context)
-        socket.send(JSON.stringify({ op, d }), (error) => {
+    const { socket, logger, context, shardId, stopping, failed, zstd } = options
+    let outbound: Promise<void> = Promise.resolve()
+    const sendSocketFrame = (frame: string | Uint8Array) => {
+        socket.send(frame, (error) => {
             if (error && !stopping())
                 failed({
                     error: new ConnectionError("gateway", "network", null, {
@@ -82,6 +76,153 @@ export function commandSender(options: {
                         details: { detail: "sending a gateway command failed" },
                     }),
                 })
+        })
+    }
+    return (op, d, settled, isCancelled) => {
+        let settledOnce = false
+        const settleOnce = (sent: boolean) => {
+            if (settledOnce) return
+            settledOnce = true
+            settled?.(sent)
+        }
+        if (stopping() || isCancelled?.()) {
+            settleOnce(false)
+            return false
+        }
+        if (socket.readyState !== SocketState.open) {
+            failed({
+                error: new ConnectionError("gateway", "network", null, {
+                    details: { detail: "the socket was not open for a gateway command" },
+                }),
+            })
+            settleOnce(false)
+            return false
+        }
+        const logSend = () => {
+            if (logger?.enabled("trace", "gateway"))
+                logger.log(
+                    {
+                        level: "trace",
+                        category: "gateway",
+                        code: "gateway.send",
+                        message: `Sent opcode ${op} (${opcodeName(op) ?? "UNKNOWN"})`,
+                        shardId,
+                        fields: { opcode: op },
+                    },
+                    context,
+                )
+            logger?.payload(
+                "gateway",
+                "gateway.payloadSent",
+                `Sent opcode ${op} payload`,
+                { op, d },
+                { shardId },
+                context,
+            )
+        }
+        const serialized = JSON.stringify({ op, d })
+        if (!zstd) {
+            logSend()
+            sendSocketFrame(serialized)
+            settleOnce(true)
+            return true
+        }
+        // Serialize compression and socket writes strictly FIFO so persistent zstd frames never interleave
+        outbound = outbound.then(async () => {
+            if (stopping()) {
+                settleOnce(false)
+                return
+            }
+            if (isCancelled?.()) {
+                settleOnce(false)
+                return
+            }
+            if (socket.readyState !== SocketState.open) {
+                failed({
+                    error: new ConnectionError("gateway", "network", null, {
+                        details: { detail: "the socket was not open for a gateway command" },
+                    }),
+                })
+                settleOnce(false)
+                return
+            }
+            let compressed: Buffer
+            try {
+                compressed = await zstd.compress(serialized)
+            } catch (error) {
+                if (!stopping()) {
+                    if (error instanceof ZstdCodecError) {
+                        if (error.reason === "outboundTooLarge") {
+                            failed({
+                                error: new ConnectionError("gateway", "protocol", CloseCode.messageTooBig, {
+                                    details: { detail: "an outbound gateway frame exceeded the maximum allowed size" },
+                                }),
+                                retry: false,
+                                end: "protocol",
+                            })
+                        } else if (error.reason !== "destroyed") {
+                            failed({
+                                error: new ConnectionError("gateway", "protocol", null, {
+                                    details: { detail: "compressing an outbound gateway command failed" },
+                                }),
+                                retry: false,
+                                end: "protocol",
+                            })
+                        }
+                    } else {
+                        failed({
+                            error: new ConnectionError("gateway", "network", null, {
+                                cause: new TransportError(error, "gateway send"),
+                                details: { detail: "sending a gateway command failed" },
+                            }),
+                        })
+                    }
+                }
+                settleOnce(false)
+                return
+            }
+            if (stopping()) {
+                settleOnce(false)
+                return
+            }
+            if (isCancelled?.()) {
+                // Bytes already entered the persistent zstd compressor, so dropping the frame without reconnecting would
+                // break stream sync with Fluxer's decompressor. Destroy the codec and trigger a retryable resumable reconnect instead
+                zstd.destroy()
+                failed({
+                    error: new ConnectionError("gateway", "closed", null, {
+                        details: {
+                            detail: "a cancelled compressed gateway command invalidated the outbound zstd stream",
+                        },
+                    }),
+                })
+                settleOnce(false)
+                return
+            }
+            if (socket.readyState !== SocketState.open) {
+                failed({
+                    error: new ConnectionError("gateway", "network", null, {
+                        details: { detail: "the socket was not open for a gateway command" },
+                    }),
+                })
+                settleOnce(false)
+                return
+            }
+            logSend()
+            try {
+                sendSocketFrame(compressed)
+            } catch (error) {
+                if (!stopping())
+                    failed({
+                        error: new ConnectionError("gateway", "network", null, {
+                            cause: new TransportError(error, "gateway send"),
+                            details: { detail: "sending a gateway command failed" },
+                        }),
+                    })
+                settleOnce(false)
+                return
+            }
+            settleOnce(true)
         })
         return true
     }
@@ -134,6 +275,7 @@ interface PendingCommand {
     readonly application: boolean
     readonly logApplication: boolean
     pending: boolean
+    cancelled: boolean
 }
 
 /** Build the rolling-window pacer over a socket's send path */
@@ -163,6 +305,7 @@ export function commandPacer(options: {
     const queue: PendingCommand[] = []
     let pendingApplication = 0
     let pendingInternal = 0
+    let inFlight = 0
     let closed = false
     let wake = Deferred.makeUnsafe<void>()
     const prune = (time: number) => {
@@ -174,8 +317,9 @@ export function commandPacer(options: {
         if (item.application) pendingApplication -= 1
         else pendingInternal -= 1
     }
-    const cancel = (item: PendingCommand) => {
+    const cancelQueued = (item: PendingCommand) => {
         if (!item.pending) return
+        item.cancelled = true
         const index = queue.indexOf(item)
         if (index !== -1) queue.splice(index, 1)
         release(item)
@@ -183,30 +327,62 @@ export function commandPacer(options: {
         item.d = undefined
         item.settled = undefined
     }
+    const cancelSubmitted = (item: PendingCommand) => {
+        if (item.pending) {
+            cancelQueued(item)
+            return
+        }
+        item.cancelled = true
+    }
     const dispatch = (item: PendingCommand) => {
         release(item)
-        const sent = send(item.op, item.d)
-        if (sent) sentAt.push(now())
-        if (sent && item.logApplication)
-            logger?.log(
-                {
-                    level: "debug",
-                    category: "gateway",
-                    code: "gateway.commandSent",
-                    message: `Sent a gateway.send command with opcode ${item.op} (${opcodeName(item.op) ?? "UNKNOWN"})`,
-                    shardId,
-                    fields: { opcode: item.op },
-                },
-                context,
-            )
-        item.settled?.(sent)
+        inFlight += 1
+        let settled = false
+        const finish = (sent: boolean) => {
+            if (settled) return
+            settled = true
+            inFlight -= 1
+            if (sent) {
+                sentAt.push(now())
+                if (item.logApplication)
+                    logger?.log(
+                        {
+                            level: "debug",
+                            category: "gateway",
+                            code: "gateway.commandSent",
+                            message: `Sent a gateway.send command with opcode ${item.op} (${opcodeName(item.op) ?? "UNKNOWN"})`,
+                            shardId,
+                            fields: { opcode: item.op },
+                        },
+                        context,
+                    )
+            }
+            const callback = item.settled
+            item.d = undefined
+            item.settled = undefined
+            callback?.(sent)
+            if (queue.length > 0 && !closed) Deferred.doneUnsafe(wake, Effect.void)
+        }
+        let accepted: boolean
+        try {
+            accepted = send(item.op, item.d, finish, () => item.cancelled)
+        } catch (error) {
+            if (!settled) {
+                settled = true
+                inFlight -= 1
+                item.d = undefined
+                item.settled = undefined
+            }
+            throw error
+        }
+        if (!settled && (!accepted || send.length < 3)) finish(accepted)
     }
     const enqueue = (item: PendingCommand) => {
         if (item.application) pendingApplication += 1
         else pendingInternal += 1
         if (queue.length === 0) {
             prune(now())
-            if (sentAt.length < budget) return dispatch(item)
+            if (sentAt.length + inFlight < budget) return dispatch(item)
         }
         queue.push(item)
         Deferred.doneUnsafe(wake, Effect.void)
@@ -218,8 +394,15 @@ export function commandPacer(options: {
             while (queue.length > 0 && !closed) {
                 const time = now()
                 prune(time)
-                if (sentAt.length >= budget) {
-                    yield* Effect.sleep(Math.max(1, sentAt[0]! + windowMs - time))
+                if (sentAt.length + inFlight >= budget) {
+                    if (sentAt.length === 0) break
+                    const waitMs = Math.max(1, sentAt[0]! + windowMs - time)
+                    if (inFlight > 0) {
+                        yield* Effect.raceFirst(Deferred.await(wake), Effect.sleep(waitMs))
+                        wake = Deferred.makeUnsafe<void>()
+                    } else {
+                        yield* Effect.sleep(waitMs)
+                    }
                     continue
                 }
                 dispatch(queue.shift()!)
@@ -230,10 +413,18 @@ export function commandPacer(options: {
         send: (op, d, settled) => {
             if (closed) return "closed"
             if (pendingInternal >= maxPendingInternalCommands) return "busy"
-            const item: PendingCommand = { op, d, settled, application: false, logApplication: false, pending: true }
+            const item: PendingCommand = {
+                op,
+                d,
+                settled,
+                application: false,
+                logApplication: false,
+                pending: true,
+                cancelled: false,
+            }
             enqueue(item)
             return {
-                cancel: () => cancel(item),
+                cancel: () => cancelQueued(item),
                 replace: (d: unknown, settled: (sent: boolean) => void) => {
                     if (!item.pending) return
                     item.d = d
@@ -256,10 +447,11 @@ export function commandPacer(options: {
                     application: true,
                     logApplication,
                     pending: true,
+                    cancelled: false,
                 }
                 enqueue(item)
                 return Deferred.await(done).pipe(
-                    Effect.onInterrupt(() => Effect.sync(() => cancel(item))),
+                    Effect.onInterrupt(() => Effect.sync(() => cancelSubmitted(item))),
                     Effect.flatMap((sent) => (sent ? Effect.void : Effect.fail("closed" as const))),
                 )
             }),
@@ -293,7 +485,7 @@ export interface GatewayCommands {
     readonly authenticate: () => void
     readonly presence: (update: GatewayPresenceUpdate, settled?: (sent: boolean) => void) => InternalSubmission
     readonly memberSubscriptions: (
-        subscriptions: GatewayPresenceMemberSubscriptions,
+        subscriptions: GatewayGuildSubscriptions,
         settled?: (sent: boolean) => void,
     ) => InternalSubmission
     readonly guildCounts: (guildIds: readonly string[], nonce: string) => InternalSubmission

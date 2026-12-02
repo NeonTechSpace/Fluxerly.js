@@ -532,6 +532,17 @@ export interface Members {
         options?: RequestOptions,
     ): ResultAsync<GuildMember, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Return a community member from the enabled member cache when present, or fetch it remotely while coalescing
+     * concurrent misses for the same guildId and userId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(
+        member: MemberReference,
+        options?: RequestOptions,
+    ): ResultAsync<GuildMember, GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Fetch this bot's membership in a community without knowing its user ID.
      * No gateway READY event or connection is required
      */

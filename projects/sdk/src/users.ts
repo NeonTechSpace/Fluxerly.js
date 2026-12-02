@@ -4,6 +4,45 @@ import { FluxerlyError, type OperationErrorOptions, type OperationOutcome, type 
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
 import type { Message, MessageCore } from "./messages.js"
 
+/**
+ * Account flag bits defined by Fluxer for User.flags and OAuthIdentity.flags.
+ * Fluxer's UserConstants.ts defines PROFILE_HIDDEN as bit 7 (128), while PUBLIC_USER_FLAGS masks bits 1 through 64
+ * (Staff through Spammer) on public user objects
+ *
+ * @category Users and DMs
+ */
+export const UserFlags: Readonly<{
+    /** Fluxer staff account (1 << 0) */
+    Staff: 1
+    /** Fluxer partner account (1 << 2) */
+    Partner: 4
+    /** Fluxer bug hunter (1 << 3) */
+    BugHunter: 8
+    /** Verified friendly bot (1 << 4) */
+    FriendlyBot: 16
+    /** Bot pending manual friendly-bot approval (1 << 5) */
+    FriendlyBotManualApproval: 32
+    /** Account flagged as a spammer (1 << 6) */
+    Spammer: 64
+    /** Account profile hidden flag (1 << 7). Defined in Fluxer UserConstants.ts outside PUBLIC_USER_FLAGS */
+    ProfileHidden: 128
+}> = Object.freeze({
+    Staff: 1,
+    Partner: 4,
+    BugHunter: 8,
+    FriendlyBot: 16,
+    FriendlyBotManualApproval: 32,
+    Spammer: 64,
+    ProfileHidden: 128,
+})
+
+/**
+ * One named account flag bit from UserFlags
+ *
+ * @category Users and DMs
+ */
+export type UserFlag = (typeof UserFlags)[keyof typeof UserFlags]
+
 /** Public identity of a Fluxer account, suitable for displaying who sent a message or belongs to a conversation.
  * This returned data cannot be changed and does not update when the account changes. It excludes private account fields even for users.fetchSelf.
  * Community nicknames and community-specific profile settings are separate from this account-wide identity
@@ -246,11 +285,13 @@ export interface DirectMessageLatestMessages<M extends MessageCore = Message> {
  */
 export type UserOperation =
     | "users.fetch"
+    | "users.getOrFetch"
     | "users.fetchSelf"
     | "users.fetchProfile"
     | "users.get"
     | "directMessages.open"
     | "directMessages.fetch"
+    | "directMessages.getOrFetch"
     | "directMessages.fetchAll"
     | "directMessages.fetchLatestMessages"
     | "directMessages.get"

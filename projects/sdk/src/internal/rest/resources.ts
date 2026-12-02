@@ -17,6 +17,7 @@ import { auditSettings } from "#sdk/internal/audit"
 import type { ChannelRequest } from "#sdk/internal/channels"
 import { gatewayBot } from "#sdk/internal/gateway/bot"
 import type { GuildRequest } from "#sdk/internal/guilds"
+import type { UserCacheGuard } from "#sdk/internal/user-cache"
 import type { UserRequest } from "#sdk/internal/users"
 import type { WebhookRequest } from "#sdk/internal/webhooks"
 import { inputFailure, type RestFailure } from "./classify.js"
@@ -96,7 +97,11 @@ export function buildChannelRequest<A>(
     if (input instanceof InputValidationFailure) return inputFailure(input.detail)
     const audit = input.audited ? auditSettings(options) : undefined
     if (audit instanceof InputValidationFailure) return inputFailure(audit.detail)
-    const optionKeys = input.audited ? [...operationOptionKeys, "auditReason"] : operationOptionKeys
+    const optionKeys = [
+        ...operationOptionKeys,
+        ...(input.audited ? ["auditReason"] : []),
+        ...(input.method === "DELETE" && input.bucket === "stage_instance:write" ? ["disconnectAll"] : []),
+    ]
     const accepted = input.accepted
     return {
         request: {
@@ -130,6 +135,7 @@ export function buildChannelRequest<A>(
 export function buildUserRequest<A>(
     operation: UserOperation,
     build: () => UserRequest<A> | InputValidationFailure,
+    userGuard?: UserCacheGuard,
 ): BuiltRequest<A> | RestFailure {
     const input = build()
     if (input instanceof InputValidationFailure) return inputFailure(input.detail)
@@ -139,6 +145,7 @@ export function buildUserRequest<A>(
             bucket: `user:${operation}`,
             cache: false,
             ...(input.read === undefined ? {} : { read: input.read }),
+            ...(userGuard === undefined ? {} : { userGuard }),
             path: input.path,
             method: input.method,
             status: input.status,

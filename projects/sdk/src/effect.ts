@@ -77,7 +77,7 @@ export type { RunBotOptions } from "./bot-runner.js"
 export { createClient } from "./api/effect/client.js"
 export type { Client, ClientOptions, ScheduledTask } from "./api/effect/client.js"
 export { FluxerClient } from "./api/effect/service.js"
-export type { FluxerClientConfigOptions } from "./api/effect/service.js"
+export type { FluxerClientConfigOptions, FluxerClientLayerOptions } from "./api/effect/service.js"
 export type {
     AuditedRequestOptions,
     CacheDiagnostic,
@@ -95,16 +95,22 @@ export type {
     ShutdownOptions,
 } from "./client.js"
 export { createWebhookClient } from "./api/effect/webhook-client.js"
-export type { WebhookClient } from "./api/effect/webhook-client.js"
+export type { CreateWebhookClient, WebhookClient, WebhookClientOptions } from "./api/effect/webhook-client.js"
 export { oauth } from "./api/effect/oauth.js"
-export type { OAuthClient } from "./api/effect/oauth.js"
+export type { OAuthClient, OAuthConfig } from "./api/effect/oauth.js"
 
 // ---------------------------------------------------------------------------
 // Commands, guards and builders
 // ---------------------------------------------------------------------------
 export { commands } from "./api/effect/commands.js"
 export { guards } from "./api/effect/guards.js"
-export type { BuiltInCommandGuard, CanManageGuard, Guards } from "./api/effect/guards.js"
+export type {
+    BuiltInCommandGuard,
+    CanManageGuard,
+    Guards,
+    NativeGuardError,
+    NativeGuardServices,
+} from "./api/effect/guards.js"
 export { builders, EmbedBuilder, MessageBuilder } from "./builders.js"
 export type { EmbedFieldOptions, MissingMessageBody } from "./builders.js"
 export type {
@@ -141,6 +147,7 @@ export type {
     CommandCooldownRequest,
     CommandCooldownPer,
     GuardCacheOptions,
+    GuardCombinatorOptions,
     GuardMessageRefinement,
     GuildMessage,
     GuildMessageRefinement,
@@ -176,6 +183,8 @@ export type {
     PrefixCommandContext,
     PrefixCommandExecutionContext,
     PrefixCommandCooldown,
+    PrefixCommandGroup,
+    PrefixCommandGroupCooldown,
     PrefixCommandUnmatchedContext,
     PrefixCommandsOptions,
     PrefixCommandGuard,
@@ -246,7 +255,14 @@ export type {
 // ---------------------------------------------------------------------------
 // Events, gateway and raw REST
 // ---------------------------------------------------------------------------
-export type { EventHandlerOptions, EventMiddleware, MiddlewareRegistration, Subscription } from "./api/effect/events.js"
+export type {
+    EventHandlerOptions,
+    EventMiddleware,
+    EventSubscribeOptions,
+    EventWithContext,
+    MiddlewareRegistration,
+    Subscription,
+} from "./api/effect/events.js"
 export type {
     EventBufferOptions,
     HandlerOptions,
@@ -295,18 +311,27 @@ export type { GatewayDispatchPayloads, GatewayErrorData, GatewayPayloadObjects }
 export type { GatewayCommands } from "./api/effect/gateway.js"
 export { GatewayOperationError, GatewaySendError } from "./gateway.js"
 export type {
+    ForumUnreadEntry,
+    ForumUnreads,
+    ForumUnreadsRequest,
+    ForumUnreadsThreadInput,
     GatewayBotInfo,
     GatewayOperation,
     GatewayOperationFailure,
     GatewaySendFailure,
     GatewaySessionStartLimit,
+    GuildMemberListRange,
+    GuildSubscriptionInput,
+    GuildSubscriptionsInput,
 } from "./gateway.js"
 export type { Voice } from "./api/effect/voice.js"
 export { VoiceError } from "./voice.js"
 export type {
+    RtcRegion,
     VoiceFailure,
     VoiceIceServer,
     VoiceJoinInput,
+    VoiceJoinWaitOptions,
     VoiceOperation,
     VoiceServerUpdate,
     VoiceSignal,
@@ -314,7 +339,7 @@ export type {
 } from "./voice.js"
 export type { RestRequests } from "./api/effect/rest.js"
 export { RestRequestError } from "./rest.js"
-export type { RestRoutes } from "./rest-routes.js"
+export type { OAuthRestRoutes, RestRoutes } from "./rest-routes.js"
 export type {
     RestCallArguments,
     RestCallInput,
@@ -476,6 +501,7 @@ export type {
     GuildTextChannel,
     GuildAnnouncementChannel,
     GuildVoiceChannel,
+    GuildStageChannel,
     GuildCategoryChannel,
     GuildLinkChannel,
     GuildUnknownChannel,
@@ -483,6 +509,7 @@ export type {
     TextChannelCreate,
     AnnouncementChannelCreate,
     VoiceChannelCreate,
+    StageChannelCreate,
     CategoryChannelCreate,
     LinkChannelCreate,
     ChannelCreate,
@@ -513,6 +540,21 @@ export type {
     ForumChannelCreate,
     MediaChannelCreate,
 } from "./channels.js"
+export type { Stages } from "./api/effect/stages.js"
+export { StagePrivacyLevel } from "./stages.js"
+export type {
+    SelfVoiceStateUpdate,
+    StageCounts,
+    StageCountsUpdate,
+    StageInstance,
+    StageInstanceCreate,
+    StageInstanceDeleteOptions,
+    StageInstanceEdit,
+    StagePrivacyLevelValue,
+    StageVoiceStatesSync,
+    UserVoiceStateUpdate,
+    VoiceJoinQueued,
+} from "./stages.js"
 export type { Threads } from "./api/effect/threads.js"
 export type {
     ThreadCreate,
@@ -556,6 +598,7 @@ export {
     Permissions,
     GuildSystemChannelFlags,
     GuildDefaultMessageNotifications,
+    GuildDisabledOperations,
     GuildVerificationLevels,
     GuildMfaLevels,
     GuildNsfwLevels,
@@ -576,6 +619,7 @@ export type {
     GuildVanityUrlUsage,
     GuildSystemChannelFlag,
     GuildDefaultMessageNotification,
+    GuildDisabledOperation,
     GuildVerificationLevel,
     GuildMfaLevel,
     GuildNsfwLevel,
@@ -685,7 +729,7 @@ export type {
 // Webhooks, OAuth, users, direct messages, application, instance and presence
 // ---------------------------------------------------------------------------
 export type { Webhooks } from "./api/effect/webhooks.js"
-export { WebhookOperationError, WebhookType } from "./webhooks.js"
+export { parseWebhookUrl, WebhookOperationError, WebhookType } from "./webhooks.js"
 export type {
     Webhook,
     WebhookBase,
@@ -707,7 +751,8 @@ export type {
     WebhookForwardReference,
     WebhookMessageEdit,
     WebhookForumPostOptions,
-    WebhookClientOptions,
+    ParsedWebhookUrl,
+    WebhookClientUrlOptions,
     WebhookOperation,
     WebhookOperationFailure,
 } from "./webhooks.js"
@@ -716,9 +761,10 @@ export type {
     OAuthAuthorizationInput,
     OAuthActiveIntrospection,
     OAuthAuthorization,
+    OAuthCallArguments,
+    OAuthCallInput,
     OAuthConnection,
     OAuthCodeExchangeInput,
-    OAuthConfig,
     OAuthIdentity,
     OAuthInactiveIntrospection,
     OAuthIntrospection,
@@ -727,14 +773,18 @@ export type {
     OAuthPkce,
     OAuthRequestInput,
     OAuthRequestResponse,
+    OAuthRestRoute,
+    OAuthRestRouteInput,
+    OAuthRestRouteResponse,
     OAuthScope,
     OAuthTokens,
 } from "./oauth.js"
 export type { Users } from "./api/effect/users.js"
 export type { DirectMessages } from "./api/effect/direct-messages.js"
-export { UserOperationError } from "./users.js"
+export { UserFlags, UserOperationError } from "./users.js"
 export type {
     User,
+    UserFlag,
     ProfileBadge,
     UserProfile,
     UserProfileFields,
@@ -764,6 +814,9 @@ export type {
     InstanceBadgeQuery,
     InstanceDomainMigration,
     InstanceEndpoints,
+    InstanceLimitFilters,
+    InstanceLimitRule,
+    InstanceLimits,
     InstanceOptions,
     InstanceResolveError,
 } from "./instance.js"
@@ -824,19 +877,25 @@ export type {
     ShardRecoveryDiagnostic,
     ShardState,
 } from "./sharding.js"
+export type { EffectIdentifyCoordinator, EffectSessionStore, EffectShardingOptions } from "./api/effect/sharding.js"
 export { supervisor } from "./api/effect/supervisor.js"
-export { SupervisorChildError, SupervisorError } from "./supervisor.js"
+export { SupervisorChildError, SupervisorError, SupervisorIpcError } from "./supervisor.js"
 export type {
     SupervisorAssignment,
     SupervisorAssignmentOptions,
+    SupervisorBroadcastEntry,
     SupervisorChildDiagnostics,
     SupervisorChildSharding,
     SupervisorChildState,
     SupervisorChildStatus,
     SupervisorFileUrl,
     SupervisorIdentifyOptions,
-    SupervisorOptions,
+    SupervisorIpcOptions,
+    SupervisorIpcReason,
+    SupervisorIpcRemoteError,
+    SupervisorRestartChildOptions,
     SupervisorRestartOptions,
+    SupervisorRollingRestartOptions,
     SupervisorState,
     SupervisorStatus,
     SupervisorWaitOptions,
@@ -844,9 +903,34 @@ export type {
 export type {
     Supervisor,
     SupervisorChildContext,
+    SupervisorChildIpc,
     SupervisorChildOptions,
+    SupervisorIpcHandler,
+    SupervisorOptions,
     SupervisorTools,
 } from "./native-supervisor.js"
+export { createHttpRateLimitCoordinator, createRateLimitCoordinatorServer } from "./rate-limit-coordinator.js"
+export type {
+    HttpRateLimitCoordinatorOptions,
+    RateLimitAcquireRequest,
+    RateLimitCoordinator,
+    RateLimitCoordinatorServer,
+    RateLimitCoordinatorServerOptions,
+    RateLimitGrant,
+    RateLimitReport,
+} from "./rate-limit-coordinator.js"
+export { createFileCacheSnapshotStore, deserializeCacheSnapshot, serializeCacheSnapshot } from "./cache-snapshot.js"
+export type {
+    CacheSnapshot,
+    CacheSnapshotEntries,
+    CacheSnapshotEntry,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+    CacheSnapshotScope,
+    CacheSnapshotShardSession,
+    CacheSnapshotStore,
+    CacheSnapshotSyncOptions,
+} from "./cache-snapshot.js"
 export type { CacheObserver, ClientCache } from "./api/effect/cache.js"
 export type {
     CacheChange,

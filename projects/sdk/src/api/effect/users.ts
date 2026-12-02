@@ -34,6 +34,14 @@ export interface Users {
      */
     fetch(id: string, options?: RequestOptions): Effect.Effect<User, UserOperationFailure>
     /**
+     * Return a public account from the enabled user cache when present, or fetch it remotely while coalescing
+     * concurrent misses for the same user ID onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(id: string, options?: RequestOptions): Effect.Effect<User, UserOperationFailure>
+    /**
      * Fetch a user's privacy-filtered profile, optionally for the community specified in query.guildId.
      * The frozen result includes only documented identity, profile and public badge fields.
      * The isLimited field reports Fluxer's privacy restriction, not missing community membership.

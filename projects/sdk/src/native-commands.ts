@@ -39,6 +39,7 @@ import {
     snapshotClaimInput,
     dispatchCommand,
     type LocalMemoryCooldownStore,
+    type MatchedCommandGroup,
     PrefixCommandRegistry,
     rejectionReply,
     routerAdapterKeys,
@@ -47,6 +48,7 @@ import {
     snapshotCommandDefinition,
     snapshotCommandCooldown,
     validateCommandShape,
+    validateCooldownStore,
     checkBotCommandKeys,
     localSetup,
     registerCallback,
@@ -277,6 +279,8 @@ export interface PrefixCommandsOptions<
     RejectErrors = E,
     UseErrors = E,
     UnmatchedErrors = E,
+    CooldownStoreServices = R,
+    CooldownStoreErrors = E,
 > extends PrefixCommandParsing<M> {
     /**
      * Prefix text, accepted-prefix list or per-message resolver, which may return an Effect. If several prefixes match,
@@ -294,6 +298,11 @@ export interface PrefixCommandsOptions<
     readonly onReject?: PrefixCommandRejectionFeedback<RejectErrors, RejectServices, M>
     /** Middleware run around every matched command, in order. See PrefixCommandMiddleware */
     readonly use?: readonly PrefixCommandMiddleware<UseErrors, UseServices, M>[]
+    /**
+     * Default cooldown store used when a command or group cooldown omits its own store.
+     * Omit it to use the router's own in-memory store
+     */
+    readonly cooldownStore?: CooldownStore<CooldownStoreErrors, CooldownStoreServices>
     /**
      * Return an Effect that handles a parser decline, unknown name or group without a subcommand.
      * An unknown name carries a `suggestion` when a registered name is close, and a parser decline carries a `reason` and the command `name` when the parser explained a syntax mistake, such as an unclosed quote from `commands.parseQuoted`.
@@ -345,8 +354,9 @@ export interface PrefixCommandCooldown<
     /** Whose invocations share the cooldown: `user` (default), `channel` or `guild` */
     readonly per?: CommandCooldownPer
     /**
-     * Reservation store retained by reference. Omit it to use the router's own memory store in this process, sized by the
-     * router's `cooldowns` option, using the handler's Effect Clock and shared by every router derived from the same create
+     * Reservation store retained by reference. Omit it to inherit an ancestor group's store, the router's
+     * `cooldownStore` or the router's own memory store in this process, sized by the router's `cooldowns` option,
+     * using the handler's Effect Clock and shared by every router derived from the same create
      */
     readonly store?: CooldownStore<E, R>
     /**
@@ -355,6 +365,51 @@ export interface PrefixCommandCooldown<
      * Routers sharing a store also share claims when their command identities and suffixes match
      */
     readonly key?: (context: NarrowedCommandContext<PrefixCommandExecutionContext<S, M>, M, G>) => string
+}
+
+/**
+ * Shared cooldown applied to every command registered inside a group before the command's own cooldown.
+ * Claimed after group and command guards, argument conversion and post-parse guards succeed
+ *
+ * @category Commands
+ */
+export interface PrefixCommandGroupCooldown<E = never, R = never, M extends MessageCore = Message, G = unknown> {
+    /** Whole milliseconds per claim, from 1 through 2,147,483,647 */
+    readonly durationMs: number
+    /** Whose invocations share the cooldown: `user` (default), `channel` or `guild` */
+    readonly per?: CommandCooldownPer
+    /**
+     * Reservation store retained by reference. Omit it to inherit an outer group's store, the router's
+     * `cooldownStore` or the router's own memory store
+     */
+    readonly store?: CooldownStore<E, R>
+    /**
+     * Synchronously return a nonempty suffix from the command context, replacing the one selected by `per`.
+     * The router prefixes the group's canonical path so commands in the group share the claim
+     */
+    readonly key?: (context: NarrowedCommandContext<PrefixCommandContext<M>, M, G>) => string
+}
+
+/**
+ * Group identity, help metadata and optional shared guard and cooldown registered with `registerGroup`
+ *
+ * @category Commands
+ */
+export interface PrefixCommandGroup<
+    E = never,
+    R = never,
+    M extends MessageCore = Message,
+    GuardServices = R,
+    CooldownServices = R,
+    GuardErrors = E,
+    CooldownErrors = E,
+    G = unknown,
+> extends PrefixCommandGroupDefinition {
+    /** One guard or a list of guards run in order before any command in this group executes, outermost group first */
+    readonly guard?:
+        PrefixCommandGuard<GuardErrors, GuardServices, M> | readonly PrefixCommandGuard<GuardErrors, GuardServices, M>[]
+    /** Shared cooldown evaluated outermost group first before the command's own cooldown */
+    readonly cooldown?: PrefixCommandGroupCooldown<CooldownErrors, CooldownServices, M, G>
 }
 
 /**
@@ -389,7 +444,7 @@ export interface PrefixCommand<
     /**
      * One guard or a list of guards, run in order before argument conversion. The first that denies stops the command.
      * Built-in community guards narrow `context.message.guildId` to `string` for `afterParse`, `cooldown.key` and `execute`.
-     * Each command owns its policy, with no inherited group guard or authorization from help visibility.
+     * Ancestor group guards run first from outermost group to innermost group, followed by these command guards, and help visibility never grants authorization.
      * Non-Effect returns and invalid verdicts fail with ConfigurationError.
      * Failures and defects use subscription error reporting rather than rejection feedback
      */
@@ -564,7 +619,7 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
     readonly __message?: (message: M) => void
     /** Frozen executable-command information in registration order across groups, without callbacks or resource candidates. Grouped commands include canonical paths */
     readonly commands: readonly PrefixCommandMetadata[]
-    /** Frozen group information in registration order, including empty groups. Groups organize lookup and help, not authorization */
+    /** Frozen plain group metadata in registration order, including empty groups, without group guard callbacks or cooldown stores */
     readonly groups: readonly PrefixCommandGroupMetadata[]
     /**
      * Build frozen help pages locally and synchronously, without sending messages or executing commands.
@@ -740,15 +795,44 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
     ): PrefixCommandRouter<R | BatchRequirements<C>, M>
     /**
      * Add a group to a new router, at root or beneath an existing canonical `options.group` path.
-     * Register parent groups before children. Groups accept identity and description only, without callbacks or argument schemas.
+     * Register parent groups before children. Groups may declare optional `guard` and `cooldown` hooks that run outermost
+     * group first before every command in the group while keeping `router.groups` callback-free metadata.
      * Group names and aliases use fixed whitespace separators at dispatch, before the command parser runs.
      * Invalid metadata, missing parents and sibling name collisions throw ConfigurationError.
-     * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. Existing routers keep their data, and required services `R` do not change
+     * A throwing getter throws SdkDefect for `commands` with code `application.defect`, while another unexpected fault uses `sdk.defect`. Existing routers keep their data, and the returned router records any services required by group guards or cooldown stores
      */
-    registerGroup(
-        group: PrefixCommandGroupDefinition,
+    registerGroup<
+        E = never,
+        R2 = never,
+        GuardServices = never,
+        CooldownServices = never,
+        GuardErrors = never,
+        CooldownErrors = never,
+        const G extends PrefixCommandGuard<unknown, unknown, M> | readonly PrefixCommandGuard<unknown, unknown, M>[] =
+            | PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>
+            | readonly PrefixCommandGuard<E | GuardErrors, R2 | GuardServices, M>[],
+    >(
+        group: Omit<
+            PrefixCommandGroup<
+                E,
+                R2,
+                M,
+                NoInfer<R2> | GuardServices,
+                NoInfer<R2> | CooldownServices,
+                NoInfer<E> | GuardErrors,
+                NoInfer<E> | CooldownErrors,
+                G
+            >,
+            "guard"
+        > & {
+            /** One guard or a list of guards run in order before any command in this group executes, outermost group first */
+            readonly guard?: G
+        },
         options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<R, M>
+    ): PrefixCommandRouter<
+        NoInfer<R | R2 | GuardServices | CommandRequirements<{ readonly guard: G }> | CooldownServices>,
+        M
+    >
     /**
      * Return an Effect that registers this router as one bounded `messageCreate` subscription in the caller's scope.
      * Provide registered callback services `R`, any error-callback services `R2` and any `partitionReady` services `R3` when running this Effect
@@ -816,6 +900,8 @@ export interface Commands {
         RejectErrors = never,
         UseErrors = never,
         UnmatchedErrors = never,
+        CooldownStoreServices = never,
+        CooldownStoreErrors = never,
     >(
         options: PrefixCommandsOptions<
             E,
@@ -827,9 +913,14 @@ export interface Commands {
             NoInfer<R> | UnmatchedServices,
             NoInfer<E> | RejectErrors,
             NoInfer<E> | UseErrors,
-            NoInfer<E> | UnmatchedErrors
+            NoInfer<E> | UnmatchedErrors,
+            NoInfer<R> | CooldownStoreServices,
+            NoInfer<E> | CooldownStoreErrors
         >,
-    ): PrefixCommandRouter<R | PrefixServices | RejectServices | UseServices | UnmatchedServices, M>
+    ): PrefixCommandRouter<
+        R | PrefixServices | RejectServices | UseServices | UnmatchedServices | CooldownStoreServices,
+        M
+    >
     /**
      * Synchronously split a suffix with single or double quotes and backslash escapes, preserving original argument text in `rawArgs`.
      * Select with `create({ prefix: "!", parse: commands.parseQuoted })`, since the default splits only on whitespace.
@@ -884,7 +975,10 @@ export const nativeCommands: Commands = Object.freeze({
         localSetup(() =>
             freezeRouter(
                 new NativePrefixCommandRouterOwner<unknown, M>(
-                    new PrefixCommandRegistry<StoredNativeCommand<M>, M>(options, routerAdapterKeys),
+                    new PrefixCommandRegistry<StoredNativeCommand<M>, M, StoredNativeGroupHooks<M>>(
+                        options,
+                        routerAdapterKeys,
+                    ),
                     readCaller(() => snapshotNativeSettings(options)),
                 ),
             ),
@@ -915,14 +1009,27 @@ interface StoredNativeCommand<M extends MessageCore> extends PrefixCommandDefini
     ) => Effect.Effect<unknown, unknown, unknown>
 }
 
+interface StoredNativeGroupHooks<M extends MessageCore> {
+    readonly guards: readonly PrefixCommandGuard<unknown, unknown, M>[]
+    readonly cooldown?: {
+        readonly store?: CooldownStore<unknown, unknown>
+        readonly durationMs: number
+        readonly per: CommandCooldownPer
+        readonly key?: (context: PrefixCommandContext<M>) => string
+    }
+}
+
 class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Message> implements PrefixCommandRouter<
     R,
     M
 > {
-    readonly #registry: PrefixCommandRegistry<StoredNativeCommand<M>, M>
+    readonly #registry: PrefixCommandRegistry<StoredNativeCommand<M>, M, StoredNativeGroupHooks<M>>
     readonly #settings: NativeRouterSettings<M>
 
-    constructor(registry: PrefixCommandRegistry<StoredNativeCommand<M>, M>, settings: NativeRouterSettings<M>) {
+    constructor(
+        registry: PrefixCommandRegistry<StoredNativeCommand<M>, M, StoredNativeGroupHooks<M>>,
+        settings: NativeRouterSettings<M>,
+    ) {
         this.#registry = registry
         this.#settings = settings
     }
@@ -1006,15 +1113,16 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
         })
     }
 
-    registerGroup(
-        group: PrefixCommandGroupDefinition,
-        options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRouter<R, M> {
-        return localSetup(() =>
-            freezeRouter(
-                new NativePrefixCommandRouterOwner<R, M>(this.#registry.registerGroup(group, options), this.#settings),
-            ),
-        )
+    registerGroup(group: unknown, options?: PrefixCommandRegistrationOptions): PrefixCommandRouter<never, M> {
+        return localSetup(() => {
+            const { definition, hooks } = readCaller(() => snapshotNativeGroup<M>(group))
+            return freezeRouter(
+                new NativePrefixCommandRouterOwner<never, M>(
+                    this.#registry.registerGroup(definition, options, hooks),
+                    this.#settings,
+                ),
+            )
+        })
     }
 
     attach<E = never, R2 = never, E2 = E, R3 = R2>(
@@ -1093,7 +1201,8 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
             PrefixCommandExecutionContext<CommandArgumentSchema, M>,
             unknown,
             unknown,
-            M
+            M,
+            StoredNativeGroupHooks<M>
         >(registry, message, {
             logger,
             prefix: (resolver, value) =>
@@ -1184,6 +1293,17 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                                   ),
                               "A native command onUnmatched callback must return an Effect",
                           ),
+            groupGuard: (group, context) =>
+                Effect.gen(function* () {
+                    for (const guard of group.hook.guards) {
+                        const verdict: PrefixCommandGuardResult = yield* nativeCallback(
+                            () => guard(context),
+                            "A native command guard must return an Effect",
+                        )
+                        if (verdict !== true) return verdict
+                    }
+                    return true
+                }),
             guard: (definition, context) =>
                 Effect.gen(function* () {
                     for (const guard of definition.guards) {
@@ -1220,7 +1340,22 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     "A native command onReject callback must return an Effect",
                 )
             },
-            cooldown: (definition, context, routerStore) => nativeCooldown(definition, context, routerStore),
+            groupCooldown: (group, context, routerStore, groups, groupIndex) =>
+                nativeCooldownClaim(
+                    group.hook.cooldown,
+                    group.path,
+                    context,
+                    routerStore,
+                    resolveNativeStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
+                ),
+            cooldown: (definition, context, routerStore, groups) =>
+                nativeCooldownClaim(
+                    definition.cooldown,
+                    context.path ?? definition.name,
+                    context,
+                    routerStore,
+                    resolveNativeStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
+                ),
             execute: (definition, context) =>
                 nativeCallback(
                     () => definition.execute(context),
@@ -1237,24 +1372,60 @@ interface NativeRouterSettings<M extends MessageCore> {
     ) => Effect.Effect<unknown, unknown, unknown>
     readonly onReject?: PrefixCommandRejectionFeedback<unknown, unknown, M>
     readonly use: readonly PrefixCommandMiddleware<unknown, unknown, M>[]
+    readonly cooldownStore?: CooldownStore<unknown, unknown>
 }
 
 function snapshotNativeSettings<E, R, M extends MessageCore>(
     options: PrefixCommandsOptions<E, R, M>,
 ): NativeRouterSettings<M> {
-    const { onUnmatched, onReject, use } = options
+    const { onUnmatched, onReject, use, cooldownStore } = options
     if (onUnmatched !== undefined && typeof onUnmatched !== "function")
         throw new ConfigurationError("commands", 'The option "onUnmatched" must be a function')
     if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
         throw new ConfigurationError("commands", 'The option "onReject" must be "reply", "silent" or a function')
+    validateCooldownStore(cooldownStore)
     return Object.freeze({
         ...(onUnmatched === undefined ? {} : { onUnmatched: onUnmatched as NativeRouterSettings<M>["onUnmatched"] }),
         ...(onReject === undefined ? {} : { onReject: onReject as NativeRouterSettings<M>["onReject"] }),
+        ...(cooldownStore === undefined ? {} : { cooldownStore: cooldownStore as CooldownStore<unknown, unknown> }),
         use: snapshotFunctions<PrefixCommandMiddleware<unknown, unknown, M>>(
             use,
             'The option "use" must be an array of middleware functions',
         ),
     }) as NativeRouterSettings<M>
+}
+
+function snapshotNativeGroup<M extends MessageCore>(
+    group: unknown,
+): { readonly definition: PrefixCommandGroupDefinition; readonly hooks?: StoredNativeGroupHooks<M> } {
+    validateCommandShape(group, ["name", "aliases", "description", "hidden", "guard", "cooldown"])
+    const { name, aliases, description, hidden, guard, cooldown: sourceCooldown } = group as Record<string, unknown>
+    const guards =
+        guard === undefined
+            ? Object.freeze([])
+            : typeof guard === "function"
+              ? Object.freeze([guard as PrefixCommandGuard<unknown, unknown, M>])
+              : snapshotFunctions<PrefixCommandGuard<unknown, unknown, M>>(
+                    guard,
+                    'The option "guard" must be a function or an array of functions',
+                )
+    const cooldown = snapshotCommandCooldown(sourceCooldown)
+    const definition: PrefixCommandGroupDefinition = {
+        name: name as string,
+        ...(aliases === undefined ? {} : { aliases: aliases as readonly string[] }),
+        ...(description === undefined ? {} : { description: description as string }),
+        ...(hidden === undefined ? {} : { hidden: hidden as boolean }),
+    }
+    if (guards.length === 0 && cooldown === undefined) return { definition }
+    return {
+        definition,
+        hooks: Object.freeze({
+            guards,
+            ...(cooldown === undefined
+                ? {}
+                : { cooldown: cooldown as NonNullable<StoredNativeGroupHooks<M>["cooldown"]> }),
+        }),
+    }
 }
 
 /**
@@ -1451,21 +1622,40 @@ function boundNativeConfirm<M extends MessageCore>(client: Client<M>, message: M
         client.messages.confirm(message.channelId, input, askerPageOptions(options, message.author.id))
 }
 
-function nativeCooldown<M extends MessageCore>(
-    definition: StoredNativeCommand<M>,
+function resolveNativeStore<M extends MessageCore>(
+    ownStore: CooldownStore<unknown, unknown> | undefined,
+    groups: readonly MatchedCommandGroup<StoredNativeGroupHooks<M>>[],
+    endExclusive: number,
+    routerDefaultStore: CooldownStore<unknown, unknown> | undefined,
+): CooldownStore<unknown, unknown> | undefined {
+    if (ownStore !== undefined) return ownStore
+    for (let index = endExclusive - 1; index >= 0; index -= 1) {
+        const groupStore = groups[index]!.hook.cooldown?.store
+        if (groupStore !== undefined) return groupStore
+    }
+    return routerDefaultStore
+}
+
+function nativeCooldownClaim<M extends MessageCore>(
+    cooldown:
+        | {
+              readonly store?: CooldownStore<unknown, unknown>
+              readonly durationMs: number
+              readonly per: CommandCooldownPer
+              readonly key?: (context: PrefixCommandExecutionContext<CommandArgumentSchema, M>) => string
+          }
+        | undefined,
+    namespace: string | readonly string[],
     context: PrefixCommandExecutionContext<CommandArgumentSchema, M>,
     routerStore: LocalMemoryCooldownStore,
+    store: CooldownStore<unknown, unknown> | undefined,
 ): Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, unknown, unknown> {
-    const cooldown = definition.cooldown
     if (cooldown === undefined) return Effect.succeed(undefined)
     return Effect.suspend(() =>
         Effect.succeed(cooldown.key?.(context) ?? cooldownSuffix(cooldown.per, context.message)),
     ).pipe(
-        Effect.flatMap((key) =>
-            configurationEffect(() => cooldownRequest(context.path ?? definition.name, key, cooldown.durationMs)),
-        ),
+        Effect.flatMap((key) => configurationEffect(() => cooldownRequest(namespace, key, cooldown.durationMs))),
         Effect.flatMap((request) => {
-            const store = cooldown.store
             const claim: Effect.Effect<unknown, unknown, unknown> =
                 store === undefined
                     ? Clock.clockWith((clock) =>
@@ -1544,6 +1734,7 @@ export function nativeBotRouter<M extends MessageCore>(
         overflow: _overflow,
         maxPendingMessages: _maxPendingMessages,
         maxPendingBytes: _maxPendingBytes,
+        hungHandlerMs: _hungHandlerMs,
         ...settings
     } = options as Record<string, unknown>
     const router = nativeCommands.create<unknown, unknown, M>({

@@ -146,8 +146,7 @@ export function verifyGatewaySources(files, sdk) {
             [...reverseOpcodes.entries()].sort((a, b) => a[0] - b[0]),
         )
 
-        // Opcode 28 (RequestForumUnreads) is intentionally named in opcodeName() without an Opcode constant
-        const sdkOpcodeNumbers = [...new Set([...Object.values(sdk.Opcode), 28])].sort((a, b) => a - b)
+        const sdkOpcodeNumbers = Object.values(sdk.Opcode).sort((a, b) => a - b)
         const upstreamOpcodeNumbers = [...upstreamOpcodes.keys()].sort((a, b) => a - b)
         assert.deepEqual(sdkOpcodeNumbers, upstreamOpcodeNumbers)
         for (const [code, variant] of upstreamOpcodes) {
@@ -186,6 +185,7 @@ export function verifyGatewaySources(files, sdk) {
             extractGleamConst(files.identify, "flag_debounce_message_reactions"),
             sdk.IdentifyFlag.debounceMessageReactions,
         )
+        assert.equal(extractGleamConst(files.identify, "flag_stage_channels"), sdk.IdentifyFlag.stageChannels)
 
         assert.equal(extractGleamConst(files.sharding, "max_shard_count"), sdk.maximumShardCount)
         assert.equal(extractGleamConst(files.seed, "max_guilds_per_shard"), sdk.maxGuildsPerShard)

@@ -125,6 +125,8 @@ test.each(modes)("%s exposes deeply frozen payload-free diagnostics and bounded 
             messageCollectors: 0,
             reactionCollectors: 0,
             activeHandlers: 0,
+            queuedEvents: 0,
+            queuedBytes: 0,
         })
         expect(Object.isFrozen(diagnostics.events)).toBe(true)
         expect(Object.isFrozen(diagnostics.caches)).toBe(true)

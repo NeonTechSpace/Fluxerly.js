@@ -1,4 +1,5 @@
 import type { AttachmentInput } from "./attachments.js"
+import type { RateLimitCoordinator } from "./rate-limit-coordinator.js"
 import type { RestRoutes } from "./rest-routes.js"
 import type { ClientClosedError } from "./errors.js"
 import { operationErrorFields, operationErrorSettings, operationErrorText, type ApiErrorDetail } from "./api-errors.js"
@@ -50,6 +51,14 @@ export interface RestOptions {
      * queueing, rate-limit waits, retries and HTTP. An integer from 1 through 2,147,483,647, default 30,000
      */
     readonly defaultTimeoutMs?: number
+    /** Optional multi-host REST rate-limit coordinator consulted before dispatching API requests and updated after
+     * responses arrive. Calls fail open on network errors or timeouts
+     */
+    readonly rateLimitCoordinator?: RateLimitCoordinator
+    /** Maximum time in milliseconds to wait for one rateLimitCoordinator call before failing open to local pacing.
+     * An integer from 10 through 30,000, default 250
+     */
+    readonly coordinatorTimeoutMs?: number
 }
 
 /**
@@ -78,8 +87,8 @@ export interface WebSocketOptions {
 export interface WebSocketLike {
     /** Ready state in the ws and WHATWG numbering: 0 connecting, 1 open, 2 closing, 3 closed */
     readonly readyState: number
-    /** Send one text frame, then call callback once, with an error when the frame could not be written */
-    send(data: string, callback: (error?: Error) => void): void
+    /** Send one text or binary frame, then call callback once, with an error when the frame could not be written */
+    send(data: string | Uint8Array, callback: (error?: Error) => void): void
     /** Start a close handshake with the given WebSocket close code. The close event follows */
     close(code: number): void
     /** Drop the connection immediately without a close handshake. The close event follows */

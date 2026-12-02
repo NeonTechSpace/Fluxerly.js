@@ -12,11 +12,30 @@ interface Props {
 const { command, commands, class: className } = Astro.props
 const initial = commands?.npm ?? command ?? ""
 const [tool, ...rest] = initial.split(" ")
+
+const htmlEntities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }
+const escapeHtml = (value: string) => value.replace(/[&<>"]/g, (character) => htmlEntities[character] ?? character)
+
+const flagToken = /^(--[\w-]+|-[a-zA-Z])(.*)$/
+
+// Keep CLI flags whole on one line while preserving seam breaks in package specs and values
+const formatTailHtml = (tail: string) =>
+    tail
+        .split(/(\s+)/)
+        .map((part) => {
+            if (!part || /^\s+$/.test(part)) return part
+            const match = flagToken.exec(part)
+            if (match && (match[1]!.startsWith("--") || match[2] === "")) {
+                return `<span class="cmd-flag">${escapeHtml(match[1]!)}</span>${match[2] ? breakableHtml(match[2]) : ""}`
+            }
+            return breakableHtml(part)
+        })
+        .join("")
 ---
 
 <!-- On a phone the command may turn at a space or after a slash in the package name, never inside a word -->
 <div class:list={["cmd-chip", className]} data-pm-chip={commands ? JSON.stringify(commands) : undefined}>
-    <code data-chip-code><span class="cmd-tool">{tool}</span> <Fragment set:html={breakableHtml(rest.join(" "))} /></code>
+    <code data-chip-code><span class="cmd-tool">{tool}</span> <Fragment set:html={formatTailHtml(rest.join(" "))} /></code>
     <button class="copy-button" type="button" aria-label={`Copy ${initial}`} data-chip-copy={initial}>
         <CopyIcon className="icon-copy" size={17} aria-hidden="true" />
         <CheckIcon className="icon-done" size={17} weight="bold" aria-hidden="true" />
@@ -41,6 +60,15 @@ const [tool, ...rest] = initial.split(" ")
         }
     }
 
+    const flagToken = /^(--[\w-]+|-[a-zA-Z])(.*)$/
+
+    const appendBreakable = (parent: HTMLElement, text: string) => {
+        segments(text).forEach((part, index) => {
+            if (index > 0) parent.append(document.createElement("wbr"))
+            parent.append(document.createTextNode(part))
+        })
+    }
+
     const renderCommand = (code: HTMLElement, command: string) => {
         const [tool, ...rest] = command.split(" ")
         code.replaceChildren()
@@ -49,10 +77,23 @@ const [tool, ...rest] = initial.split(" ")
         toolSpan.textContent = tool ?? ""
         code.append(toolSpan, document.createTextNode(" "))
         const tail = rest.join(" ")
-        segments(tail).forEach((part, index) => {
-            if (index > 0) code.append(document.createElement("wbr"))
-            code.append(document.createTextNode(part))
-        })
+        for (const part of tail.split(/(\s+)/)) {
+            if (!part) continue
+            if (/^\s+$/.test(part)) {
+                code.append(document.createTextNode(part))
+                continue
+            }
+            const match = flagToken.exec(part)
+            if (match && (match[1]!.startsWith("--") || match[2] === "")) {
+                const flagSpan = document.createElement("span")
+                flagSpan.className = "cmd-flag"
+                flagSpan.textContent = match[1]!
+                code.append(flagSpan)
+                if (match[2]) appendBreakable(code, match[2])
+            } else {
+                appendBreakable(code, part)
+            }
+        }
     }
 
     const syncChips = (pm: PackageManager) => {

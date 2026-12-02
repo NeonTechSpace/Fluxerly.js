@@ -76,7 +76,7 @@
         "dist",
         "src",
         "esm-only.cjs",
-        "examples/starter",
+        "examples",
         "agents/AGENTS.md",
         "agents/TRIAGE.md",
         "LICENSE",

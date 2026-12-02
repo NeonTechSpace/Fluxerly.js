@@ -4,10 +4,12 @@ import {
     type WebhookMessageInput,
     type WebhookMessageEdit,
     type WebhookClientOptions,
+    type WebhookClientUrlOptions,
     type WebhookOperationFailure,
 } from "#sdk/webhooks"
 import {
     makeWebhookClient,
+    makeWebhookClientFromUrl,
     webhookTokenFetch,
     webhookTokenEdit,
     webhookTokenDelete,
@@ -168,34 +170,8 @@ export interface WebhookClient extends AsyncDisposable {
     [Symbol.asyncDispose](): Promise<void>
 }
 
-/**
- * Create a client that uses one webhook's token rather than bot authentication.
- * Pass { id, token } or the credentials returned by a bot client's webhooks.create.
- * Creation is synchronous, validates locally and makes no request.
- * It copies the credential into a separate reference that hides the token when displayed.
- * Reuse one client per credential to share its request limits and rate waits.
- * The default instance is hosted Fluxer.
- * A self-hosted instance can be selected explicitly.
- * No token store or gateway is created.
- * Always await shutdown when finished, or declare the client with `await using` as in the example.
- * Invalid settings throw ConfigurationError.
- * Unexpected creation failures throw SdkDefect. A throwing option getter or revealToken uses code application.defect
- * with the thrown value as its cause
- *
- * @example
- * ```ts
- * import { createWebhookClient } from "@neontechspace/fluxerly"
- * export async function webhookExample(id: string, token: string) {
- *     await using webhook = createWebhookClient({ id, token })
- *     const message = await webhook.send({ content: "Deploying…" })
- *     return message.isErr() ? message : await webhook.editMessage(message.value.id, { content: "Deployed" })
- * }
- * ```
- *
- * @category Invites and webhooks
- */
-export function createWebhookClient(options: WebhookClientOptions): WebhookClient {
-    const result = fromExit(Effect.runSyncExit(makeWebhookClient(options)), "createWebhookClient")
+function buildWebhookClient(ownerEffect: ReturnType<typeof makeWebhookClient>): WebhookClient {
+    const result = fromExit(Effect.runSyncExit(ownerEffect), "createWebhookClient")
     if (result.isErr()) {
         if (result.error instanceof ConfigurationError) throw result.error
         throw new SdkDefect("createWebhookClient", [{ kind: "Failure", failure: result.error }])
@@ -256,3 +232,55 @@ export function createWebhookClient(options: WebhookClientOptions): WebhookClien
         },
     })
 }
+
+/**
+ * Factory for default-API webhook clients, callable with credentials options or through `fromUrl`
+ *
+ * @category Invites and webhooks
+ */
+export interface CreateWebhookClient {
+    (options: WebhookClientOptions): WebhookClient
+    /**
+     * Parse a Fluxer incoming webhook URL and create a webhook client for it.
+     * Extracts the decimal ID, secret token and self-hosted `instance` origin when the URL does not target hosted Fluxer.
+     * Invalid URLs or conflicting credential keys throw ConfigurationError without quoting the URL or token
+     */
+    fromUrl(url: string | URL, options?: WebhookClientUrlOptions): WebhookClient
+}
+
+/**
+ * Create a client that uses one webhook's token rather than bot authentication.
+ * Pass { id, token } or the credentials returned by a bot client's webhooks.create, or call `createWebhookClient.fromUrl`.
+ * Creation is synchronous, validates locally and makes no request.
+ * It copies the credential into a separate reference that hides the token when displayed.
+ * Reuse one client per credential to share its request limits and rate waits.
+ * The default instance is hosted Fluxer.
+ * A self-hosted instance can be selected explicitly.
+ * No token store or gateway is created.
+ * Always await shutdown when finished, or declare the client with `await using` as in the example.
+ * Invalid settings throw ConfigurationError.
+ * Unexpected creation failures throw SdkDefect. A throwing option getter or revealToken uses code application.defect
+ * with the thrown value as its cause
+ *
+ * @example
+ * ```ts
+ * import { createWebhookClient } from "@neontechspace/fluxerly"
+ * export async function webhookExample(id: string, token: string) {
+ *     await using webhook = createWebhookClient({ id, token })
+ *     const message = await webhook.send({ content: "Deploying…" })
+ *     return message.isErr() ? message : await webhook.editMessage(message.value.id, { content: "Deployed" })
+ * }
+ * ```
+ *
+ * @category Invites and webhooks
+ */
+export const createWebhookClient: CreateWebhookClient = Object.assign(
+    function createWebhookClient(options: WebhookClientOptions): WebhookClient {
+        return buildWebhookClient(makeWebhookClient(options))
+    },
+    {
+        fromUrl(url: string | URL, options?: WebhookClientUrlOptions): WebhookClient {
+            return buildWebhookClient(makeWebhookClientFromUrl(url, options, false))
+        },
+    },
+)

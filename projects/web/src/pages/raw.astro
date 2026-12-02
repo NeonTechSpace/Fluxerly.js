@@ -4,8 +4,10 @@ import FeaturePage from "../components/features/FeaturePage.astro"
 import Scene from "../components/features/Scene.astro"
 import { guide } from "../lib/links"
 import restCall from "../components/features/snippets/rest-call.ts.txt?raw"
+import oauthCall from "../components/features/snippets/oauth-call.ts.txt?raw"
 import restRequest from "../components/features/snippets/rest-request.ts.txt?raw"
 import rawEvent from "../components/features/snippets/raw-event.ts.txt?raw"
+import voiceStages from "../components/features/snippets/voice-stages.ts.txt?raw"
 
 const accent = "cyan"
 ---
@@ -14,13 +16,14 @@ const accent = "cyan"
     <Fragment slot="title">Raw Access, <span class="hi">Still Typed</span></Fragment>
 
     <Scene id="rest-call" step={1} side="left" {accent} guide={guide("raw-requests-and-events", "call-a-route-without-a-method")} guideLabel="Call a Route Without a Method">
-        <Fragment slot="title">Every Route That Takes a Bot Token</Fragment>
+        <Fragment slot="title">Every Route That Takes a Bot or OAuth Token</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">client.rest.call</code> method reaches a route of Fluxer's API that has no named method. The route is written the way Fluxer's documentation writes it, as its method and path template, and the editor offers every route that accepts a bot token</p>
-            <p>The <code class="inline-code">params</code>, <code class="inline-code">query</code> and <code class="inline-code">body</code> take Fluxer's own field names, and the response body has the route's type. A misspelled field, a missing required field or a route that is not listed fails to compile. The types come from Fluxer's OpenAPI document at the Fluxer commit the SDK pins</p>
+            <p>The <code class="inline-code">client.rest.call</code> method reaches a route of Fluxer's API that has no named method, while <code class="inline-code">OAuthClient.call</code> gives the same compile-time checking across delegated user routes in <code class="inline-code">OAuthRestRoutes</code></p>
+            <p>The <code class="inline-code">params</code>, <code class="inline-code">query</code> and <code class="inline-code">body</code> take Fluxer's own field names, and the response body has the route's type. A misspelled field, a missing required field or a route that is not listed fails to compile, generated from Fluxer's OpenAPI document at the pinned commit</p>
         </Fragment>
         <Fragment slot="point">The types check what the bot sends, not what Fluxer answers</Fragment>
-        <CodePanel file="TypeScript" label="Read a channel's latest messages through a typed route" code={restCall} />
+        <CodePanel file="rest-call.ts" label="Read a channel's latest messages through a typed route" code={restCall} />
+        <CodePanel file="oauth-call.ts" label="Call a typed delegated user route through OAuthClient.call" code={oauthCall} />
     </Scene>
 
     <Scene id="rest-request" step={2} side="right" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
@@ -29,15 +32,24 @@ const accent = "cyan"
             <p>The <code class="inline-code">client.rest.request</code> method sends a route or field Fluxer added after the pinned commit, or a route the typed list leaves out, such as this read of the message report flow, which needs no token. Its type argument only names the expected body, so each field is checked before it is used</p>
             <p>Both methods send through the same queue, rate limits, deadline and logging as the named methods. A non-2xx answer fails the Result with <code class="inline-code">RestRequestError</code>, and invalid input fails before anything is sent</p>
         </Fragment>
-        <CodePanel file="TypeScript" label="Send an untyped route, naming the body it should return" code={restRequest} />
+        <CodePanel file="raw-request.ts" label="Send an untyped route, naming the body it should return" code={restRequest} />
     </Scene>
 
     <Scene id="raw-events" step={3} side="left" {accent} guide={guide("raw-requests-and-events", "read-an-event-without-a-type")} guideLabel="Read an Event Without a Type">
         <Fragment slot="title">Gateway Events in Fluxer's Own Form</Fragment>
         <Fragment slot="text">
-            <p>Each gateway event the bot receives also arrives as the <code class="inline-code">raw</code> event, as Fluxer sent it. When <code class="inline-code">documented</code> is true, comparing <code class="inline-code">t</code> with a dispatch type gives <code class="inline-code">d</code> that type's documented fields, so a misspelled field fails to compile</p>
-            <p>The types come from Fluxer's gateway documentation and check nothing at runtime. A dispatch type the documentation does not describe still arrives, with <code class="inline-code">documented: false</code> and a <code class="inline-code">d</code> to validate</p>
+            <p>Every gateway dispatch also arrives on the <code class="inline-code">raw</code> event in Fluxer's own wire shape, including events that already have a typed handler such as <code class="inline-code">forumUnreads</code>. When <code class="inline-code">documented</code> is true, checking <code class="inline-code">t</code> narrows <code class="inline-code">d</code> to its documented fields so typos fail to compile</p>
+            <p>These types come from Fluxer's gateway documentation and do not validate runtime data. Newer or undocumented dispatches still arrive with <code class="inline-code">documented: false</code> and an unknown payload to inspect, whether the socket uses plain JSON or <code class="inline-code">zstd-stream</code> compression</p>
         </Fragment>
-        <CodePanel file="TypeScript" label="Read unread post counts from a raw FORUM_UNREADS dispatch" code={rawEvent} />
+        <CodePanel file="raw-event.ts" label="Read unread post counts directly from a raw FORUM_UNREADS dispatch" code={rawEvent} />
+    </Scene>
+
+    <Scene id="voice-stages" step={4} side="right" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
+        <Fragment slot="title">Voice Signaling, Stage Channels and Compression</Fragment>
+        <Fragment slot="text">
+            <p>Use <code class="inline-code">client.voice.joinAndWait</code> to match a gateway voice join with Fluxer's <code class="inline-code">VoiceServerUpdate</code> grant or typed refusal. Turn on <code class="inline-code">cache.voiceStates</code> to read active participants by community, channel or user without extra requests</p>
+            <p>Create, read, edit and delete stage instances through <code class="inline-code">client.stages</code> with <code class="inline-code">StagePrivacyLevel</code>. Enable <code class="inline-code">{"gateway: { compress: \"zstd-stream\" }"}</code> to shrink bandwidth on busy shards without changing event handlers</p>
+        </Fragment>
+        <CodePanel file="voice-stages.ts" label="Create a stage instance, join voice signaling with cached voice states and enable zstd-stream compression" code={voiceStages} />
     </Scene>
 </FeaturePage>

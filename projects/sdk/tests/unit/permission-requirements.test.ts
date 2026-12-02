@@ -27,4 +27,25 @@ test("missing-permission hints reflect current Fluxer rules for sends, reactions
     expect(reaction).not.toContain("age-restricted")
     expect(reaction).toContain("Adding to an existing reaction needs no")
     expect(permissionRequirement("members.fetchBan")).toEqual({ scope: "guild", permissions: ["BanMembers"] })
+    const messageGetOrFetch = permissionRequirement("messages.getOrFetch")!
+    expect(messageGetOrFetch).toEqual({ scope: "channel", permissions: ["ViewChannel"] })
+    expect(requiredPermissionsHint(messageGetOrFetch)).toContain("View channel")
+})
+
+test("voice and stage permission requirements match Fluxer rules and conditional notes", () => {
+    expect(permissionRequirement("voice.updateUserState")).toEqual({
+        scope: "channel",
+        permissions: ["MuteMembers"],
+    })
+    const selfVoice = permissionRequirement("voice.updateSelfState")!
+    expect(selfVoice.scope).toBe("channel")
+    expect(selfVoice.permissions).toEqual(["RequestToSpeak"])
+    expect(requiredPermissionsHint(selfVoice)).toContain("Mute members")
+    expect(requiredPermissionsHint(selfVoice)).toContain("suppress")
+
+    const stageCreate = permissionRequirement("stages.create")!
+    expect(stageCreate.scope).toBe("channel")
+    expect(stageCreate.permissions).toEqual(["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"])
+    expect(requiredPermissionsHint(stageCreate)).toContain("Use @everyone/@here and @roles")
+    expect(requiredPermissionsHint(stageCreate)).toContain("sendStartNotification")
 })

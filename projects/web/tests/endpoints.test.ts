@@ -483,6 +483,7 @@ test("a route whose general rule would mislead carries its own fallback and note
         operation("GET", "/users/check-tag", []),
         operation("POST", "/channels/{channel_id}/attachments", ["botToken"]),
         operation("POST", "/channels/{channel_id}/attachments/complete", ["botToken"]),
+        operation("POST", "/channels/{channel_id}/attachments/abort", ["botToken"]),
         operation("POST", "/guilds/{guild_id}/delete", ["botToken"]),
         operation("POST", "/guilds/{guild_id}/transfer-ownership", ["botToken"]),
         operation("GET", "/guilds/{guild_id}", ["botToken"]),
@@ -494,10 +495,12 @@ test("a route whose general rule would mislead carries its own fallback and note
     // Route exceptions can override fallback and supply an explanatory note
     assert.equal(row("/users/check-tag").fallback, "rest")
     assert.ok(row("/users/check-tag").note)
-    // Sending attachments uses these two without any raw request, so their rows have to say so
+    // Sending attachments uses these three without any raw request, so their rows have to say so
     assert.notEqual(row("/channels/{channel_id}/attachments").note, undefined)
     assert.notEqual(row("/channels/{channel_id}/attachments/complete").note, undefined)
+    assert.notEqual(row("/channels/{channel_id}/attachments/abort").note, undefined)
     assert.notEqual(row("/channels/{channel_id}/attachments").note, row("/channels/{channel_id}/attachments/complete").note)
+    assert.notEqual(row("/channels/{channel_id}/attachments/complete").note, row("/channels/{channel_id}/attachments/abort").note)
     // An ordinary route keeps the plain fallback
     assert.deepEqual([row("/guilds/{guild_id}").fallback, row("/guilds/{guild_id}").note], ["rest", undefined])
 
@@ -505,9 +508,76 @@ test("a route whose general rule would mislead carries its own fallback and note
     assert.equal(row("/guilds/{guild_id}/delete").fallback, "ownerOnly")
     assert.ok(row("/guilds/{guild_id}/transfer-ownership").note)
     const view = endpointView(map.areas as { routes: { methods: unknown[]; fallback?: string }[] }[])
-    assert.equal(view.counts.routes, 6)
-    assert.equal(view.counts.rest, 4)
-    assert.equal(map.counts.rest, 4)
+    assert.equal(view.counts.routes, 7)
+    assert.equal(view.counts.rest, 5)
+    assert.equal(map.counts.rest, 5)
+})
+
+test("maps stage instances, guild voice-state REST routes and OAuth2 user or guild reads to their SDK methods", () => {
+    const kept = botSurface(
+        specOperations({
+            security: [],
+            paths: {
+                "/stage-instances": {
+                    post: { summary: "Create stage instance", security: [{ botToken: [] }] },
+                },
+                "/stage-instances/{channel_id}": {
+                    get: { summary: "Get stage instance", security: [{ botToken: [] }] },
+                    patch: { summary: "Modify stage instance", security: [{ botToken: [] }] },
+                    delete: { summary: "Delete stage instance", security: [{ botToken: [] }] },
+                },
+                "/guilds/{guild_id}/voice-states/@me": {
+                    get: { summary: "Get current user voice state", security: [{ botToken: [] }] },
+                    patch: { summary: "Modify current user voice state", security: [{ botToken: [] }] },
+                },
+                "/guilds/{guild_id}/voice-states/{user_id}": {
+                    get: { summary: "Get user voice state", security: [{ botToken: [] }] },
+                    patch: { summary: "Modify user voice state", security: [{ botToken: [] }] },
+                },
+                "/users/@me": {
+                    get: { summary: "Get current user", security: [{ botToken: [] }, { oauth2Token: ["identify"] }] },
+                },
+                "/guilds/{guild_id}": {
+                    get: { summary: "Get guild", security: [{ botToken: [] }, { oauth2Token: ["guilds"] }] },
+                },
+                "/guilds/{guild_id}/roles": {
+                    get: { summary: "List guild roles", security: [{ botToken: [] }, { oauth2Token: ["guilds"] }] },
+                },
+            },
+        }),
+    ).kept
+    const operations = [
+        { name: "client.stages.create", routes: ["POST /stage-instances"] },
+        { name: "client.stages.fetch", routes: ["GET /stage-instances/{}"] },
+        { name: "client.stages.edit", routes: ["PATCH /stage-instances/{}"] },
+        { name: "client.stages.delete", routes: ["DELETE /stage-instances/{}"] },
+        { name: "client.voice.fetchSelfState", routes: ["GET /guilds/{}/voice-states/@me"] },
+        { name: "client.voice.updateSelfState", routes: ["PATCH /guilds/{}/voice-states/@me"] },
+        { name: "client.voice.fetchUserState", routes: ["GET /guilds/{}/voice-states/{}"] },
+        { name: "client.voice.updateUserState", routes: ["PATCH /guilds/{}/voice-states/{}"] },
+        { name: "client.users.fetchSelf", routes: ["GET /users/@me"] },
+        { name: "OAuthClient.fetchUser", routes: ["GET /.well-known/fluxer", "GET /users/@me"] },
+        { name: "client.guilds.fetch", routes: ["GET /guilds/{}"] },
+        { name: "OAuthClient.fetchGuild", routes: ["GET /.well-known/fluxer", "GET /guilds/{}"] },
+        { name: "client.roles.fetchAll", routes: ["GET /guilds/{}/roles"] },
+        { name: "OAuthClient.fetchGuildRoles", routes: ["GET /.well-known/fluxer", "GET /guilds/{}/roles"] },
+    ]
+    const reference = (path: string) => `/docs/api/js-ts/x/#${path.toLowerCase()}`
+    const { map, unknownRoutes } = endpointMap({ kept, docs: { sections: new Map(), pages: [], titles: new Map() }, operations, reference })
+    assert.deepEqual(unknownRoutes, [])
+    const rows = (map.areas as { routes: { method: string; path: string; methods: { name: string }[] }[] }[]).flatMap((area) => area.routes)
+    const namesFor = (method: string, path: string) => rows.find((route) => route.method === method && route.path === path)?.methods.map((item) => item.name)
+    assert.deepEqual(namesFor("POST", "/stage-instances"), ["client.stages.create"])
+    assert.deepEqual(namesFor("GET", "/stage-instances/{channel_id}"), ["client.stages.fetch"])
+    assert.deepEqual(namesFor("PATCH", "/stage-instances/{channel_id}"), ["client.stages.edit"])
+    assert.deepEqual(namesFor("DELETE", "/stage-instances/{channel_id}"), ["client.stages.delete"])
+    assert.deepEqual(namesFor("GET", "/guilds/{guild_id}/voice-states/@me"), ["client.voice.fetchSelfState"])
+    assert.deepEqual(namesFor("PATCH", "/guilds/{guild_id}/voice-states/@me"), ["client.voice.updateSelfState"])
+    assert.deepEqual(namesFor("GET", "/guilds/{guild_id}/voice-states/{user_id}"), ["client.voice.fetchUserState"])
+    assert.deepEqual(namesFor("PATCH", "/guilds/{guild_id}/voice-states/{user_id}"), ["client.voice.updateUserState"])
+    assert.deepEqual(namesFor("GET", "/users/@me"), ["OAuthClient.fetchUser", "client.users.fetchSelf"])
+    assert.deepEqual(namesFor("GET", "/guilds/{guild_id}"), ["OAuthClient.fetchGuild", "client.guilds.fetch"])
+    assert.deepEqual(namesFor("GET", "/guilds/{guild_id}/roles"), ["OAuthClient.fetchGuildRoles", "client.roles.fetchAll"])
 })
 
 test("voice server routes need a voice server credential, not no token", () => {

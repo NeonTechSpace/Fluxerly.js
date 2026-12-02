@@ -1,6 +1,7 @@
 import { bindNative } from "#sdk/internal/binding/native"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import type * as Redacted from "effect/Redacted"
 import type * as Schedule from "effect/Schedule"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
@@ -27,7 +28,15 @@ import { nativeMiddleware, waitForEvent } from "#sdk/internal/events"
 import { sharedReportQueue } from "#sdk/internal/failures"
 import { EventOverflowError, type EventWaitFailure, type RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
-import type { EventBufferOptions, EventContext, EventEntry, EventWaitOptions, EventMap, EventName } from "#sdk/events"
+import type {
+    EventContext,
+    EventEntry,
+    EventWaitOptions,
+    EventMap,
+    EventName,
+    EventSubscribeOptions,
+    EventWithContext,
+} from "#sdk/events"
 import { type Instance } from "./instance.js"
 import { type FailureReport } from "./failures.js"
 import {
@@ -54,7 +63,9 @@ import { type Webhooks } from "./webhooks.js"
 import { type ClientCache } from "./cache.js"
 import { type RestRequests } from "./rest.js"
 import { type GatewayCommands } from "./gateway.js"
+import { type Stages } from "./stages.js"
 import { type Voice } from "./voice.js"
+import { type EffectShardingOptions } from "./sharding.js"
 import { type ClientLogging } from "./logging.js"
 import { type Presence } from "./presence.js"
 import { type CurrentBotApplication } from "./application.js"
@@ -75,10 +86,33 @@ import { type DirectMessages } from "./direct-messages.js"
  *
  * @category Options
  */
-export interface ClientOptions<E = never, R = never, F extends MessageFields | undefined = undefined> extends Omit<
-    SharedClientOptions<F>,
-    "cache" | "logging" | "onError" | "connection"
-> {
+export interface ClientOptions<
+    E = never,
+    R = never,
+    F extends MessageFields | undefined = undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+> extends Omit<SharedClientOptions<F>, "cache" | "logging" | "onError" | "connection" | "token" | "sharding"> {
+    /**
+     * Bot token used to authenticate HTTP requests and gateway sessions.
+     * Accepts either a plain string or an Effect Redacted string so secrets stay wrapped in Effect Config layers
+     */
+    readonly token?: string | Redacted.Redacted<string> | undefined
+    /**
+     * Divide community gateway traffic into numbered shards and configure session storage or Identify coordination.
+     * Accepts either Promise-returning or Effect-native IdentifyCoordinator and SessionStore hooks
+     */
+    readonly sharding?:
+        | EffectShardingOptions<
+              unknown,
+              ShardingIdentifyServices,
+              unknown,
+              ShardingLoadServices,
+              unknown,
+              ShardingSaveServices
+          >
+        | "auto"
     /** Set the startup deadline, retry limit and recovery timing, as in the default entry point.
      * Native recovery can also take an Effect Schedule that decides established-session recovery delays
      */
@@ -133,7 +167,7 @@ export interface ClientOptions<E = never, R = never, F extends MessageFields | u
      * Every configured budget applies across this client's locally owned shards.
      * A lost gateway connection clears the affected shard's messages, all cached users and, on shard zero, direct messages.
      * A message whose community is unknown is also cleared, because the SDK keeps no channel-to-community index.
-     * Community, member, role, emoji, sticker and channel snapshots stay while the connection can still resume, and are cleared once a new session is needed.
+     * Community, member, role, emoji, sticker, channel and voice-state snapshots stay while the connection can still resume, and are cleared once a new session is needed.
      * Cached threads are cleared after a Resume
      */
     readonly cache?: Omit<NonNullable<SharedClientOptions<F>["cache"]>, "messages"> & {
@@ -167,7 +201,7 @@ export interface ClientOptions<E = never, R = never, F extends MessageFields | u
  * Without a usable delay, the call fails rather than guessing how long to wait.
  * Rate-limit waits count toward each call's original deadline. Interruption removes only that call from the queue, not the shared pause.
  * A call whose known pause outlasts its deadline fails at once with reason rateLimit and the remaining wait as retryAfterMs instead of waiting.
- * Clients under one supervisor share pauses Fluxer declares global. Other clients do not coordinate these waits, and an unidentified limit pauses only its own client.
+ * Clients under one supervisor share pauses Fluxer declares global. Other clients do not coordinate these waits unless a shared rest.rateLimitCoordinator is configured, and an unidentified limit pauses only its own client.
  * Attachment downloads do not wait for API rate limits.
  * Writes retry only confirmed rate-limit rejection, never an uncertain outcome
  *
@@ -203,7 +237,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      */
     readonly presence: Presence
     /**
-     * Read documented fields for the authenticated bot's application, without owner details or management operations
+     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without owner details or management operations
      */
     readonly application: CurrentBotApplication
     /**
@@ -216,7 +250,7 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      */
     readonly directMessages: DirectMessages<M>
     /**
-     * Manage webhooks with the bot's permissions, returning metadata without tokens
+     * Manage webhooks with the bot's permissions. Read and list methods return metadata without tokens, while webhooks.create and webhooks.fetchCredentials return redacted token credentials
      */
     readonly webhooks: Webhooks
     /**
@@ -277,13 +311,17 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      */
     readonly rest: RestRequests
     /**
-     * Send gateway commands without an SDK method on this client's ready shards
+     * Read live gateway guidance with fetchBot, send typed forum unread or community subscription commands with requestForumUnreads and updateSubscriptions, or send custom gateway commands on this client's ready shards
      */
     readonly gateway: GatewayCommands
     /**
-     * Send typed gateway voice signaling commands (join, leave and state updates) on each community's owning shard, without opening a media connection or retaining a local voice-state cache
+     * Send typed gateway voice signaling commands, await voice server grants, read cached voice states and RTC regions, or manage guild voice states over REST, without opening a media connection
      */
     readonly voice: Voice
+    /**
+     * Create, read, update and end stage instances in community stage channels
+     */
+    readonly stages: Stages
     /**
      * Change the log level and per-category levels while the client runs
      */
@@ -489,7 +527,8 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      * No history is replayed and bulk events are not split into individual events.
      * Enabled cache changes happen before delivery and remain independent of this subscription and its overflow.
      * Overflow fails this subscription rather than silently dropping events.
-     * Options govern the source buffer only
+     * Set `includeContext: true` to receive `{ payload, context }` pairs carrying shard, receipt, received bytes and previous cached snapshots.
+     * Options govern the source buffer and delivery envelope only
      *
      * @remarks
      * Returns a Stream, and each execution owns a subscription released with the Stream's scope.
@@ -524,7 +563,29 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      */
     subscribe<K extends EventName>(
         event: K,
-        options?: EventBufferOptions,
+        options: EventSubscribeOptions & { readonly includeContext: true },
+    ): Stream.Stream<EventWithContext<K, M>, EventOverflowError>
+    /**
+     * Receive future events of one type in receive order through a bounded buffer.
+     * No history is replayed and bulk events are not split into individual events.
+     * Enabled cache changes happen before delivery and remain independent of this subscription and its overflow.
+     * Overflow fails this subscription rather than silently dropping events.
+     * Set `includeContext: true` to receive `{ payload, context }` pairs carrying shard, receipt, received bytes and previous cached snapshots.
+     * Options govern the source buffer and delivery envelope only
+     *
+     * @remarks
+     * Returns a Stream, and each execution owns a subscription released with the Stream's scope.
+     * Consumers choose stream concurrency and supervision.
+     * Registration misuse is a defect carrying ConfigurationError.
+     * A Stream run after shutdown began is not misuse: It ends at once without events and writes a Warn log record with
+     * code events.registeredAfterShutdown.
+     * Registration happens when the Stream's first pull runs. Building the Stream, running Stream.toPull or forking its
+     * consumer does not confirm it, so an event sent right after can be missed. Before triggering an action, run a scoped
+     * on subscription or register a collector instead, as the example does
+     */
+    subscribe<K extends EventName>(
+        event: K,
+        options?: EventSubscribeOptions,
     ): Stream.Stream<EventMap<M>[K], EventOverflowError>
     /**
      * Wait for the first future event of one type that passes the supplied synchronous filter.
@@ -759,10 +820,23 @@ export interface ScheduledTask {
  *
  * @category Client and lifecycle
  */
-export function createClient<E = never, R = never, const F extends MessageFields | undefined = undefined>(
-    options: ClientOptions<E, R, F>,
-): Effect.Effect<Client<SelectedMessage<F>>, never, Scope.Scope | R> {
-    return openClient<E, R, F>(options).pipe(Effect.orDie)
+export function createClient<
+    E = never,
+    R = never,
+    const F extends MessageFields | undefined = undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+>(
+    options: ClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+): Effect.Effect<
+    Client<SelectedMessage<F>>,
+    never,
+    Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
+> {
+    return openClient<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(options).pipe(
+        Effect.orDie,
+    )
 }
 
 function dieUnlessOverflow<A>(
@@ -783,9 +857,20 @@ function dieUnlessOverflow<A>(
  *
  * @internal
  */
-export function openClient<E = never, R = never, const F extends MessageFields | undefined = undefined>(
-    options: ClientOptions<E, R, F>,
-): Effect.Effect<Client<SelectedMessage<F>>, ConfigurationError, Scope.Scope | R> {
+export function openClient<
+    E = never,
+    R = never,
+    const F extends MessageFields | undefined = undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+>(
+    options: ClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+): Effect.Effect<
+    Client<SelectedMessage<F>>,
+    ConfigurationError,
+    Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
+> {
     type M = SelectedMessage<F>
     return Effect.gen(function* () {
         // One client-owned scope lets shutdown mark Closing before interrupting its worker
@@ -819,6 +904,7 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                 rest: namespaces.rest,
                 gateway: namespaces.gateway,
                 voice: namespaces.voice,
+                stages: namespaces.stages,
                 logging: namespaces.logging,
                 on: <const K extends EventName, E = never, R = never, E2 = never, R2 = never, E3 = E2, R3 = R2>(
                     event: K,
@@ -904,11 +990,30 @@ export function openClient<E = never, R = never, const F extends MessageFields |
                         )
                         return Object.freeze({ close: () => Effect.sync(close) }) satisfies ScheduledTask
                     }) as Effect.Effect<ScheduledTask, never, Exclude<R, Scope.Scope>>,
-                subscribe: <K extends EventName>(
-                    event: K,
-                    options?: EventBufferOptions,
-                ): Stream.Stream<EventMap<M>[K], EventOverflowError> =>
-                    dieUnlessOverflow<EventMap<M>[K]>(owner.events.stream(event, options)),
+                subscribe: ((
+                    event: EventName,
+                    options?: EventSubscribeOptions,
+                ): Stream.Stream<EventMap<M>[EventName] | EventWithContext<EventName, M>, EventOverflowError> =>
+                    Stream.unwrap(
+                        suspendInput(() => {
+                            const includeContext =
+                                options !== undefined && typeof options === "object" && options !== null
+                                    ? (options as Record<string, unknown>).includeContext
+                                    : undefined
+                            return Effect.succeed<
+                                Stream.Stream<
+                                    EventMap<M>[EventName] | EventWithContext<EventName, M>,
+                                    EventOverflowError
+                                >
+                            >(
+                                includeContext === true
+                                    ? dieUnlessOverflow<EventWithContext<EventName, M>>(
+                                          owner.events.streamDelivery(event, options),
+                                      )
+                                    : dieUnlessOverflow<EventMap<M>[EventName]>(owner.events.stream(event, options)),
+                            )
+                        }),
+                    )) as Client<M>["subscribe"],
                 waitFor: <K extends EventName>(
                     event: K,
                     options?: EventWaitOptions<K, M>,

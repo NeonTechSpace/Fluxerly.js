@@ -34,7 +34,7 @@ export interface HeaderedSocketOptions extends SocketOptions {
 /** The subset of a ws WebSocket that the gateway session uses */
 export interface GatewaySocket {
     readonly readyState: number
-    send(data: string, callback: (error?: Error) => void): void
+    send(data: string | Uint8Array, callback: (error?: Error) => void): void
     close(code: number): void
     terminate(): void
     on(event: "message", listener: (data: SocketData, binary: boolean) => void): unknown

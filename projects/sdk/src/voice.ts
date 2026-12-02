@@ -2,9 +2,32 @@ import { FluxerlyError, operationDetails, type ClientClosedError } from "./error
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
 
 /**
- * Input for joining a community voice channel through client.voice.join.
- * Sends an opcode 4 Voice State Update on the community's owning shard without opening a media connection or retaining
- * a local voice-state cache
+ * Voice region advertised by Fluxer in the gateway READY payload
+ *
+ * @category Client and lifecycle
+ */
+export interface RtcRegion {
+    /** Region identifier used in channel rtcRegion settings */
+    readonly id: string
+    /** Display name of the voice region */
+    readonly name: string
+    /** Flag or symbol emoji shown for the voice region */
+    readonly emoji: string
+}
+
+/**
+ * Wait settings for client.voice.joinAndWait
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceJoinWaitOptions {
+    /** Maximum wait in milliseconds for Fluxer's voice grant or refusal, including time spent waiting behind an earlier concurrent join on the same shard. Defaults to 15,000 ms */
+    readonly timeoutMs?: number
+}
+
+/**
+ * Input for joining a community voice channel through client.voice.join or client.voice.joinAndWait.
+ * Sends an opcode 4 Voice State Update on the community's owning shard without opening a media connection
  *
  * @category Client and lifecycle
  */
@@ -69,7 +92,7 @@ export interface VoiceIceServer {
  * A new grant arrives when the connection opens, moves channels, switches regions or converts from peer-to-peer to
  * server-relayed media.
  * The token, e2eeKey and any ICE credential grant media access, so treat them as secrets and keep them out of logs.
- * The SDK decodes and delivers this grant without opening a media connection or caching voice state, so bots needing
+ * The SDK decodes and delivers this grant without opening a media connection or caching the grant, so bots needing
  * audio today can pass the typed grant straight to their own media client
  *
  * @category Events and collectors
@@ -91,6 +114,10 @@ export interface VoiceServerUpdate {
     readonly iceServers: readonly VoiceIceServer[]
     /** Server-issued room key when encrypted call media is enabled on the channel, otherwise null. Treat as secret */
     readonly e2eeKey: string | null
+    /** Media server room identifier when supplied on a guild voice or stage grant, otherwise null */
+    readonly room: string | null
+    /** Audience room number in a stage channel grant, or null for the main room or non-stage grants */
+    readonly shard: number | null
 }
 
 /**
@@ -120,17 +147,30 @@ export interface VoiceSignal {
  *
  * @category Errors
  */
-export type VoiceOperation = "voice.join" | "voice.leave" | "voice.updateState"
+export type VoiceOperation =
+    | "voice.join"
+    | "voice.joinAndWait"
+    | "voice.leave"
+    | "voice.updateState"
+    | "voice.getRegions"
+    | "voice.getState"
+    | "voice.getGuildStates"
+    | "voice.getChannelStates"
+    | "voice.getUserStates"
 
 /**
- * Why a client.voice signaling command did not hand a Voice State Update frame to the owning shard's connection.
+ * Why a client.voice signaling command or join wait failed.
  * The reason input means the community ID, channel ID, connection ID, flags or options are invalid.
  * The reason notOwned means the community routes to a shard this client does not run.
  * The reason notReady means the owning shard is not currently Connected, lost its connection before the frame reached
  * the socket, or has not resolved an automatic shard plan yet.
  * The reason busy means 500 earlier paced commands on that shard are still waiting for the pacing budget.
- * None of these failures sent anything to Fluxer.
- * A refusal from Fluxer after sending arrives as an opcode 12 gatewayError event instead of a VoiceError
+ * None of input, notOwned, notReady or busy sent anything to Fluxer.
+ * For joinAndWait after sending opcode 4, the reason refused means Fluxer replied with an opcode 12 VOICE_* or STAGE_*
+ * refusal carrying gatewayErrorCode, timeout means no matching grant or refusal arrived before timeoutMs expired, and
+ * connectionLost means the owning shard left Connected while waiting.
+ * On fire-and-forget voice.join and voice.updateState calls, a refusal from Fluxer still arrives as an opcode 12
+ * gatewayError event instead of a VoiceError
  *
  * @category Errors
  */
@@ -139,20 +179,22 @@ export class VoiceError extends FluxerlyError {
     readonly _tag = "VoiceError"
     /** Requested voice signaling operation */
     readonly operation: VoiceOperation
-    /** Why the voice signaling command was not sent */
-    readonly reason: "input" | "notOwned" | "notReady" | "busy"
+    /** Why the voice signaling command or join wait failed */
+    readonly reason: "input" | "notOwned" | "notReady" | "busy" | "refused" | "timeout" | "connectionLost"
     /** Validated community ID targeted by the command, or null when the supplied guildId was invalid */
     readonly guildId: string | null
     /** Owning shard ID resolved from the client's shard plan, or null when unavailable */
     readonly shardId: number | null
     /** Safe explanation of the invalid argument for reason input, otherwise null. It never contains the rejected value */
     readonly inputValidation: InputValidationDetail | null
+    /** Fluxer opcode 12 VOICE_* or STAGE_* error code when reason is refused, otherwise null */
+    readonly gatewayErrorCode: string | null
 
-    /** Describe a voice signaling command that was not sent. Construction has no side effects */
+    /** Describe a voice signaling failure. Construction has no side effects */
     constructor(options: {
         /** Requested voice signaling operation */
         readonly operation: VoiceOperation
-        /** Why the voice signaling command was not sent */
+        /** Why the voice signaling command or join wait failed */
         readonly reason: VoiceError["reason"]
         /** Validated community ID, or null when invalid. Defaults to null */
         readonly guildId?: string | null | undefined
@@ -160,14 +202,32 @@ export class VoiceError extends FluxerlyError {
         readonly shardId?: number | null | undefined
         /** Safe input detail for reason input. Defaults to null */
         readonly inputValidation?: InputValidationDetail | null | undefined
+        /** Fluxer opcode 12 VOICE_* or STAGE_* error code for reason refused. Defaults to null */
+        readonly gatewayErrorCode?: string | null | undefined
         /** Underlying failure retained as the error's cause */
         readonly cause?: unknown
     }) {
-        const { operation, reason, guildId = null, shardId = null, inputValidation = null } = options
+        const {
+            operation,
+            reason,
+            guildId = null,
+            shardId = null,
+            inputValidation = null,
+            gatewayErrorCode = null,
+        } = options
+        const safeCode =
+            typeof gatewayErrorCode === "string" && /^[A-Z0-9_]{1,64}$/.test(gatewayErrorCode) ? gatewayErrorCode : null
+        const sentFailure = reason === "refused" || reason === "timeout" || reason === "connectionLost"
+        const explanation =
+            reason === "input" && inputValidation !== null
+                ? inputValidation.explanation
+                : reason === "refused" && safeCode !== null
+                  ? `Fluxer refused the voice join (${safeCode})`
+                  : explanations[reason]
         super(
-            `Voice operation ${operation} was not sent: ${
-                reason === "input" && inputValidation !== null ? inputValidation.explanation : explanations[reason]
-            }`,
+            sentFailure
+                ? `Voice operation ${operation} failed: ${explanation}`
+                : `Voice operation ${operation} was not sent: ${explanation}`,
             {
                 code: `voice.${reason}`,
                 hint:
@@ -180,6 +240,7 @@ export class VoiceError extends FluxerlyError {
                     reason,
                     guildId,
                     shardId,
+                    gatewayErrorCode: safeCode,
                     inputPath: inputValidation?.path,
                     inputConstraint: inputValidation?.constraint,
                 }),
@@ -191,6 +252,7 @@ export class VoiceError extends FluxerlyError {
         this.guildId = guildId
         this.shardId = shardId
         this.inputValidation = freezeInputValidationDetail(inputValidation)
+        this.gatewayErrorCode = safeCode
     }
 }
 
@@ -199,6 +261,9 @@ const explanations: Record<VoiceError["reason"], string> = {
     notOwned: "The community belongs to a shard this client does not run",
     notReady: "The community's shard is not connected",
     busy: "Too many earlier commands are waiting, because the SDK sends at most 500 commands per minute on each connection",
+    refused: "Fluxer refused the voice join",
+    timeout: "No matching voice server grant arrived before the wait deadline expired",
+    connectionLost: "The community's shard left Connected before a voice server grant arrived",
 }
 
 const hints: Record<VoiceError["reason"], string> = {
@@ -207,6 +272,10 @@ const hints: Record<VoiceError["reason"], string> = {
         "Send voice commands from the client that owns this community's shard. Use client.shardIdForGuild(guildId) to check ownership",
     notReady: "Connect the client and retry after the community's shard is Connected again",
     busy: "Wait for earlier gateway commands on this shard to complete before sending more",
+    refused:
+        "Check channel permissions, user limits and voice connection limits using gatewayErrorCode before retrying",
+    timeout: "Retry, or pass a larger timeoutMs",
+    connectionLost: "Wait for the community's shard to return to Connected before joining voice again",
 }
 
 /**

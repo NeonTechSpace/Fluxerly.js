@@ -12,9 +12,17 @@ Start with the [small bot](/docs/small-bot/) for a guided tour of commands, argu
 
 ## Run an example
 
-Set up a project as in the [quick start](/docs/quick-start/): A folder with `"type": "module"` in `package.json` and the SDK installed. Save the example as `bot.js`, or as `bot.ts` to keep the TypeScript version, which Node.js 26 runs directly
+Scaffold any example straight into a ready-to-run folder with `fluxerly init` using `--example` (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets` or `welcome`):
 
-Each example's folder on GitHub also holds its own test, `bot.test.js` or `bot.test.ts`, to use instead of the generated project's `!ping` test. It runs the example without a token or a network, as [Testing a bot](/docs/testing/) shows. Examples with required variables read them in `setup`, so their tests set them before calling `ready()`
+```sh
+npx @neontechspace/fluxerly init my-bot --example moderation
+```
+
+To try an example in the browser first, open a preset in the [Playground](/playground/) and download a runnable ZIP starter straight from the editor. Locally, any example also runs interactively offline against a seeded community with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) before adding a token
+
+To set up a project by hand instead, follow the [quick start](/docs/quick-start/) (a folder with `"type": "module"` in `package.json` and the SDK installed) and save the example as `bot.js`, or as `bot.ts` to keep the TypeScript version, which Node.js 26 runs directly
+
+Each example's folder on GitHub also holds its own test, `bot.test.js` or `bot.test.ts`, which `fluxerly init --example` copies automatically. It runs the example without a token or a network, as [Testing a bot](/docs/testing/) shows. Examples with required variables read them in `setup`, so their tests set them before calling `ready()`
 
 Put the token and the example's other variables in a `.env` file, one `KEY=value` line each, and keep that file out of version control
 

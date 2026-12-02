@@ -329,4 +329,23 @@ describeBothApis("gateway session", (mode) => {
             })
         }
     })
+
+    test("ignores queued post-failure frames after INVALID_SESSION or RECONNECT so sequence and events are never mutated", async () => {
+        const clock = sdkClock()
+        const { server, client, raw, typed } = await start(mode)
+        await settle(client.connect())
+        await vi.waitFor(() => expect(raw).toEqual(["READY 1"]))
+
+        // Deliver RECONNECT immediately followed in the same turn by a dispatch frame that must be ignored
+        deliver({ op: Opcode.reconnect }, { op: Opcode.dispatch, s: 99, t: "TYPING_START", d: typing(99) })
+
+        await clock.waiting(500)
+        await clock.advance(500)
+        await vi.waitFor(() => expect(client.state).toBe("Connected"))
+        // Resume must use sequence 1 (NOT 99 from the post-RECONNECT frame) and TYPING_START must never be emitted
+        const resume = server.commandsWithOp(Opcode.resume).at(-1) as { d?: { seq?: number } } | undefined
+        expect(resume?.d?.seq).toBe(1)
+        expect(typed).toEqual([])
+        expect(raw.some((entry) => entry.startsWith("TYPING_START"))).toBe(false)
+    })
 })

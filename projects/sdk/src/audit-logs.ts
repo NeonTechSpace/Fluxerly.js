@@ -78,6 +78,12 @@ export const AuditLogActions: Readonly<{
     readonly MessagePin: 74
     /** A message was unpinned */
     readonly MessageUnpin: 75
+    /** A stage instance went live */
+    readonly StageInstanceCreate: 83
+    /** A live stage instance's topic or settings changed */
+    readonly StageInstanceUpdate: 84
+    /** A live stage instance ended */
+    readonly StageInstanceDelete: 85
     /** A custom community sticker was created */
     readonly StickerCreate: 90
     /** A custom community sticker's metadata changed */
@@ -123,6 +129,9 @@ export const AuditLogActions: Readonly<{
     MessageBulkDelete: 73,
     MessagePin: 74,
     MessageUnpin: 75,
+    StageInstanceCreate: 83,
+    StageInstanceUpdate: 84,
+    StageInstanceDelete: 85,
     StickerCreate: 90,
     StickerUpdate: 91,
     StickerDelete: 92,

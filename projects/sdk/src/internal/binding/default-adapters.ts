@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { err, ok, type Result } from "neverthrow"
 import { AttachmentDownloadError, type Attachment, type AttachmentDownloadFailure } from "#sdk/attachments"
+import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CachedResources, CacheKind, OperationOptions } from "#sdk/client"
 import type { CollectorFailure, CollectorResult, ReactionCollectorResult } from "#sdk/collectors"
 import { ApplicationError, CancelledError, ConfigurationError, SdkDefect } from "#sdk/errors"
@@ -397,6 +398,16 @@ export const defaultCacheDelete =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (kind: CacheKind, key: string) =>
         owner.deleteCacheEntry(kind, key)
+
+export const defaultCacheExportSnapshot =
+    <M extends MessageCore>({ owner }: DefaultContext<M>) =>
+    (): CacheSnapshot<M> =>
+        owner.exportCacheSnapshot()
+
+export const defaultCacheImportSnapshot =
+    <M extends MessageCore>({ owner }: DefaultContext<M>) =>
+    (snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport =>
+        owner.importCacheSnapshot(snapshot, options)
 
 export const defaultCollect =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>

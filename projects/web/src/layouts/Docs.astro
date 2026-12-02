@@ -117,8 +117,14 @@ const inviteData = articleParts.length > 1 ? loadPermissionsData() : null
 if (articleParts.length > 1 && !inviteData) {
     throw new Error("Missing generated content/reference/permissions.json. Run pnpm --filter fluxerly-docs generate first")
 }
-// A guide also exists as Markdown in this version, which the page names for tools and copies for people
-const markdownUrl = guides.some((guide) => guide.slug === slug) ? `${import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"}${slug}.md` : undefined
+// A guide, the error and log codes page, and the endpoint map also exist as Markdown in this version, which the page names for tools and copies for people
+const markdownUrl = guides.some((guide) => guide.slug === slug)
+    ? `${docsBase}${slug}.md`
+    : current === "/docs/codes/"
+      ? `${docsBase}codes.md`
+      : current === "/docs/api/endpoints/"
+        ? `${docsBase}api/endpoints.md`
+        : undefined
 
 // A title another docs page shares takes the step that tells them apart, such as its entry point
 const pageTitle = slug === "index" ? "Fluxerly.js Documentation · Fluxer Bot SDK Guides & API" : docsPageTitle(title, await docsTitleQualifier(current))

@@ -67,8 +67,16 @@ export type MessageSearchEmbedType = "image" | "video" | "sound" | "article"
 export interface MessageSearchQuery {
     /** Maximum indexed messages requested, an integer from 1 through 25, default 25 */
     readonly limit?: number
-    /** Numbered result page, an integer from 1 through 400 with 1 meaning the first page. Defaults to 1 */
+    /** Numbered result page, an integer from 1 through 400 with 1 meaning the first page. Defaults to 1 when cursor is
+     * omitted. Cannot be combined with cursor
+     */
     readonly page?: number
+    /** Opaque search cursor returned by a previous MessageSearchResultsPage for paging past page 400 on Elasticsearch.
+     * Must contain 1 through 16 strings and cannot be combined with page. Fluxer's search documentation marks cursor as
+     * unused for paging, whereas Fluxer's Elasticsearch search backend accepts cursor (search_after) past page 400 and
+     * single-channel search or Meilisearch omits it
+     */
+    readonly cursor?: readonly string[]
     /** Include message IDs smaller than this decimal ID */
     readonly maxId?: string
     /** Include message IDs greater than this decimal ID */
@@ -163,8 +171,8 @@ export interface MessageSearchIndexingPage {
 /** Search results returned once Fluxer's index can answer the request.
  * The page and its nested results are frozen. Later index updates can change later pages and totals.
  * Check indexing before reading results, since search can instead return MessageSearchIndexingPage.
- * Fluxer's cursor field is not kept, because the SDK pages by number with page and does not send cursors. A raw
- * client.rest.request POST to /search/messages returns the cursor, for paging past page 400
+ * When Fluxer supplies cursor (as its Elasticsearch backend does for paging past page 400), the frozen cursor array is
+ * preserved on the page
  *
  * @category Messages
  */
@@ -183,8 +191,10 @@ export interface MessageSearchResultsPage<M extends MessageCore = Message> {
     readonly total: number
     /** Page capacity Fluxer reported for this response, not necessarily the number of returned messages */
     readonly hitsPerPage: number
-    /** Page number Fluxer applied, starting at 1 */
+    /** Page number Fluxer applied, starting at 1. Fluxer echoes 1 when paged by cursor */
     readonly page: number
+    /** Opaque sort cursor for continuing past page 400 on Elasticsearch, omitted when the backend returns none */
+    readonly cursor?: readonly string[]
 }
 
 /** Successful outcome of one messages.search request.
@@ -195,9 +205,12 @@ export interface MessageSearchResultsPage<M extends MessageCore = Message> {
 export type MessageSearchPage<M extends MessageCore = Message> = MessageSearchIndexingPage | MessageSearchResultsPage<M>
 
 /** Limit how many messages and pages messages.iterateSearch can read.
- * Each consumption starts at page 1 for the given context and filters, then reads later numbered pages as Fluxer's total requires.
+ * Each consumption starts at page 1 for the given context and filters, then reads numbered pages through page 400 and
+ * continues past page 400 with the returned cursor when the search backend supplies one.
  * Limits are captured once when that consumption starts.
- * Fluxer supports at most 400 numbered pages. If more results remain after page 400, traversal fails with PaginationError reason pageLimit.
+ * If more results remain past page 400 and the backend returned no cursor (such as single-channel search or
+ * Meilisearch), traversal fails with PaginationError reason pageLimit. If a cursor page returns no messages or repeats
+ * the same cursor, traversal fails with PaginationError reason cursorStalled.
  * No background prefetch runs. An indexing response fails traversal with PaginationError reason indexing rather than polling
  *
  * @category Messages

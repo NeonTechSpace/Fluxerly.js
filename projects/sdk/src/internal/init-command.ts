@@ -7,11 +7,13 @@
  */
 
 import { spawn } from "node:child_process"
-import { mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { emitKeypressEvents, type Key } from "node:readline"
 import { createInterface } from "node:readline/promises"
+import { AgentsSectionError } from "./agents-section.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { maskText } from "./masking.js"
 import {
     createCliErrorWriter,
     createCliTheme,
@@ -21,11 +23,15 @@ import {
 } from "./cli-theme.js"
 import {
     StarterConflictError,
+    starterExamples,
     starterTemplates,
     writeStarterProject,
+    type StarterExample,
     type StarterResult,
     type StarterTemplate,
 } from "./starter-project.js"
+
+export { starterExamples, type StarterExample }
 
 /** The streams init talks through. Their isTTY flags decide whether it asks, and raw mode decides how */
 interface InitStreams {
@@ -74,63 +80,111 @@ const answers = new Map<string, StarterTemplate>([
 
 const isTemplate = (value: string | undefined): value is StarterTemplate =>
     starterTemplates.some((template) => template === value)
+const isExample = (value: string | undefined): value is StarterExample =>
+    starterExamples.some((example) => example === value)
 const isManager = (value: string | undefined): value is PackageManager =>
     value === "npm" || value === "pnpm" || value === "bun"
+const availableExamplesText = `${starterExamples.slice(0, -1).join(", ")} and ${starterExamples.at(-1)}`
 
 export interface ParsedInitArguments {
     readonly template: StarterTemplate | undefined
     readonly install: boolean
     readonly dir?: string
     readonly manager?: PackageManager
+    readonly example?: StarterExample
+}
+
+interface MutableInitParseState {
+    template: StarterTemplate | undefined
+    install: boolean
+    flagDir: string | undefined
+    positionalDir: string | undefined
+    manager: PackageManager | undefined
+    example: StarterExample | undefined
+}
+
+type InitOptionHandler = (value: string | undefined, state: MutableInitParseState) => string | undefined
+
+const initValueOptionHandlers: Readonly<Record<string, InitOptionHandler>> = {
+    "--template": (value, state) => {
+        if (state.template !== undefined) return "The --template option was passed more than once"
+        if (value === undefined || value === "")
+            return "Missing value for --template. Supported templates are js, ts and effect"
+        if (!isTemplate(value))
+            return `Unsupported --template value "${value}". Supported templates are js, ts and effect`
+        state.template = value
+        return undefined
+    },
+    "--dir": (value, state) => {
+        if (state.flagDir !== undefined) return "The --dir option was passed more than once"
+        if (state.positionalDir !== undefined) return "Pass either a positional folder path or --dir, not both"
+        if (value === undefined || value.trim() === "" || value.startsWith("-")) return "Missing folder path for --dir"
+        state.flagDir = value
+        return undefined
+    },
+    "--pm": (value, state) => {
+        if (state.manager !== undefined) return "The --pm option was passed more than once"
+        if (value === undefined || value === "")
+            return "Missing value for --pm. Supported package managers are npm, pnpm and bun"
+        if (!isManager(value))
+            return `Unsupported --pm value "${value}". Supported package managers are npm, pnpm and bun`
+        state.manager = value
+        return undefined
+    },
+    "--example": (value, state) => {
+        if (state.example !== undefined) return "The --example option was passed more than once"
+        if (value === undefined || value === "")
+            return `Missing value for --example. Available examples are ${availableExamplesText}`
+        if (!isExample(value))
+            return `Unsupported --example value "${value}". Available examples are ${availableExamplesText}`
+        state.example = value
+        return undefined
+    },
 }
 
 function parseInitArgumentsDetailed(
     args: readonly string[],
 ): ParsedInitArguments | "help" | { readonly error: string } {
-    let template: StarterTemplate | undefined
-    let install = true
-    let dir: string | undefined
-    let manager: PackageManager | undefined
+    const state: MutableInitParseState = {
+        template: undefined,
+        install: true,
+        flagDir: undefined,
+        positionalDir: undefined,
+        manager: undefined,
+        example: undefined,
+    }
     for (let index = 0; index < args.length; index++) {
         const arg = args[index] ?? ""
         if (isHelpFlag(arg)) return "help"
         const { flag, inlineValue } = splitOption(arg)
         if (flag === "--no-install") {
             if (inlineValue !== undefined) return { error: "The --no-install option does not take a value" }
-            if (!install) return { error: "The --no-install option was passed more than once" }
-            install = false
-        } else if (flag === "--template") {
-            if (template !== undefined) return { error: "The --template option was passed more than once" }
+            if (!state.install) return { error: "The --no-install option was passed more than once" }
+            state.install = false
+            continue
+        }
+        const handler = Object.hasOwn(initValueOptionHandlers, flag) ? initValueOptionHandlers[flag] : undefined
+        if (handler !== undefined) {
             const { value, nextIndex } = readOptionValue(args, index, inlineValue)
-            if (value === undefined || value === "")
-                return { error: "Missing value for --template. Supported templates are js, ts and effect" }
-            if (!isTemplate(value))
-                return { error: `Unsupported --template value "${value}". Supported templates are js, ts and effect` }
-            template = value
+            const error = handler(value, state)
+            if (error !== undefined) return { error }
             index = nextIndex
-        } else if (flag === "--dir") {
-            if (dir !== undefined) return { error: "The --dir option was passed more than once" }
-            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
-            if (value === undefined || value.trim() === "" || value.startsWith("-"))
-                return { error: "Missing folder path for --dir" }
-            dir = value
-            index = nextIndex
-        } else if (flag === "--pm") {
-            if (manager !== undefined) return { error: "The --pm option was passed more than once" }
-            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
-            if (value === undefined || value === "")
-                return { error: "Missing value for --pm. Supported package managers are npm, pnpm and bun" }
-            if (!isManager(value))
-                return { error: `Unsupported --pm value "${value}". Supported package managers are npm, pnpm and bun` }
-            manager = value
-            index = nextIndex
-        } else return { error: `Unknown argument "${arg}" for init` }
+            continue
+        }
+        if (arg.startsWith("-")) return { error: `Unknown argument "${arg}" for init` }
+        if (arg.trim() === "") return { error: "Target folder path cannot be empty" }
+        if (state.flagDir !== undefined) return { error: "Pass either a positional folder path or --dir, not both" }
+        if (state.positionalDir !== undefined)
+            return { error: `Unexpected argument "${arg}". Pass at most one target folder` }
+        state.positionalDir = arg
     }
+    const dir = state.flagDir ?? state.positionalDir
     return {
-        template,
-        install,
+        template: state.template,
+        install: state.install,
         ...(dir !== undefined ? { dir } : {}),
-        ...(manager !== undefined ? { manager } : {}),
+        ...(state.manager !== undefined ? { manager: state.manager } : {}),
+        ...(state.example !== undefined ? { example: state.example } : {}),
     }
 }
 
@@ -376,6 +430,45 @@ function nextSteps(
     ].join("\n")
 }
 
+function writeInitStarter(options: {
+    readonly targetProject: string
+    readonly hasExplicitDir: boolean
+    readonly packageRoot: string
+    readonly template: StarterTemplate
+    readonly manager: PackageManager
+    readonly example: StarterExample
+}): StarterResult | { readonly error: string } {
+    const { targetProject, hasExplicitDir, packageRoot, template, manager, example } = options
+    try {
+        if (hasExplicitDir) {
+            if (existsSync(targetProject) && !statSync(targetProject).isDirectory())
+                return { error: `Target path "${targetProject}" is not a directory, so the init command wrote nothing` }
+            mkdirSync(targetProject, { recursive: true })
+        }
+        return writeStarterProject(targetProject, packageRoot, template, { manager, example })
+    } catch (error) {
+        if (error instanceof StarterConflictError)
+            return {
+                error: `${error.message}, so the init command wrote nothing. Run it in a new folder with --dir <folder>, or move these files away first`,
+            }
+        if (error instanceof AgentsSectionError)
+            return {
+                error: `${error.message}. The init command wrote nothing. Repair the markers in AGENTS.md and try again`,
+            }
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (typeof code === "string") {
+            const detail = maskText(error instanceof Error ? error.message : code).replace(/\.+$/, "")
+            return {
+                error:
+                    code === "EEXIST" || code === "ENOTDIR"
+                        ? `Target path "${targetProject}" is not a directory, so the init command wrote nothing`
+                        : `Could not write starter project in "${targetProject}" (${detail})`,
+            }
+        }
+        throw error
+    }
+}
+
 /**
  * Run `fluxerly init` with the arguments after `init` and resolve its exit code, "help" for help flags, or "usage" for
  * arguments it does not accept. A failed install keeps the written files and prints the install commands instead
@@ -398,11 +491,12 @@ export async function runInit(
         return "usage"
     }
 
+    const example: StarterExample = parsed.example ?? "starter"
     const release = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as SdkRelease
     if (theme.capabilities.color !== "none") {
         const banner = theme.renderBanner({
             version: release.version,
-            subtitle: "Starter bot setup",
+            subtitle: example === "starter" ? "Starter bot setup" : `Example bot setup (${example})`,
             detail: parsed.dir !== undefined ? resolve(project, parsed.dir) : project,
         })
         if (banner) output.write(`${banner}\n`)
@@ -417,14 +511,16 @@ export async function runInit(
     // The manager is known before any file is written, so the starter's AGENTS.md names its refresh command
     const manager = parsed.manager ?? detectPackageManager(environment.userAgent)
     const targetProject = parsed.dir !== undefined ? resolve(project, parsed.dir) : project
-    if (parsed.dir !== undefined) mkdirSync(targetProject, { recursive: true })
-    let result: StarterResult
-    try {
-        result = writeStarterProject(targetProject, packageRoot, template, manager)
-    } catch (error) {
-        if (!(error instanceof StarterConflictError)) throw error
-        const conflictMessage = `${error.message}, so the init command wrote nothing. Run it in a new folder with --dir <folder>, or move these files away first`
-        printError(conflictMessage)
+    const result = writeInitStarter({
+        targetProject,
+        hasExplicitDir: parsed.dir !== undefined,
+        packageRoot,
+        template,
+        manager,
+        example,
+    })
+    if ("error" in result) {
+        printError(result.error)
         return 1
     }
     const { written, ignored } = result

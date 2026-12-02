@@ -23,10 +23,12 @@ import type {
     EventEntry,
     EventMap,
     EventName,
+    EventSubscribeOptions,
+    EventWithContext,
     HandlerOptions,
     PreviousSnapshot,
 } from "#sdk/events"
-import type { EventOverflowError, RegistrationError } from "#sdk/message-errors"
+import type { EventOverflowError, EventReadError, RegistrationError } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageReference } from "#sdk/messages"
 import type { MessageReaction, MessageReactionBatch } from "#sdk/reactions"
 import { inputDefect } from "./defects.js"
@@ -36,12 +38,14 @@ import { CallbackRuns } from "./rejection-scope.js"
 import { runManagedSubscription, type ManagedBusHost } from "./events/managed.js"
 import type { InternalMiddleware } from "./events/middleware.js"
 import {
+    eventWithContext,
     handlerOptionKeys,
     isMessageEvent,
     limits,
     partitionReadyError,
     subscriptionOptionKeys,
     unknownEventError,
+    type Delivery,
     type Limits,
     type Origin,
     type PartitionReady,
@@ -59,6 +63,15 @@ export { defaultPartitionReady, isMessageEvent, type PartitionReady } from "./ev
 export { EventSource } from "./events/source.js"
 export { waitForEvent } from "./events/waiter.js"
 
+/** One context-bearing subscription handle backed by an EventSource */
+export interface EventDeliverySource<out A> {
+    readonly id: string
+    readonly source: Pick<EventSource, "stop" | "closed" | "id">
+    readonly closed: EventSource["closed"]
+    stop(): void
+    next(): Effect.Effect<A | null, EventReadError>
+}
+
 function streamFromSource<T>(source: EventSource<T>): Stream.Stream<T, EventOverflowError> {
     return Stream.fromEffectRepeat(source.take()).pipe(Stream.takeWhile((message): message is T => message !== null))
 }
@@ -70,6 +83,28 @@ function streamFromOpen<T>(
         Effect.gen(function* () {
             const source = yield* Effect.acquireRelease(open, (source) => Effect.sync(() => source.stop()))
             return streamFromSource(source)
+        }),
+    )
+}
+
+function streamDeliveriesFromSource<T, R>(
+    source: EventSource<T>,
+    project: (delivery: Delivery<T>) => R,
+): Stream.Stream<R, EventOverflowError> {
+    return Stream.fromEffectRepeat(source.takeDelivery()).pipe(
+        Stream.takeWhile((delivery): delivery is Delivery<T> => delivery !== null),
+        Stream.map(project),
+    )
+}
+
+function streamDeliveriesFromOpen<T, R>(
+    open: Effect.Effect<EventSource<T>, RegistrationError>,
+    project: (delivery: Delivery<T>) => R,
+): Stream.Stream<R, RegistrationError | EventOverflowError> {
+    return Stream.unwrap(
+        Effect.gen(function* () {
+            const source = yield* Effect.acquireRelease(open, (source) => Effect.sync(() => source.stop()))
+            return streamDeliveriesFromSource(source, project)
         }),
     )
 }
@@ -225,6 +260,12 @@ export class EventBus<M extends MessageCore = Message> {
         Deferred.doneUnsafe(released, Effect.void)
     }
     diagnostics() {
+        let queuedEvents = 0
+        let queuedBytes = 0
+        for (const source of this.#activeSources) {
+            queuedEvents += source.pendingCount
+            queuedBytes += source.pendingBytes
+        }
         return {
             subscriptions: this.#activeSources.size,
             messageCollectors: [...this.#collectors.values()].reduce((total, listeners) => total + listeners.size, 0),
@@ -233,6 +274,8 @@ export class EventBus<M extends MessageCore = Message> {
                 0,
             ),
             activeHandlers: this.#handlerFibers.size,
+            queuedEvents,
+            queuedBytes,
         }
     }
     /**
@@ -243,7 +286,7 @@ export class EventBus<M extends MessageCore = Message> {
      */
     open<K extends EventName>(
         event: K,
-        options?: EventBufferOptions | HandlerOptions,
+        options?: EventSubscribeOptions | HandlerOptions,
         behavior: {
             readonly managed?: boolean
             readonly whenClosed?: "closed" | "fail"
@@ -480,11 +523,38 @@ export class EventBus<M extends MessageCore = Message> {
             )
         })
     }
+    /** Open a context-bearing pull subscription whose next yields `{ payload, context }` pairs */
+    openDelivery<K extends EventName>(
+        event: K,
+        options?: EventSubscribeOptions,
+    ): Effect.Effect<EventDeliverySource<EventWithContext<K, M>>, RegistrationError> {
+        return Effect.map(this.open(event, options), (source) =>
+            Object.freeze({
+                id: source.id,
+                source,
+                closed: source.closed,
+                stop: () => source.stop(),
+                next: () =>
+                    Effect.map(source.nextDelivery(), (delivery) =>
+                        delivery === null ? null : eventWithContext<K, M>(delivery),
+                    ),
+            }),
+        )
+    }
     stream<K extends EventName>(
         event: K,
         options?: EventBufferOptions,
     ): Stream.Stream<EventMap<M>[K], RegistrationError | EventOverflowError> {
         return streamFromOpen<EventMap<M>[K]>(this.open(event, options))
+    }
+    /** Open a context-bearing Event Stream yielding `{ payload, context }` pairs */
+    streamDelivery<K extends EventName>(
+        event: K,
+        options?: EventSubscribeOptions,
+    ): Stream.Stream<EventWithContext<K, M>, RegistrationError | EventOverflowError> {
+        return streamDeliveriesFromOpen<EventMap<M>[K], EventWithContext<K, M>>(this.open(event, options), (delivery) =>
+            eventWithContext<K, M>(delivery),
+        )
     }
 
     /**

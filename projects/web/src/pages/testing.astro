@@ -5,11 +5,12 @@ import CommandChip from "../components/sections/CommandChip.astro"
 import CodePanel from "../components/features/CodePanel.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
 import Scene from "../components/features/Scene.astro"
-import { guide, links } from "../lib/links"
+import { execCommands, guide, links } from "../lib/links"
 import botOptions from "../components/features/snippets/bot-options.ts.txt?raw"
 import firstTest from "../components/features/snippets/first-test.ts.txt?raw"
 import throwingTest from "../components/features/snippets/throwing-test.ts.txt?raw"
 import restRespond from "../components/features/snippets/rest-respond.ts.txt?raw"
+import worldTest from "../components/features/snippets/world-test.ts.txt?raw"
 import clockTest from "../components/features/snippets/clock-test.ts.txt?raw"
 import effectTest from "../components/features/snippets/effect-test.ts.txt?raw"
 
@@ -21,6 +22,10 @@ const accent = "violet"
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#resilience`}>
             Try Faults in the Playground
+            <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
+        </a>
+        <a class="prose-link go-link" href="/cli/#simulate">
+            Simulate Offline in the CLI
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
     </Fragment>
@@ -59,10 +64,20 @@ const accent = "violet"
             <p>The <code class="inline-code">rest.respond</code> helper tells the in-memory Fluxer how to answer a request, and returns a route whose <code class="inline-code">next()</code> waits for the request it answered</p>
             <p>Code that registers handlers with <code class="inline-code">client.on</code> instead of <code class="inline-code">runBot</code> is tested with <code class="inline-code">createTestClient</code>, the same test client without bot options</p>
         </Fragment>
-        <CodePanel file="TypeScript" label="A test with a fake API answer" code={restRespond} />
+        <CodePanel file="welcome-test.ts" label="A test with a fake API answer" code={restRespond} />
     </Scene>
 
-    <Scene id="clock" step={5} side="left" {accent} guide={guide("testing", "test-work-that-waits")} guideLabel="Test Work That Waits">
+    <Scene id="world" step={5} side="left" {accent} guide={guide("testing", "seed-a-stateful-community-with-createtestworld")} guideLabel="Seed a Test World in the Docs">
+        <Fragment slot="title">Personas, Reactions, Faults and Local Simulation</Fragment>
+        <Fragment slot="text">
+            <p>Pass <code class="inline-code">createTestWorld()</code> to seed an in-memory community with owner, moderator, member and direct-message personas. Drive reactions with <code class="inline-code">bot.react</code>, inject one-shot faults with <code class="inline-code">rest.respondOnce</code> and reply to outgoing gateway opcodes with <code class="inline-code">gateway.onCommand</code></p>
+            <p>The same seeded world powers <code class="inline-code">fluxerly simulate</code> in the CLI, so a bot can run interactively offline and save the session as a standalone <code class="inline-code">node:test</code> file</p>
+        </Fragment>
+        <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
+        <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
+    </Scene>
+
+    <Scene id="clock" step={6} side="right" {accent} guide={guide("testing", "test-work-that-waits")} guideLabel="Test Work That Waits">
         <Fragment slot="title">Skip the Wait with a Test Clock</Fragment>
         <Fragment slot="text">
             <p>With <code class="inline-code">clock: "manual"</code>, the SDK's own timers follow a test clock that moves only when the test calls <code class="inline-code">advance</code>. Scheduled tasks, <code class="inline-code">waitFor</code> and collector timeouts and cache expiry then take no real time, so a ten-minute reminder is tested at once</p>
@@ -71,7 +86,7 @@ const accent = "violet"
         <CodePanel file="bot.test.ts" label="A test that moves the clock ten minutes" code={clockTest} />
     </Scene>
 
-    <Scene id="effect" step={6} side="right" {accent} guide={guide("effect-application-testing", "test-a-runbot-bot-against-an-in-memory-fluxer")} guideLabel="The Effect Application Testing Guide">
+    <Scene id="effect" step={7} side="left" {accent} guide={guide("effect-application-testing", "test-a-runbot-bot-against-an-in-memory-fluxer")} guideLabel="The Effect Application Testing Guide">
         <Fragment slot="title">The Same for Effect</Fragment>
         <Fragment slot="text">
             <p>Applications built with Effect, a TypeScript library for typed failures and scoped cleanup, test with <Code class="inline-code" text="@neontechspace/fluxerly/effect/testing" /></p>

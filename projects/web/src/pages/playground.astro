@@ -39,8 +39,20 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 </Site>
 
 <style>
+    :global(html:root:has(.playground-page)) {
+        --pg-pad: clamp(16px, 2vw, 32px);
+        --page-margin: var(--pg-pad);
+        --frame-pad: var(--pg-pad);
+        --frame-inline: max(var(--pg-pad), calc((100% - var(--frame)) / 2 + var(--pg-pad)));
+    }
+
     :global(.space:has(.playground-page)) {
         padding-bottom: 16px;
+    }
+
+    /* Keep ambient Near particles behind the full-width sandbox shell so bokeh dots never overlap editor gutters or borders */
+    :global(.space:has(.playground-page) > .near) {
+        z-index: 1;
     }
 
     .playground-page {
@@ -50,13 +62,13 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 
     .playground-shell {
         position: relative;
-        z-index: 3;
+        z-index: 5;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         gap: 10px;
         max-width: 1720px;
         margin-inline: auto;
-        padding-inline: clamp(16px, 2vw, 32px);
+        padding-inline: var(--pg-pad, clamp(16px, 2vw, 32px));
         box-sizing: border-box;
         width: 100%;
     }
@@ -73,8 +85,12 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
     }
 
     @media (max-width: 640px) {
+        :global(html:root:has(.playground-page)) {
+            --pg-pad: 12px;
+        }
+
         .playground-page {
-            padding-top: 60px;
+            padding-top: 58px;
             padding-bottom: 8px;
         }
 

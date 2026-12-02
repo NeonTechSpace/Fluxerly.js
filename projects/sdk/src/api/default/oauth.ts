@@ -1,4 +1,5 @@
-import type { GuildListQuery, GuildListSummary } from "#sdk/guilds"
+import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
+import type { User } from "#sdk/users"
 import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
 import { ResultAsync } from "neverthrow"
@@ -9,6 +10,8 @@ import {
     type OAuthPkce,
     type OAuthAuthorizationInput,
     type OAuthAuthorization,
+    type OAuthCallArguments,
+    type OAuthCallInput,
     type OAuthConnection,
     type OAuthCodeExchangeInput,
     type OAuthConfig,
@@ -17,6 +20,8 @@ import {
     type OAuthOperationFailure,
     type OAuthRequestInput,
     type OAuthRequestResponse,
+    type OAuthRestRoute,
+    type OAuthRestRouteResponse,
     type OAuthTokens,
 } from "#sdk/oauth"
 import { makeOAuthOwner } from "#sdk/internal/oauth"
@@ -37,9 +42,9 @@ function oauthOwnerOptions(options: RequestOptions | undefined) {
  * It does not open a browser, handle callbacks, compare state, store tokens or run a gateway.
  * The application owns those steps and coordinates refreshes
  *
- * The fetchGuilds and fetchConnections methods read the user's communities and connections. Use request to call
- * additional delegated Fluxer API routes with the user's access token, because client.rest.request always sends the
- * bot token
+ * The fetchUser, fetchGuilds, fetchGuild, fetchGuildRoles and fetchConnections methods read delegated user,
+ * community, role and connection data. Use call for typed OAuth-capable routes or request to call additional
+ * delegated Fluxer API routes with the user's access token, because client.rest.request always sends the bot token
  *
  * @remarks
  * The secret is copied until shutdown.
@@ -65,7 +70,8 @@ export interface OAuthClient extends AsyncDisposable {
      * The application must retain state correlation and the PKCE verifier.
      * Bot community and permission parameters are consent hints, not proof of installation or authorization.
      * This returns the URL without opening it.
-     * Fluxer's prompt parameter is not supported, so the URL always shows the consent page.
+     * Pass prompt as "none" to skip the consent page when the user already granted at least the requested scopes, or
+     * "consent" to always prompt. With the bot scope, prompt=none redirects with error=consent_required.
      * Network failures retain only sanitized transport facts in cause
      */
     authorizationUrl(
@@ -128,6 +134,16 @@ export interface OAuthClient extends AsyncDisposable {
         options?: RequestOptions,
     ): ResultAsync<OAuthIdentity, OAuthOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Fetch the delegated user's public account object from `GET /users/@me` with an identify-scoped access token.
+     * The access token is not retained by this client.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchUser(
+        accessToken: string,
+        options?: RequestOptions,
+    ): ResultAsync<User, OAuthOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Fetch what the delegated user authorized with an access token: The application, the granted scopes, when the
      * token expires and, with the identify scope, the user.
      * Any valid access token works, so this checks a stored token without the client secret that introspect needs.
@@ -152,6 +168,28 @@ export interface OAuthClient extends AsyncDisposable {
         query?: GuildListQuery,
         options?: RequestOptions,
     ): ResultAsync<readonly GuildListSummary[], OAuthOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Fetch one community snapshot from `GET /guilds/{guild_id}` with a guilds-scoped access token.
+     * The guildId argument must be a decimal ID string.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchGuild(
+        accessToken: string,
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<Guild, OAuthOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Fetch a community's role list from `GET /guilds/{guild_id}/roles` with a guilds-scoped access token.
+     * The guildId argument must be a decimal ID string.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchGuildRoles(
+        accessToken: string,
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<readonly GuildRole[], OAuthOperationFailure | CancelledError | ConfigurationError>
     /**
      * Fetch the delegated user's full connections list with a connections-scoped access token.
      * The client neither creates, verifies, reorders nor retains those connections.
@@ -190,6 +228,21 @@ export interface OAuthClient extends AsyncDisposable {
         input: OAuthRequestInput,
         options?: RequestOptions,
     ): ResultAsync<OAuthRequestResponse<T>, OAuthOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Call one compile-time checked OAuth2 API route from OAuthRestRoutes using the supplied user access token as
+     * Bearer authorization, without retaining or logging the token.
+     * Path parameters are percent-encoded into the route template and the request delegates to the same validation,
+     * discovery, concurrency limit, timeout, observation and 1 MiB response cap as request.
+     * The response body type comes from Fluxer's pinned API description and is not validated at runtime
+     */
+    call<R extends OAuthRestRoute>(
+        accessToken: string,
+        route: R,
+        ...args: OAuthCallArguments<R, RequestOptions>
+    ): ResultAsync<
+        OAuthRequestResponse<OAuthRestRouteResponse<R>>,
+        OAuthOperationFailure | CancelledError | ConfigurationError
+    >
     /**
      * Permanently stop OAuth work, reject new work, release the client's copied secret and abort active requests.
      * Shutdown waits for fetch and response-reader cleanup.
@@ -311,6 +364,12 @@ export const oauth: Readonly<{
                     "oauth.fetchIdentity",
                     options,
                 ),
+            fetchUser: (accessToken: string, options?: RequestOptions) =>
+                executeOperation(
+                    suspendInput(() => owner.fetchUser(accessToken, oauthOwnerOptions(options))),
+                    "oauth.fetchUser",
+                    options,
+                ),
             fetchAuthorization: (accessToken: string, options?: RequestOptions) =>
                 executeOperation(
                     suspendInput(() => owner.fetchAuthorization(accessToken, oauthOwnerOptions(options))),
@@ -321,6 +380,18 @@ export const oauth: Readonly<{
                 executeOperation(
                     suspendInput(() => owner.fetchGuilds(accessToken, query, oauthOwnerOptions(options))),
                     "oauth.fetchGuilds",
+                    options,
+                ),
+            fetchGuild: (accessToken: string, guildId: string, options?: RequestOptions) =>
+                executeOperation(
+                    suspendInput(() => owner.fetchGuild(accessToken, guildId, oauthOwnerOptions(options))),
+                    "oauth.fetchGuild",
+                    options,
+                ),
+            fetchGuildRoles: (accessToken: string, guildId: string, options?: RequestOptions) =>
+                executeOperation(
+                    suspendInput(() => owner.fetchGuildRoles(accessToken, guildId, oauthOwnerOptions(options))),
+                    "oauth.fetchGuildRoles",
                     options,
                 ),
             fetchConnections: (accessToken: string, options?: RequestOptions) =>
@@ -341,6 +412,18 @@ export const oauth: Readonly<{
                     "oauth.request",
                     options,
                 ),
+            call: <R extends OAuthRestRoute>(
+                accessToken: string,
+                route: R,
+                ...args: OAuthCallArguments<R, RequestOptions>
+            ) => {
+                const [input, options] = args as [OAuthCallInput<R> | undefined, RequestOptions | undefined]
+                return executeOperation(
+                    suspendInput(() => owner.call<R>(accessToken, route, input, oauthOwnerOptions(options))),
+                    "oauth.request",
+                    options,
+                )
+            },
             shutdown,
             [Symbol.asyncDispose]: async () => {
                 await shutdown()

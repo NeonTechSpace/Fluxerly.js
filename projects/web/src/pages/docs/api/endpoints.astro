@@ -72,12 +72,12 @@ const searchText = (route: EndpointRoute) =>
                         {separator}
                         {part.kind === "typedCall" && restCall ? (
                             <>
-                                <strong>{part.count}</strong> {index === 0 ? "more work through " : "through "}
+                                <strong>{part.count}</strong> {index === 0 ? (part.count === 1 ? "more works through " : "more work through ") : "through "}
                                 <a href={restCall.url}><Code text={restCall.name} /></a>
                             </>
                         ) : part.kind === "rest" ? (
                             <>
-                                <strong>{part.count}</strong> {index === 0 ? "more work through " : "through "}
+                                <strong>{part.count}</strong> {index === 0 ? (part.count === 1 ? "more works through " : "more work through ") : "through "}
                                 <a href={rest.url}><Code text={rest.name} /></a>
                             </>
                         ) : (
@@ -90,17 +90,17 @@ const searchText = (route: EndpointRoute) =>
                 )
             })}
         </p>
-        <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through client.rest.call or client.rest.request and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though client.rest.request can still send them</p>
+        <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through <code>client.rest.call</code> or <code>client.rest.request</code> and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them</p>
 
-        <form class="ep-tools" role="search" aria-label="Filter the routes" hidden data-ep-tools data-pagefind-ignore>
+        <form class="ep-tools" role="search" aria-label="Filter Routes" hidden data-ep-tools data-pagefind-ignore>
             <label class="ep-field ep-find">
-                <span class="ep-label">Find a route</span>
+                <span class="ep-label">Find a Route</span>
                 <input type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Such as /channels/123/messages or ban" data-ep-query />
             </label>
             <label class="ep-field ep-pick">
                 <span class="ep-label">Area</span>
                 <select name="area" data-ep-area-pick>
-                    <option value="">All areas</option>
+                    <option value="">All Areas</option>
                     {areas.map((area) => <option value={area.slug}>{titleCase(area.title)}</option>)}
                 </select>
             </label>
@@ -309,56 +309,3 @@ const searchText = (route: EndpointRoute) =>
         if (query.value || pick.value || activeKind) apply(false)
     }
 </script>
-
-<style>
-    .ep-status-row {
-        grid-column: 1 / -1;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px 14px;
-    }
-
-    /* Visually collapse when unfiltered without display: none so the polite live region stays in the accessibility tree */
-    .ep-status-row:has(.ep-status:empty):has(.ep-clear[hidden]) {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        padding: 0;
-        margin: -1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-    }
-
-    .ep-status-row .ep-status {
-        grid-column: auto;
-    }
-
-    .ep-clear {
-        min-height: 44px;
-        padding: 0 14px;
-        font: inherit;
-        font-size: var(--type-small);
-        color: var(--ink-high);
-        background: var(--tint);
-        border: 0;
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        cursor: pointer;
-        transition: color var(--speed-fast) ease;
-    }
-
-    .ep-clear[hidden] {
-        display: none;
-    }
-
-    .ep-clear:hover {
-        color: var(--accent-bright);
-    }
-
-    .ep-clear:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-</style>

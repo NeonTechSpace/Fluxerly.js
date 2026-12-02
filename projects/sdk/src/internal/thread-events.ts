@@ -14,8 +14,11 @@ import type {
     ThreadMembersUpdate,
     ThreadMemberUpdate,
 } from "#sdk/events"
+import type { ForumUnreadEntry, ForumUnreads } from "#sdk/gateway"
+import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { decodeThread, decodeThreadList, decodeThreadMember } from "./channel-decode.js"
-import { count, identifier, record } from "./decode/primitives.js"
+import { count, fieldsOnce, identifier, inputGatewayId, record } from "./decode/primitives.js"
+import { maxClientPayloadBytes, Opcode } from "./protocol/gateway.js"
 
 const threadTypes: ReadonlySet<unknown> = new Set([
     ChannelType.AnnouncementThread,
@@ -131,4 +134,139 @@ export function decodeSnapshotThreads(
         else skipped.push(`threads[${index}]`)
     })
     return { threads, skipped }
+}
+
+/** Maximum unique posts Fluxer accepts in one opcode 28 Request Forum Unreads payload */
+const maxForumUnreadsThreads = 40
+
+/** Outbound opcode 28 REQUEST_FORUM_UNREADS wire payload */
+export interface GatewayForumUnreadsRequest {
+    readonly guild_id: string
+    readonly channel_id: string
+    readonly threads: readonly Readonly<{
+        readonly thread_id: string
+        readonly ack_message_id?: string
+    }>[]
+}
+
+/** Decode a FORUM_UNREADS gateway dispatch into a frozen snapshot, or undefined when malformed */
+export function decodeForumUnreads(value: unknown): ForumUnreads | undefined {
+    if (!record(value) || !identifier(value.guild_id) || !identifier(value.channel_id) || !Array.isArray(value.threads))
+        return undefined
+    const threads: ForumUnreadEntry[] = []
+    const seen = new Set<string>()
+    for (const item of value.threads as readonly unknown[]) {
+        if (!record(item) || !identifier(item.thread_id) || seen.has(item.thread_id)) return undefined
+        const hasMissing = item.missing === true && item.count === undefined
+        const hasCount = item.missing === undefined && count(item.count)
+        if (!hasMissing && !hasCount) return undefined
+        seen.add(item.thread_id)
+        threads.push(
+            Object.freeze(
+                hasMissing
+                    ? { threadId: item.thread_id, missing: true as const }
+                    : { threadId: item.thread_id, count: item.count as number },
+            ),
+        )
+    }
+    return Object.freeze({
+        guildId: value.guild_id,
+        channelId: value.channel_id,
+        threads: Object.freeze(threads),
+    })
+}
+
+const forumUnreadsKeys = ["guildId", "channelId", "threads"] as const
+const forumUnreadsThreadKeys = ["threadId", "ackMessageId"] as const
+
+/** Validate and build an outbound opcode 28 REQUEST_FORUM_UNREADS payload, reading each caller property once */
+export function validateForumUnreadsRequest(value: unknown): GatewayForumUnreadsRequest | InputValidationFailure {
+    if (!record(value)) return inputValidationFailure("input", "type", "Forum unreads request input must be an object")
+    const unsupported = unsupportedKeyFailure(value, forumUnreadsKeys, "input", "the forum unreads request")
+    if (unsupported) return unsupported
+    const read = fieldsOnce(value)
+    const rawGuildId = read("guildId")
+    const guildId = inputGatewayId(rawGuildId)
+    if (guildId === undefined)
+        return inputValidationFailure(
+            "guildId",
+            typeof rawGuildId === "string" ? "format" : "type",
+            "Guild IDs must be positive canonical decimal strings no greater than 9223372036854775807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+        )
+    const rawChannelId = read("channelId")
+    const channelId = inputGatewayId(rawChannelId)
+    if (channelId === undefined)
+        return inputValidationFailure(
+            "channelId",
+            typeof rawChannelId === "string" ? "format" : "type",
+            "Channel IDs must be positive canonical decimal strings no greater than 9223372036854775807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+        )
+    const rawThreads = read("threads")
+    if (!Array.isArray(rawThreads))
+        return inputValidationFailure("threads", "type", "Forum unreads threads must be an array of post objects")
+    if (rawThreads.length === 0 || rawThreads.length > maxForumUnreadsThreads)
+        return inputValidationFailure(
+            "threads",
+            "length",
+            `Forum unreads requests must include 1 through ${maxForumUnreadsThreads} posts`,
+        )
+    const threads: Array<Readonly<{ readonly thread_id: string; readonly ack_message_id?: string }>> = []
+    const seen = new Set<string>()
+    for (let index = 0; index < rawThreads.length; index++) {
+        const entry: unknown = rawThreads[index]
+        if (!record(entry))
+            return inputValidationFailure(`threads[${index}]`, "type", "Each forum unreads entry must be an object")
+        const badEntry = unsupportedKeyFailure(
+            entry,
+            forumUnreadsThreadKeys,
+            `threads[${index}]`,
+            "a forum unreads thread entry",
+        )
+        if (badEntry) return badEntry
+        const entryRead = fieldsOnce(entry)
+        const rawThreadId = entryRead("threadId")
+        const threadId = inputGatewayId(rawThreadId)
+        if (threadId === undefined)
+            return inputValidationFailure(
+                `threads[${index}].threadId`,
+                typeof rawThreadId === "string" ? "format" : "type",
+                "Thread IDs must be positive canonical decimal strings no greater than 9223372036854775807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+        if (seen.has(threadId))
+            return inputValidationFailure(
+                `threads[${index}].threadId`,
+                "unique",
+                "Forum unreads thread IDs must be unique",
+            )
+        seen.add(threadId)
+        const rawAckId = entryRead("ackMessageId")
+        let ackMessageId: string | undefined
+        if (rawAckId !== undefined) {
+            ackMessageId = inputGatewayId(rawAckId)
+            if (ackMessageId === undefined)
+                return inputValidationFailure(
+                    `threads[${index}].ackMessageId`,
+                    typeof rawAckId === "string" ? "format" : "type",
+                    "Message IDs must be positive canonical decimal strings no greater than 9223372036854775807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                )
+        }
+        threads.push(
+            Object.freeze({
+                thread_id: threadId,
+                ...(ackMessageId === undefined ? {} : { ack_message_id: ackMessageId }),
+            }),
+        )
+    }
+    const payload: GatewayForumUnreadsRequest = Object.freeze({
+        guild_id: guildId,
+        channel_id: channelId,
+        threads: Object.freeze(threads),
+    })
+    if (Buffer.byteLength(JSON.stringify({ op: Opcode.requestForumUnreads, d: payload })) > maxClientPayloadBytes)
+        return inputValidationFailure(
+            "input",
+            "size",
+            "Forum unreads request must encode to at most 16,384 UTF-8 bytes with its opcode",
+        )
+    return payload
 }

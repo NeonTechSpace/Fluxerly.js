@@ -156,8 +156,11 @@ test("static TypeScript 6.0 Web Worker provides zero-error presets, member autoc
     let seq = 1
     let version = 2
 
-    // 1. Every non-Effect preset typechecks cleanly with 0 diagnostics without loading Effect
-    for (const preset of playgroundPresets.filter((p) => p.mode !== "effect")) {
+    // 1. Every non-Effect preset (including Guards & Roles and Confirm & Pages) typechecks cleanly with 0 diagnostics without loading Effect
+    const defaultPresets = playgroundPresets.filter((p) => p.mode !== "effect")
+    assert.ok(defaultPresets.some((p) => p.id === "guards"), "Expected guards preset")
+    assert.ok(defaultPresets.some((p) => p.id === "collectors"), "Expected collectors preset")
+    for (const preset of defaultPresets) {
         harness.send({ type: "update", fileName: preset.filename, code: preset.code, version: version++ })
         const diagId = seq++
         harness.send({ type: "diagnostics", id: diagId, fileName: preset.filename, version: version - 1 })
@@ -271,6 +274,12 @@ export default defineBot({
     assert.ok(importRes.items.some((item) => item.label === "@neontechspace/fluxerly"))
     assert.ok(importRes.items.some((item) => item.label === "@neontechspace/fluxerly/effect"))
     assert.ok(importRes.items.some((item) => item.label === "effect"))
+    for (const mod of ["Console", "Data", "DateTime", "Fiber", "Match", "Option", "Queue", "Ref", "Stream"]) {
+        assert.ok(
+            importRes.items.some((item) => item.label === `effect/${mod}`),
+            `Expected import completion for effect/${mod}`,
+        )
+    }
 
     // 6. Real red squiggles catch type errors on invalid SDK calls and EOF syntax errors, and non-Effect strings like "effective" stay Tier 1
     const badCode = `import { builders, colors, defineBot } from "@neontechspace/fluxerly"
@@ -350,7 +359,47 @@ export { note, badColor, badCard }
         `Effect preset had TypeScript diagnostics: ${JSON.stringify(effectDiagRes.diagnostics)}`,
     )
 
-    // Unsupported Effect module (Schema) produces a clear TS error because sandbox only exposes 8 Effect modules
+    // Every newly exposed Effect 4 module resolves from both the barrel and subpath imports with zero errors
+    const expandedEffect = `import { Console, Data, DateTime, Effect, Fiber, Match, Option, Queue, Ref, Stream } from "effect"
+import * as ConsoleSub from "effect/Console"
+import * as DataSub from "effect/Data"
+import * as DateTimeSub from "effect/DateTime"
+import * as FiberSub from "effect/Fiber"
+import * as MatchSub from "effect/Match"
+import * as OptionSub from "effect/Option"
+import * as QueueSub from "effect/Queue"
+import * as RefSub from "effect/Ref"
+import * as StreamSub from "effect/Stream"
+
+class DemoError extends Data.TaggedError("DemoError")<{ readonly note: string }> {}
+const matched = Match.value(Option.some(42)).pipe(
+    Match.when({ _tag: "Some" }, ({ value }) => value + 1),
+    Match.orElse(() => 0),
+)
+export const program = Effect.gen(function* () {
+    const ref = yield* Ref.make(matched)
+    const queue = yield* Queue.bounded<number>(4)
+    const now = yield* DateTime.now
+    const fiber = yield* Effect.forkChild(Console.log(DateTime.formatIso(now)))
+    yield* Fiber.join(fiber)
+    const items = yield* Stream.runCollect(Stream.fromIterable([1, 2, 3]))
+    return { count: yield* Ref.get(ref), queue, items }
+})
+export { ConsoleSub, DataSub, DateTimeSub, DemoError, FiberSub, MatchSub, OptionSub, QueueSub, RefSub, StreamSub }
+`
+    harness.send({ type: "update", fileName: "bot-effect.ts", code: expandedEffect, version: version++ })
+    const expandedDiagId = seq++
+    harness.send({ type: "diagnostics", id: expandedDiagId, fileName: "bot-effect.ts", version: version - 1 })
+    const expandedDiagRes = await harness.next<{ type: "diagnosticsResult"; id: number; diagnostics: TsDiagnostic[] }>(
+        (msg) => msg.type === "diagnosticsResult" && msg.id === expandedDiagId,
+    )
+    assert.deepEqual(
+        expandedDiagRes.diagnostics,
+        [],
+        `Expanded Effect modules had TypeScript diagnostics: ${JSON.stringify(expandedDiagRes.diagnostics)}`,
+    )
+
+    // Unsupported Effect module (Schema) produces a clear TS error because sandbox only exposes 17 Effect modules
     const unsupportedEffect = `import { Schema } from "effect"\nexport { Schema }`
     harness.send({ type: "update", fileName: "bot-effect.ts", code: unsupportedEffect, version: version++ })
     const unsupportedId = seq++

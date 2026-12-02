@@ -4,9 +4,11 @@ import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
+import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
 import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
-import { toRunnableBot } from "../src/lib/playground-export.ts"
+import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
+import { relative as shimRelative, resolve as shimResolve } from "../src/playground-runtime/shims/node-misc.ts"
 import { attrValue, hasClass } from "./support/html-markup.ts"
 import {
     bundleIslandCjs,
@@ -146,7 +148,143 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
                 const checkReplies = checkResult.replies as { content: string }[]
                 assert.match(checkReplies[0]?.content ?? "", /Not found: true/i)
             }
+            if (preset.id === "guards") {
+                const guardSay = async (content: string, persona: "owner" | "moderator" | "member" | "dm") => {
+                    sandbox.send({ type: "say", requestId: reqSeq++, content, persona })
+                    const res = await sandbox.nextMessage("sayResult")
+                    assert.equal(res.ok, true, `Guards preset say(${content}, ${persona}) failed`)
+                    return (res.replies as { content: string; embeds: { title?: string }[] }[])[0]
+                }
+                const modReply = await guardSay("!mod", "moderator")
+                assert.equal(modReply?.embeds?.[0]?.title, "Moderation Check Passed")
+                assert.match((await guardSay("!mod", "member"))?.content ?? "", /^Blocked !mod:/)
+                assert.match((await guardSay("!owner", "owner"))?.content ?? "", /^Owner command accepted/)
+                assert.match((await guardSay("!owner", "moderator"))?.content ?? "", /^Blocked !owner:/)
+                assert.match((await guardSay("!secret", "dm"))?.content ?? "", /^Direct message received/)
+                assert.match((await guardSay("!secret", "owner"))?.content ?? "", /^Blocked !secret:/)
+                assert.equal((await guardSay("!shout Hello", "member"))?.content, "HELLO")
+                assert.match((await guardSay("!shout Again", "member"))?.content ?? "", /^Slow down on !shout:/)
+            }
+            if (preset.id === "collectors") {
+                const promptMsg = (
+                    sayResult.replies as {
+                        id: string
+                        channelId?: string
+                        content: string
+                        reactions?: { emoji: string; byBot: boolean }[]
+                    }[]
+                )[0]
+                assert.ok(promptMsg && promptMsg.content === "Deploy latest build?")
+                assert.ok((promptMsg.reactions ?? []).some((item) => item.emoji === "✅" && item.byBot))
+                sandbox.send({
+                    type: "react",
+                    requestId: reqSeq++,
+                    messageId: promptMsg.id,
+                    channelId: promptMsg.channelId,
+                    emoji: "✅",
+                    action: "add",
+                    persona: "owner",
+                })
+                const confirmed = await sandbox.nextMessage("reactResult")
+                assert.equal(confirmed.ok, true, "Collectors preset confirm react failed")
+                const confirmEdits = confirmed.edits as { id: string; content?: string }[]
+                assert.ok(
+                    confirmEdits.some((edit) => edit.id === promptMsg.id && edit.content === "Deployed cleanly"),
+                    `Expected confirmed deploy edit, got: ${JSON.stringify(confirmEdits)}`,
+                )
+
+                sandbox.send({ type: "say", requestId: reqSeq++, content: "!guide" })
+                const guideSay = await sandbox.nextMessage("sayResult")
+                assert.equal(guideSay.ok, true, "Collectors preset !guide failed")
+                const guideMsg = (
+                    guideSay.replies as {
+                        id: string
+                        channelId?: string
+                        content: string
+                        reactions?: { emoji: string }[]
+                    }[]
+                )[0]
+                assert.ok(guideMsg && guideMsg.content === "Page 1 of 3")
+                assert.ok((guideMsg.reactions ?? []).some((item) => item.emoji === "▶️"))
+                sandbox.send({
+                    type: "react",
+                    requestId: reqSeq++,
+                    messageId: guideMsg.id,
+                    channelId: guideMsg.channelId,
+                    emoji: "▶️",
+                    action: "add",
+                    persona: "owner",
+                })
+                const guideTurn = await sandbox.nextMessage("reactResult")
+                assert.equal(guideTurn.ok, true, "Collectors preset paginate react failed")
+                const guideEdits = guideTurn.edits as { id: string; content?: string }[]
+                assert.ok(
+                    guideEdits.some((edit) => edit.id === guideMsg.id && edit.content === "Page 2 of 3"),
+                    `Expected Page 2 of 3 edit, got: ${JSON.stringify(guideEdits)}`,
+                )
+            }
         }
+
+        // Verify newly exposed Effect 4 modules and deduplicated SDK TestWorld routes run cleanly in the browser runtime
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "effect",
+            code: `import { Console, Data, DateTime, Effect, Fiber, Match, Option, Queue, Ref, Stream } from "effect"
+import * as OptionSub from "effect/Option"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+
+class DemoTag extends Data.TaggedClass("DemoTag")<{ readonly value: number }> {}
+
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            world: {
+                execute: ({ client, message, reply }) =>
+                    Effect.gen(function* () {
+                        const ref = yield* Ref.make(new DemoTag({ value: 3 }).value)
+                        const queue = yield* Queue.bounded<number>(2)
+                        yield* Queue.offer(queue, 10)
+                        const taken = yield* Queue.take(queue)
+                        const now = yield* DateTime.now
+                        const fiber = yield* Effect.forkChild(Console.log("ts:", DateTime.formatIso(now)))
+                        yield* Fiber.join(fiber)
+                        const streamed = yield* Stream.runCollect(Stream.fromIterable([1, 2]))
+                        const matched = Match.value(OptionSub.some(Option.getOrElse(Option.some(taken), () => 0))).pipe(
+                            Match.when({ _tag: "Some" }, ({ value }) => value),
+                            Match.orElse(() => 0),
+                        )
+                        const channels = yield* client.channels.fetchAll(message.guildId!)
+                        const members = yield* client.members.fetchPage(message.guildId!)
+                        const sent = yield* reply(
+                            \`ok:\${yield* Ref.get(ref)}:\${matched}:\${streamed.length}:\${channels.length}:\${members.length}\`,
+                        )
+                        yield* client.messages.addReaction(sent, "🔥")
+                        const fetched = yield* client.messages.fetch(sent)
+                        yield* reply(\`fetched:\${fetched.id === sent.id}\`)
+                    }),
+            },
+        },
+    },
+})`,
+        })
+        const worldEffectRun = await sandbox.nextMessage("runResult")
+        assert.equal(
+            worldEffectRun.ok,
+            true,
+            `Expanded Effect + TestWorld run failed: ${JSON.stringify(worldEffectRun.error)}`,
+        )
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!world" })
+        const worldEffectSay = await sandbox.nextMessage("sayResult")
+        assert.equal(
+            worldEffectSay.ok,
+            true,
+            `Expanded Effect + TestWorld say failed: ${JSON.stringify(worldEffectSay.error)}`,
+        )
+        const worldReplies = worldEffectSay.replies as { content: string }[]
+        assert.equal(worldReplies[0]?.content, "ok:3:10:2:1:4")
+        assert.equal(worldReplies[1]?.content, "fetched:true")
 
         // Verify real fault injection (429 automatic retry, 403 Result error and gateway disconnect resume)
         const resilience = playgroundPresets.find((preset) => preset.id === "resilience")!
@@ -1248,45 +1386,455 @@ export default defineBot({
         assert.ok(stampedConsole)
         assert.equal(typeof (stampedConsole.entry as { at?: unknown }).at, "number")
         assert.ok(Number.isFinite((stampedConsole.entry as { at: number }).at))
+
+        // Verify persona messages attach member for owner/moderator/member (omitted in DM), dm persona reacting in a
+        // guild channel preserves guild_id/member, failed react emits do not mutate world reactions, and
+        // createTestBot({ world: true }) works without double-installing TestWorld routes
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({
+    events: {
+        messageReactionAdd: ({ event }) => {
+            console.log(
+                "reaction",
+                JSON.stringify({
+                    channelId: event.channelId,
+                    guildId: event.guildId ?? null,
+                    hasMember: Boolean(event.member),
+                }),
+            )
+        },
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            whoami: {
+                execute: ({ message, reply }) =>
+                    reply(
+                        JSON.stringify({
+                            guildId: message.guildId ?? null,
+                            hasMember: Boolean(message.member),
+                            roles: message.member?.roleIds.length ?? -1,
+                        }),
+                    ),
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+
+        const whoami = async (persona: "owner" | "moderator" | "member" | "dm") => {
+            sandbox.send({ type: "say", requestId: reqSeq++, content: "!whoami", persona })
+            const res = await sandbox.nextMessage("sayResult")
+            assert.equal(res.ok, true, `whoami(${persona}) failed: ${JSON.stringify(res.error)}`)
+            const reply = (res.replies as { id: string; channelId?: string; content: string }[])[0]!
+            return {
+                id: reply.id,
+                channelId: reply.channelId,
+                data: JSON.parse(reply.content) as { guildId: string | null; hasMember: boolean; roles: number },
+            }
+        }
+        const ownerInfo = await whoami("owner")
+        const modInfo = await whoami("moderator")
+        const memberInfo = await whoami("member")
+        const dmInfo = await whoami("dm")
+        assert.equal(ownerInfo.data.hasMember, true)
+        assert.equal(modInfo.data.hasMember, true)
+        assert.equal(modInfo.data.roles, 1)
+        assert.equal(memberInfo.data.hasMember, true)
+        assert.equal(dmInfo.data.guildId, null)
+        assert.equal(dmInfo.data.hasMember, false)
+
+        // Reacting as "dm" persona on a guild channel message must keep guild_id and member
+        sandbox.messages.length = 0
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: ownerInfo.id,
+            channelId: ownerInfo.channelId,
+            emoji: "🔥",
+            action: "add",
+            persona: "dm",
+        })
+        const dmOnGuildReact = await sandbox.nextMessage("reactResult")
+        assert.equal(dmOnGuildReact.ok, true)
+        const reactConsole = sandbox.messages.find(
+            (item) => item.type === "console" && String((item.entry as { text?: string }).text).startsWith("reaction "),
+        )
+        assert.ok(reactConsole, "Expected reaction console output")
+        const reactPayload = JSON.parse(
+            String((reactConsole.entry as { text: string }).text).slice("reaction ".length),
+        ) as { guildId: string | null; hasMember: boolean }
+        assert.ok(reactPayload.guildId, "DM persona reacting in a guild channel must include guild_id")
+        assert.equal(reactPayload.hasMember, true, "DM persona reacting in a guild channel must include member")
+
+        // Failed react emit must not mutate world reaction state
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { createTestBot } from "@neontechspace/fluxerly/testing"
+const bot = createTestBot({ world: true })
+await bot.ready()
+export default Object.create(bot, {
+    emit: {
+        value: () => {
+            throw new Error("Simulated emit failure")
+        },
+        enumerable: true,
+    },
+})`,
+        })
+        const failedReactRun = await sandbox.nextMessage("runResult")
+        assert.equal(failedReactRun.ok, true, `Failed react setup run error: ${JSON.stringify(failedReactRun.error)}`)
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: "123456",
+            emoji: "✅",
+            action: "add",
+            persona: "owner",
+        })
+        const failedReact = await sandbox.nextMessage("reactResult")
+        assert.equal(failedReact.ok, false)
+        assert.match(String((failedReact.error as { message?: string } | undefined)?.message ?? ""), /Simulated emit failure/)
+        assert.deepEqual(
+            JSON.parse(JSON.stringify(failedReact.reactions)),
+            {},
+            "Failed react emit must not commit reaction state to world",
+        )
+
+        // createTestBot({ world }) does not double-install TestWorld routes and still handles chat, edits,
+        // reaction replies, failed 404 deletes and full REST response bodies
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+let installCalls = 0
+const rawWorld = createTestWorld()
+const trackedWorld = Object.create(rawWorld, {
+    install: {
+        value: (...args: Parameters<typeof rawWorld.install>) => {
+            installCalls += 1
+            return rawWorld.install(...args)
+        },
+        enumerable: true,
+    },
+})
+const bot = createTestBot({
+    world: trackedWorld,
+    events: {
+        messageReactionAdd: async ({ client, event }) => {
+            if (event.emoji.name === "✅") {
+                await client.messages.send(event.channelId, \`Reacted:\${event.id}\`)
+            }
+        },
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: {
+                execute: async ({ client, message, reply }) => {
+                    const guild = await client.guilds.fetch(message.guildId!)
+                    if (guild.isErr()) return reply("err")
+                    const sent = await reply(\`World:\${installCalls}:\${guild.value.name}\`)
+                    if (sent.isOk()) {
+                        await client.messages.edit(sent.value, { content: "World:Edited" })
+                        await client.messages.addReaction(sent.value, "👍")
+                    }
+                },
+            },
+            badDelete: {
+                execute: async ({ client, reply }) => {
+                    const sent = await reply("Keep me")
+                    if (sent.isOk()) {
+                        await client.messages.delete({ id: sent.value.id, channelId: "999999999999999999" })
+                    }
+                },
+            },
+        },
+    },
+})
+export default bot`,
+        })
+        const worldBotRun = await sandbox.nextMessage("runResult")
+        assert.equal(worldBotRun.ok, true, `world: trackedWorld bot failed: ${JSON.stringify(worldBotRun.error)}`)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping", persona: "moderator" })
+        const worldBotSay = await sandbox.nextMessage("sayResult")
+        assert.equal(worldBotSay.ok, true, `world: trackedWorld say failed: ${JSON.stringify(worldBotSay.error)}`)
+        const worldBotReplies = worldBotSay.replies as { id: string; channelId?: string; content: string }[]
+        assert.equal(worldBotReplies.length, 1)
+        assert.match(worldBotReplies[0]!.content, /^World:1:/, `Expected TestWorld.install once, got: ${worldBotReplies[0]!.content}`)
+        const worldBotEdits = worldBotSay.edits as { id: string; content: string }[]
+        assert.equal(worldBotEdits[0]?.content, "World:Edited")
+        const worldBotReactions = worldBotSay.reactions as Record<string, { emoji: string }[]>
+        assert.equal(worldBotReactions[worldBotReplies[0]!.id]?.[0]?.emoji, "👍")
+
+        // Reaction on a world-backed bot must return real HTTP 200 bot replies and full responseBody in REST telemetry
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: worldBotReplies[0]!.id,
+            channelId: worldBotReplies[0]!.channelId,
+            emoji: "✅",
+            action: "add",
+            persona: "owner",
+        })
+        const worldBotReact = await sandbox.nextMessage("reactResult")
+        assert.equal(worldBotReact.ok, true, `world: trackedWorld react failed: ${JSON.stringify(worldBotReact.error)}`)
+        const reactReplies = worldBotReact.replies as { id: string; content: string; requestId?: number }[]
+        assert.equal(reactReplies.length, 1, `Expected reaction reply on world bot, got: ${JSON.stringify(reactReplies)}`)
+        assert.equal(reactReplies[0]!.content, `Reacted:${worldBotReplies[0]!.id}`)
+        assert.equal(typeof reactReplies[0]!.requestId, "number")
+        const reactReqs = (
+            worldBotReact.telemetry as {
+                requests: { method: string; path: string; status?: number; responseBody?: string }[]
+            }
+        ).requests
+        const reactSendReq = reactReqs.findLast((req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path))
+        assert.equal(reactSendReq?.status, 200)
+        assert.ok(
+            reactSendReq?.responseBody?.includes(`Reacted:${worldBotReplies[0]!.id}`),
+            `Expected full responseBody on world reaction POST, got: ${JSON.stringify(reactSendReq)}`,
+        )
+
+        // Failed HTTP 404 DELETE on a world-backed bot must NOT appear in deletedIds and must preserve 404 responseBody
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!badDelete", persona: "owner" })
+        const badDeleteSay = await sandbox.nextMessage("sayResult")
+        assert.equal(badDeleteSay.ok, true, `badDelete failed: ${JSON.stringify(badDeleteSay.error)}`)
+        const keptMsg = (badDeleteSay.replies as { id: string; content: string }[])[0]
+        assert.equal(keptMsg?.content, "Keep me")
+        assert.equal(
+            (badDeleteSay.deletedIds as string[]).length,
+            0,
+            `Failed 404 DELETE must not be reported in deletedIds: ${JSON.stringify(badDeleteSay.deletedIds)}`,
+        )
+        const badDeleteReqs = (
+            badDeleteSay.telemetry as {
+                requests: { method: string; path: string; status?: number; responseBody?: string }[]
+            }
+        ).requests
+        const failedDeleteReq = badDeleteReqs.findLast((req) => req.method === "DELETE")
+        assert.equal(failedDeleteReq?.status, 404, `Expected 404 DELETE status, got: ${JSON.stringify(failedDeleteReq)}`)
+        assert.ok(
+            failedDeleteReq?.responseBody?.includes("UNKNOWN_MESSAGE"),
+            `Expected UNKNOWN_MESSAGE responseBody on 404 DELETE, got: ${JSON.stringify(failedDeleteReq)}`,
+        )
+
+        // createTestBot({ world: true }) boolean shorthand also keeps reaction replies and responseBody intact
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { createTestBot } from "@neontechspace/fluxerly/testing"
+export default createTestBot({
+    world: true,
+    events: {
+        messageReactionAdd: ({ client, event }) => client.messages.send(event.channelId, \`BoolWorld:\${event.emoji.name}\`),
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            seed: { execute: ({ reply }) => reply("Seeded") },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!seed" })
+        const boolSeed = await sandbox.nextMessage("sayResult")
+        assert.equal(boolSeed.ok, true)
+        const boolSeedMsg = (boolSeed.replies as { id: string; channelId?: string }[])[0]!
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: boolSeedMsg.id,
+            channelId: boolSeedMsg.channelId,
+            emoji: "🔥",
+            action: "add",
+            persona: "owner",
+        })
+        const boolReact = await sandbox.nextMessage("reactResult")
+        assert.equal(boolReact.ok, true)
+        assert.equal((boolReact.replies as { content: string }[])[0]?.content, "BoolWorld:🔥")
+
+        // Gateway disconnect on a world-backed bot must wait until client.state === "Connected"
+        sandbox.send({ type: "fault", requestId: reqSeq++, fault: "disconnect" })
+        const worldDisconnect = await sandbox.nextMessage("faultResult")
+        assert.equal(worldDisconnect.ok, true)
+        assert.equal((worldDisconnect.telemetry as { counters: { resumes: number } }).counters.resumes, 1)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!seed" })
+        const afterWorldDisconnect = await sandbox.nextMessage("sayResult")
+        assert.equal(afterWorldDisconnect.ok, true)
+        assert.equal((afterWorldDisconnect.replies as { content: string }[])[0]?.content, "Seeded")
+
+        // createTestBot({ world: true }) bot.say() / bot.react() must preserve exact TestWorld-assigned message IDs
+        // so bot.world.messages.has(reply.id), client.messages.fetch(reply) and client.messages.edit(reply, ...) succeed
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createTestBot } from "@neontechspace/fluxerly/testing"
+
+test("world: true preserves exact world-assigned message IDs for fetch, edit and react", async () => {
+    await using bot = createTestBot({
+        world: true,
+        events: {
+            messageReactionAdd: async ({ client, event }) => {
+                if (event.emoji.name === "✅") {
+                    await client.messages.send(event.channelId, \`WorldReact:\${event.id}\`)
+                }
+            },
+        },
+        commands: {
+            prefix: "!",
+            commands: {
+                ping: { execute: ({ reply }) => reply("Pong!") },
+            },
+        },
+    })
+    await bot.ready()
+
+    const [reply] = await bot.say("!ping")
+    assert.ok(reply, "Expected bot.say reply")
+    assert.equal(bot.world?.messages.has(reply.id), true, \`Reply ID \${reply.id} missing from bot.world.messages\`)
+
+    const target = { id: reply.id, channelId: reply.channel_id }
+    const fetched = await bot.client.messages.fetch(target)
+    assert.equal(fetched.isOk(), true, \`Expected fetch(reply) to succeed: \${fetched.isErr() ? fetched.error.message : ""}\`)
+    if (fetched.isOk()) {
+        assert.equal(fetched.value.id, reply.id)
+        assert.equal(fetched.value.content, "Pong!")
+    }
+
+    const edited = await bot.client.messages.edit(target, { content: "Pong edited!" })
+    assert.equal(edited.isOk(), true, \`Expected edit(reply) to succeed: \${edited.isErr() ? edited.error.message : ""}\`)
+    assert.equal(bot.world?.messages.get(reply.id)?.content, "Pong edited!")
+
+    const reactReplies = await bot.react(reply, "✅", { persona: "owner" })
+    assert.equal(reactReplies.length, 1)
+    assert.equal(reactReplies[0]?.content, \`WorldReact:\${reply.id}\`)
+    assert.equal(bot.world?.messages.has(reactReplies[0]!.id), true)
+    assert.deepEqual(bot.failures(), [])
+})`,
+        })
+        const worldIdRun = await sandbox.nextMessage("runResult")
+        assert.equal(
+            worldIdRun.ok,
+            true,
+            `world: true message ID regression test failed: ${JSON.stringify(worldIdRun.error)}`,
+        )
+
+        // Gateway inspector labels Op 14 and Op 28 outbound commands as LAZY_REQUEST and FORUM_UNREADS
+        sandbox.send({
+            type: "run",
+            runId: runSeq++,
+            mode: "default",
+            code: `import { createTestBot } from "@neontechspace/fluxerly/testing"
+
+const bot = createTestBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            gatewayOps: {
+                execute: async ({ client, reply }) => {
+                    const sub = await client.gateway.updateSubscriptions({
+                        [bot.fixtures.ids.guild]: { active: true, threads: true },
+                    })
+                    const unreads = await client.gateway.requestForumUnreads({
+                        guildId: bot.fixtures.ids.guild,
+                        channelId: bot.fixtures.ids.channel,
+                        threads: [{ threadId: "900000000000000001" }],
+                    })
+                    await reply(\`ops:\${sub.isOk()}:\${unreads.isOk()}\`)
+                },
+            },
+        },
+    },
+})
+
+export default bot`,
+        })
+        const gatewayOpsRun = await sandbox.nextMessage("runResult")
+        assert.equal(gatewayOpsRun.ok, true, `Gateway opcode label run failed: ${JSON.stringify(gatewayOpsRun.error)}`)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!gatewayOps" })
+        const gatewayOpsSay = await sandbox.nextMessage("sayResult")
+        assert.equal(gatewayOpsSay.ok, true, `Gateway opcode label say failed: ${JSON.stringify(gatewayOpsSay.error)}`)
+        assert.equal((gatewayOpsSay.replies as { content: string }[])[0]?.content, "ops:true:true")
+        const gatewayEntries = (gatewayOpsSay.telemetry as { gateway: { op: number; opName: string }[] }).gateway
+        const lazyEntry = gatewayEntries.find((entry) => entry.op === 14)
+        const forumUnreadsEntry = gatewayEntries.find((entry) => entry.op === 28)
+        assert.equal(
+            lazyEntry?.opName,
+            "LAZY_REQUEST",
+            `Expected LAZY_REQUEST for Op 14: ${JSON.stringify(gatewayEntries)}`,
+        )
+        assert.equal(
+            forumUnreadsEntry?.opName,
+            "FORUM_UNREADS",
+            `Expected FORUM_UNREADS for Op 28: ${JSON.stringify(gatewayEntries)}`,
+        )
     } finally {
         await sandbox.close()
     }
 })
 
-test("toRunnableBot converts Default and Effect defineBot configs and leaves standalone scripts intact", () => {
+test("toRunnableBot converts Default, Effect and named defineBot configs with import.meta.main guards", () => {
     const defaultPreset = playgroundPresets.find((preset) => preset.id === "commands")!
     const runnableDefault = toRunnableBot(defaultPreset.code, "default")
     assert.match(runnableDefault, /import \{[^}]*\brunBot\b[^}]*\} from "@neontechspace\/fluxerly"/)
-    assert.match(runnableDefault, /const bot = defineBot\(/)
-    assert.match(runnableDefault, /await runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)/)
+    assert.match(runnableDefault, /export const bot = defineBot\(/)
+    assert.match(
+        runnableDefault,
+        /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)\s*\}/,
+    )
     assert.doesNotMatch(runnableDefault, /export default defineBot/)
 
     const effectPreset = playgroundPresets.find((preset) => preset.id === "effect")!
     const runnableEffect = toRunnableBot(effectPreset.code, "effect")
     assert.match(runnableEffect, /import \{[^}]*\brunBot\b[^}]*\} from "@neontechspace\/fluxerly\/effect"/)
-    assert.match(runnableEffect, /const bot = defineBot\(/)
+    assert.match(runnableEffect, /export const bot = defineBot\(/)
     assert.match(
         runnableEffect,
-        /await Effect\.runPromiseExit\(\s*runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*processSignals: true,\s*\}\),\s*\)/,
+        /if \(import\.meta\.main\) \{\s*await Effect\.runPromiseExit\(\s*runBot\(\{\s*\.\.\.bot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*processSignals: true,\s*\}\),\s*\)\s*\}/,
     )
+
+    // Already-named `export const bot = defineBot(...)` and custom named exports keep their declaration and add the main guard
+    const namedBot = `import { defineBot } from "@neontechspace/fluxerly"\nexport const bot = defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } } })\n`
+    const runnableNamed = toRunnableBot(namedBot, "default")
+    assert.match(runnableNamed, /import \{ defineBot, runBot \} from "@neontechspace\/fluxerly"/)
+    assert.equal(runnableNamed.match(/export const bot = defineBot\(/g)?.length, 1)
+    assert.match(runnableNamed, /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.bot,/)
+
+    const namedCustom = `import { defineBot } from "@neontechspace/fluxerly"\nexport const customBot = defineBot({ commands: { prefix: "!", commands: {} } })\n`
+    const runnableCustom = toRunnableBot(namedCustom, "default")
+    assert.match(runnableCustom, /export const customBot = defineBot\(/)
+    assert.match(runnableCustom, /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.customBot,/)
 
     // Aliased Effect import does not bind local `Effect`, so export adds `Effect` alongside the alias
     const aliasedEffect = `import { Effect as E } from "effect"\nimport { defineBot } from "@neontechspace/fluxerly/effect"\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => E.asVoid(reply("Pong!")) } } } })\n`
     const runnableAliased = toRunnableBot(aliasedEffect, "effect")
     assert.match(runnableAliased, /import \{ Effect, Effect as E \} from "effect"/)
-    assert.match(runnableAliased, /await Effect\.runPromiseExit\(/)
+    assert.match(runnableAliased, /if \(import\.meta\.main\) \{\s*await Effect\.runPromiseExit\(/)
 
     // Namespace import from effect/Effect already binds local `Effect`
     const nsEffect = `import * as Effect from "effect/Effect"\nimport { defineBot } from "@neontechspace/fluxerly/effect"\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => Effect.asVoid(reply("Pong!")) } } } })\n`
     const runnableNs = toRunnableBot(nsEffect, "effect")
     assert.doesNotMatch(runnableNs, /import \{ Effect \} from "effect"/)
-    assert.match(runnableNs, /await Effect\.runPromiseExit\(/)
+    assert.match(runnableNs, /if \(import\.meta\.main\) \{\s*await Effect\.runPromiseExit\(/)
 
     const plainObject = `export default {\n    commands: { prefix: "!", commands: {} },\n}\n`
     const runnablePlain = toRunnableBot(plainObject, "default")
     assert.match(runnablePlain, /import \{ runBot \} from "@neontechspace\/fluxerly"/)
-    assert.match(runnablePlain, /const bot = \{/)
-    assert.match(runnablePlain, /await runBot\(/)
+    assert.match(runnablePlain, /export const bot = \{/)
+    assert.match(runnablePlain, /if \(import\.meta\.main\) \{\s*await runBot\(/)
 
     const alreadyRunnable = `import { runBot } from "@neontechspace/fluxerly"\nawait runBot({ token: process.env.FLUXER_BOT_TOKEN })\n`
     assert.equal(toRunnableBot(alreadyRunnable, "default"), alreadyRunnable)
@@ -1298,16 +1846,355 @@ test("toRunnableBot converts Default and Effect defineBot configs and leaves sta
     const existingBot = `import { defineBot } from "@neontechspace/fluxerly"\nconst bot = { name: "helper" }\nexport default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply(bot.name) } } } })\n`
     const runnableExistingBot = toRunnableBot(existingBot, "default")
     assert.match(runnableExistingBot, /const bot = \{ name: "helper" \}/)
-    assert.match(runnableExistingBot, /const fluxerlyBot = defineBot\(/)
+    assert.match(runnableExistingBot, /export const fluxerlyBot = defineBot\(/)
     assert.match(
         runnableExistingBot,
-        /await runBot\(\{\s*\.\.\.fluxerlyBot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)/,
+        /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.fluxerlyBot,\s*token: process\.env\.FLUXER_BOT_TOKEN,\s*\}\)\s*\}/,
     )
 
     const existingBoth = `import { defineBot } from "@neontechspace/fluxerly"\nconst bot = 1\nconst fluxerlyBot = 2\nexport default defineBot({ commands: { prefix: "!", commands: {} } })\n`
     const runnableExistingBoth = toRunnableBot(existingBoth, "default")
-    assert.match(runnableExistingBoth, /const fluxerlyBot2 = defineBot\(/)
+    assert.match(runnableExistingBoth, /export const fluxerlyBot2 = defineBot\(/)
     assert.match(runnableExistingBoth, /\.\.\.fluxerlyBot2,/)
+
+    // Confirm & Pages preset mentions "bot" in comments and strings only, so export keeps clean `export const bot`
+    const collectorsPreset = playgroundPresets.find((preset) => preset.id === "collectors")!
+    const runnableCollectors = toRunnableBot(collectorsPreset.code, "default")
+    assert.match(runnableCollectors, /export const bot = defineBot\(/)
+    assert.doesNotMatch(runnableCollectors, /fluxerlyBot/)
+    assert.match(runnableCollectors, /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.bot,/)
+
+    // Comments or strings mentioning runBot() or node:test must not skip standalone transformation
+    const commentedRunBot = `import { defineBot } from "@neontechspace/fluxerly"
+// Export uses runBot() locally and tests import from "node:test"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            info: { execute: ({ reply }) => reply("Call runBot() or createTestBot() locally") },
+        },
+    },
+})
+`
+    const runnableCommented = toRunnableBot(commentedRunBot, "default")
+    assert.match(runnableCommented, /export const bot = defineBot\(/)
+    assert.match(runnableCommented, /if \(import\.meta\.main\) \{\s*await runBot\(/)
+
+    // Multiline imports with // comments stay valid JS/TS when inserting runBot
+    const commentedImport = `import {
+    // core factory
+    defineBot // keep trailing comment
+} from "@neontechspace/fluxerly"
+
+export default defineBot({ commands: { prefix: "!", commands: {} } })
+`
+    const runnableCommentedImport = toRunnableBot(commentedImport, "default")
+    assert.match(
+        runnableCommentedImport,
+        /import \{\s*\/\/ core factory\s*defineBot, \/\/ keep trailing comment\s*runBot,\s*\} from "@neontechspace\/fluxerly"/,
+    )
+    assert.doesNotMatch(runnableCommentedImport, /\/\/ keep trailing comment.*runBot.*\}/)
+
+    // Block comments, multiline template literals, regex literals with quotes, template ${...} expressions and
+    // postfix ++/-- before division (n++ / 2) must never corrupt imports, mode detection or export rewriting
+    const trickySource = `import { defineBot } from "@neontechspace/fluxerly"
+/*
+export default defineBot({ commented: true })
+import { Effect } from "effect"
+*/
+let n = 4
+const half = n++ / 2; const dec = n-- / 2; const fakeEffect = "from \\"effect\\""
+const quoteRegex = /["'\`]/g
+const templateDoc = \`
+import { test } from "node:test"
+import { Effect } from "effect"
+import { defineBot, runBot } from "@neontechspace/fluxerly"
+export default defineBot({ insideTemplate: true })
+\${n > 0 ? \`nested \${n++ / 2} \${quoteRegex.source}\` : ""}
+\`
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            info: { execute: ({ reply }) => reply(\`\${half}:\${dec}:\${templateDoc.length}:\${fakeEffect.length}\`) },
+        },
+    },
+})
+`
+    const runnableTricky = toRunnableBot(trickySource, "default")
+    assert.match(runnableTricky, /^import \{ defineBot, runBot \} from "@neontechspace\/fluxerly"/m)
+    assert.doesNotMatch(runnableTricky, /Effect\.runPromiseExit/, "Template/string effect mentions must not force Effect mode")
+    assert.match(runnableTricky, /\/\*[\s\S]*export default defineBot\(\{ commented: true \}\)[\s\S]*\*\//)
+    assert.match(runnableTricky, /export default defineBot\(\{ insideTemplate: true \}\)/)
+    assert.match(runnableTricky, /export const bot = defineBot\(\{\n    commands:/)
+    assert.match(runnableTricky, /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.bot,/)
+
+    // Type-only effect imports must not flip a Default bot into Effect mode and must never emit duplicate Effect bindings
+    const defaultWithTypeEffect = `import type { Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly"
+export type Sample = Effect.Effect<void>
+export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } } })
+`
+    const runnableDefaultTypeEffect = toRunnableBot(defaultWithTypeEffect, "default")
+    assert.match(runnableDefaultTypeEffect, /^import type \{ Effect \} from "effect"/m)
+    assert.match(runnableDefaultTypeEffect, /^import \{ defineBot, runBot \} from "@neontechspace\/fluxerly"/m)
+    assert.doesNotMatch(runnableDefaultTypeEffect, /Effect\.runPromiseExit/)
+    assert.match(runnableDefaultTypeEffect, /if \(import\.meta\.main\) \{\s*await runBot\(/)
+    const defaultTypePkg = JSON.parse(
+        createStarterProjectFiles({ code: defaultWithTypeEffect, mode: "default" })["package.json"]!,
+    ) as { dependencies: Record<string, string> }
+    assert.equal(defaultTypePkg.dependencies.effect, undefined)
+
+    const defaultWithInlineTypeEffect = `import { type Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly"
+export type Sample = Effect.Effect<void>
+export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } } })
+`
+    const runnableDefaultInlineTypeEffect = toRunnableBot(defaultWithInlineTypeEffect, "default")
+    assert.match(runnableDefaultInlineTypeEffect, /^import \{ type Effect \} from "effect"/m)
+    assert.match(runnableDefaultInlineTypeEffect, /^import \{ defineBot, runBot \} from "@neontechspace\/fluxerly"/m)
+    assert.doesNotMatch(runnableDefaultInlineTypeEffect, /Effect\.runPromiseExit/)
+    assert.match(runnableDefaultInlineTypeEffect, /if \(import\.meta\.main\) \{\s*await runBot\(/)
+    const defaultInlineTypePkg = JSON.parse(
+        createStarterProjectFiles({ code: defaultWithInlineTypeEffect, mode: "default" })["package.json"]!,
+    ) as { dependencies: Record<string, string> }
+    assert.equal(defaultInlineTypePkg.dependencies.effect, undefined)
+
+    const effectWithTypeImport = `import type { Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+export default defineBot({ commands: { prefix: "!", commands: {} } })
+`
+    const runnableEffectTypeImport = toRunnableBot(effectWithTypeImport, "effect")
+    assert.match(runnableEffectTypeImport, /^import \{ Effect \} from "effect"/m)
+    assert.doesNotMatch(runnableEffectTypeImport, /import type \{ Effect \} from "effect"/)
+    assert.equal(runnableEffectTypeImport.match(/\bEffect\b/g)?.length, 2) // import + Effect.runPromiseExit
+
+    const effectWithMultiTypeImport = `import type { Cause, Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+export default defineBot({ commands: { prefix: "!", commands: {} } })
+`
+    const runnableEffectMultiType = toRunnableBot(effectWithMultiTypeImport, "effect")
+    assert.match(runnableEffectMultiType, /^import \{ Effect, type Cause \} from "effect"/m)
+    assert.doesNotMatch(runnableEffectMultiType, /import \{ Effect, type Effect \}/)
+
+    const effectWithInlineType = `import { type Effect } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+export default defineBot({ commands: { prefix: "!", commands: {} } })
+`
+    const runnableEffectInlineType = toRunnableBot(effectWithInlineType, "effect")
+    assert.match(runnableEffectInlineType, /^import \{ Effect \} from "effect"/m)
+    assert.doesNotMatch(runnableEffectInlineType, /import \{ Effect, type Effect \}/)
+
+    const effectWithMixedInlineType = `import { type Effect, Console } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: () => Console.log("ok") } } } })
+`
+    const runnableEffectMixedInline = toRunnableBot(effectWithMixedInlineType, "effect")
+    assert.match(runnableEffectMixedInline, /^import \{ Effect, Console \} from "effect"/m)
+    assert.doesNotMatch(runnableEffectMixedInline, /type Effect/)
+
+    // Property access before division (stats.return / 2) and regex right after `for await (...)` must lex cleanly
+    const lexerEdgeCases = `import { defineBot } from "@neontechspace/fluxerly"
+const stats = { return: 8 }
+const ratio = stats.return / 2
+const sep = "/"
+async function scan(xs: AsyncIterable<string>) {
+    for await (const x of xs) /["'\`]/.test(x)
+}
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            info: { execute: ({ reply }) => reply(\`\${ratio}:\${sep}:\${typeof scan}\`) },
+        },
+    },
+})
+`
+    const runnableLexerEdges = toRunnableBot(lexerEdgeCases, "default")
+    assert.match(runnableLexerEdges, /^import \{ defineBot, runBot \} from "@neontechspace\/fluxerly"/m)
+    assert.match(runnableLexerEdges, /export const bot = defineBot\(/)
+    assert.match(runnableLexerEdges, /if \(import\.meta\.main\) \{\s*await runBot\(\{\s*\.\.\.bot,/)
+    assert.doesNotMatch(runnableLexerEdges, /Effect\.runPromiseExit/)
+})
+
+test("playground node-misc path shim normalizes dot segments and later absolute roots", () => {
+    assert.equal(shimResolve("/a/b", "/c"), "/c")
+    assert.equal(shimResolve("/a/b", "../c"), "/a/c")
+    assert.equal(shimResolve("/a/b", "../../../../c"), "/c")
+    assert.equal(shimResolve("/a/b/./c/../d/"), "/a/b/d")
+    assert.equal(shimRelative("/a/b/.", "/a/b/file.json"), "file.json")
+    assert.equal(shimRelative("/a/b/c", "/a/d"), "../../d")
+    assert.equal(shimRelative("/a/b", "/a/b"), "")
+})
+
+test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP archives and canonical starter files", () => {
+    const encoder = new TextEncoder()
+    const decoder = new TextDecoder()
+
+    const defaultPreset = playgroundPresets.find((preset) => preset.id === "commands")!
+    const tsFiles = createStarterProjectFiles({
+        code: defaultPreset.code,
+        mode: "default",
+        filename: defaultPreset.filename,
+        sdkVersion: "1004.0.0",
+    })
+    assert.deepEqual(Object.keys(tsFiles).sort(), [
+        ".env.example",
+        ".gitignore",
+        "bot.test.ts",
+        "bot.ts",
+        "package.json",
+        "tsconfig.json",
+    ])
+    const tsPkg = JSON.parse(tsFiles["package.json"]!) as {
+        private: boolean
+        type: string
+        scripts: Record<string, string>
+        dependencies: Record<string, string>
+        devDependencies: Record<string, string>
+    }
+    assert.equal(tsPkg.private, true)
+    assert.equal(tsPkg.type, "module")
+    assert.equal(tsPkg.scripts.start, "node --env-file-if-exists=.env bot.ts")
+    assert.equal(tsPkg.scripts.dev, "node --watch --env-file-if-exists=.env bot.ts")
+    assert.equal(tsPkg.scripts.test, "node --test --test-timeout=30000 --test-force-exit")
+    assert.equal(tsPkg.scripts.check, "tsc")
+    assert.equal(tsPkg.dependencies["@neontechspace/fluxerly"], "^1004.0.0")
+    assert.equal(tsPkg.dependencies.effect, undefined)
+    assert.equal(tsPkg.devDependencies["@types/node"], "^26.0.0")
+    assert.equal(tsPkg.devDependencies.typescript, "^7.0.0")
+    const tsConfig = JSON.parse(tsFiles["tsconfig.json"]!) as { compilerOptions: Record<string, unknown> }
+    assert.equal(tsConfig.compilerOptions.target, "ES2024")
+    assert.equal(tsConfig.compilerOptions.module, "NodeNext")
+    assert.equal(tsConfig.compilerOptions.allowImportingTsExtensions, true)
+    assert.equal(tsConfig.compilerOptions.verbatimModuleSyntax, true)
+    assert.equal(tsConfig.compilerOptions.erasableSyntaxOnly, true)
+    assert.match(tsFiles["bot.ts"]!, /export const bot = defineBot\(/)
+    assert.match(tsFiles["bot.ts"]!, /if \(import\.meta\.main\)/)
+    assert.match(tsFiles["bot.test.ts"]!, /import \{ bot \} from "\.\/bot\.ts"/)
+    assert.match(tsFiles["bot.test.ts"]!, /createTestBot\(\{ \.\.\.bot, world: true \}\)/)
+    assert.equal(tsFiles[".env.example"], "FLUXER_BOT_TOKEN=\n")
+    assert.equal(tsFiles[".gitignore"], "node_modules\n.env\n")
+
+    // Effect template adds effect peer dependency, pins prerelease SDK versions exactly and emits Effect.scoped test
+    const effectPreset = playgroundPresets.find((preset) => preset.id === "effect")!
+    const effectFiles = createStarterProjectFiles({
+        code: effectPreset.code,
+        mode: "effect",
+        filename: effectPreset.filename,
+        sdkVersion: "1004.0.1-nightly.20261202.1",
+        effectVersion: "4.1.5",
+    })
+    const effectPkg = JSON.parse(effectFiles["package.json"]!) as { dependencies: Record<string, string> }
+    assert.equal(effectPkg.dependencies["@neontechspace/fluxerly"], "1004.0.1-nightly.20261202.1")
+    assert.equal(effectPkg.dependencies.effect, "^4.1.5")
+    assert.match(effectFiles["bot.test.ts"]!, /from "@neontechspace\/fluxerly\/effect\/testing"/)
+    assert.match(effectFiles["bot.test.ts"]!, /Effect\.scoped/)
+
+    // JS filename emits bot.js and bot.test.js with no tsconfig.json or check script
+    const jsFiles = createStarterProjectFiles({
+        code: `import { defineBot } from "@neontechspace/fluxerly"\nexport const myBot = defineBot({ commands: { prefix: "!", commands: {} } })\n`,
+        mode: "default",
+        filename: "bot.js",
+        sdkVersion: "1004.0.0",
+    })
+    assert.deepEqual(Object.keys(jsFiles).sort(), [".env.example", ".gitignore", "bot.js", "bot.test.js", "package.json"])
+    const jsPkg = JSON.parse(jsFiles["package.json"]!) as {
+        scripts: Record<string, string>
+        devDependencies?: Record<string, string>
+    }
+    assert.equal(jsPkg.scripts.start, "node --env-file-if-exists=.env bot.js")
+    assert.equal(jsPkg.scripts.check, undefined)
+    assert.equal(jsPkg.devDependencies, undefined)
+    assert.match(jsFiles["bot.test.js"]!, /import \{ myBot as bot \} from "\.\/bot\.js"/)
+
+    // Verify ZIP binary format, local headers, central directory, EOCD and IEEE CRC-32 (including UTF-8 emoji content)
+    const sampleFiles: Record<string, string> = {
+        ...tsFiles,
+        "notes/emoji.txt": "Deployed ✅ and flipped ▶️\n",
+    }
+    const zip = buildZipBytes(sampleFiles)
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength)
+
+    // End of central directory sits in the final 22 bytes (zero-length archive comment)
+    const eocdOffset = zip.byteLength - 22
+    assert.equal(view.getUint32(eocdOffset, true), 0x06054b50, "Expected EOCD signature")
+    const entryCount = view.getUint16(eocdOffset + 8, true)
+    assert.equal(entryCount, Object.keys(sampleFiles).length)
+    assert.equal(view.getUint16(eocdOffset + 10, true), entryCount)
+    const cdSize = view.getUint32(eocdOffset + 12, true)
+    const cdOffset = view.getUint32(eocdOffset + 16, true)
+    assert.equal(cdOffset + cdSize, eocdOffset)
+
+    const extracted: Record<string, string> = {}
+    let cdCursor = cdOffset
+    for (let index = 0; index < entryCount; index += 1) {
+        assert.equal(view.getUint32(cdCursor, true), 0x02014b50, "Expected Central Directory signature")
+        assert.equal(view.getUint16(cdCursor + 8, true), 0x0800, "Expected UTF-8 flag in central directory")
+        assert.equal(view.getUint16(cdCursor + 10, true), 0, "Expected store method 0")
+        const cdCrc = view.getUint32(cdCursor + 16, true)
+        const cdCompSize = view.getUint32(cdCursor + 20, true)
+        const cdUncompSize = view.getUint32(cdCursor + 24, true)
+        assert.equal(cdCompSize, cdUncompSize)
+        const cdNameLen = view.getUint16(cdCursor + 28, true)
+        const localOffset = view.getUint32(cdCursor + 42, true)
+        const cdName = decoder.decode(zip.subarray(cdCursor + 46, cdCursor + 46 + cdNameLen))
+        cdCursor += 46 + cdNameLen
+
+        assert.equal(view.getUint32(localOffset, true), 0x04034b50, "Expected Local File Header signature")
+        assert.equal(view.getUint16(localOffset + 6, true), 0x0800, "Expected UTF-8 flag in local header")
+        assert.equal(view.getUint16(localOffset + 8, true), 0, "Expected store method 0 in local header")
+        const localCrc = view.getUint32(localOffset + 14, true)
+        const localSize = view.getUint32(localOffset + 18, true)
+        const localNameLen = view.getUint16(localOffset + 26, true)
+        const localName = decoder.decode(zip.subarray(localOffset + 30, localOffset + 30 + localNameLen))
+        assert.equal(localName, cdName)
+        assert.equal(localCrc, cdCrc)
+        assert.equal(localSize, cdCompSize)
+
+        const dataStart = localOffset + 30 + localNameLen
+        const dataSlice = zip.subarray(dataStart, dataStart + localSize)
+        const expectedCrc = zlibCrc32(encoder.encode(sampleFiles[cdName]!)) >>> 0
+        assert.equal(localCrc, expectedCrc, `CRC-32 mismatch for ${cdName}`)
+        extracted[cdName] = decoder.decode(dataSlice)
+    }
+    assert.equal(cdCursor, eocdOffset)
+    assert.deepEqual(extracted, sampleFiles)
+
+    // ZIP path normalization rejects path traversal segments while permitting dots inside filenames
+    assert.throws(() => buildZipBytes({ "../escape.txt": "nope" }), /traversal|\.\./i)
+    assert.throws(() => buildZipBytes({ "sub/../../escape.txt": "nope" }), /traversal|\.\./i)
+    assert.throws(() => buildZipBytes({ "sub\\..\\escape.txt": "nope" }), /traversal|\.\./i)
+    assert.doesNotThrow(() => buildZipBytes({ "notes..v2.txt": "ok", "./bot.ts": "ok" }))
+})
+
+test("playground browser shims validate hash algorithms and expose zstd windowLog constants", async () => {
+    const define = {
+        __FLUXERLY_SDK_VERSION__: JSON.stringify("0.1.0"),
+        __FLUXERLY_SDK_HOMEPAGE__: JSON.stringify("https://example.test/"),
+    }
+    const shimGlobals = { TextEncoder, TextDecoder, crypto, performance }
+    const cryptoMod = loadIslandModule<{
+        createHash(algorithm: string): { update(data: string): { digest(encoding?: string): string | Uint8Array } }
+    }>(await bundleIslandCjs(join(webRoot, "src/playground-runtime/shims/node-crypto.ts"), { define }), {
+        resolveFrom: import.meta.url,
+        globals: shimGlobals,
+    })
+    const miscMod = loadIslandModule<{ constants: Readonly<Record<string, number>> }>(
+        await bundleIslandCjs(join(webRoot, "src/playground-runtime/shims/node-misc.ts"), { define }),
+        { resolveFrom: import.meta.url, globals: shimGlobals },
+    )
+
+    const lowerHex = cryptoMod.createHash("sha256").update("fluxerly").digest("hex")
+    const upperHex = cryptoMod.createHash("SHA-256").update("fluxerly").digest("hex")
+    assert.equal(lowerHex, upperHex)
+    assert.equal(typeof lowerHex, "string")
+    assert.equal((lowerHex as string).length, 64)
+    assert.throws(() => cryptoMod.createHash("md5"), /unsupported.*sha256/i)
+    assert.throws(() => cryptoMod.createHash("sha512"), /unsupported.*sha256/i)
+
+    assert.equal(miscMod.constants.ZSTD_c_windowLog, zlibConstants.ZSTD_c_windowLog)
+    assert.equal(miscMod.constants.ZSTD_d_windowLogMax, zlibConstants.ZSTD_d_windowLogMax)
 })
 
 test("built playground and homepage markup keep valid ARIA roles, labels and focusable regions", () => {
@@ -1564,6 +2451,14 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
     })
     try {
         await harness.settle()
+
+        // Editor header exposes the compact Download Starter (.zip) button alongside Copy and Download
+        const starterZipBtn = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.["aria-label"] === "Download Starter (.zip)",
+        )
+        assert.ok(starterZipBtn, "Expected Download Starter (.zip) button in editor header")
+        assert.equal(starterZipBtn.props?.className, "pg-head-btn")
 
         // Boot sandbox and complete initial run
         await harness.emitSandboxMessage({ type: "booted", bootMs: 12, sdkVersion: "0.1.0" })

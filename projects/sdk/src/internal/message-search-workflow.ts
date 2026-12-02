@@ -19,11 +19,14 @@ import type { RequestOptions } from "#sdk/client"
 const positive = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0
 
+const cursorsEqual = (left: readonly string[], right: readonly string[]): boolean =>
+    left.length === right.length && left.every((value, index) => value === right[index])
+
 /** Build one lazy, bounded search traversal. Search indexing remains a terminal caller-visible state, never a hidden poll */
 export function searchMessagePagination<M extends MessageCore = Message>(
     owner: ClientOwner<M>,
     context: MessageSearchContext,
-    filters: Omit<MessageSearchQuery, "limit" | "page">,
+    filters: Omit<MessageSearchQuery, "limit" | "page" | "cursor">,
     limits: MessageSearchIterationLimits,
     options?: RequestOptions,
 ) {
@@ -40,12 +43,12 @@ export function searchMessagePagination<M extends MessageCore = Message>(
         if (!record(filters))
             return invalid(inputValidationFailure("filters", "type", "Message search filters must be an object"))
         const rawFilters = filters as Record<string, unknown>
-        if (rawFilters.limit !== undefined || rawFilters.page !== undefined)
+        if (rawFilters.limit !== undefined || rawFilters.page !== undefined || rawFilters.cursor !== undefined)
             return invalid(
                 inputValidationFailure(
                     "filters",
                     "allowedFields",
-                    "Message search iteration filters cannot contain limit or page",
+                    "Message search iteration filters cannot contain limit, page or cursor",
                 ),
             )
         if (!record(limits))
@@ -96,46 +99,47 @@ export function searchMessagePagination<M extends MessageCore = Message>(
             )
         const safeFilters = new Proxy(filters, {
             get(target, key) {
-                if (key === "limit" || key === "page") return undefined
+                if (key === "limit" || key === "page" || key === "cursor") return undefined
                 return Reflect.get(target, key, target)
             },
         })
         const validated = encodeMessageSearch(context, safeFilters)
         if (validated instanceof InputValidationFailure) return invalid(validated)
         const copiedContext = validated.context
-        const copiedFilters = validated.query
+        const { limit: _limit, page: _page, cursor: _cursor, ...baseFilters } = validated.query
         const requestOptions = timeoutMs === undefined ? {} : { timeoutMs }
         const requestLimit = Math.min(pageSize, maxItems)
-        const maxPages = Math.min(maxPagesInput ?? defaultMaxPages(maxItems, pageSize), 400)
-        return Effect.succeed(
-            () =>
-                new Pagination(
-                    owner,
-                    "messages.iterateSearch",
-                    {
-                        maxItems,
-                        maxPages,
-                        pageSize,
-                        cursor: "1",
-                        options: requestOptions,
-                    },
-                    {
-                        identity: (message: M) => message.id,
-                        advances: (previous, next) => Number(next) > Number(previous),
-                        load: (cursor) =>
-                            Effect.gen(function* () {
-                                const requestedPage = Number(cursor)
-                                if (!Number.isSafeInteger(requestedPage) || requestedPage < 1 || requestedPage > 400)
-                                    return yield* Effect.fail(
-                                        new PaginationError({
-                                            operation: "messages.iterateSearch",
-                                            reason: "pageLimit",
-                                        }),
-                                    )
+        const maxPages = maxPagesInput ?? defaultMaxPages(maxItems, pageSize)
+        return Effect.succeed(() => {
+            let lastCursor: readonly string[] | undefined
+            return new Pagination(
+                owner,
+                "messages.iterateSearch",
+                {
+                    maxItems,
+                    maxPages,
+                    pageSize,
+                    cursor: "1",
+                    options: requestOptions,
+                },
+                {
+                    identity: (message: M) => message.id,
+                    advances: (previous, next) => Number(next) > Number(previous),
+                    load: (cursor) =>
+                        Effect.gen(function* () {
+                            const requestedPage = Number(cursor)
+                            if (!Number.isSafeInteger(requestedPage) || requestedPage < 1)
+                                return yield* Effect.fail(
+                                    new PaginationError({
+                                        operation: "messages.iterateSearch",
+                                        reason: "pageLimit",
+                                    }),
+                                )
+                            if (requestedPage <= 400) {
                                 const page = yield* owner.searchMessages(
                                     copiedContext,
                                     {
-                                        ...copiedFilters,
+                                        ...baseFilters,
                                         limit: requestLimit,
                                         page: requestedPage,
                                     },
@@ -155,13 +159,58 @@ export function searchMessagePagination<M extends MessageCore = Message>(
                                             reason: "cursorStalled",
                                         }),
                                     )
+                                lastCursor = page.cursor
                                 return {
                                     items: page.messages,
                                     next: page.total > requestedPage * requestLimit ? String(requestedPage + 1) : null,
                                 }
-                            }),
-                    },
-                ),
-        )
+                            }
+                            // Upstream docs-vs-code note: Fluxer's search.mdx states cursor is not used for paging,
+                            // whereas Fluxer's Elasticsearch search backend accepts search_after cursor past page 400
+                            // and echoes page 1, while single-channel search and Meilisearch omit cursor
+                            if (!lastCursor || lastCursor.length === 0)
+                                return yield* Effect.fail(
+                                    new PaginationError({
+                                        operation: "messages.iterateSearch",
+                                        reason: "pageLimit",
+                                    }),
+                                )
+                            const sentCursor = lastCursor
+                            const page = yield* owner.searchMessages(
+                                copiedContext,
+                                {
+                                    ...baseFilters,
+                                    limit: requestLimit,
+                                    cursor: sentCursor,
+                                },
+                                requestOptions,
+                            )
+                            if (page.indexing)
+                                return yield* Effect.fail(
+                                    new PaginationError({
+                                        operation: "messages.iterateSearch",
+                                        reason: "indexing",
+                                    }),
+                                )
+                            if (
+                                page.hitsPerPage !== requestLimit ||
+                                page.messages.length === 0 ||
+                                (page.cursor !== undefined && cursorsEqual(sentCursor, page.cursor))
+                            )
+                                return yield* Effect.fail(
+                                    new PaginationError({
+                                        operation: "messages.iterateSearch",
+                                        reason: "cursorStalled",
+                                    }),
+                                )
+                            lastCursor = page.cursor
+                            return {
+                                items: page.messages,
+                                next: page.total > requestedPage * requestLimit ? String(requestedPage + 1) : null,
+                            }
+                        }),
+                },
+            )
+        })
     }).pipe(Effect.map((create) => create()))
 }

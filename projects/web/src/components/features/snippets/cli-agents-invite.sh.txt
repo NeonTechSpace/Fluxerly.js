@@ -1,0 +1,5 @@
+# Check every supported agent rule file in CI
+fluxerly agents --target all --check
+
+# Build an offline invite URL with validated permissions
+fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory

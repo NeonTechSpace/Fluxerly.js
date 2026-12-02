@@ -16,16 +16,31 @@ import type { ClientDiagnostics } from "#sdk/client"
 import type { LogCode } from "../code-catalogue.js"
 import { clientServices } from "../client-registry.js"
 import { clientOptionKeys } from "../configuration.js"
-import { normalizeText } from "../field-text.js"
+import { normalizeText } from "../text-normalize.js"
 import { errorInfo, isThenable } from "../logging.js"
 import { maskText } from "../masking.js"
 import { unsupportedKeyHint } from "../suggest.js"
-import { createFixtures, fixtureToken, type Fixtures, type WireMessage } from "./fixtures.js"
-import { TestGateway } from "./gateway.js"
+import { createFixtures, fixtureToken, type Fixtures, type WireMember, type WireMessage } from "./fixtures.js"
+import { TestGatewayTransport } from "./gateway.js"
 import { TestHttp, type TestRecordInput } from "./http.js"
 import { UnhandledTestFailuresError } from "./errors.js"
-import type { TestSayOptions, TestSettings, TestWaitOptions } from "./types.js"
+import type {
+    TestReactionTarget,
+    TestReactOptions,
+    TestSayOptions,
+    TestSettings,
+    TestWaitOptions,
+    TestWorld,
+    TestWorldOptions,
+} from "./types.js"
 import { timedWait, waitTimeout } from "./wait.js"
+import {
+    createTestWorld,
+    isTestPersonaName,
+    isTestWorld,
+    parseTestReactionEmoji,
+    testWorldOptionKeys,
+} from "./world.js"
 
 const defaultHeartbeatIntervalMs = 41_250
 /** Consecutive quiet event loop turns after which idle treats the client as settled */
@@ -103,7 +118,191 @@ interface TestLogger {
 }
 
 /** Test settings that test clients accept besides the client options */
-const testSettingKeys = ["user", "heartbeatIntervalMs"]
+const testSettingKeys = ["user", "heartbeatIntervalMs", "world"]
+
+const decimalIdPattern = /^(0|[1-9][0-9]*)$/
+
+function isDecimalId(value: unknown): value is string {
+    return typeof value === "string" && decimalIdPattern.test(value)
+}
+
+function resolveTestWorld(raw: unknown, botUserOverride: TestSettings["user"]): TestWorld | undefined {
+    if (raw === undefined || raw === false) return undefined
+    if (raw === true) return createTestWorld(botUserOverride === undefined ? {} : { botUser: botUserOverride })
+    if (isTestWorld(raw)) return raw
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+        throw new ConfigurationError(
+            "configuration",
+            "Test world must be a boolean, a TestWorld or a TestWorldOptions object",
+        )
+    const unsupported = Object.keys(raw).find((key) => !testWorldOptionKeys.includes(key))
+    if (unsupported !== undefined)
+        throw new ConfigurationError("configuration", `Unsupported test world option ${JSON.stringify(unsupported)}`, {
+            hint: unsupportedKeyHint(unsupported, testWorldOptionKeys),
+        })
+    const options = raw as TestWorldOptions
+    try {
+        return createTestWorld({
+            ...options,
+            ...(botUserOverride !== undefined && options.botUser === undefined ? { botUser: botUserOverride } : {}),
+        })
+    } catch (cause) {
+        if (cause instanceof TypeError) throw new ConfigurationError("configuration", cause.message, { cause })
+        throw cause
+    }
+}
+
+function parseReactionTarget(target: unknown): {
+    readonly messageId: string
+    readonly channelId?: string | undefined
+    readonly guildId?: string | undefined
+} {
+    if (typeof target === "string") {
+        if (!isDecimalId(target))
+            throw new ConfigurationError(
+                "configuration",
+                "Test reaction target message ID must be a decimal snowflake string",
+            )
+        return { messageId: target }
+    }
+    if (typeof target !== "object" || target === null || Array.isArray(target))
+        throw new ConfigurationError(
+            "configuration",
+            "Test reaction target must be a message ID string or a message object",
+        )
+    const record = target as Record<string, unknown>
+    if (!isDecimalId(record.id))
+        throw new ConfigurationError("configuration", "Test reaction target.id must be a decimal snowflake string")
+    const channelId = record.channelId !== undefined ? record.channelId : record.channel_id
+    if (channelId !== undefined && !isDecimalId(channelId))
+        throw new ConfigurationError(
+            "configuration",
+            "Test reaction target channel ID must be a decimal snowflake string",
+        )
+    const guildId = record.guildId !== undefined ? record.guildId : record.guild_id
+    if (guildId !== undefined && !isDecimalId(guildId))
+        throw new ConfigurationError(
+            "configuration",
+            "Test reaction target guild ID must be a decimal snowflake string",
+        )
+    return { messageId: record.id, channelId, guildId }
+}
+
+function checkMemberOption(member: unknown): WireMember | undefined {
+    if (member === undefined) return undefined
+    if (
+        typeof member !== "object" ||
+        member === null ||
+        Array.isArray(member) ||
+        typeof (member as { user?: unknown }).user !== "object" ||
+        (member as { user?: unknown }).user === null ||
+        !isDecimalId((member as { user: { id?: unknown } }).user.id)
+    )
+        throw new ConfigurationError("configuration", "Test reaction member must be a wire member object with a user")
+    return member as WireMember
+}
+
+function stripMessageMemberFields(member: WireMember): Omit<WireMember, "guild_id" | "user"> {
+    const { guild_id: _, user: __, ...rest } = member
+    return rest
+}
+
+function firstDefined<T>(values: readonly (T | undefined)[]): T | undefined {
+    for (const value of values) if (value !== undefined) return value
+    return undefined
+}
+
+function buildReactionDispatch(input: {
+    readonly world: TestWorld | undefined
+    readonly fixtures: Fixtures
+    readonly resolvedTarget: {
+        readonly messageId: string
+        readonly channelId?: string | undefined
+        readonly guildId?: string | undefined
+    }
+    readonly emojiWire: { readonly name: string; readonly id?: string; readonly animated?: boolean }
+    readonly options: TestReactOptions | undefined
+    readonly personaName: TestReactOptions["persona"]
+    readonly explicitMember: WireMember | undefined
+}): { readonly userId: string; readonly payload: Record<string, unknown> } {
+    const { world, fixtures, resolvedTarget, emojiWire, options, personaName, explicitMember } = input
+    const persona = world === undefined ? undefined : world.personas[personaName ?? "owner"]
+    const storedMessage = world?.messages.get(resolvedTarget.messageId)
+    const userId = firstDefined([options?.userId, persona?.user.id, fixtures.ids.user])!
+    const channelId = firstDefined([
+        options?.channelId,
+        resolvedTarget.channelId,
+        storedMessage?.channel_id,
+        persona?.channelId,
+        fixtures.ids.channel,
+    ])!
+    const isDmChannel = world !== undefined && world.dmChannels.has(channelId)
+    const fallbackGuildId = firstDefined([
+        resolvedTarget.guildId,
+        storedMessage?.guild_id,
+        persona?.guildId,
+        world?.guild.id,
+        fixtures.ids.guild,
+    ])
+    const guildId = options?.guildId ?? (isDmChannel ? undefined : fallbackGuildId)
+    const defaultMember =
+        options?.userId !== undefined
+            ? world?.members.get(options.userId)
+            : firstDefined([persona?.member, world?.members.get(userId)])
+    const member = guildId === undefined ? undefined : (explicitMember ?? defaultMember)
+    const payload: Record<string, unknown> = {
+        user_id: userId,
+        channel_id: channelId,
+        message_id: resolvedTarget.messageId,
+        emoji: emojiWire,
+        ...(guildId === undefined ? {} : { guild_id: guildId }),
+        ...(member !== undefined && member.user.id === userId ? { member } : {}),
+    }
+    return { userId, payload }
+}
+
+function validateReactOptions(
+    options: TestReactOptions | undefined,
+    hasWorld: boolean,
+): {
+    readonly timeoutMs: number | undefined
+    readonly action: "add" | "remove"
+    readonly personaName: TestReactOptions["persona"]
+    readonly explicitMember: WireMember | undefined
+} {
+    const timeoutMs = waitTimeout(options, [
+        "timeoutMs",
+        "action",
+        "persona",
+        "userId",
+        "channelId",
+        "guildId",
+        "member",
+    ])
+    const action = options?.action ?? "add"
+    if (action !== "add" && action !== "remove")
+        throw new ConfigurationError("configuration", 'Test reaction action must be "add" or "remove"')
+    const personaName = options?.persona
+    if (personaName !== undefined) {
+        if (!isTestPersonaName(personaName))
+            throw new ConfigurationError(
+                "configuration",
+                'Test reaction persona must be "owner", "moderator", "member" or "dm"',
+            )
+        if (!hasWorld)
+            throw new ConfigurationError("configuration", "Test reaction persona requires an attached test world", {
+                hint: "Pass world: true (or a TestWorld) to createTestBot",
+            })
+    }
+    if (options?.userId !== undefined && !isDecimalId(options.userId))
+        throw new ConfigurationError("configuration", "Test reaction userId must be a decimal snowflake string")
+    if (options?.channelId !== undefined && !isDecimalId(options.channelId))
+        throw new ConfigurationError("configuration", "Test reaction channelId must be a decimal snowflake string")
+    if (options?.guildId !== undefined && !isDecimalId(options.guildId))
+        throw new ConfigurationError("configuration", "Test reaction guildId must be a decimal snowflake string")
+    const explicitMember = checkMemberOption(options?.member)
+    return { timeoutMs, action, personaName, explicitMember }
+}
 
 /** The default test client's own test settings, which the native test client does not accept */
 export const defaultTestSettingKeys: readonly string[] = ["clock"]
@@ -175,9 +374,10 @@ function checkManualClockShards(sharding: unknown) {
 
 /** The in-memory transport, records and fixtures owned by one test client */
 export class TestHarness {
-    readonly fixtures: Fixtures = createFixtures()
+    readonly fixtures: Fixtures
+    readonly world: TestWorld | undefined
     readonly http: TestHttp
-    readonly gateway: TestGateway
+    readonly gateway: TestGatewayTransport
     readonly #records: LogRecord[] = []
     /** Every Error and Fatal record of the client, captured before its logging thresholds and deduplication */
     readonly #errors: LogRecord[] = []
@@ -204,7 +404,7 @@ export class TestHarness {
         if (typeof options !== "object" || options === null)
             throw new ConfigurationError("configuration", "Test client options must be an object")
         checkTestOptionKeys(options, createTime === undefined ? [] : defaultTestSettingKeys)
-        const { user, heartbeatIntervalMs = defaultHeartbeatIntervalMs } = options as TestSettings
+        const { user, heartbeatIntervalMs = defaultHeartbeatIntervalMs, world: rawWorld } = options as TestSettings
         const clock = (options as { clock?: unknown }).clock
         if (clock !== undefined && clock !== "real" && clock !== "manual")
             throw new ConfigurationError("configuration", 'Test clock must be "real" or "manual"')
@@ -221,12 +421,19 @@ export class TestHarness {
             )
         if (user !== undefined && (typeof user !== "object" || user === null || typeof user.id !== "string"))
             throw new ConfigurationError("configuration", "Test user must be a wire user object with a string id")
+        this.world = resolveTestWorld(rawWorld, user)
+        this.fixtures = this.world?.fixtures ?? createFixtures()
         const logging = (options as { logging?: unknown }).logging
         const sink = typeof logging === "object" && logging !== null ? (logging as LoggingOptions).sink : undefined
         this.#callerSinks = typeof sink === "function" ? [sink] : Array.isArray(sink) ? (sink as LogSink[]) : []
-        const bot = user ?? this.fixtures.botUser()
+        const bot = user ?? this.world?.botUser ?? this.fixtures.botUser()
         this.http = new TestHttp((record) => this.#record(record), { fixtures: this.fixtures, author: bot })
-        this.gateway = new TestGateway({ user: bot, heartbeatIntervalMs })
+        this.gateway = new TestGatewayTransport({
+            user: bot,
+            heartbeatIntervalMs,
+            record: (record) => this.#record(record),
+        })
+        if (this.world !== undefined) this.world.install(this.http)
     }
 
     /** Client options with the fake transport, a default token and log capture added to the caller's settings */
@@ -234,7 +441,8 @@ export class TestHarness {
         const {
             user: _,
             heartbeatIntervalMs: __,
-            clock: ___,
+            world: ___,
+            clock: ____,
             ...client
         } = options as O & TestSettings & { readonly clock?: unknown }
         const logging = (client as { logging?: unknown }).logging
@@ -355,7 +563,7 @@ export class TestHarness {
             // A zero-delay timer passes a whole event loop turn, including the immediate callbacks Effect fibers run on
             const check = () => {
                 const now = activity()
-                const still = turned && now === last && this.http.inFlight === 0
+                const still = turned && now === last && this.http.inFlight === 0 && this.gateway.inFlight === 0
                 const { busy, inSdk } = still ? state() : { busy: true, inSdk: false }
                 quiet = still && !busy ? quiet + 1 : 0
                 blocked = waiting && still && inSdk ? blocked + 1 : 0
@@ -440,18 +648,103 @@ export class TestHarness {
     ): Promise<readonly WireMessage[]> {
         if (typeof content !== "string")
             throw new ConfigurationError("configuration", "Test say content must be a string")
-        const timeoutMs = waitTimeout(options, ["timeoutMs", "message"])
+        const timeoutMs = waitTimeout(options, ["timeoutMs", "message", "persona"])
         const overrides = options?.message
         if (
             overrides !== undefined &&
             (typeof overrides !== "object" || overrides === null || Array.isArray(overrides))
         )
             throw new ConfigurationError("configuration", "Test say message overrides must be an object of wire fields")
+        const personaName = options?.persona
+        if (personaName !== undefined) {
+            if (!isTestPersonaName(personaName))
+                throw new ConfigurationError(
+                    "configuration",
+                    'Test say persona must be "owner", "moderator", "member" or "dm"',
+                )
+            if (this.world === undefined)
+                throw new ConfigurationError("configuration", "Test say persona requires an attached test world", {
+                    hint: "Pass world: true (or a TestWorld) to createTestBot",
+                })
+        }
         if (this.#closed) return Promise.reject(new ClientClosedError())
         const before = this.http.requests().length
-        // Fluxer normalizes typed content before delivery, so "!ping " arrives as "!ping"
-        const message = this.fixtures.message({ ...overrides, content: normalizeText(content) })
+        const message = this.#buildSayMessage(content, personaName, overrides)
         this.gateway.emit("MESSAGE_CREATE", message, undefined)
+        this.world?.messages.set(message.id, message)
+        return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
+            this.http.sentMessages(this.http.requests().slice(before)),
+        )
+    }
+
+    #buildSayMessage(
+        content: string,
+        personaName: TestSayOptions["persona"],
+        overrides: TestSayOptions["message"],
+    ): WireMessage {
+        // Fluxer normalizes typed content before delivery, so "!ping " arrives as "!ping"
+        const normalizedContent = normalizeText(content)
+        const persona = personaName !== undefined ? this.world!.personas[personaName] : this.world?.personas.owner
+        if (persona === undefined) return this.fixtures.message({ ...overrides, content: normalizedContent })
+        const sameAuthor = overrides?.author === undefined || overrides.author.id === persona.user.id
+        const memberFields =
+            persona.member !== undefined && sameAuthor && overrides?.member === undefined
+                ? stripMessageMemberFields(persona.member)
+                : undefined
+        const built = this.fixtures.message({
+            author: persona.user,
+            channel_id: persona.channelId,
+            ...(persona.guildId === undefined ? { guild_id: undefined } : { guild_id: persona.guildId }),
+            ...(memberFields === undefined ? {} : { member: memberFields }),
+            ...overrides,
+            content: normalizedContent,
+        })
+        if (built.guild_id === undefined) {
+            const { guild_id: _, ...dmMessage } = built
+            return dmMessage
+        }
+        return built
+    }
+
+    /**
+     * Deliver a MESSAGE_REACTION_ADD or MESSAGE_REACTION_REMOVE dispatch, synchronize attached world reaction state,
+     * wait until the client settles as idle does, then return the messages the client sent meanwhile
+     */
+    react(
+        work: () => TestClientWork,
+        input: {
+            readonly target: TestReactionTarget
+            readonly emoji: string
+            readonly options?: TestReactOptions | undefined
+            readonly signal?: AbortSignal | undefined
+        },
+    ): Promise<readonly WireMessage[]> {
+        const { target, emoji, options, signal } = input
+        const resolvedTarget = parseReactionTarget(target)
+        const parsedEmoji = parseTestReactionEmoji(emoji)
+        if (parsedEmoji === undefined)
+            throw new ConfigurationError(
+                "configuration",
+                "Test reaction emoji must be Unicode text, name:id, <:name:id> or <a:name:id>",
+            )
+        const { timeoutMs, action, personaName, explicitMember } = validateReactOptions(
+            options,
+            this.world !== undefined,
+        )
+        if (this.#closed) return Promise.reject(new ClientClosedError())
+        const { userId, payload } = buildReactionDispatch({
+            world: this.world,
+            fixtures: this.fixtures,
+            resolvedTarget,
+            emojiWire: parsedEmoji.wire,
+            options,
+            personaName,
+            explicitMember,
+        })
+        const before = this.http.requests().length
+        const eventType = action === "remove" ? "MESSAGE_REACTION_REMOVE" : "MESSAGE_REACTION_ADD"
+        this.gateway.emit(eventType, payload, undefined)
+        this.world?.recordReaction(resolvedTarget.messageId, parsedEmoji.key, userId, action)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests().slice(before)),
         )

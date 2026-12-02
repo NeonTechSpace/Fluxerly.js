@@ -18,35 +18,48 @@ interface ToolItem {
 const items: ToolItem[] = [
     {
         title: "Browser SDK Playground",
-        text: `Write and run real JavaScript, TypeScript and Effect bots in the browser on an in-memory Fluxer gateway with live 429, 403 and WebSocket fault injection, plus REST and WebSocket inspection`,
+        text: `Write and run JavaScript, TypeScript and Effect bots in the browser from built-in starter presets, including Guards & Roles and Confirm & Pages. Trigger HTTP 429, HTTP 403 and WebSocket faults, inspect traffic live and export a runnable ZIP starter`,
         href: links.playground,
         link: "Open the Playground",
     },
     {
         title: "Offline Setup Checks",
-        text: `Run ${code("fluxerly doctor")} offline before a bot connects to catch Node.js, ESM, ${code("tsconfig.json")}, TypeScript 7, Effect peer, ${code(".gitignore")} and ${code(".env")} token prefix mistakes without printing secrets`,
+        text: `Run ${code("fluxerly doctor")} offline to catch Node.js, ESM, TypeScript 7, Effect peer, workspace and ${code(".env")} setup mistakes without printing secrets. Opt into read-only ${code("fluxerly verify")} to check a live token and gateway discovery on demand`,
         commands: execCommands("fluxerly doctor"),
+        href: "/cli/#doctor",
+        link: "Explore the CLI",
     },
     {
         title: "Agent-Powered Triage",
         text: `Run ${code("fluxerly triage")} to bundle redacted project facts, the pinned Fluxer server commit and optional live traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other coding agent`,
         commands: execCommands("fluxerly triage"),
+        href: "/cli/#triage",
+        link: "See Triage Output",
     },
     {
-        title: "Docs, Source and Test Helpers",
-        text: `Shipped TypeScript ${code("src/")} files, source maps, type docs and ${code("/testing")} plus ${code("/effect/testing")} entry points come in the package so editors show exact code and projects start with offline tests`,
-        href: links.apiReference,
-        link: "API Reference",
+        title: "Offline Simulator, Source and Test Helpers",
+        text: `Run bots offline in a terminal with ${code("fluxerly simulate")} and export sessions as runnable ${code("node:test")} files. The package also ships full TypeScript source, source maps, editor docs and the ${code("/testing")} entry points`,
+        commands: execCommands("fluxerly simulate"),
+        href: "/cli/#simulate",
+        link: "See the Simulator",
     },
     {
         title: "Agent Rules and Invite CLI",
         text: `Sync SDK rules into ${code("AGENTS.md")}, ${code("SKILL.md")}, Cursor, Claude and Gemini files with ${code("fluxerly agents")}, or generate bot invite URLs offline with ${code("fluxerly invite")}`,
         commands: execCommands("fluxerly agents"),
+        href: "/cli/#agents",
+        link: "All CLI Tools",
     },
 ]
 
 // The tools in short, under the lead
-const facts = ["Browser playground with fault injection", "Offline doctor setup checks", "Agent triage for any harness", "Docs, source and offline tests", "Agent rules and invite CLI"]
+const facts = [
+    "Browser playground with starter presets and ZIP export",
+    "Offline doctor checks and opt-in verify",
+    "Agent triage for any coding agent",
+    "Offline simulator, source and test helpers",
+    "Agent rules and invite CLI",
+]
 ---
 
 <section class="tools" id="tools" aria-labelledby="tools-title" data-accent="violet">
@@ -148,6 +161,37 @@ const facts = ["Browser playground with fault injection", "Offline doctor setup 
     @media (max-width: 899px) {
         .item {
             gap: 16px;
+        }
+    }
+
+    @media (max-width: 599px) {
+        .item {
+            display: grid;
+            grid-template-columns: 20px minmax(0, 1fr);
+            column-gap: 12px;
+            row-gap: 8px;
+            align-items: start;
+        }
+
+        .item .wave-mark {
+            margin-top: 7px;
+        }
+
+        .content {
+            display: contents;
+        }
+
+        .text,
+        .row {
+            grid-column: 1 / -1;
+        }
+
+        .text {
+            margin-top: 2px;
+        }
+
+        .row {
+            margin-top: 10px;
         }
     }
 </style>

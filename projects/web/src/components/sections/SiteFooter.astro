@@ -55,7 +55,7 @@ const { plain = false } = Astro.props
     }
 
     .row {
-        gap: 8px 40px;
+        gap: 14px 40px;
         padding-block: 20px 8px;
         /* A rule that fades out at both ends rather than stopping square */
         border-top: 1px solid transparent;
@@ -63,7 +63,7 @@ const { plain = false } = Astro.props
     }
 
     .fine {
-        gap: 4px 40px;
+        gap: 8px 40px;
         padding-bottom: 20px;
         font-size: var(--type-small);
         line-height: 1.5;
@@ -117,7 +117,7 @@ const { plain = false } = Astro.props
     /* The org behind the SDK, quieter than the tagline. Its gold is the badge on the conductor's cap, the maker's mark */
     .credit {
         margin: 0;
-        color: rgb(195 200 230 / 0.62);
+        color: rgb(195 200 230 / 0.74);
     }
 
     .credit a {
@@ -162,6 +162,18 @@ const { plain = false } = Astro.props
     @media (max-width: 899px) {
         .links {
             row-gap: 0;
+        }
+    }
+
+    @media (max-width: 899px), (any-pointer: coarse) {
+        .links a {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 44px;
+            min-height: 44px;
+            padding-inline: 8px;
+            margin-inline: -8px;
         }
     }
 </style>

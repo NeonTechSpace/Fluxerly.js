@@ -1,5 +1,7 @@
 import type { MessageCacheOptions, ResourceCacheSettings } from "./cache.js"
+import type { CacheSnapshotSyncOptions } from "./cache-snapshot.js"
 import type { GuildChannel } from "./channels.js"
+import type { VoiceState } from "./events.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
 import type { Guild, GuildMember, GuildRole } from "./guilds.js"
 import type { ClientCounters, LoggingOptions } from "./logging.js"
@@ -153,7 +155,7 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
      * Omit this setting to retain no snapshots, without disabling REST reads or event delivery.
      * Each category has its own client-wide budget shared across this client's shards, not a budget per shard or community.
      * A lost gateway connection clears affected users, direct messages and messages, even after the session resumes.
-     * Community, member, role, emoji, sticker and channel snapshots stay while the shard resumes, because Fluxer replays the
+     * Community, member, role, emoji, sticker, channel and voice-state snapshots stay while the shard resumes, because Fluxer replays the
      * dispatches that change them on Resume, and are cleared whenever the shard starts a new session, including its first, so snapshots read
      * before connecting do not outlast the first READY. Cached threads are the exception:
      * Fluxer does not replay thread list changes, so a resumed shard's threads are cleared.
@@ -256,6 +258,15 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
          * Shutdown releases this client's references, not messages still held by the application
          */
         readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
+        /** Cache community voice states keyed by guildId:connectionId from guild create snapshots and voice state updates.
+         * One user can hold multiple simultaneous connections in the same community, so keys use connectionId rather than userId.
+         * Omission or false disables this category
+         */
+        readonly voiceStates?: boolean | ResourceCacheSettings<VoiceState>
+        /** Persist and hydrate enabled local caches across process restarts using a conflict-fenced snapshot store.
+         * Live gateway observations and REST writes always override older snapshots unless overwritten explicitly
+         */
+        readonly snapshotStore?: CacheSnapshotSyncOptions
     }
     /** Set the startup deadline and retry limit used by both connect and run, and the recovery timing after readiness */
     readonly connection?: {
@@ -308,7 +319,7 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
      * Until that count completes, client.shards and diagnostics().shards are empty and community routing treats every community
      * as unowned. A failed count fails startup like a connection failure: A rejected token with AuthenticationError, an
      * exhausted rate limit with RateLimitError, the deadline with ConnectionTimeoutError and other failures with
-     * ConnectionError whose phase is discovery, including a community list page that does not move past the previous one.
+     * ConnectionError whose phase is discovery, including a community list page that does not move past the previous one
      *
      * When the bot grows and Fluxer closes a shard with 4011 while the client runs, the SDK counts the communities again and
      * moves every shard to a larger plan in the same process: The plan for the new count, or one shard more when the count
@@ -362,10 +373,11 @@ export interface GatewayOptions {
      * The value "auto" computes the list at each new-session Identify from the events registered at that moment,
      * through on, onMany, subscribe, waitFor, collectors and command routers: Every dispatch type that delivers no registered
      * event is suppressed, except those enabled cache categories, presence member selection (GUILD_CREATE), cache
-     * clearing (GUILD_DELETE) and voice signaling grants (VOICE_SERVER_UPDATE) need, READY, RESUMED, request replies
-     * and types this SDK version does not decode. VOICE_SERVER_UPDATE is sent only to a session that explicitly joins
-     * voice, so keeping it adds no idle traffic and lets post-connect voice joins receive grants without a pre-connect
-     * listener. MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after
+     * clearing (GUILD_DELETE), voice signaling (VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED) and forum unread replies
+     * (FORUM_UNREADS) need, READY, RESUMED, request replies and types this SDK version does not decode.
+     * VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to a session that explicitly joins voice, and
+     * FORUM_UNREADS is sent only in answer to opcode 28, so keeping them adds no idle traffic and lets post-connect
+     * voice joins and forum unread requests receive replies without a pre-connect listener. MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after
      * Identify read clicks from them, so bots in busy guilds save less than the registrations alone suggest. A raw
      * subscriber disables suppression entirely. The tradeoff: A handler registered after a session started does not
      * receive suppressed types until that shard's next new session, which a Resume does not start, so register handlers
@@ -375,7 +387,7 @@ export interface GatewayOptions {
      */
     readonly ignoredEvents?: readonly string[] | "auto"
     /**
-     * Identify session flags. Omission sets none. Creation rejects other keys and non-boolean values
+     * Optional Identify session flags. The SDK always sets STAGE_CHANNELS (16), and omission enables no optional flags. Creation rejects other keys and non-boolean values
      */
     readonly flags?: {
         /**
@@ -396,6 +408,12 @@ export interface GatewayOptions {
      * Omission sends no Identify presence, so Fluxer uses the account's saved status
      */
     readonly presence?: PresenceInput
+    /**
+     * Gateway transport compression. Set to "zstd-stream" to negotiate Fluxer's bidirectional persistent zstd stream
+     * (compress=zstd-stream&stream=1) with per-connection stream reset on reconnect and bounded decompression.
+     * Defaults to false (uncompressed JSON text frames)
+     */
+    readonly compress?: "zstd-stream" | false
 }
 
 /**
@@ -451,7 +469,16 @@ export type ConnectionState = "Disconnected" | "Connecting" | "Connected" | "Rec
  * @category Caching
  */
 export type CacheKind =
-    "messages" | "guilds" | "members" | "roles" | "channels" | "users" | "directMessages" | "emojis" | "stickers"
+    | "messages"
+    | "guilds"
+    | "members"
+    | "roles"
+    | "channels"
+    | "users"
+    | "directMessages"
+    | "emojis"
+    | "stickers"
+    | "voiceStates"
 
 /** Maps each cache category to the snapshot returned by its local lookup and enumeration methods.
  * Message snapshots use this client's selected message fields
@@ -477,6 +504,8 @@ export interface CachedResources<M extends MessageCore = Message> {
     readonly emojis: GuildEmoji
     /** Community sticker metadata, not image bytes */
     readonly stickers: GuildSticker
+    /** Community voice states keyed by guildId:connectionId */
+    readonly voiceStates: VoiceState
 }
 
 /**
@@ -607,6 +636,10 @@ export interface ClientDiagnostics {
         readonly reactionCollectors: number
         /** Subscription callbacks currently executing, excluding idle subscriptions and collector filters */
         readonly activeHandlers: number
+        /** Events currently buffered across all open event sources waiting to be read or handled */
+        readonly queuedEvents: number
+        /** Accounted bytes currently buffered across all open event sources */
+        readonly queuedBytes: number
     }
     /** Accounting for each local cache category.
      * Closure releases retained snapshots but leaves configured capacity values available for inspection
@@ -681,7 +714,7 @@ export interface ClientState {
 export interface ShutdownOptions {
     /**
      * Milliseconds to let running work finish before shutdown cancels it, an integer from 0 through 2,147,483,647.
-     * The default 0 cancels running handlers at once. The runBot function drains for 5,000 ms by default when asked to stop.
+     * The default 0 cancels running handlers at once. The runBot function drains for 5,000 ms by default when asked to stop
      *
      * During the drain the client accepts no new events. New subscriptions and event waits start closed, as after shutdown.
      * Running handlers and commands continue, events already waiting in on handler queues still run, and REST requests
@@ -691,7 +724,7 @@ export interface ShutdownOptions {
      * progress, logging lifecycle.drained, or when the time runs out. Then shutdown continues as usual and cancels what is
      * left, logging how many handlers, events, tasks and requests it cut off as a lifecycle.drainTimedOut Warn record.
      * Collectors and subscribe subscriptions receive no events during the drain and end with the shutdown.
-     * A shutdown call while another is in progress shares that shutdown and its drain.
+     * A shutdown call while another is in progress shares that shutdown and its drain
      *
      * A default API handler or scheduled task that awaits a draining shutdown of its own client keeps the drain waiting
      * until the time runs out, so start the shutdown without awaiting it there. A native handler, collector callback or

@@ -62,14 +62,15 @@ const seeds = Array.from({ length: count }, (_, i) => ({
         top: calc(var(--near-height) * var(--at));
     }
 
-    /* A seed is a soft point of light, out of focus because it is so near. It sits somewhere inside the page margin,
-       and on the right it keeps past the course log's column, where a speck between two dots would read as a stray */
+    /* A seed is a soft point of light, out of focus because it is so near. It stays in the outer half of the page
+       margin so it never crowds prose, and on the right it keeps past the course log's column, where a speck between
+       two dots would read as a stray */
     .seed[data-side="left"] {
-        left: calc(var(--page-margin) * var(--inset));
+        left: calc(var(--page-margin) * 0.5 * var(--inset));
     }
 
     .seed[data-side="right"] {
-        right: calc(var(--log-reach, 0px) + var(--page-margin) * var(--inset));
+        right: calc(var(--log-reach, 0px) + var(--page-margin) * 0.5 * var(--inset));
     }
 
     .seed {

@@ -605,6 +605,7 @@ test("default voice subscriptions expose the initial visible snapshot and subseq
         isSelfDeafened: false,
         isMobile: true,
         isSuppressed: false,
+        requestToSpeakTimestamp: null,
         isSelfVideoOn: true,
         isSelfStreaming: true,
         isE2eeCapable: true,

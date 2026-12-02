@@ -19,7 +19,7 @@ problem does not automatically approve a proposed solution
 
 1. Find or open an issue
 2. Comment on the issue to ask to work on it, and wait for a maintainer to grant permission
-3. Follow the [repository guide](/docs/REPOSITORY.md) to set up, make the change, and run its checks
+3. Follow the [repository guide](/docs/REPOSITORY.md) to set up, make the change, run `pnpm verify:changed` during work and the full relevant checks, and review against the [review guide](/REVIEW.md)
 4. Open a PR with `Issue: #123` in its body, using the actual issue number, and fill in its template
 5. Answer review questions. A maintainer decides whether the change is merged
 
@@ -39,7 +39,7 @@ without prior warning
 
 ## Report the right thing in the right place
 
-- Issues are for SDK bugs and problems with existing documentation
+- Issues are for SDK bugs and problems with existing documentation. To investigate a bot or SDK problem with a coding agent, run `npx --no fluxerly triage` (or `pnpm exec fluxerly triage`) and file using the [Triage report](/.github/ISSUE_TEMPLATE/via-triage.yml) template
 - Ideas discussions are for feature requests and proposals
 - Q&A discussions are for usage questions
 - Security vulnerabilities must be reported privately through the process in
@@ -136,7 +136,7 @@ in-memory tests from checks against a live Fluxer instance. For recovery,
 cancellation, or shutdown changes, check affected failure and cleanup paths as
 well as normal operation
 
-Run the relevant checks in the [repository guide](/docs/REPOSITORY.md#development-checks).
+Run `pnpm verify:changed` during work and the full relevant checks in the [repository guide](/docs/REPOSITORY.md#development-checks), then review the diff against the [review guide](/REVIEW.md).
 Live checks require the designated sandbox and bounded cleanup described in the
 [live check guide](/projects/sdk/tests/live/README.md). State checks that could not
 run, their concrete blockers, and any remaining uncertainty

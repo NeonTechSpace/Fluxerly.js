@@ -1,9 +1,14 @@
 import * as Cause from "effect/Cause"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import type * as Redacted from "effect/Redacted"
+import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
-import type * as Scope from "effect/Scope"
 import { ConfigurationError, type ConnectError } from "#sdk/errors"
+import { clientServices } from "#sdk/internal/client-registry"
+import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import {
     ChildBridge,
     childClientOptions,
@@ -11,21 +16,91 @@ import {
     createSupervisor,
     readChildOptions,
 } from "#sdk/internal/supervisor"
-import { readInput } from "#sdk/internal/defects"
+import { readInput, suspendMarked } from "#sdk/internal/defects"
 import { holdsReason } from "#sdk/internal/effect-failures"
+import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import {
     SupervisorChildError,
-    type SupervisorAssignment,
-    type SupervisorChildSharding,
     SupervisorError,
-    type SupervisorOptions,
+    SupervisorIpcError,
+    type SupervisorAssignment,
+    type SupervisorBroadcastEntry,
+    type SupervisorChildSharding,
+    type SupervisorIdentifyOptions,
+    type SupervisorIpcOptions,
+    type SupervisorOptions as SharedSupervisorOptions,
+    type SupervisorRestartChildOptions,
+    type SupervisorRollingRestartOptions,
     type SupervisorStatus,
 } from "#sdk/supervisor"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
+import type { EffectIdentifyCoordinator, EffectSessionStore } from "./api/effect/sharding.js"
 import type { Client, ClientOptions } from "./effect.js"
 
 /**
- * Client and fixed shard assignment available to configure before the helper starts the gateway connection
+ * Plan for running bot gateway connections in separate local Node processes using the Effect API.
+ * Extends the shared supervisor options by allowing a Redacted token when totalShards is "auto" and an Effect-native
+ * IdentifyCoordinator
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorOptions<E = never, R = never> extends Omit<SharedSupervisorOptions, "token" | "identify"> {
+    /** Bot token used only to count the bot's communities when totalShards is "auto", as a plain string or
+     * Effect Redacted string. Children still receive their own token through supervisor.child.run. Required with
+     * "auto" and rejected otherwise
+     */
+    readonly token?: string | Redacted.Redacted<string> | undefined
+    /** Identify pacing across all children, accepting either a Promise-based or Effect-native IdentifyCoordinator */
+    readonly identify?: Omit<SupervisorIdentifyOptions, "coordinator"> & {
+        /** Coordinate new-session Identify commands across children using a Promise or Effect hook */
+        readonly coordinator?: EffectIdentifyCoordinator<E, R>
+    }
+}
+
+/**
+ * Effect handler registered on a supervised child to answer parent or cross-shard IPC requests for one topic
+ *
+ * @category Sharding and supervision
+ */
+export type SupervisorIpcHandler<Payload = unknown, Response = unknown, E = never, R = never> = (
+    payload: Payload,
+) => Effect.Effect<Response, E, R>
+
+/**
+ * Typed JSON inter-process messaging available inside an Effect-API supervised child
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorChildIpc {
+    /** Register one topic handler for parent and cross-shard IPC requests.
+     * Captures the services available when executed and gives each invocation its own Scope.
+     * Invalid or duplicate topics and non-function handlers die with ConfigurationError.
+     * Succeeds with a callback that removes this handler
+     */
+    handle<Payload = unknown, Response = unknown, E = never, R = never>(
+        topic: string,
+        handler: SupervisorIpcHandler<Payload, Response, E, R>,
+    ): Effect.Effect<() => void, never, Exclude<R, Scope.Scope>>
+    /** Ask the parent supervisor to broadcast one typed JSON IPC request to every running child, including this child.
+     * Each running child settles independently in the returned array
+     */
+    broadcast<T = unknown>(
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): Effect.Effect<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError>
+    /** Ask the parent supervisor to route one typed JSON IPC request to the child owning the shard for guildId */
+    requestForGuild<T = unknown>(
+        guildId: string,
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): Effect.Effect<T, SupervisorIpcError>
+}
+
+/**
+ * Client, fixed shard assignment and typed IPC bridge available to configure before the helper starts the gateway
+ * connection
  *
  * @category Sharding and supervision
  */
@@ -34,13 +109,16 @@ export interface SupervisorChildContext<M extends MessageCore = Message> {
     readonly client: Client<M>
     /** Fixed assignment for this child process. It cannot be changed during this run */
     readonly assignment: SupervisorAssignment
+    /** Typed JSON IPC bridge for registering topic handlers and issuing cross-shard requests through the parent */
+    readonly ipc: SupervisorChildIpc
 }
 
 /**
  * Bot credentials, native client settings and setup Effect for a module launched by a supervisor.
  * E represents application failures from configure and R represents services required by configure.
  * F selects optional message fields on the created client, defaulting to full Message objects when omitted.
- * OptionsError and OptionsServices come from clientOptions.onError, whose failures are reported and logged rather than failing child.run.
+ * OptionsError and OptionsServices come from clientOptions.onError, and SessionLoadServices and SessionSaveServices
+ * come from clientOptions.sharding.sessions. Their failures are reported and logged rather than failing child.run.
  * The helper provides Scope, which closes resources when this child run ends. Other services remain caller-provided.
  * Unknown option keys fail with ConfigurationError before waiting for the parent, with a suggested name when one is close
  *
@@ -52,12 +130,15 @@ export interface SupervisorChildOptions<
     F extends MessageFields | undefined = undefined,
     OptionsError = never,
     OptionsServices = never,
+    SessionLoadServices = never,
+    SessionSaveServices = never,
 > {
-    /** Bot token for the client created by child.run, such as `process.env.FLUXER_BOT_TOKEN`. The parent assignment does
-     * not supply this credential. A missing or blank value fails child.run with ConfigurationError once the assignment arrives,
-     * as createClient does, and the parent sees the child fail during configuration
+    /** Bot token for the client created by child.run, as a plain string or Effect Redacted string obtained by
+     * yielding `Config.Redacted("FLUXER_BOT_TOKEN")` or calling `Redacted.make(...)`. The parent assignment does not
+     * supply this credential. A missing or blank value fails child.run with ConfigurationError once the assignment
+     * arrives, as createClient does, and the parent sees the child fail during configuration
      */
-    readonly token: string | undefined
+    readonly token: string | Redacted.Redacted<string> | undefined
     /** Every native client setting except token is read by property name and copied before configure, including inherited and
      * non-enumerable properties. The supervisor assigns the shards, so sharding accepts only sessions and refillCaches.
      * Runtime validation rejects a token, a shard plan or identify coordinator in sharding, and any other own key that
@@ -65,7 +146,10 @@ export interface SupervisorChildOptions<
      */
     readonly clientOptions?: Omit<ClientOptions<OptionsError, OptionsServices, F>, "token" | "sharding"> & {
         /** Session storage and cache refill for the assigned shards. The parent assigns the shards and paces Identify, so only sessions and refillCaches are accepted */
-        readonly sharding?: SupervisorChildSharding
+        readonly sharding?: Omit<SupervisorChildSharding, "sessions"> & {
+            /** Persist resumable gateway sessions across restarts using a Promise or Effect store */
+            readonly sessions?: EffectSessionStore<unknown, SessionLoadServices, unknown, SessionSaveServices>
+        }
     }
     /** Register subscriptions and local application behavior before the helper executes client.run.
      * Complete this Effect after setup, rather than keeping it running until the bot stops. Do not execute client.run, connect or shutdown here.
@@ -86,16 +170,17 @@ export interface SupervisorChildOptions<
  *
  * @category Sharding and supervision
  */
-export interface Supervisor {
+export interface Supervisor<IdentifyServices = never> {
     /** Start the configured children and succeed when each child acknowledges its assignment and finishes configure.
      * This means setup finished. It does not mean any gateway connection is ready. Execute waitForReady to observe connected gateway sessions.
      * Concurrent executions share startup. Executing again does not launch extra children or await replacement startup.
      * Interruption stops the whole supervisor, including when another caller is waiting for the same startup, and awaits owned process exits.
      * Expected failure also awaits those exits. Start during or after shutdown fails with reason closed.
      * With totalShards "auto" it first counts the bot's communities, and a failed count fails with reason shardCount.
-     * If a child remains alive after losing its message channel for shutdownTimeoutMs, pending startup fails with closed after cleanup
+     * If a child remains alive after losing its message channel for shutdownTimeoutMs, pending startup fails with closed after cleanup.
+     * Captures the services required by identify.coordinator when executed and runs each permit invocation in its own Scope
      */
-    start(): Effect.Effect<void, SupervisorError>
+    start(): Effect.Effect<void, SupervisorError, IdentifyServices>
     /** Wait until the supervisor's lifetime ends and its owned child processes have exited.
      * Succeeds after normal shutdown or fails with the retained SupervisorError after failure, even on a later execution.
      * Does not start or stop the parent. Before startup, waits until a later shutdown or failure.
@@ -109,6 +194,39 @@ export interface Supervisor {
      * An idle, stopping or closed supervisor fails with reason closed. A failed supervisor returns its retained failure
      */
     waitForReady(): Effect.Effect<void, SupervisorError>
+    /** Broadcast one typed JSON IPC request to every running child and settle each child independently.
+     * A child timeout, exit or handler failure fails only that child's entry without stopping the supervisor.
+     * Payloads and child responses are limited to 262,144 UTF-8 JSON bytes
+     */
+    broadcast<T = unknown>(
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): Effect.Effect<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError>
+    /** Route one typed JSON IPC request to the child owning the shard for guildId.
+     * Fails with SupervisorIpcError reason input for invalid IDs or topics, notOwned when no child owns the shard,
+     * notReady when the owning child is not running, payloadTooLarge above 262,144 UTF-8 JSON bytes, timeout,
+     * disconnected or handlerFailed
+     */
+    requestForGuild<T = unknown>(
+        guildId: string,
+        topic: string,
+        payload?: unknown,
+        options?: SupervisorIpcOptions,
+    ): Effect.Effect<T, SupervisorIpcError>
+    /** Gracefully stop one child process, await its exit, spawn a replacement and wait for readiness without consuming
+     * its crash-restart budget.
+     * Rejects unknown or already-restarting child IDs and calls during an active rollingRestart with ConfigurationError
+     */
+    restartChild(
+        childId: string,
+        options?: SupervisorRestartChildOptions,
+    ): Effect.Effect<void, SupervisorError | ConfigurationError>
+    /** Gracefully restart every child in waves of maxUnavailable with delayBetweenMs between waves, preserving each
+     * child's crash-restart budget.
+     * Rejects overlapping restart calls with ConfigurationError and cancels cleanly on supervisor shutdown or 4011 reshard
+     */
+    rollingRestart(options?: SupervisorRollingRestartOptions): Effect.Effect<void, SupervisorError | ConfigurationError>
     /** Return one immutable safe local status snapshot without child output, environment, arguments or paths */
     status(): SupervisorStatus
     /** Ask owned children to stop and succeed only after their processes exit.
@@ -132,13 +250,14 @@ export interface SupervisorTools {
      * Does not start a process or check whether the entry module can execute. Launch failures are reported by start.
      * The parent has no automatic Scope finalizer. Arrange to execute its shutdown Effect when the application stops
      */
-    create(options: SupervisorOptions): Effect.Effect<Supervisor>
+    create<E = never, R = never>(options: SupervisorOptions<E, R>): Effect.Effect<Supervisor<Exclude<R, Scope.Scope>>>
     /** Child-module helper. Execute run inside the module selected by the parent's entry option */
     readonly child: {
         /** Receive the parent's assignment, create a client, finish configure, then run the client until stop or failure
          *
          * A nested Scope owns the client, configuration resources and parent-message listeners until this Effect settles.
-         * The helper supplies Scope and requires any remaining R and OptionsServices services from the caller
+         * The helper supplies Scope and requires any remaining R, OptionsServices, SessionLoadServices and
+         * SessionSaveServices services from the caller
          *
          * Normal parent stop drains running handlers, queued handler events and REST requests for the parent's drain allowance, then succeeds.
          * Failure or interruption stops the client without draining. Cleanup is awaited, including interrupted configuration branches
@@ -158,21 +277,108 @@ export interface SupervisorTools {
             const F extends MessageFields | undefined = undefined,
             OptionsError = never,
             OptionsServices = never,
+            SessionLoadServices = never,
+            SessionSaveServices = never,
         >(
-            options: SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>,
+            options: SupervisorChildOptions<
+                E,
+                R,
+                F,
+                OptionsError,
+                OptionsServices,
+                SessionLoadServices,
+                SessionSaveServices
+            >,
         ): Effect.Effect<
             void,
             ConfigurationError | ConnectError | SupervisorChildError | E,
-            Exclude<R | OptionsServices, Scope.Scope>
+            Exclude<R | OptionsServices | SessionLoadServices | SessionSaveServices, Scope.Scope>
         >
     }
 }
 
+interface NativeIpcTracker {
+    readonly isClosing: () => boolean
+    readonly track: (fiber: Fiber.Fiber<unknown, unknown>) => void
+    readonly untrack: (fiber: Fiber.Fiber<unknown, unknown>) => void
+}
+
+function makeNativeChildIpc(bridge: ChildBridge, tracker: NativeIpcTracker): SupervisorChildIpc {
+    return Object.freeze({
+        handle: <Payload = unknown, Response = unknown, E = never, R = never>(
+            topic: string,
+            handler: SupervisorIpcHandler<Payload, Response, E, R>,
+        ): Effect.Effect<() => void, never, Exclude<R, Scope.Scope>> =>
+            Effect.context<Exclude<R, Scope.Scope>>().pipe(
+                Effect.flatMap((services) =>
+                    suspendMarked(() => {
+                        if (typeof handler !== "function")
+                            return Effect.die(
+                                new ConfigurationError("handler", "The supervisor IPC handler must be a function"),
+                            )
+                        const sanitized = omitRejectionScope(
+                            omitOwnedWorker(Context.omit(Scope.Scope)(services as Context.Context<never>)),
+                        )
+                        const wrapped = (payload: unknown): Promise<unknown> => {
+                            if (tracker.isClosing())
+                                return Promise.reject(
+                                    new SupervisorIpcError("disconnected", {
+                                        topic,
+                                        detail: "The child process is shutting down",
+                                    }),
+                                )
+                            const output = handler(payload as Payload)
+                            if (!Effect.isEffect(output)) return Promise.resolve(output)
+                            return new Promise<unknown>((resolve, reject) => {
+                                const fiber = Effect.runForkWith(sanitized)(
+                                    Effect.scoped(output as Effect.Effect<unknown, E, Scope.Scope>),
+                                )
+                                tracker.track(fiber)
+                                fiber.addObserver((exit) => {
+                                    tracker.untrack(fiber)
+                                    if (Exit.isSuccess(exit)) {
+                                        resolve(exit.value)
+                                        return
+                                    }
+                                    const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+                                    if (failure?._tag === "Fail") reject(failure.error)
+                                    else reject(Cause.squash(exit.cause))
+                                })
+                            })
+                        }
+                        const registered = bridge.registerIpcHandler(topic, wrapped)
+                        if (registered instanceof ConfigurationError) return Effect.die(registered)
+                        return Effect.succeed(registered)
+                    }),
+                ),
+            ),
+        broadcast: <T = unknown>(topic: string, payload?: unknown, options?: SupervisorIpcOptions) =>
+            bridge.ipcBroadcast<T>(topic, payload, options),
+        requestForGuild: <T = unknown>(
+            guildId: string,
+            topic: string,
+            payload?: unknown,
+            options?: SupervisorIpcOptions,
+        ) => bridge.ipcRequestForGuild<T>(guildId, topic, payload, options),
+    })
+}
+
 /** Build native supervisor tools around this entry point's scoped client creator */
 export function makeNativeSupervisor(
-    createClient: <E = never, R = never, const F extends MessageFields | undefined = undefined>(
-        options: ClientOptions<E, R, F>,
-    ) => Effect.Effect<Client<SelectedMessage<F>>, ConfigurationError, Scope.Scope | R>,
+    createClient: <
+        E = never,
+        R = never,
+        const F extends MessageFields | undefined = undefined,
+        ShardingIdentifyServices = R,
+        ShardingLoadServices = ShardingIdentifyServices,
+        ShardingSaveServices = ShardingLoadServices,
+    >(
+        options: ClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+    ) => Effect.Effect<
+        Client<SelectedMessage<F>>,
+        ConfigurationError,
+        Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
+    >,
 ): SupervisorTools {
     const child: SupervisorTools["child"] = Object.freeze({
         run: <
@@ -181,19 +387,37 @@ export function makeNativeSupervisor(
             const F extends MessageFields | undefined = undefined,
             OptionsError = never,
             OptionsServices = never,
+            SessionLoadServices = never,
+            SessionSaveServices = never,
         >(
-            options: SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>,
+            options: SupervisorChildOptions<
+                E,
+                R,
+                F,
+                OptionsError,
+                OptionsServices,
+                SessionLoadServices,
+                SessionSaveServices
+            >,
         ): Effect.Effect<
             void,
             ConfigurationError | ConnectError | SupervisorChildError | E,
-            Exclude<R | OptionsServices, Scope.Scope>
+            Exclude<R | OptionsServices | SessionLoadServices | SessionSaveServices, Scope.Scope>
         > =>
             // Reading the caller options is marked as application input
             readInput(() =>
                 readChildOptions<
-                    ClientOptions<OptionsError, OptionsServices, F>,
-                    SupervisorChildOptions<E, R, F, OptionsError, OptionsServices>["configure"]
-                >(options),
+                    ClientOptions<OptionsError, OptionsServices, F, never, SessionLoadServices, SessionSaveServices>,
+                    SupervisorChildOptions<
+                        E,
+                        R,
+                        F,
+                        OptionsError,
+                        OptionsServices,
+                        SessionLoadServices,
+                        SessionSaveServices
+                    >["configure"]
+                >(options, true),
             ).pipe(
                 Effect.flatMap((settings) => {
                     if (settings instanceof ConfigurationError) return Effect.fail(settings)
@@ -210,6 +434,30 @@ export function makeNativeSupervisor(
                             if (initial.kind === "stop") return
                             const assigned = initial.assignment
                             const client = yield* createClient(childClientOptions(settings, assigned, bridge))
+                            const services = clientServices(client)
+                            if (services) bridge.setSecretReader?.(() => services.logging.secrets)
+                            const activeIpcFibers = new Set<Fiber.Fiber<unknown, unknown>>()
+                            let ipcClosing = false
+                            const ipcTracker: NativeIpcTracker = {
+                                isClosing: () => ipcClosing,
+                                track: (fiber) => {
+                                    activeIpcFibers.add(fiber)
+                                },
+                                untrack: (fiber) => {
+                                    activeIpcFibers.delete(fiber)
+                                },
+                            }
+                            yield* Effect.addFinalizer(() =>
+                                Effect.suspend(() => {
+                                    ipcClosing = true
+                                    const running = [...activeIpcFibers]
+                                    if (running.length === 0) return Effect.void
+                                    return Effect.all(
+                                        running.map((fiber) => Fiber.interrupt(fiber)),
+                                        { concurrency: "unbounded" },
+                                    ).pipe(Effect.asVoid)
+                                }),
+                            )
                             yield* Stream.runForEach(client.observeState(), (state) =>
                                 Effect.sync(() => bridge.state(state)),
                             ).pipe(Effect.forkScoped)
@@ -217,14 +465,22 @@ export function makeNativeSupervisor(
                             let stoppedDuringConfiguration = false
                             const configured = yield* Effect.exit(
                                 Effect.raceFirst(
-                                    settings.configure(Object.freeze({ client, assignment: assigned })).pipe(
-                                        Effect.onExit((exit) =>
-                                            Effect.sync(() => {
-                                                configureExits.push(exit)
+                                    settings
+                                        .configure(
+                                            Object.freeze({
+                                                client,
+                                                assignment: assigned,
+                                                ipc: makeNativeChildIpc(bridge, ipcTracker),
                                             }),
+                                        )
+                                        .pipe(
+                                            Effect.onExit((exit) =>
+                                                Effect.sync(() => {
+                                                    configureExits.push(exit)
+                                                }),
+                                            ),
+                                            Effect.as("configured" as const),
                                         ),
-                                        Effect.as("configured" as const),
-                                    ),
                                     bridge.waitForStop().pipe(
                                         Effect.tap(() =>
                                             Effect.sync(() => {
@@ -297,18 +553,31 @@ export function makeNativeSupervisor(
             ) as Effect.Effect<
                 void,
                 ConfigurationError | ConnectError | SupervisorChildError | E,
-                Exclude<R | OptionsServices, Scope.Scope>
+                Exclude<R | OptionsServices | SessionLoadServices | SessionSaveServices, Scope.Scope>
             >,
     })
     return Object.freeze({
-        create: (options: SupervisorOptions) =>
-            createSupervisor(options, true).pipe(
+        create: <E = never, R = never>(
+            options: SupervisorOptions<E, R>,
+        ): Effect.Effect<Supervisor<Exclude<R, Scope.Scope>>> =>
+            createSupervisor(options as SharedSupervisorOptions, true).pipe(
                 Effect.orDie,
                 Effect.map((owner) =>
                     Object.freeze({
-                        start: () => owner.start(),
+                        start: () => owner.start() as Effect.Effect<void, SupervisorError, Exclude<R, Scope.Scope>>,
                         waitForClose: () => owner.waitForClose(),
                         waitForReady: () => owner.waitForReady(),
+                        broadcast: <T = unknown>(topic: string, payload?: unknown, options?: SupervisorIpcOptions) =>
+                            owner.broadcast<T>(topic, payload, options),
+                        requestForGuild: <T = unknown>(
+                            guildId: string,
+                            topic: string,
+                            payload?: unknown,
+                            options?: SupervisorIpcOptions,
+                        ) => owner.requestForGuild<T>(guildId, topic, payload, options),
+                        restartChild: (childId: string, options?: SupervisorRestartChildOptions) =>
+                            owner.restartChild(childId, options),
+                        rollingRestart: (options?: SupervisorRollingRestartOptions) => owner.rollingRestart(options),
                         status: () => owner.status(),
                         shutdown: () => owner.shutdown(),
                     }),

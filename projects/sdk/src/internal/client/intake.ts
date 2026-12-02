@@ -21,6 +21,7 @@ import { memberDecoratedDispatches } from "../guilds.js"
 import type { ClientLogger } from "../logging.js"
 import { threadParentTypes } from "../thread-events.js"
 import type { UserCache } from "../user-cache.js"
+import type { VoiceStateCache } from "../voice-cache.js"
 
 /** The caches one client owns. Only the user cache is always present */
 export interface ClientCaches<M extends MessageCore> {
@@ -28,6 +29,7 @@ export interface ClientCaches<M extends MessageCore> {
     readonly resources: GuildCache | undefined
     readonly channelCache: ChannelCache | undefined
     readonly userCache: UserCache
+    readonly voiceStates?: VoiceStateCache | undefined
     /** Records threads that a community snapshot carried in a malformed form */
     readonly logging: ClientLogger
     /** The bot account ID once READY or a self read supplied it, which tells whether a thread member change is the bot's */
@@ -42,6 +44,7 @@ export function clearCaches<M extends MessageCore>(caches: ClientCaches<M>) {
     caches.resources?.clear()
     caches.channelCache?.clear()
     caches.userCache.clear()
+    caches.voiceStates?.clear()
 }
 
 /**
@@ -116,9 +119,23 @@ function applyEvent<M extends MessageCore, K extends EventName>(
     event: K,
     message: EventMap<M>[K],
 ) {
-    const { cache, resources, channelCache, userCache } = caches
+    const { cache, resources, channelCache, userCache, voiceStates } = caches
     resources?.event(event, message)
     channelCache?.event(event, message)
+    if (event === "voiceStateSnapshot") {
+        const snapshot = message as EventMap["voiceStateSnapshot"]
+        voiceStates?.replaceGuild(snapshot.guildId, snapshot.voiceStates)
+    } else if (event === "voiceStateUpdate") {
+        voiceStates?.upsert(message as EventMap["voiceStateUpdate"])
+    } else if (event === "stageVoiceStatesSync") {
+        const sync = message as EventMap["stageVoiceStatesSync"]
+        voiceStates?.replaceChannel(sync.guildId, sync.channelId, sync.voiceStates, caches.botUserId)
+    } else if (event === "guildDelete") {
+        voiceStates?.clearGuild((message as GuildDeletion).id)
+    } else if (event === "guildChannelDelete") {
+        const channel = message as GuildChannel
+        voiceStates?.clearChannel(channel.guildId, channel.id)
+    }
     if (event === "userUpdate" && "discriminator" in message) {
         const guard = userCache.begin("users", { id: message.id })
         userCache.complete(guard, [message])
@@ -209,8 +226,8 @@ function applyThreadEffects<M extends MessageCore>(
 function guildIntake<M extends MessageCore>(
     caches: ClientCaches<M>,
 ): ((event: string, value: unknown) => void) | undefined {
-    const { cache, resources, channelCache, logging } = caches
-    if (!resources && !channelCache && !cache) return undefined
+    const { cache, resources, channelCache, voiceStates, logging } = caches
+    if (!resources && !channelCache && !cache && !voiceStates) return undefined
     return (event, value) => {
         if (memberDecoratedDispatches.has(event)) {
             if (event === "MESSAGE_REACTION_ADD_MANY") {
@@ -255,14 +272,16 @@ function guildIntake<M extends MessageCore>(
                     message: `Skipped a thread in a ${event} dispatch because its data did not match the expected shape at ${field}. The channel cache does not hold it, and handlers still receive the community`,
                     fields: { dispatch: event, guildId: (value as { id: string }).id, field },
                 })
-        if (event === "GUILD_DELETE")
+        if (event === "GUILD_DELETE") {
             cache?.gap((guildId) => guildId === undefined || (record(value) && value.id === guildId))
+            if (record(value) && identifier(value.id)) voiceStates?.clearGuild(value.id)
+        }
     }
 }
 
 /** Clear cached observations that a skipped malformed dispatch could have changed */
 export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M>, type: string, body: unknown) {
-    const { cache, resources, channelCache, userCache } = caches
+    const { cache, resources, channelCache, userCache, voiceStates } = caches
     const value = record(body) ? body : undefined
     if (memberDecoratedDispatches.has(type)) {
         if (type === "MESSAGE_REACTION_ADD_MANY") evictRejectedReactionBatchMembers(resources, value)
@@ -293,11 +312,17 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
             : value && type.startsWith("GUILD_") && identifier(value.id)
               ? value.id
               : undefined
+    if (type === "VOICE_STATE_UPDATE" || type === "STAGE_VOICE_STATES_SYNC") {
+        if (value && identifier(value.guild_id)) voiceStates?.clearGuild(value.guild_id)
+        else voiceStates?.gap()
+        return
+    }
     if (guildId !== undefined) {
         const affects = (candidate: string | null | undefined) => candidate === undefined || candidate === guildId
         cache?.gap(affects)
         resources?.gap(affects)
         channelCache?.gap(affects)
+        voiceStates?.clearGuild(guildId)
         return
     }
     if (type.startsWith("CHANNEL_")) {
@@ -305,8 +330,13 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
         // Without a usable guild ID the affected guild is unknown, and a category change can reorder its siblings,
         // so the channel cache is cleared entirely
         channelCache?.gap()
-        if (value && identifier(value.id)) cache?.deleteChannel(value.id)
-        else cache?.gap()
+        if (value && identifier(value.id)) {
+            cache?.deleteChannel(value.id)
+            if (type === "CHANNEL_DELETE") voiceStates?.deleteChannel(value.id)
+        } else {
+            cache?.gap()
+            if (type === "CHANNEL_DELETE") voiceStates?.gap()
+        }
         return
     }
     clearCaches(caches)
@@ -385,9 +415,14 @@ function feedsNoCache(type: string): boolean {
         type.startsWith("PRESENCE_UPDATE") ||
         type.startsWith("INVITE_") ||
         type === "WEBHOOKS_UPDATE" ||
-        type === "VOICE_STATE_UPDATE" ||
         type === "VOICE_SERVER_UPDATE" ||
         type === "VOICE_SIGNAL" ||
+        type === "VOICE_JOIN_QUEUED" ||
+        type === "FORUM_UNREADS" ||
+        type === "STAGE_INSTANCE_CREATE" ||
+        type === "STAGE_INSTANCE_UPDATE" ||
+        type === "STAGE_INSTANCE_DELETE" ||
+        type === "STAGE_COUNTS_UPDATE" ||
         type === "GUILD_AUDIT_LOG_ENTRY_CREATE" ||
         type === "GUILD_HEALTH_UPDATE" ||
         // Calls and entrance sounds feed no cache category

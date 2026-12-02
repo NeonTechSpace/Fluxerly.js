@@ -2,6 +2,12 @@
  * Cross-child supervisor coordination: Identify pacing and coordinator permits, account-wide global rate-limit pause
  * relay and the shared member request window
  */
+import * as Cause from "effect/Cause"
+import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import * as Scope from "effect/Scope"
 import type { LogCode } from "#sdk/internal/code-catalogue"
 import { record, safeInteger } from "#sdk/internal/decode/primitives"
 import { memberRequestLimit, memberRequestWindowMs } from "#sdk/internal/member-chunks"
@@ -29,6 +35,10 @@ interface OutstandingIdentify extends IdentifyRequest {
     timer: ReturnType<typeof setTimeout> | undefined
     /** Aborts the identify coordinator's permit while the parent still waits for it */
     permit: AbortController | undefined
+    /** Running Effect fiber for an Effect-native identify coordinator permit */
+    fiber: Fiber.Fiber<unknown, unknown> | undefined
+    /** Set only when this supervisor aborts the permit (cancel, disconnect, exit or shutdown), never on self-interruption */
+    cancelledBySupervisor: boolean
     stalled: boolean
 }
 
@@ -47,6 +57,7 @@ export interface CoordinatorHost {
     readonly isResharding: () => boolean
     readonly minimumSpacingMs: () => number
     readonly coordinator: () => CoordinatorPermit | undefined
+    readonly context?: () => Context.Context<never> | undefined
     readonly slots: () => readonly ChildSlot[]
     readonly send: (slot: ChildSlot, message: object) => boolean
     readonly fail: (error: SupervisorError) => void
@@ -135,7 +146,7 @@ export class SupervisorCoordinator {
         this.#pending = this.#pending.filter((request) => request.slot !== slot || request.generation !== generation)
         if (this.#outstanding?.slot === slot && this.#outstanding.generation === generation) {
             if (this.#outstanding.timer) clearTimeout(this.#outstanding.timer)
-            this.#outstanding.permit?.abort()
+            this.#abortPermit(this.#outstanding)
         }
     }
 
@@ -171,14 +182,22 @@ export class SupervisorCoordinator {
         this.#grantTimer = undefined
         this.#pending = []
         if (this.#outstanding?.timer) clearTimeout(this.#outstanding.timer)
-        this.#outstanding?.permit?.abort()
+        if (this.#outstanding) this.#abortPermit(this.#outstanding)
     }
 
     clearOutstanding() {
         if (!this.#outstanding) return
         if (this.#outstanding.timer) clearTimeout(this.#outstanding.timer)
-        this.#outstanding.permit?.abort()
+        this.#abortPermit(this.#outstanding)
         this.#outstanding = undefined
+    }
+
+    #abortPermit(outstanding: OutstandingIdentify) {
+        outstanding.cancelledBySupervisor = true
+        outstanding.permit?.abort()
+        const fiber = outstanding.fiber
+        outstanding.fiber = undefined
+        if (fiber) Effect.runFork(Fiber.interrupt(fiber))
     }
 
     scheduleGrant() {
@@ -307,7 +326,14 @@ export class SupervisorCoordinator {
         while (this.#pending.length) {
             const request = this.#pending.shift()!
             if (request.slot.child === undefined || request.slot.generation !== request.generation) continue
-            const outstanding: OutstandingIdentify = { ...request, timer: undefined, permit: undefined, stalled: false }
+            const outstanding: OutstandingIdentify = {
+                ...request,
+                timer: undefined,
+                permit: undefined,
+                fiber: undefined,
+                cancelledBySupervisor: false,
+                stalled: false,
+            }
             this.#outstanding = outstanding
             const coordinator = this.#host.coordinator()
             if (coordinator) this.#askCoordinator(outstanding, coordinator)
@@ -318,47 +344,82 @@ export class SupervisorCoordinator {
 
     /**
      * Wait for the application coordinator before granting. The request stays outstanding meanwhile, so no other child
-     * is granted, and a cancel, exit or shutdown aborts the permit signal
+     * is granted, and a cancel, exit or shutdown aborts the permit signal and interrupts any Effect fiber
      */
     #askCoordinator(outstanding: OutstandingIdentify, coordinator: CoordinatorPermit) {
         const controller = new AbortController()
         outstanding.permit = controller
         const slot = outstanding.slot
         const totalShards = slot.configuration.assignment.totalShards
-        let permit: Promise<unknown>
+        let returned: unknown
         try {
-            permit = Promise.resolve(coordinator(outstanding.shardId, totalShards, controller.signal))
+            returned = coordinator(outstanding.shardId, totalShards, controller.signal)
         } catch (error) {
-            permit = Promise.reject(error)
+            queueMicrotask(() => this.#rejectCoordinator(outstanding, error))
+            return
         }
-        permit.then(
+        if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
+        if (Effect.isEffect(returned)) {
+            const rawContext = this.#host.context?.()
+            const context = rawContext ? Context.omit(Scope.Scope)(rawContext) : undefined
+            const effect = Effect.scoped(
+                (returned as Effect.Effect<unknown, unknown, never>).pipe(
+                    Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+                ),
+            )
+            const fiber = (context ? Effect.runForkWith(context) : Effect.runFork)(effect)
+            if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) {
+                Effect.runFork(Fiber.interrupt(fiber))
+                return
+            }
+            outstanding.fiber = fiber
+            fiber.addObserver((exit) => {
+                if (outstanding.fiber === fiber) outstanding.fiber = undefined
+                if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
+                if (Exit.isSuccess(exit)) {
+                    outstanding.permit = undefined
+                    this.#sendGrant(outstanding)
+                    return
+                }
+                const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")
+                const error = failure?._tag === "Fail" ? failure.error : Cause.squash(exit.cause)
+                this.#rejectCoordinator(outstanding, error)
+            })
+            return
+        }
+        Promise.resolve(returned).then(
             () => {
-                if (controller.signal.aborted || this.#outstanding !== outstanding) return
+                if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
                 outstanding.permit = undefined
                 this.#sendGrant(outstanding)
             },
             (error: unknown) => {
-                // A rejection after this supervisor aborted the permit answers its own cancellation
-                if (controller.signal.aborted || this.#outstanding !== outstanding) return
-                outstanding.permit = undefined
-                this.#host.log({
-                    level: "error",
-                    code: "supervisor.identifyPermitFailed",
-                    message: `The identify coordinator (identify.coordinator) failed to grant shard ${outstanding.shardId} permission to start a new session, so child ${slot.configuration.id} retries the connection as after a network failure`,
-                    slot,
-                    error,
-                    origin: "application",
-                    fields: { shardId: outstanding.shardId },
-                })
-                this.clearOutstanding()
-                this.#host.send(slot, {
-                    type: "denied",
-                    generation: outstanding.generation,
-                    requestId: outstanding.requestId,
-                })
-                this.scheduleGrant()
+                this.#rejectCoordinator(outstanding, error)
             },
         )
+    }
+
+    #rejectCoordinator(outstanding: OutstandingIdentify, error: unknown) {
+        // A rejection after this supervisor aborted the permit answers its own cancellation
+        if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
+        outstanding.permit = undefined
+        const slot = outstanding.slot
+        this.#host.log({
+            level: "error",
+            code: "supervisor.identifyPermitFailed",
+            message: `The identify coordinator (identify.coordinator) failed to grant shard ${outstanding.shardId} permission to start a new session, so child ${slot.configuration.id} retries the connection as after a network failure`,
+            slot,
+            error,
+            origin: "application",
+            fields: { shardId: outstanding.shardId },
+        })
+        this.clearOutstanding()
+        this.#host.send(slot, {
+            type: "denied",
+            generation: outstanding.generation,
+            requestId: outstanding.requestId,
+        })
+        this.scheduleGrant()
     }
 
     #sendGrant(outstanding: OutstandingIdentify) {

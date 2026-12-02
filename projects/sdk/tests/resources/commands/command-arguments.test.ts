@@ -161,11 +161,20 @@ test("numeric bounds reject values outside min and max, and a default fills only
 test.each([
     ["90s", 90_000],
     ["5m", 300_000],
+    ["10M", 600_000],
     ["1h30m", 5_400_000],
+    ["1H30M", 5_400_000],
+    ["1h30M", 5_400_000],
     ["2d", 172_800_000],
+    ["2D", 172_800_000],
     ["500ms", 500],
+    ["500MS", 500],
+    ["500Ms", 500],
     ["1w", 604_800_000],
+    ["1W", 604_800_000],
     ["1m500ms", 60_500],
+    ["1M500MS", 60_500],
+    ["1W1D1H1M1S1MS", 694_861_001],
 ])("duration %s converts to %i milliseconds", (raw, milliseconds) => {
     const schema = snapshotCommandArguments({ wait: { type: "duration" } })
     expect(convertCommandArguments(schema, [raw])).toEqual({ _tag: "Converted", values: { wait: milliseconds } })
@@ -187,7 +196,7 @@ test.each([
 
 test("durations reject bare numbers, unknown units, unordered parts and values outside their bounds", () => {
     const schema = snapshotCommandArguments({ wait: { type: "duration", min: 1_000, max: 3_600_000 } })
-    for (const raw of ["10", "5x", "m5", "30m1h", "1.5h", "-5m", "5 m", "1H", "2h"])
+    for (const raw of ["10", "5x", "m5", "30m1h", "30M1H", "1.5h", "-5m", "5 m", "2h", "2H"])
         expect(convertCommandArguments(schema, [raw])).toEqual({
             _tag: "Rejected",
             argument: "wait",
@@ -199,8 +208,50 @@ test("durations reject bare numbers, unknown units, unordered parts and values o
         reason: "Invalid",
     })
     expect(convertCommandArguments(schema, ["1h"])).toEqual({ _tag: "Converted", values: { wait: 3_600_000 } })
+    expect(convertCommandArguments(schema, ["1H"])).toEqual({ _tag: "Converted", values: { wait: 3_600_000 } })
     const defaulted = snapshotCommandArguments({ wait: { type: "duration", default: 60_000 } })
     expect(convertCommandArguments(defaulted, [])).toEqual({ _tag: "Converted", values: { wait: 60_000 } })
+})
+
+test("negative zero normalizes to positive zero for integer, number and duration arguments, and negative duration bounds are rejected", () => {
+    const schema = snapshotCommandArguments({
+        count: { type: "integer", min: -0, max: 10, default: -0 },
+        ratio: { type: "number", min: -0, max: 1, default: -0 },
+        wait: { type: "duration", min: -0, max: 60_000, default: -0 },
+    })
+
+    const fromTokens = convertCommandArguments(schema, ["-0", "-0.0", "0ms"])
+    expect(fromTokens._tag).toBe("Converted")
+    if (fromTokens._tag === "Converted") {
+        expect(Object.is(fromTokens.values.count, 0)).toBe(true)
+        expect(Object.is(fromTokens.values.ratio, 0)).toBe(true)
+        expect(Object.is(fromTokens.values.wait, 0)).toBe(true)
+    }
+
+    const fromDefaults = convertCommandArguments(schema, [])
+    expect(fromDefaults._tag).toBe("Converted")
+    if (fromDefaults._tag === "Converted") {
+        expect(Object.is(fromDefaults.values.count, 0)).toBe(true)
+        expect(Object.is(fromDefaults.values.ratio, 0)).toBe(true)
+        expect(Object.is(fromDefaults.values.wait, 0)).toBe(true)
+    }
+
+    const metadata = commandArgumentMetadata(schema)
+    expect(metadata).toBeDefined()
+    if (metadata) {
+        expect(Object.is(metadata[0]?.min, 0)).toBe(true)
+        expect(Object.is(metadata[1]?.min, 0)).toBe(true)
+        expect(Object.is(metadata[2]?.min, 0)).toBe(true)
+    }
+
+    for (const descriptor of [
+        { type: "duration", min: -1 },
+        { type: "duration", max: -1 },
+        { type: "duration", default: -1 },
+    ])
+        expect(() => snapshotCommandArguments({ wait: descriptor as CommandArgumentDescriptor })).toThrow(
+            ConfigurationError,
+        )
 })
 
 test("a wholeSeconds duration rejects a millisecond part and appears in help metadata", () => {

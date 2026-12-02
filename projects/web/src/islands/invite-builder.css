@@ -134,7 +134,8 @@
     font-size: var(--type-small);
     color: var(--ink-high);
     background: var(--well);
-    border: 1px solid var(--hair);
+    background-clip: padding-box;
+    border: 1px solid var(--hair-strong);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--well-shade);
@@ -263,7 +264,8 @@
     font-size: var(--type-small);
     color: var(--ink-high);
     background: var(--well);
-    border: 1px solid var(--hair);
+    background-clip: padding-box;
+    border: 1px solid var(--hair-strong);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--well-shade);

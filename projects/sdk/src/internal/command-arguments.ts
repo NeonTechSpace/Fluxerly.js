@@ -424,7 +424,11 @@ const durationUnits: readonly (readonly [string, number])[] = [
     ["s", 1_000],
     ["ms", 1],
 ]
-const durationPattern = /^(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?$/
+const durationPattern = /^(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?$/i
+
+function normalizeZero(value: number): number {
+    return value === 0 ? 0 : value
+}
 
 /** Parse unit-suffixed duration text to whole milliseconds, or undefined for anything else, including a bare number */
 function parseDuration(raw: string): number | undefined {
@@ -464,19 +468,24 @@ function bounds(
     value: Record<string, unknown>,
 ): { readonly min?: number; readonly max?: number; readonly default?: number } {
     const valid = (entry: unknown): entry is number =>
-        typeof entry === "number" && (type === "number" ? Number.isFinite(entry) : Number.isSafeInteger(entry))
+        typeof entry === "number" &&
+        (type === "number"
+            ? Number.isFinite(entry)
+            : type === "duration"
+              ? Number.isSafeInteger(entry) && entry >= 0
+              : Number.isSafeInteger(entry))
     const unit =
         type === "number"
             ? "a finite number"
             : type === "duration"
-              ? "a safe integer of milliseconds"
+              ? "a nonnegative safe integer of milliseconds"
               : "a safe integer"
     for (const key of ["min", "max", "default"] as const)
         if (value[key] !== undefined && !valid(value[key]))
             throw new ConfigurationError("command", `The option "${key}" must be ${unit}`)
-    const min = value.min as number | undefined
-    const max = value.max as number | undefined
-    const fallback = value.default as number | undefined
+    const min = value.min === undefined ? undefined : normalizeZero(value.min as number)
+    const max = value.max === undefined ? undefined : normalizeZero(value.max as number)
+    const fallback = value.default === undefined ? undefined : normalizeZero(value.default as number)
     if (min !== undefined && max !== undefined && min > max)
         throw new ConfigurationError("command", 'The option "min" must not be greater than "max"')
     if (fallback !== undefined && ((min !== undefined && fallback < min) || (max !== undefined && fallback > max)))
@@ -565,12 +574,14 @@ function convertDescriptor(
             return converted(raw)
         case "integer": {
             if (!integer.test(raw)) return invalid()
-            const value = Number(raw)
+            const parsed = Number(raw)
+            const value = normalizeZero(parsed)
             return Number.isSafeInteger(value) ? withinBounds(descriptor, value) : invalid()
         }
         case "number": {
             if (!number.test(raw)) return invalid()
-            const value = Number(raw)
+            const parsed = Number(raw)
+            const value = normalizeZero(parsed)
             return Number.isFinite(value) ? withinBounds(descriptor, value) : invalid()
         }
         case "duration": {

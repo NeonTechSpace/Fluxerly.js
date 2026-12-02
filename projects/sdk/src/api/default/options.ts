@@ -115,10 +115,17 @@ export interface AttachmentDownloadOptions extends OperationOptions {
      * truncating. A buffered download holds that many bytes in memory, so use attachments.stream for large files
      */
     readonly maxBytes: number
-    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery and the GET.
-     * Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
+    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery, any URL refresh and
+     * the GET. Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
      */
     readonly timeoutMs?: number
+    /**
+     * Refresh the attachment URL once with `attachments.refreshUrls` when `attachment.expired` is true before the first
+     * GET, or when the first GET returns HTTP 401, 403 or 404 before any bytes are emitted.
+     * The refreshed URL is revalidated against this instance's trusted attachment paths, then GET is retried once within
+     * the original deadline. Defaults to false
+     */
+    readonly refreshOnExpiry?: boolean
 }
 
 /**
@@ -285,8 +292,42 @@ export interface AttachmentStreamOptions extends OperationOptions {
      * fails with reason tooLarge rather than truncating
      */
     readonly maxBytes: number
-    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery and the GET.
-     * Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
+    /** Total deadline in milliseconds, an integer from 1 through 2,147,483,647, including discovery, any URL refresh and
+     * the GET. Defaults to the client's rest.defaultTimeoutMs, 30,000 unless configured. Cleanup is still awaited after expiry
+     */
+    readonly timeoutMs?: number
+    /**
+     * Refresh the attachment URL once with `attachments.refreshUrls` when `attachment.expired` is true before the first
+     * GET, or when the first GET returns HTTP 401, 403 or 404 before any bytes are emitted.
+     * The refreshed URL is revalidated against this instance's trusted attachment paths, then GET is retried once within
+     * the original deadline. Defaults to false
+     */
+    readonly refreshOnExpiry?: boolean
+}
+
+/**
+ * Options for ending a live stage instance through client.stages.delete: Deadline, optional AbortSignal, optional
+ * audit reason and whether to disconnect everyone currently in the stage channel
+ *
+ * @category Options
+ */
+export interface StageInstanceDeleteOptions extends AuditedRequestOptions {
+    /** Whether to disconnect everyone currently in the stage channel when ending the stage. Requires MoveMembers. Defaults to false */
+    readonly disconnectAll?: boolean
+}
+
+/**
+ * Wait deadline and optional AbortSignal for client.voice.joinAndWait.
+ * Concurrent calls on the same shard are serialized, and waiting for the shard queue counts toward timeoutMs.
+ * Defaults to 15,000 ms when timeoutMs is omitted
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceJoinWaitOptions extends OperationOptions {
+    /**
+     * Maximum milliseconds to wait for the matching VoiceServerUpdate grant or opcode 12 refusal, including any time
+     * spent queued behind an earlier joinAndWait call on the same shard, an integer from 1 through 2,147,483,647,
+     * default 15,000
      */
     readonly timeoutMs?: number
 }

@@ -93,7 +93,7 @@ An argument with `optional: true` may be left out. For example, `name: { type: "
 
 Required arguments must come before optional ones, and an argument with `rest: true` must be last. A `text`, `integer`, `number`, `duration`, `boolean`, `choice` or `custom` argument with a `default` may also be left out, and produces that default instead of `undefined`
 
-A `duration` argument reads text such as `90s`, `5m` or `1h30m` and produces milliseconds. Add `wholeSeconds: true` to reject a millisecond part such as `1m500ms`, for a value that must be whole seconds, like the `durationMs` of a [ban](/docs/guilds-and-permissions/#moderate-members). Its `default`, when given, must then be whole seconds too
+A `duration` argument reads text such as `90s`, `5m` or `1h30m` and produces milliseconds. Units are case-insensitive, so uppercase forms such as `10M`, `1H30M` and `7D` parse identically. Add `wholeSeconds: true` to reject a millisecond part such as `1m500ms`, for a value that must be whole seconds, like the `durationMs` of a [ban](/docs/guilds-and-permissions/#moderate-members). Its `default`, when given, must then be whole seconds too
 
 Other argument types include:
 
@@ -199,7 +199,59 @@ A guard returns `true` to allow the command, `false` to deny it without an autom
 - Direct and group conversations, with `guards.dmOnly()`
 - The owner of the bot's application, with `guards.ownerOnly()`
 - Listed user IDs, with `guards.ownerOnly(ids)`
-- Members who have every named permission in the channel, with `guards.requirePermissions(names)`
+- The community's owner, with `guards.guildOwnerOnly(options?)`
+- Listed channel IDs, with `guards.channelOnly(ids)`
+- Members who have every named permission in the channel, with `guards.requirePermissions(names, options?)`
+- Channels where the bot itself holds every named permission, with `guards.requireBotPermissions(names, options?)`
+- Members who hold any (`mode: "any"`, default) or all (`mode: "all"`) listed role IDs, with `guards.requireRoles(roleIds, options?)`
+- Role-hierarchy checks in `afterParse`, with `guards.canManage(argumentName, options?)`, which checks both actor and bot rank (`checkActor`, `checkBot`, `preferCache`) while sharing one read of the community, roles and members
+
+Combine built-in or custom guards using logical combinators instead of writing boilerplate wrappers:
+
+- **Require every guard (`guards.all([...])`):** Allows only when every listed guard allows, stopping at the first denial and intersecting type narrowings
+- **Require any guard (`guards.any([...], { deny? })`):** Allows as soon as one listed guard allows, returning the optional custom `deny` text when every guard denies
+- **Invert a guard (`guards.not(guard, { deny? })`):** Inverts a guard, allowing when the inner guard denies and denying with optional `deny` text when it allows
+
+```ts
+import { commands, guards } from "@neontechspace/fluxerly"
+
+const staffOrOwner = guards.any(
+    [guards.guildOwnerOnly(), guards.requirePermissions(["ManageGuild"])],
+    { deny: "Only the community owner or a server manager can run this command" },
+)
+
+export const adminRouter = commands
+    .create({
+        prefix: "!",
+        cooldownStore: commands.memoryCooldowns({ maxEntries: 50_000 }),
+    })
+    .registerGroup({
+        name: "admin",
+        description: "Community administration commands",
+        guard: [guards.guildOnly(), staffOrOwner],
+        cooldown: { durationMs: 5_000, per: "user" },
+    })
+    .registerMany(
+        {
+            announce: {
+                description: "Send an announcement in the allowed channel",
+                guard: guards.channelOnly("123456789012345678"),
+                execute: ({ reply }) => reply("Announcement queued"),
+            },
+            kick: {
+                description: "Kick a lower-ranked member",
+                guard: [guards.requirePermissions(["KickMembers"]), guards.requireBotPermissions(["KickMembers"])],
+                arguments: { target: { type: "member" } },
+                afterParse: guards.canManage("target"),
+                execute: ({ client, values, reply }) =>
+                    client.members.kick(values.target).andThen(() => reply("Member kicked")),
+            },
+        },
+        { group: ["admin"] },
+    )
+```
+
+Group `guard` settings on `registerGroup` run from the outermost group inward before each command's own guard, and group `cooldown` settings run outermost inward after guards and argument conversion before the command's cooldown, while `router.groups` stays plain metadata without callbacks. A router-level `cooldownStore` gives every group and command one shared store unless an ancestor group or the command sets its own `cooldown.store`
 
 <details>
 <summary>How the built-in guards read data</summary>
@@ -221,9 +273,9 @@ The `ownerOnly()` guard reads the application's owner from Fluxer on the first c
 <details>
 <summary>How cooldowns are stored</summary>
 
-A cooldown takes `durationMs` and `per`, which is `"user"` by default, `"channel"` or `"guild"`. Without a `store`, the router keeps cooldowns in memory in this process. That store holds 10,000 keys by default. Set the router's `cooldowns: { maxEntries }` option to change the limit, for example `cooldowns: { maxEntries: 50_000 }`
+A cooldown takes `durationMs` and `per`, which is `"user"` by default, `"channel"` or `"guild"`. Without a `store`, the router keeps cooldowns in memory in this process. That store holds 10,000 keys by default. Set the router's `cooldowns: { maxEntries }` option to change the limit, for example `cooldowns: { maxEntries: 50_000 }`, or pass a router-level `cooldownStore` so every group and command inherits one shared store unless overridden by an ancestor group's or a command's own `cooldown.store`
 
-A full store never turns a user away: It removes expired keys first, then the key that would expire soonest, which lets that key run again early. Pass a `store` to share cooldowns between processes
+A full store never turns a user away: It removes expired keys first, then the key that would expire soonest, which lets that key run again early. Pass a `cooldownStore` on the router or a per-command `store` to share cooldowns between processes
 
 </details>
 
@@ -272,7 +324,7 @@ The function runs for every rejection, so a user who keeps trying during a coold
 
 ## Control how commands run
 
-By default `runBot` runs up to eight commands at a time, and when more messages wait than the queue holds, it drops the oldest waiting message with a Warn record. The `commands` option also accepts the delivery settings of an event handler, `concurrency`, `partition`, `partitionReady`, `overflow`, `maxPendingMessages` and `maxPendingBytes`, and passes them to the router unchanged
+By default `runBot` runs up to eight commands at a time, and when more messages wait than the queue holds, it drops the oldest waiting message with a Warn record. The `commands` option also accepts the delivery settings of an event handler, `concurrency`, `partition`, `partitionReady`, `overflow`, `maxPendingMessages`, `maxPendingBytes` and `hungHandlerMs`, and passes them to the router unchanged
 
 Invalid values throw `ConfigurationError` when `runBot` is called. This bot runs the commands of each channel one at a time in the order they arrived, and stops instead of dropping commands when 64 messages are waiting
 
@@ -297,7 +349,7 @@ With `overflow: "stop"`, a full queue stops the bot with `CriticalWorkerStoppedE
 
 A partition can need its own setup before its commands run. With `partitionReady`, the SDK calls the hook with the key before the first waiting message of that key starts, and the key's messages wait in the queue, using no command slot, until the returned promise settles. Other keys keep running meanwhile. The hook needs `partition` and otherwise `runBot` throws `ConfigurationError`
 
-A hook that throws, rejects or returns an `Err` result reports each waiting message of that key to the `onError` of the commands when they have one, otherwise to the client-level `onError` or the log, like a throwing `partition` function and an overflow that stops the router, and those messages run no command. The [events guide](/docs/events-and-collectors/#wait-for-a-communitys-setup) covers the timing rules, which are the same for commands
+If a `partitionReady` hook throws, rejects or returns an `Err` result, none of that key's waiting messages run a command. Each failure goes to the commands' `onError` hook when set, or otherwise to the client-level `onError` or the log, just like a throwing `partition` function or an overflow that stops the router. The [events guide](/docs/events-and-collectors/#wait-for-a-communitys-setup) covers the timing rules, which are the same for commands
 
 ```ts
 import { runBot } from "@neontechspace/fluxerly"
@@ -416,7 +468,7 @@ await runBot({
 
 To keep a command out of help and out of unknown-command suggestions, for example an owner-only tool, register it with `hidden: true`. Hidden commands still run when someone types their name, so hiding does not restrict access. Protect each command that needs it with a guard
 
-For a larger bot, split command definitions by feature and attach one combined router. [Groups](/docs/api/js-ts/commands/#prefixcommandrouter) such as `admin` in `!admin inspect` add structure when needed. The `group` option of `help`, such as `help({ group: ["admin"] })`, describes one group. A group registered with `hidden: true` hides everything inside it, and selecting a hidden group throws `ConfigurationError` as for a missing one
+For a larger bot, split command definitions by feature and attach one combined router, as [structure a multi-file bot](/docs/multi-file-bot/) shows. [Groups](/docs/api/js-ts/commands/#prefixcommandrouter) such as `admin` in `!admin inspect` organize related commands and accept their own `guard` and `cooldown` settings: Group guards run from the outermost group inward before the command's guard, and group cooldowns run outermost inward after argument conversion before the command's cooldown. Pass `group` to `help`, such as `help({ group: ["admin"] })`, to describe one group. Registering a group with `hidden: true` hides everything inside it, and selecting a hidden group throws `ConfigurationError` just like a missing one
 
 ## Wire it up
 

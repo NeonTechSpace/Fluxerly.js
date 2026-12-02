@@ -1,5 +1,7 @@
-import type { GuildListQuery, GuildListSummary } from "#sdk/guilds"
+import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
+import type { User } from "#sdk/users"
 import * as Effect from "effect/Effect"
+import type * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import {
     createPkce,
@@ -7,18 +9,33 @@ import {
     type OAuthPkce,
     type OAuthAuthorizationInput,
     type OAuthAuthorization,
+    type OAuthCallArguments,
+    type OAuthCallInput,
     type OAuthConnection,
     type OAuthCodeExchangeInput,
-    type OAuthConfig,
+    type OAuthConfig as BaseOAuthConfig,
     type OAuthIdentity,
     type OAuthIntrospection,
     type OAuthOperationFailure,
     type OAuthRequestInput,
     type OAuthRequestResponse,
+    type OAuthRestRoute,
+    type OAuthRestRouteResponse,
     type OAuthTokens,
 } from "#sdk/oauth"
 import { makeOAuthOwner } from "#sdk/internal/oauth"
 import type { RequestOptions } from "#sdk/client"
+
+/**
+ * Configuration for creating an Effect-native OAuth client, accepting either a plain string or an Effect Redacted
+ * clientSecret so server secrets can stay wrapped in Redacted values
+ *
+ * @category OAuth
+ */
+export interface OAuthConfig extends Omit<BaseOAuthConfig, "clientSecret"> {
+    /** Application client secret retained until shutdown, accepted as a string or Effect Redacted<string> */
+    readonly clientSecret: string | Redacted.Redacted<string>
+}
 
 /**
  * Use OAuth to access a user's Fluxer account with their consent and a server-held client secret.
@@ -26,9 +43,9 @@ import type { RequestOptions } from "#sdk/client"
  *
  * The application handles consent, browser callbacks, state checks, token storage and refresh coordination
  *
- * The fetchGuilds and fetchConnections methods read the user's communities and connections. Use request to call
- * additional delegated Fluxer API routes with the user's access token, because client.rest.request always sends the
- * bot token
+ * The fetchUser, fetchGuilds, fetchGuild, fetchGuildRoles and fetchConnections methods read delegated user,
+ * community, role and connection data. Use call for typed OAuth-capable routes or request to call additional
+ * delegated Fluxer API routes with the user's access token, because client.rest.request always sends the bot token
  *
  * The client keeps a copy of the secret until shutdown and runs at most eight operations at once.
  * While eight are running, another operation fails at once with OAuthOperationError reason busy instead of waiting.
@@ -51,7 +68,8 @@ export interface OAuthClient {
      * The application must retain state correlation and the PKCE verifier.
      * Bot community and permission parameters are consent hints, not proof of installation or authorization.
      * This returns the URL without opening it.
-     * Fluxer's prompt parameter is not supported, so the URL always shows the consent page.
+     * Pass prompt as "none" to skip the consent page when the user already granted at least the requested scopes, or
+     * "consent" to always prompt. With the bot scope, prompt=none redirects with error=consent_required.
      * Network failures retain only sanitized transport facts in cause
      */
     authorizationUrl(
@@ -108,6 +126,13 @@ export interface OAuthClient {
      */
     fetchIdentity(accessToken: string, options?: RequestOptions): Effect.Effect<OAuthIdentity, OAuthOperationFailure>
     /**
+     * Fetch the delegated user's public account object from `GET /users/@me` with an identify-scoped access token.
+     * The access token is not retained by this client.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchUser(accessToken: string, options?: RequestOptions): Effect.Effect<User, OAuthOperationFailure>
+    /**
      * Fetch what the delegated user authorized with an access token: The application, the granted scopes, when the
      * token expires and, with the identify scope, the user.
      * Any valid access token works, so this checks a stored token without the client secret that introspect needs.
@@ -132,6 +157,28 @@ export interface OAuthClient {
         query?: GuildListQuery,
         options?: RequestOptions,
     ): Effect.Effect<readonly GuildListSummary[], OAuthOperationFailure>
+    /**
+     * Fetch one community snapshot from `GET /guilds/{guild_id}` with a guilds-scoped access token.
+     * The guildId argument must be a decimal ID string.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchGuild(
+        accessToken: string,
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<Guild, OAuthOperationFailure>
+    /**
+     * Fetch a community's role list from `GET /guilds/{guild_id}/roles` with a guilds-scoped access token.
+     * The guildId argument must be a decimal ID string.
+     * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
+     * and network causes retain only sanitized transport facts
+     */
+    fetchGuildRoles(
+        accessToken: string,
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<readonly GuildRole[], OAuthOperationFailure>
     /**
      * Fetch the delegated user's full connections list with a connections-scoped access token.
      * The client neither creates, verifies, reorders nor retains those connections.
@@ -167,6 +214,18 @@ export interface OAuthClient {
         input: OAuthRequestInput,
         options?: RequestOptions,
     ): Effect.Effect<OAuthRequestResponse<T>, OAuthOperationFailure>
+    /**
+     * Call one compile-time checked OAuth2 API route from OAuthRestRoutes using the supplied user access token as
+     * Bearer authorization, without retaining or logging the token.
+     * Path parameters are percent-encoded into the route template and the request delegates to the same validation,
+     * discovery, concurrency limit, timeout, observation and 1 MiB response cap as request.
+     * The response body type comes from Fluxer's pinned API description and is not validated at runtime
+     */
+    call<R extends OAuthRestRoute>(
+        accessToken: string,
+        route: R,
+        ...args: OAuthCallArguments<R, RequestOptions>
+    ): Effect.Effect<OAuthRequestResponse<OAuthRestRouteResponse<R>>, OAuthOperationFailure>
     /**
      * Permanently stop OAuth work, reject new work, release the client's copied secret and abort active requests.
      * Shutdown waits for fetch and response-reader cleanup.
@@ -247,15 +306,28 @@ export const oauth: Readonly<{
                 ) => owner.revoke(input, options),
                 fetchIdentity: (accessToken: string, options?: RequestOptions) =>
                     owner.fetchIdentity(accessToken, options),
+                fetchUser: (accessToken: string, options?: RequestOptions) => owner.fetchUser(accessToken, options),
                 fetchAuthorization: (accessToken: string, options?: RequestOptions) =>
                     owner.fetchAuthorization(accessToken, options),
                 fetchGuilds: (accessToken: string, query?: GuildListQuery, options?: RequestOptions) =>
                     owner.fetchGuilds(accessToken, query, options),
+                fetchGuild: (accessToken: string, guildId: string, options?: RequestOptions) =>
+                    owner.fetchGuild(accessToken, guildId, options),
+                fetchGuildRoles: (accessToken: string, guildId: string, options?: RequestOptions) =>
+                    owner.fetchGuildRoles(accessToken, guildId, options),
                 fetchConnections: (accessToken: string, options?: RequestOptions) =>
                     owner.fetchConnections(accessToken, options),
                 introspect: (token: string, options?: RequestOptions) => owner.introspect(token, options),
                 request: <T = unknown>(accessToken: string, input: OAuthRequestInput, options?: RequestOptions) =>
                     owner.request<T>(accessToken, input, options),
+                call: <R extends OAuthRestRoute>(
+                    accessToken: string,
+                    route: R,
+                    ...args: OAuthCallArguments<R, RequestOptions>
+                ) => {
+                    const [input, options] = args as [OAuthCallInput<R> | undefined, RequestOptions | undefined]
+                    return owner.call<R>(accessToken, route, input, options)
+                },
                 shutdown: () => owner.shutdown(),
             })
         }),

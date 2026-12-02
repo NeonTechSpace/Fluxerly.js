@@ -137,6 +137,7 @@ export function registerChromeParts(ctx) {
         "parts",
         [
             "/",
+            "/cli/",
             "/commands/",
             "/effect/",
             "/first-reply/",
@@ -665,13 +666,13 @@ export function registerChromeParts(ctx) {
         })
     })
 
-    part("pages", ["/", "/logs/", "/results/", "/no-such-page/"], async () => {
+    part("pages", ["/", "/cli/", "/logs/", "/results/", "/no-such-page/"], async () => {
         const tasks = [
             // Nothing in a log panel scrolls, so all of its text has to fit
             ...[320, 390].map((width) => async () => {
                 const { context, page } = await openPage({ width, height: 800, touch: true }, "still", { webgl: false })
                 try {
-                    for (const route of ["/logs/", "/results/"]) {
+                    for (const route of ["/cli/", "/logs/", "/results/"]) {
                         await page.goto(ctx.site.url + route, { waitUntil: "load" })
                         const cut = await page.evaluate(() => {
                             const over = []

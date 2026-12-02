@@ -52,6 +52,7 @@ import { invalidateDispatch, shardIntake, type ClientCaches } from "./intake.js"
 import { formatDuration, type StartupDeadline } from "./lifetime.js"
 import { emitObservation } from "../observer.js"
 import { retryableConnection } from "../retryable-connection.js"
+import { runShardingHook } from "./sharding-hook.js"
 
 /** Observable per-shard state, owned by the client and updated by this loop */
 export interface ShardRuntime {
@@ -273,13 +274,12 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
         // A store failure is logged in full and never fails startup: The shard then starts a new session
         const storeCall = <A>(
             operation: "load" | "save",
-            run: () => Promise<A>,
+            run: () => unknown,
             code: "lifecycle.sessionLoadFailed" | "lifecycle.sessionSaveFailed",
             message: string,
         ) => {
             const budgetMs = Math.max(1, Math.min(sessionStoreTimeoutMs, deadline.at - now()))
-            // @effect-diagnostics-next-line unknownInEffectCatch:off
-            return Effect.tryPromise({ try: () => Promise.resolve(run()), catch: (error) => error }).pipe(
+            return runShardingHook<A>(() => run(), logger.context).pipe(
                 Effect.timeoutOrElse({
                     duration: budgetMs,
                     orElse: () =>
@@ -428,7 +428,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                         ),
                         withDeadline(budget, () => new AttemptFailure(new ConnectionTimeoutError(budget), true)),
                     )
-                    url = gatewayUrl(endpoint.gateway)
+                    url = gatewayUrl(endpoint.gateway, configuration.gateway.compress)
                     inviteBase = endpoint.invite
                     shard.gatewayUrl = url
                 }
@@ -444,6 +444,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                 return yield* runGatewaySession({
                     messageDecoder: configuration.decodeGatewayMessage,
                     url,
+                    compress: configuration.gateway.compress,
                     token: configuration.token,
                     session: shard.session,
                     timeoutMs: Math.max(0, attemptDeadline - now()),

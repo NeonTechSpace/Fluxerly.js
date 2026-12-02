@@ -24,6 +24,7 @@ export const Opcode = Object.freeze({
     memberSubscriptions: 14,
     requestGuildCounts: 15,
     requestChannelMemberCounts: 16,
+    requestForumUnreads: 28,
 } as const)
 
 const opcodeNames = new Map<number, string>([
@@ -48,7 +49,7 @@ const opcodeNames = new Map<number, string>([
     // at 66cede64). It is bot-accessible without session flags, silently rate-limited at 5 per 5,000 ms, accepts up to 40
     // unique thread IDs and returns FORUM_UNREADS with counts capped at 25 (session/server.gleam:609-618,
     // gateway/rate_limit.gleam:108-112, config/settings.gleam:606, guild/requests/forum_unreads.gleam:31-33)
-    [28, "REQUEST_FORUM_UNREADS"],
+    [Opcode.requestForumUnreads, "REQUEST_FORUM_UNREADS"],
 ])
 
 /** Readable opcode name for logs, or null for an opcode this SDK does not know */
@@ -89,6 +90,8 @@ export const maxClientPayloadBytes = 16_384
 export const IdentifyFlag = Object.freeze({
     /** DEBOUNCE_MESSAGE_REACTIONS: Buffer community and direct-message reaction additions for 650 ms (cap 512) and flush multi-reaction runs as MESSAGE_REACTION_ADD_MANY */
     debounceMessageReactions: 1 << 1,
+    /** STAGE_CHANNELS: Opt in to stage channel dispatches and stage voice joins */
+    stageChannels: 1 << 4,
 } as const)
 
 /** Most ignored_events entries Fluxer accepts in one Identify. A longer array closes with 4002 */

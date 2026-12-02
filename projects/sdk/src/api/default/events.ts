@@ -3,7 +3,15 @@ import type { OperationOptions } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
 import type { EventOverflowError, EventReadError } from "#sdk/message-errors"
 import type { Message, MessageCore } from "#sdk/messages"
-import type { EventBufferOptions, EventInvocation, HandlerOptions, EventMap, EventName } from "#sdk/events"
+import type {
+    EventBufferOptions,
+    EventInvocation,
+    EventSubscribeOptions,
+    EventWithContext,
+    HandlerOptions,
+    EventMap,
+    EventName,
+} from "#sdk/events"
 import type { FailureReport } from "#sdk/failures"
 
 /**
@@ -70,6 +78,30 @@ export interface EventSubscription<
         options?: OperationOptions,
     ): ResultAsync<EventMap<M>[K] | null, EventReadError | CancelledError | ConfigurationError>
 }
+
+/**
+ * Read future events paired with their frozen delivery context from `client.subscribe(event, { includeContext: true })`
+ *
+ * @category Events and collectors
+ */
+export interface EventSubscriptionWithContext<
+    K extends EventName = "messageCreate",
+    M extends MessageCore = Message,
+> extends Subscription {
+    /**
+     * Wait for the next event, returning Ok({ payload, context }), or Ok(null) after normal closure.
+     * Only one pending next call is allowed.
+     * Another call returns EventReadBusyError.
+     * Aborting options.signal cancels this read without closing the subscription.
+     * Overflow discards the queue and remains an Err.
+     * Unexpected SDK failures reject with SdkDefect
+     */
+    next(
+        options?: OperationOptions,
+    ): ResultAsync<EventWithContext<K, M> | null, EventReadError | CancelledError | ConfigurationError>
+}
+
+export type { EventSubscribeOptions, EventWithContext }
 
 /**
  * Configure how client.on schedules handlers and reports their failures.

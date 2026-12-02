@@ -4,8 +4,9 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
-import type { Entry, Member, Signature } from "../src/lib/reference.ts"
-import { checkedText, firstSentence, referenceText, referenceTextProblems, shownSentence, tasksMarkdown } from "../src/lib/reference-text.ts"
+import type { Codes, Entry, Member, Signature } from "../src/lib/reference.ts"
+import type { Endpoints } from "../src/lib/endpoints.ts"
+import { checkedText, codesMarkdown, endpointsMarkdown, firstSentence, referenceText, referenceTextProblems, shownSentence, tasksMarkdown } from "../src/lib/reference-text.ts"
 
 const context = { about: "Fixture", absolute: (url: string) => `https://example.test${url}` }
 const stringType = "string"
@@ -165,4 +166,119 @@ test("the generated model gives a text reference and task list with no problems"
     const periodLines = (output: string) => output.split("\n").filter((line) => /(?<!\.)\.$/.test(line))
     assert.deepEqual(periodLines(text), [])
     assert.deepEqual(periodLines(tasksMarkdown(model.entries, context)), [])
+})
+
+test("codesMarkdown renders error families, operation reasons and log codes with absolute URLs and no trailing periods", () => {
+    const sampleCodes: Codes = {
+        errors: [
+            {
+                code: "guild.<reason>",
+                error: "GuildOperationError",
+                url: "/docs/api/js-ts/guildoperationerror/",
+                meaning: "A guild request failed.",
+                action: "Read the hint.",
+                values: ["input", "rejected"],
+            },
+            {
+                code: "supervisor.ipc.<reason>",
+                error: "SupervisorIpcError",
+                url: "/docs/api/js-ts/supervisoripcerror/",
+                meaning: "An IPC request failed",
+                values: ["timeout", "disconnected"],
+            },
+        ],
+        reasons: [
+            { reason: "input", meaning: "An input value is invalid." },
+            { reason: "rejected", meaning: "Fluxer refused the request." },
+        ],
+        logs: [
+            {
+                code: "commands.failed",
+                levels: ["debug", "error"],
+                meaning: "A command threw or failed.",
+                action: "Fix the command.",
+            },
+        ],
+    }
+    const output = codesMarkdown(sampleCodes, context)
+    assert.match(output, /^# Error and log codes/)
+    assert.match(output, /### GuildOperationError\n\nPage: https:\/\/example\.test\/docs\/api\/js-ts\/guildoperationerror\//)
+    assert.match(output, /- `guild\.<reason>`: A guild request failed\n  - Values: Any of the operation reasons\n  - What to do: Read the hint/)
+    assert.match(output, /- `supervisor\.ipc\.<reason>`: An IPC request failed\n  - Values: `timeout`, `disconnected`/)
+    assert.match(output, /## Operation reasons\n\n- `input`: An input value is invalid/)
+    assert.match(output, /### commands\n\n- `commands\.failed` \(debug, error\): A command threw or failed/)
+    assert.deepEqual(output.split("\n").filter((line) => /(?<!\.)\.$/.test(line)), [])
+
+    const generated = JSON.parse(readFileSync(new URL("../content/reference/codes.json", import.meta.url), "utf8")) as Codes
+    const generatedMd = codesMarkdown(generated, context)
+    assert.ok(generatedMd.includes("`guild.<reason>`"))
+    assert.ok(generatedMd.includes("`commands.failed`"))
+    assert.deepEqual(generatedMd.split("\n").filter((line) => /(?<!\.)\.$/.test(line)), [])
+})
+
+test("endpointsMarkdown renders coverage counts, mapped methods and rest fallbacks with absolute URLs and no trailing periods", () => {
+    const sampleEndpoints: Endpoints = {
+        source: {
+            fluxer: { repository: "fluxerapp/fluxer", commit: "99c155e35dae71810de02e044bc0975c861f3af0", openapi: "openapi.json", sha256: "0".repeat(64) },
+            docs: "https://docs.fluxer.com/http-api/",
+            sdk: { version: "1.0.0", commit: null },
+        },
+        leftOut: { userSession: 10, admin: 2 },
+        rest: { name: "client.rest.request", url: "/docs/api/js-ts/client-and-lifecycle/#restrequests-request" },
+        restCall: { name: "client.rest.call", url: "/docs/api/js-ts/client-and-lifecycle/#restrequests-call" },
+        counts: { routes: 4, withMethod: 1, typedCall: 1, rest: 1, noToken: 1, oauth2: 0, webhookToken: 0 },
+        areas: [
+            {
+                title: "Auth",
+                slug: "auth",
+                url: "https://docs.fluxer.com/http-api/auth/",
+                routes: [{ method: "POST", path: "/auth/login", summary: "Login", docs: null, methods: [], fallback: "noToken" }],
+            },
+            {
+                title: "Stage Instances",
+                slug: "stage-instances",
+                url: "https://docs.fluxer.com/http-api/stage-instances/",
+                routes: [
+                    {
+                        method: "POST",
+                        path: "/stage-instances",
+                        summary: "Create stage instance",
+                        docs: "https://docs.fluxer.com/http-api/stage-instances/#create-stage-instance",
+                        methods: [{ name: "client.stages.create", url: "/docs/api/js-ts/channels/#stages-create" }],
+                    },
+                    {
+                        method: "POST",
+                        path: "/channels/{channel_id}/attachments/abort",
+                        summary: "Abort upload",
+                        docs: null,
+                        methods: [],
+                        fallback: "typedCall",
+                        note: "Used automatically. Use client.rest.call for a standalone abort",
+                    },
+                    {
+                        method: "GET",
+                        path: "/custom/raw",
+                        summary: "Raw route",
+                        docs: null,
+                        methods: [],
+                        fallback: "rest",
+                    },
+                ],
+            },
+        ],
+    }
+    const output = endpointsMarkdown(sampleEndpoints, context)
+    assert.match(output, /^# Fluxer endpoints/)
+    assert.match(output, /1 of 3 routes have a Fluxerly method\. 1 more works through \[`client\.rest\.call`\]\(https:\/\/example\.test\/docs\/api\/js-ts\/client-and-lifecycle\/#restrequests-call\), and 1 through \[`client\.rest\.request`\]\(https:\/\/example\.test\/docs\/api\/js-ts\/client-and-lifecycle\/#restrequests-request\)/)
+    assert.match(output, /Checked against Fluxer commit `99c155e35dae`/)
+    assert.match(output, /\[`client\.stages\.create`\]\(https:\/\/example\.test\/docs\/api\/js-ts\/channels\/#stages-create\)/)
+    assert.match(output, /Use \[`client\.rest\.call`\]\(https:\/\/example\.test\/docs\/api\/js-ts\/client-and-lifecycle\/#restrequests-call\) for a standalone abort/)
+    assert.match(output, /Use \[`client\.rest\.request`\]\(https:\/\/example\.test\/docs\/api\/js-ts\/client-and-lifecycle\/#restrequests-request\)/)
+    assert.equal(output.includes("/auth/login"), false)
+    assert.deepEqual(output.split("\n").filter((line) => /(?<!\.)\.$/.test(line)), [])
+
+    const generated = JSON.parse(readFileSync(new URL("../content/reference/endpoints.json", import.meta.url), "utf8")) as Endpoints
+    const generatedMd = endpointsMarkdown(generated, context)
+    assert.match(generatedMd, /^# Fluxer endpoints/)
+    assert.deepEqual(generatedMd.split("\n").filter((line) => /(?<!\.)\.$/.test(line)), [])
 })

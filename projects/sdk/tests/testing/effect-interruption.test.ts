@@ -553,7 +553,14 @@ function assertConcurrentShutdownDefect<A, E>(
 
 test("EventSource.next interrupted at every op boundary never leaks its reading guard", async () => {
     const source = new EventSource<string>(
-        { maxPendingMessages: 8, maxPendingBytes: 1024, overflow: "stop", concurrency: 1, partition: undefined },
+        {
+            maxPendingMessages: 8,
+            maxPendingBytes: 1024,
+            overflow: "stop",
+            concurrency: 1,
+            partition: undefined,
+            hungHandlerMs: undefined,
+        },
         () => undefined,
     )
     await Effect.runPromise(

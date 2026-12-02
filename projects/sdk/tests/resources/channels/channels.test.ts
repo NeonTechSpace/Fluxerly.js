@@ -397,7 +397,7 @@ test.each(modes)(
 
 test.each(modes)("%s decodes each channel type with its type number and type-specific fields", async (mode) => {
     const link = channel("13", { type: 998, name: "link", url: "https://example.test/docs" })
-    const future = channel("14", { type: 13, name: "future", bitrate: 96_000, url: null })
+    const future = channel("14", { type: 14, name: "future", bitrate: 96_000, url: null })
     rest(async () => Response.json([channel(), voiceChannel(), category(), link, future]))
     const api = await setup(mode)
     const [text, voice, group, linked, unknown] = await api.fetchAll()
@@ -407,7 +407,7 @@ test.each(modes)("%s decodes each channel type with its type number and type-spe
     expect(group).toMatchObject({ id: "12", type: ChannelType.Category, parentId: null })
     expect(linked).toMatchObject({ id: "13", type: ChannelType.Link, url: "https://example.test/docs" })
     // A type this SDK version does not know becomes "unknown", keeps its number in rawType and every supplied optional field
-    expect(unknown).toMatchObject({ id: "14", type: "unknown", rawType: 13, bitrate: 96_000, url: null, topic: null })
+    expect(unknown).toMatchObject({ id: "14", type: "unknown", rawType: 14, bitrate: 96_000, url: null, topic: null })
     // Known types carry no rawType
     expect(voice).not.toHaveProperty("rawType")
     expect(bitrateOf(voice!)).toBe(64_000)

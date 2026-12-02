@@ -362,6 +362,10 @@ const outline = document.querySelector<HTMLElement>("[data-outline-root]")
 const outlineEntries = [...document.querySelectorAll<HTMLAnchorElement>("[data-outline-link]")]
     .map((link) => ({ link, heading: document.getElementById(decodeURIComponent(link.hash.slice(1))) }))
     .filter((entry): entry is { link: HTMLAnchorElement; heading: HTMLElement } => entry.heading !== null)
+const fold = document.querySelector<HTMLDetailsElement>(".toc-fold")
+const foldEntries = [...document.querySelectorAll<HTMLAnchorElement>("[data-fold-link]")]
+    .map((link) => ({ link, heading: document.getElementById(decodeURIComponent(link.hash.slice(1))) }))
+    .filter((entry): entry is { link: HTMLAnchorElement; heading: HTMLElement } => entry.heading !== null)
 // The footer passes over the floating sidebar and outline. Where it does, they end above it, so a focused link in
 // them is never out of sight under it
 const footer = document.querySelector<HTMLElement>(".site-footer")
@@ -380,8 +384,8 @@ function cutAboveFooter() {
     let visible = outlineEntries
     let held = false
     const schedule = () => (frame ||= requestAnimationFrame(update))
-    // A section hidden by a filter, such as an area of the endpoint map, takes its outline entry with it. A hidden
-    // heading measures 0 from the top, so it would otherwise count as passed and take the current mark
+    // A section hidden by a filter, such as an area of the endpoint map or codes page, takes both its desktop and
+    // mobile outline entries with it. When zero entries remain, hide the entire On This Page wrapper cleanly
     const refresh = () => {
         visible = outlineEntries.filter(({ link, heading }) => {
             const hidden = heading.closest("[hidden]") !== null
@@ -389,6 +393,24 @@ function cutAboveFooter() {
             if (item.hidden !== hidden) item.hidden = hidden
             return !hidden
         })
+        if (outline && outlineEntries.length > 0) {
+            const emptyOutline = visible.length === 0
+            if (outline.hidden !== emptyOutline) outline.hidden = emptyOutline
+        }
+        if (foldEntries.length > 0) {
+            let visibleFoldCount = 0
+            for (const { link, heading } of foldEntries) {
+                const hidden = heading.closest("[hidden]") !== null
+                const item = link.closest("li") ?? link
+                if (item.hidden !== hidden) item.hidden = hidden
+                if (!hidden) visibleFoldCount++
+            }
+            if (fold) {
+                const emptyFold = visibleFoldCount === 0
+                if (fold.hidden !== emptyFold) fold.hidden = emptyFold
+                if (emptyFold && fold.open) fold.open = false
+            }
+        }
     }
     const mark = () => {
         if (!visible.length) return
@@ -449,7 +471,7 @@ function cutAboveFooter() {
         outline.addEventListener("pointerenter", () => (held = true))
         outline.addEventListener("pointerleave", () => (held = false))
     }
-    if (outlineEntries.length) {
+    if (outlineEntries.length || foldEntries.length) {
         new MutationObserver(() => {
             refresh()
             schedule()

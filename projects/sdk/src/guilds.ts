@@ -8,8 +8,9 @@ import { freezeInputValidationDetail, type InputValidationDetail } from "./input
 /** Identity and settings of a Fluxer guild, the community that owns channels, members and roles.
  * Reads and gateway events return frozen copies that do not update as the community changes.
  * Optional settings may be missing. A missing value is not necessarily the default used when creating a community.
- * Fluxer's disabled_operations and image sizes are not kept. An operation Fluxer has turned off for the community usually
- * fails with reason rejected and apiError.code featureTemporarilyDisabled. Some, such as typing, succeed without any effect
+ * Fluxer's image sizes are not kept. Check disabledOperations against GuildDisabledOperations to see which operations
+ * Fluxer has temporarily turned off for the community. A disabled operation usually fails with reason rejected and
+ * apiError.code featureTemporarilyDisabled, while some, such as typing, succeed without any effect
  *
  * @category Guilds and members
  */
@@ -48,6 +49,10 @@ export interface Guild {
      * Fluxer names it afk_timeout
      */
     readonly afkTimeoutSeconds?: number
+    /** Maximum participants in a stage channel while speakers can share video, omission means unavailable.
+     * Fluxer names it max_stage_video_channel_users
+     */
+    readonly maxStageVideoChannelUsers?: number
     /** Default notification level for new members, omission means unavailable */
     readonly defaultMessageNotifications?: GuildDefaultMessageNotification
     /** Required member-verification level, omission means unavailable.
@@ -84,7 +89,49 @@ export interface Guild {
      * Read their names and images with client.instance.fetchBadges
      */
     readonly badgeIds?: readonly string[]
+    /** Bitfield of community operations temporarily disabled by Fluxer, omission means unavailable.
+     * Test individual bits with GuildDisabledOperations. Unrecognized non-negative 32-bit bits are preserved.
+     * Fluxer names it disabled_operations
+     */
+    readonly disabledOperations?: number
 }
+
+/**
+ * Bit flags for Guild.disabledOperations, indicating community operations Fluxer has temporarily turned off
+ *
+ * @category Guilds and members
+ */
+export const GuildDisabledOperations: Readonly<{
+    /** Push notifications are disabled for this community (1 << 0) */
+    PushNotifications: 1
+    /** Mentioning everyone or here is disabled for this community (1 << 1) */
+    EveryoneMentions: 2
+    /** Typing indicators are disabled for this community (1 << 2) */
+    TypingEvents: 4
+    /** Creating or using instant invites is disabled for this community (1 << 3) */
+    InstantInvites: 8
+    /** Sending messages is disabled for this community (1 << 4) */
+    SendMessage: 16
+    /** Adding or removing reactions is disabled for this community (1 << 5) */
+    Reactions: 32
+    /** Member list updates are disabled for this community (1 << 6) */
+    MemberListUpdates: 64
+}> = Object.freeze({
+    PushNotifications: 1,
+    EveryoneMentions: 2,
+    TypingEvents: 4,
+    InstantInvites: 8,
+    SendMessage: 16,
+    Reactions: 32,
+    MemberListUpdates: 64,
+})
+
+/**
+ * One named disabled-operation bit from GuildDisabledOperations
+ *
+ * @category Guilds and members
+ */
+export type GuildDisabledOperation = (typeof GuildDisabledOperations)[keyof typeof GuildDisabledOperations]
 
 /** Gateway notification that a community is no longer visible to this client
  *
@@ -372,7 +419,7 @@ export interface GuildVanityUrlUsage extends GuildVanityUrl {
  *
  * Omitted properties remain unchanged and null clears the applicable setting. Fluxer requires ManageGuild and can
  * reject feature-gated assets, invalid channel types, content, discoverability or historical-cutoff values after local
- * validation. Each image is base64 image data, alone or after a data URI header such as data:image/png;base64, since
+ * validation. Each image is base64 image data, alone or after a data URI header such as `data:image/png;base64`, since
  * Fluxer reads the text after the first comma and detects the format from the decoded bytes. Base64 with nonzero bits
  * before its = padding fails with reason input before sending, as Fluxer refuses it.
  * The encoded JSON body, including the images, may hold up to 56,972,632 bytes, the most Fluxer accepts for
@@ -1012,6 +1059,8 @@ export const Permissions: Readonly<{
     ManageWebhooks: bigint
     /** Edit or delete custom emoji and stickers created by other members */
     ManageExpressions: bigint
+    /** Ask to speak in a stage channel, subject to stage moderator approval */
+    RequestToSpeak: bigint
     /** Archive, lock, rename and delete threads, see every private thread and act in a locked thread.
      * Guild.mfaLevel describes when an elevated MFA level makes Fluxer reject its use
      */
@@ -1069,6 +1118,7 @@ export const Permissions: Readonly<{
     ManageRoles: 1n << 28n,
     ManageWebhooks: 1n << 29n,
     ManageExpressions: 1n << 30n,
+    RequestToSpeak: 1n << 32n,
     ManageThreads: 1n << 34n,
     CreatePublicThreads: 1n << 35n,
     CreatePrivateThreads: 1n << 36n,
@@ -1131,6 +1181,7 @@ export type GuildOperation =
     | "roles.get"
     | "roles.getAll"
     | "guilds.fetch"
+    | "guilds.getOrFetch"
     | "guilds.fetchPage"
     | "guilds.leave"
     | "guilds.deleteOwnMessages"
@@ -1143,6 +1194,7 @@ export type GuildOperation =
     | "members.timeoutState"
     | "members.kick"
     | "members.fetch"
+    | "members.getOrFetch"
     | "members.fetchSelf"
     | "members.fetchCanManage"
     | "members.fetchPage"
@@ -1156,6 +1208,7 @@ export type GuildOperation =
     | "members.addRole"
     | "members.removeRole"
     | "roles.fetchAll"
+    | "roles.getAllOrFetch"
     | "roles.fetchCanManage"
     | "roles.create"
     | "roles.edit"
@@ -1163,6 +1216,10 @@ export type GuildOperation =
     | "roles.reorder"
     | "roles.setHoistPositions"
     | "roles.resetHoistPositions"
+    | "voice.fetchSelfState"
+    | "voice.fetchUserState"
+    | "voice.updateSelfState"
+    | "voice.updateUserState"
 
 /** Expected failure from guild, member, role and related resource operations.
  * Before retrying, check `operation` for the failed step, `reason` for the failure type and `outcome` for whether the request may have reached Fluxer.

@@ -7,6 +7,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
@@ -15,6 +16,7 @@ import type * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
+import { nowMs } from "../clock.js"
 import { omitOwnedWorker, withOwnedWorker } from "../client/ownership.js"
 import {
     logHandlerReport,
@@ -27,6 +29,7 @@ import {
     type InternalReport,
 } from "../failures.js"
 import type { ClientLogger } from "../logging.js"
+import { maskText } from "../masking.js"
 import { metrics } from "../metrics.js"
 import { emitObservation, failureFacts, observing } from "../observer.js"
 import { omitRejectionScope, RejectionScope, withRejectionScope, type CallbackRuns } from "../rejection-scope.js"
@@ -75,6 +78,59 @@ interface Readiness {
 
 /** Running partitionReady fibers per EventBus, keyed by its CallbackRuns so shutdown never joins them */
 const readinessFibers = new WeakMap<CallbackRuns, Set<number>>()
+
+function safeStringProperty(target: Error, key: "name" | "message" | "stack"): string | undefined {
+    try {
+        const value: unknown = target[key]
+        return typeof value === "string" ? value : undefined
+    } catch {
+        // allow-silent: Hostile Error getters on handler failures never throw during span error reporting
+        return undefined
+    }
+}
+
+function readReportedSpanFields(cause: Cause.Cause<unknown>): {
+    readonly name: string
+    readonly message: string
+    readonly stack: string | undefined
+} {
+    let primary: unknown
+    try {
+        primary = primaryError(cause)
+    } catch {
+        // allow-silent: Hostile failure values fall back to default span error metadata without throwing
+        return { name: "Error", message: "Event handler failed", stack: undefined }
+    }
+    if (typeof primary === "string") return { name: "Error", message: primary, stack: undefined }
+    let isError = false
+    try {
+        isError = primary instanceof Error
+    } catch {
+        // allow-silent: Hostile Symbol.hasInstance traps fall back to default span error metadata
+        isError = false
+    }
+    if (!isError) return { name: "Error", message: "Event handler failed", stack: undefined }
+    const error = primary as Error
+    return {
+        name: safeStringProperty(error, "name") ?? "Error",
+        message: safeStringProperty(error, "message") ?? "Event handler failed",
+        stack: safeStringProperty(error, "stack"),
+    }
+}
+
+/**
+ * Internal sentinel failing the event span for an already-reported failure so OpenTelemetry marks the span as Error
+ * with masked error details, then caught immediately outside withSpan with zero double-reporting
+ */
+class ReportedSpanFailure extends Error {
+    readonly _tag = "ReportedSpanFailure"
+    constructor(cause: Cause.Cause<unknown>, secrets: readonly string[] = []) {
+        const fields = readReportedSpanFields(cause)
+        super(maskText(fields.message, secrets))
+        this.name = maskText(fields.name, secrets)
+        if (fields.stack !== undefined) this.stack = maskText(fields.stack, secrets)
+    }
+}
 
 function addReadinessFiber(runs: CallbackRuns, fiberId: number) {
     let fibers = readinessFibers.get(runs)
@@ -252,17 +308,65 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                     untrack = host.callbackRuns.track(rejections)
                     yield* withOwnedWorker(
                         Effect.scoped(
-                            Effect.suspend(() =>
-                                invokeWithMiddleware({
-                                    chain: host.middleware(),
-                                    sourceId: source.id,
-                                    deliveryEvent,
-                                    message,
-                                    context: deliveryContext,
-                                    outcome,
-                                    deliver,
-                                    failed,
-                                }),
+                            Effect.gen(function* () {
+                                const hungMs = source.limits.hungHandlerMs
+                                if (hungMs !== undefined) {
+                                    const clock = host.logging?.()?.clock ?? (yield* Clock.Clock)
+                                    const hungStartedAt = nowMs(clock)
+                                    yield* Effect.sleep(hungMs).pipe(
+                                        Effect.provideService(Clock.Clock, clock),
+                                        Effect.andThen(
+                                            Effect.sync(() => {
+                                                const elapsedMs = Math.max(
+                                                    hungMs,
+                                                    Math.round(nowMs(clock) - hungStartedAt),
+                                                )
+                                                const activeCommand = outcome.command ?? command
+                                                host.logging?.()?.log(
+                                                    {
+                                                        level: "warn",
+                                                        category: "events",
+                                                        code: "events.handlerHung",
+                                                        message:
+                                                            activeCommand === undefined
+                                                                ? `Handler for ${deliveryEvent} on ${source.id} has been running for ${elapsedMs} ms without completing`
+                                                                : `Command handler for ${activeCommand} on ${source.id} has been running for ${elapsedMs} ms without completing`,
+                                                        event: deliveryEvent,
+                                                        ...(activeCommand === undefined
+                                                            ? {}
+                                                            : { command: activeCommand }),
+                                                        subscriptionId: source.id,
+                                                        shardId: deliveryContext.shardId,
+                                                        durationMs: elapsedMs,
+                                                        fields: {
+                                                            event: deliveryEvent,
+                                                            subscriptionId: source.id,
+                                                            elapsedMs,
+                                                            shardId: deliveryContext.shardId,
+                                                        },
+                                                    },
+                                                    fiber.context,
+                                                )
+                                            }),
+                                        ),
+                                        Effect.forkScoped({ startImmediately: true }),
+                                    )
+                                }
+                            }).pipe(
+                                Effect.andThen(
+                                    Effect.suspend(() =>
+                                        invokeWithMiddleware({
+                                            chain: host.middleware(),
+                                            sourceId: source.id,
+                                            deliveryEvent,
+                                            message,
+                                            context: deliveryContext,
+                                            outcome,
+                                            deliver,
+                                            failed,
+                                        }),
+                                    ),
+                                ),
                             ),
                         ),
                         {
@@ -274,6 +378,19 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                             },
                         },
                     ).pipe(
+                        Effect.catchCause((cause) => {
+                            if (closingForShutdown || Cause.hasInterrupts(cause)) return Effect.failCause(cause)
+                            return failed(outcome, cause, deliveryEvent, message).pipe(
+                                Effect.andThen(Effect.fail(new ReportedSpanFailure(cause, host.logging?.()?.secrets))),
+                            )
+                        }),
+                        Effect.andThen(
+                            Effect.suspend(() =>
+                                outcome.failure !== undefined && !closingForShutdown
+                                    ? Effect.fail(new ReportedSpanFailure(outcome.failure, host.logging?.()?.secrets))
+                                    : Effect.void,
+                            ),
+                        ),
                         Effect.withSpan(
                             command === undefined ? "fluxerly.event.handle" : "fluxerly.command.execute",
                             {
@@ -285,6 +402,10 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                             },
                             // The SDK-internal call site gives applications nothing, and capturing it costs every invocation
                             { captureStackTrace: false },
+                        ),
+                        Effect.catchIf(
+                            (error): error is ReportedSpanFailure => error instanceof ReportedSpanFailure,
+                            () => Effect.void,
                         ),
                         Effect.onExit((exit) =>
                             Effect.sync(() => {

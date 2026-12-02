@@ -5,7 +5,7 @@ import type { Client as NativeClient } from "../../src/effect.js"
 import { validateConfiguration } from "../../src/internal/configuration.js"
 import { EventBus } from "../../src/internal/events.js"
 import { eventDispatchTypes, type MappedEvent } from "../../src/internal/gateway/event-dispatches.js"
-import { Opcode } from "../../src/internal/protocol/gateway.js"
+import { IdentifyFlag, Opcode } from "../../src/internal/protocol/gateway.js"
 import { describeBothApis, setup, type FixtureClientOptions } from "../support/both-apis.js"
 import { sdkClock, type SdkClock } from "../support/client-clock.js"
 import { startGatewayServer, type GatewayServer } from "../support/gateway-server.js"
@@ -71,7 +71,7 @@ describeBothApis("Identify fields", (mode) => {
         )
         const presence = { status: "idle", afk: false, mobile: false, custom_status: { text: "Busy" } }
         expect(identifies(server)).toEqual([
-            expect.objectContaining({ ignored_events: ["TYPING_START", "PRESENCE_UPDATE"], flags: 2, presence }),
+            expect.objectContaining({ ignored_events: ["TYPING_START", "PRESENCE_UPDATE"], flags: 18, presence }),
         ])
         // Fluxer may prefer the saved account status to an Identify presence, so READY is followed by an update
         await vi.waitFor(() =>
@@ -79,10 +79,28 @@ describeBothApis("Identify fields", (mode) => {
         )
     })
 
-    test("omits every optional field by default", async () => {
+    test("sends STAGE_CHANNELS by default and omits ignored_events and presence", async () => {
         const { server } = await start({}, mode)
         const [identify] = identifies(server)
-        expect(Object.keys(identify!).sort()).toEqual(["properties", "token"])
+        expect(Object.keys(identify!).sort()).toEqual(["flags", "properties", "token"])
+        expect(identify!.flags).toBe(IdentifyFlag.stageChannels)
+        expect(identify!.flags).toBe(16)
+    })
+
+    test("always sets STAGE_CHANNELS in Identify flags and combines it with DEBOUNCE_MESSAGE_REACTIONS when enabled", async () => {
+        const defaultRun = await start({}, mode)
+        const [defaultIdentify] = identifies(defaultRun.server)
+        expect(defaultIdentify!.flags).toBe(1 << 4)
+        expect(defaultIdentify!.flags).toBe(IdentifyFlag.stageChannels)
+
+        const disabledRun = await start({ gateway: { flags: { debounceMessageReactions: false } } }, mode)
+        const [disabledIdentify] = identifies(disabledRun.server)
+        expect(disabledIdentify!.flags).toBe(1 << 4)
+
+        const enabledRun = await start({ gateway: { flags: { debounceMessageReactions: true } } }, mode)
+        const [enabledIdentify] = identifies(enabledRun.server)
+        expect(enabledIdentify!.flags).toBe((1 << 4) | (1 << 1))
+        expect(enabledIdentify!.flags).toBe(IdentifyFlag.stageChannels | IdentifyFlag.debounceMessageReactions)
     })
 
     test("carries the latest presence.set intent in a later new session", async () => {

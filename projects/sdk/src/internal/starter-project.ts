@@ -1,10 +1,10 @@
 /**
- * Writes a ready-to-run starter bot project for `fluxerly init`, in JavaScript, TypeScript or TypeScript with the
- * native Effect API.
+ * Writes a ready-to-run starter or example bot project for `fluxerly init`, in JavaScript, TypeScript or TypeScript
+ * with the native Effect API.
  * Invariant: Existing files are never replaced. A conflict writes nothing, and a failed write removes only the files
  * this run created. Two files are no conflict. An existing .env is kept, because it holds the bot's own token, and an
  * existing .gitignore is kept with only its missing starter lines appended, last, after every other file is written.
- * Each bot file is the starter that the package ships in examples/starter
+ * Each bot file comes from the example folder that the package ships in examples/<name>
  */
 
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -14,6 +14,16 @@ import { newAgentsFile, writeAgentsSection, type AgentsPackageManager } from "./
 /** The starters init writes, in the order the prompt offers them */
 export const starterTemplates = ["js", "ts", "effect"] as const
 export type StarterTemplate = (typeof starterTemplates)[number]
+
+/** The shipped example projects init can scaffold */
+export const starterExamples = ["starter", "small-bot", "moderation", "reaction-roles", "tickets", "welcome"] as const
+export type StarterExample = (typeof starterExamples)[number]
+
+/** Optional package manager and example selection for writeStarterProject */
+export interface StarterWriteOptions {
+    readonly manager?: AgentsPackageManager | undefined
+    readonly example?: StarterExample | undefined
+}
 
 /** The lines the starter needs in .gitignore, so the token and the installed packages stay out of version control */
 const ignoredLines = ["node_modules", ".env"]
@@ -26,12 +36,18 @@ export class StarterConflictError extends Error {
     }
 }
 
-// The bot file is the shipped starter in examples/starter, read from the installed package, so init writes the bot that
-// the documentation shows. Each starter exports its options without the token, so its test can run them through
-// createTestBot without a token or a network
+// Each example ships bot.js, bot.ts and bot-effect.ts in examples/<name>, read from the installed package so init
+// writes the same bots the documentation shows. Each bot exports its options without the token, so its test can run
+// them through createTestBot without a token or a network
 const starterBots = { js: "bot.js", ts: "bot.ts", effect: "bot-effect.ts" } satisfies Record<StarterTemplate, string>
-const starterBot = (packageRoot: string, template: StarterTemplate) =>
-    readFileSync(join(packageRoot, "examples/starter", starterBots[template]), "utf8")
+const starterTests = {
+    js: "bot.test.js",
+    ts: "bot.test.ts",
+    effect: "bot-effect.test.ts",
+} satisfies Record<StarterTemplate, string>
+
+const starterBot = (packageRoot: string, example: StarterExample, template: StarterTemplate) =>
+    readFileSync(join(packageRoot, "examples", example, starterBots[template]), "utf8")
 
 const defaultTest = (botFile: string) => `import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -117,31 +133,56 @@ const tsconfig = `${JSON.stringify(
     4,
 )}\n`
 
-/** The files init writes for a template, in the order it reports them */
+function starterTest(packageRoot: string, example: StarterExample, template: StarterTemplate): string {
+    const shippedPath = join(packageRoot, "examples", example, starterTests[template])
+    if (existsSync(shippedPath)) {
+        const source = readFileSync(shippedPath, "utf8")
+        return template === "effect" ? source.replace(/(["'])\.\/bot-effect\.ts\1/g, "$1./bot.ts$1") : source
+    }
+    if (template === "js") return defaultTest("bot.js")
+    return template === "ts" ? defaultTest("bot.ts") : effectTest
+}
+
+const exampleEnvLines: Readonly<Record<StarterExample, readonly string[]>> = {
+    starter: ["FLUXER_BOT_TOKEN="],
+    "small-bot": ["FLUXER_BOT_TOKEN=", "# WELCOME_CHANNEL_ID="],
+    moderation: ["FLUXER_BOT_TOKEN="],
+    tickets: ["FLUXER_BOT_TOKEN=", "TICKET_CATEGORY_ID=", "TICKET_STAFF_ROLE_ID="],
+    welcome: ["FLUXER_BOT_TOKEN=", "WELCOME_CHANNEL_ID=", "# WELCOME_ROLE_ID="],
+    "reaction-roles": ["FLUXER_BOT_TOKEN=", "ROLE_CHANNEL_ID=", "ROLE_MESSAGE_ID=", "ROLE_ID=", "# ROLE_EMOJI=✅"],
+}
+
+function starterEnvTemplate(example: StarterExample): string {
+    return `${exampleEnvLines[example].join("\n")}\n`
+}
+
+/** The files init writes for a template and example, in the order it reports them */
 function starterFiles(
     project: string,
     packageRoot: string,
     template: StarterTemplate,
-    manager: AgentsPackageManager | undefined,
+    options: { readonly manager: AgentsPackageManager | undefined; readonly example: StarterExample },
 ): ReadonlyMap<string, string> {
+    const { manager, example } = options
+    const envTemplate = starterEnvTemplate(example)
     const shared = (): [string, string][] => [
-        [".env.example", "FLUXER_BOT_TOKEN=\n"],
-        [".env", "FLUXER_BOT_TOKEN=\n"],
+        [".env.example", envTemplate],
+        [".env", envTemplate],
         [".gitignore", `${ignoredLines.join("\n")}\n`],
         ["AGENTS.md", newAgentsFile(project, packageRoot, manager)],
     ]
     if (template === "js")
         return new Map([
             ["package.json", packageJson("bot.js")],
-            ["bot.js", starterBot(packageRoot, template)],
-            ["bot.test.js", defaultTest("bot.js")],
+            ["bot.js", starterBot(packageRoot, example, template)],
+            ["bot.test.js", starterTest(packageRoot, example, template)],
             ...shared(),
         ])
     return new Map([
         ["package.json", packageJson("bot.ts")],
         ["tsconfig.json", tsconfig],
-        ["bot.ts", starterBot(packageRoot, template)],
-        ["bot.test.ts", template === "ts" ? defaultTest("bot.ts") : effectTest],
+        ["bot.ts", starterBot(packageRoot, example, template)],
+        ["bot.test.ts", starterTest(packageRoot, example, template)],
         ...shared(),
     ])
 }
@@ -182,14 +223,16 @@ function addMissingIgnoredLines(file: string): readonly string[] {
     return missing
 }
 
-/** Write a starter project into `project` and report what changed, or throw StarterConflictError */
+/** Write a starter or example project into `project` and report what changed, or throw StarterConflictError */
 export function writeStarterProject(
     project: string,
     packageRoot: string,
     template: StarterTemplate = "js",
-    manager?: AgentsPackageManager,
+    options?: AgentsPackageManager | StarterWriteOptions,
 ): StarterResult {
-    const files = starterFiles(project, packageRoot, template, manager)
+    const manager = typeof options === "string" ? options : options?.manager
+    const example: StarterExample = typeof options === "string" ? "starter" : (options?.example ?? "starter")
+    const files = starterFiles(project, packageRoot, template, { manager, example })
     const conflicts = [...files.keys()].filter(
         (name) => name !== ".env" && name !== ".gitignore" && name !== "AGENTS.md" && existsSync(join(project, name)),
     )

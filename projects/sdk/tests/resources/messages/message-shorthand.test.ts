@@ -138,6 +138,11 @@ test("MessageType names the type numbers Fluxer reports, and both APIs export th
         ThreadCreated: 18,
         Reply: 19,
         ThreadStarterMessage: 21,
+        StageStart: 27,
+        StageEnd: 28,
+        StageSpeaker: 29,
+        StageRaiseHand: 30,
+        StageTopic: 31,
     })
     expect(NativeMessageType).toBe(MessageType)
 })

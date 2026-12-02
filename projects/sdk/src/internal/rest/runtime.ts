@@ -1,6 +1,7 @@
 /**
  * Shared REST owner runtime state, built-request contract, response decoding primitives and budget validation helpers
  */
+import type * as Context from "effect/Context"
 import type * as Deferred from "effect/Deferred"
 import type * as Effect from "effect/Effect"
 import type { RequestOptions } from "#sdk/client"
@@ -21,6 +22,7 @@ import { RestAdmission, type RateLimitHold } from "./admission.js"
 import type { Request } from "./attempt.js"
 import { localInputFailure, RestFailure } from "./classify.js"
 import { UnobservedDownloadDefects, type AttachmentDownloadSource } from "./download.js"
+import { onCoordinatorUnavailable } from "./http-coordinator.js"
 import { defaultRestConfiguration, type RestConfiguration } from "./options.js"
 
 /** Least time between two rest.busy Warn records of one client */
@@ -90,6 +92,10 @@ export class RestRuntime<M extends MessageCore> {
 
     /** Logical time of the last rest.busy Warn, repeated at most once per busyWarnIntervalMs */
     #busyWarnedAt: number | undefined
+    /** Logical time of the last ratelimit.coordinatorUnavailable Warn, repeated at most once per busyWarnIntervalMs */
+    #coordinatorWarnedAt: number | undefined
+    /** Detach callback for built-in HTTP coordinator fail-open notifications */
+    #detachCoordinator: (() => void) | undefined
     /** Monotonic per-client request identifier for correlating REST attempts, retries, rate limits and payloads */
     #requestSequence = 0
     /** Logical time of the last ratelimit.queueHeld record per reason, repeated at most once per busyWarnIntervalMs */
@@ -119,6 +125,37 @@ export class RestRuntime<M extends MessageCore> {
         this.logging = options.logging
         this.resolveInstance = options.resolveInstance
         this.uploadMaxBytesOption = options.uploadMaxBytesOption ?? "uploads.maxBytes"
+        if (this.settings.rateLimitCoordinator !== undefined) {
+            this.#detachCoordinator = onCoordinatorUnavailable(this.settings.rateLimitCoordinator, (error) =>
+                this.coordinatorUnavailable(error),
+            )
+        }
+    }
+
+    /** Detach any fail-open listener attached to the configured rate-limit coordinator */
+    detachCoordinator(): void {
+        this.#detachCoordinator?.()
+        this.#detachCoordinator = undefined
+    }
+
+    /** Warn at most once a minute when the configured rate-limit coordinator fails or times out */
+    coordinatorUnavailable(error: unknown, context?: Context.Context<never>): void {
+        if (this.closed) return
+        const now = this.logical.now()
+        if (this.#coordinatorWarnedAt !== undefined && now - this.#coordinatorWarnedAt < busyWarnIntervalMs) return
+        this.#coordinatorWarnedAt = now
+        this.logging?.log(
+            {
+                level: "warn",
+                category: "ratelimit",
+                code: "ratelimit.coordinatorUnavailable",
+                message:
+                    "The REST rate-limit coordinator failed or timed out, so this client falls back to local rate-limit pacing. Further failures within a minute are not logged",
+                error,
+                origin: "application",
+            },
+            context,
+        )
     }
 
     /** Return the next monotonic per-client REST request identifier */

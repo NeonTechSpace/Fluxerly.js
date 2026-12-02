@@ -109,7 +109,7 @@ export interface SupervisorIdentifyOptions {
  * Use it when separate processes are needed. A client can own multiple shards without a supervisor.
  * Each child module must call supervisor.child.run from its chosen public entry point.
  * Creation validates and copies the launch settings without starting a process.
- * Default-API creation runs immediately. Native creation copies settings when its Effect runs.
+ * Default-API creation runs immediately. Native creation copies settings when its Effect runs
  *
  * Choose the child processes with exactly one of assignments, processes or shardsPerProcess.
  * With processes, the supervisor divides shards into contiguous blocks whose sizes differ by at most one. With
@@ -119,7 +119,7 @@ export interface SupervisorIdentifyOptions {
  * number of communities the bot is in. Communities are what the API calls guilds.
  * Assignments stay fixed across replacements. Without an identify coordinator, this supervisor does not coordinate other parents.
  * Its children share a global rate-limit pause and the count of member requests through it, while per-route REST rate
- * limits stay per child
+ * limits stay per child unless a shared rest.rateLimitCoordinator is configured
  *
  * @category Sharding and supervision
  */
@@ -173,6 +173,12 @@ export interface SupervisorOptions {
      * @defaultValue 5000
      */
     readonly diagnosticsIntervalMs?: number
+    /** Maximum milliseconds a running child may go without sending a diagnostics snapshot before the supervisor logs
+     * supervisor.watchdogTimeout and stops it for restart, or false to disable the watchdog.
+     * When set to a number, it must be an integer at least twice diagnosticsIntervalMs and no greater than 2,147,483,647
+     * @defaultValue false
+     */
+    readonly watchdogMs?: number | false
     /** Time allowed for each child to receive its assignment and finish configure, in milliseconds, including replacement children.
      * This does not wait for the gateway READY event that establishes a connected session.
      * The parent's Identify queue counts against each child's connection.startupTimeoutMs instead. With many shards, set it in the child's clientOptions to at least 55,000 ms, which covers Fluxer's 25-second session start, plus the total shard count times identify.minimumSpacingMs.
@@ -411,6 +417,201 @@ const supervisorFailures: Record<SupervisorError["reason"], { readonly text: str
         text: "could not count the bot's communities to size its shard plan",
         hint: 'Read the cause. Check that the supervisor option token is the bot token, or set totalShards to a number instead of "auto"',
     },
+}
+
+/**
+ * Settings for one supervisor inter-process request or broadcast
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorIpcOptions {
+    /** Maximum wait in milliseconds for the IPC response, an integer from 1 through 2,147,483,647
+     * @defaultValue 10000
+     */
+    readonly timeoutMs?: number
+}
+
+/**
+ * Handler registered on a supervised child to answer parent or cross-shard IPC requests for one topic
+ *
+ * @category Sharding and supervision
+ */
+export type SupervisorIpcHandler<Payload = unknown, Response = unknown> = (
+    payload: Payload,
+) => Response | Promise<Response>
+
+/**
+ * Outcome for one running child from a supervisor IPC broadcast.
+ * Failures in one child settle only its entry without failing sibling entries or stopping the supervisor
+ *
+ * @category Sharding and supervision
+ */
+export type SupervisorBroadcastEntry<T = unknown> =
+    | {
+          /** Stable identifier of the child that answered */
+          readonly childId: string
+          /** Indicates the child handler completed with a JSON response */
+          readonly ok: true
+          /** Decoded JSON response returned by the child handler */
+          readonly value: T
+      }
+    | {
+          /** Stable identifier of the child whose IPC call failed */
+          readonly childId: string
+          /** Indicates the child IPC call failed */
+          readonly ok: false
+          /** Typed IPC failure for this child */
+          readonly error: SupervisorIpcError
+      }
+
+/**
+ * Settings for restarting one supervised child process without spending its crash-restart budget
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorRestartChildOptions {
+    /** Whether to wait until the replacement child reports gateway state Connected in addition to finishing configure
+     * @defaultValue true
+     */
+    readonly waitForReady?: boolean
+    /** Maximum milliseconds to wait for the replacement child to become ready, an integer from 1 through 2,147,483,647.
+     * Defaults to the supervisor's startupTimeoutMs
+     */
+    readonly timeoutMs?: number
+}
+
+/**
+ * Settings for restarting every supervised child in controlled waves
+ *
+ * @category Sharding and supervision
+ */
+export interface SupervisorRollingRestartOptions {
+    /** Maximum number of child processes restarted at the same time in one wave, a positive safe integer
+     * @defaultValue 1
+     */
+    readonly maxUnavailable?: number
+    /** Wait in milliseconds between completed waves, an integer from 0 through 2,147,483,647
+     * @defaultValue 0
+     */
+    readonly delayBetweenMs?: number
+    /** Whether each replacement child must report gateway state Connected before the wave completes
+     * @defaultValue true
+     */
+    readonly waitForReady?: boolean
+    /** Maximum milliseconds to wait for each child replacement to become ready, an integer from 1 through 2,147,483,647.
+     * Defaults to the supervisor's startupTimeoutMs
+     */
+    readonly timeoutMs?: number
+}
+
+/**
+ * Why a supervisor inter-process request or broadcast failed
+ *
+ * @category Errors
+ */
+export type SupervisorIpcReason =
+    "input" | "notOwned" | "notReady" | "timeout" | "handlerFailed" | "disconnected" | "payloadTooLarge"
+
+/**
+ * Sanitized summary of an error thrown or rejected by a child IPC handler
+ *
+ * @category Errors
+ */
+export interface SupervisorIpcRemoteError {
+    /** Masked error name reported by the child handler */
+    readonly name: string
+    /** Masked error message reported by the child handler */
+    readonly message: string
+    /** Optional safe error code reported by the child handler */
+    readonly code?: string
+}
+
+/** Readable text and next step for each SupervisorIpcError reason */
+const supervisorIpcFailures: Record<SupervisorIpcReason, { readonly text: string; readonly hint: string }> = {
+    input: {
+        text: "The supervisor IPC request input is invalid",
+        hint: "Pass a non-blank topic of at most 128 characters, a JSON-serializable payload, valid options and a decimal community ID for guild requests",
+    },
+    notOwned: {
+        text: "No supervisor child owns the shard for the requested community",
+        hint: "Check that the supervisor shard plan assigns the community's shard",
+    },
+    notReady: {
+        text: "The owning supervisor child is not ready to handle IPC requests",
+        hint: "Wait for the supervisor and owning child to be running before sending IPC requests",
+    },
+    timeout: {
+        text: "The supervisor IPC request timed out before the child answered",
+        hint: "Make the child IPC handler finish sooner, or raise timeoutMs",
+    },
+    handlerFailed: {
+        text: "The child IPC handler failed",
+        hint: "Handle expected errors inside the registered child IPC handler",
+    },
+    disconnected: {
+        text: "The supervisor IPC channel disconnected before the request completed",
+        hint: "Keep the supervisor and child running, and retry after a child replacement if needed",
+    },
+    payloadTooLarge: {
+        text: "The supervisor IPC payload or response exceeded the 262,144-byte JSON size limit",
+        hint: "Send smaller JSON payloads and return compact responses from IPC handlers",
+    },
+}
+
+/**
+ * Failure of a typed JSON inter-process request or broadcast between a supervisor parent and its children.
+ * Includes the failure reason, topic, child identifier when scoped to one child, and sanitized remote error details
+ * when a child handler failed
+ *
+ * @category Errors
+ */
+export class SupervisorIpcError extends FluxerlyError {
+    /** Discriminator for this SDK failure */
+    readonly _tag = "SupervisorIpcError"
+    /** Topic of the IPC request when available, otherwise null */
+    readonly topic: string | null
+    /** Child identifier when the failure belongs to one child, otherwise null */
+    readonly childId: string | null
+    /** Sanitized summary of the child handler failure for reason handlerFailed, otherwise null */
+    readonly remoteError: SupervisorIpcRemoteError | null
+
+    /** Construct a supervisor IPC failure from its reason and optional safe context */
+    constructor(
+        /** Category of the IPC failure */
+        readonly reason: SupervisorIpcReason,
+        /** Optional topic, child identifier, explanation, sanitized remote error and cause */
+        options?: {
+            readonly topic?: string | null | undefined
+            readonly childId?: string | null | undefined
+            readonly detail?: string | undefined
+            readonly remoteError?: SupervisorIpcRemoteError | null | undefined
+            readonly cause?: unknown
+        },
+    ) {
+        const topic = options?.topic ?? null
+        const childId = options?.childId ?? null
+        const remoteError = options?.remoteError
+            ? Object.freeze({
+                  name: options.remoteError.name,
+                  message: options.remoteError.message,
+                  ...(options.remoteError.code === undefined ? {} : { code: options.remoteError.code }),
+              })
+            : null
+        const fallback =
+            reason === "handlerFailed" && remoteError !== null
+                ? `The child IPC handler failed with ${remoteError.name} (${remoteError.message})`
+                : supervisorIpcFailures[reason].text
+        super(options?.detail ?? fallback, {
+            code: `supervisor.ipc.${reason}`,
+            hint: supervisorIpcFailures[reason].hint,
+            cause: options?.cause,
+            details: operationDetails({ reason, topic, childId, remoteError }),
+        })
+        this.topic = topic
+        this.childId = childId
+        this.remoteError = remoteError
+        this.name = this._tag
+    }
 }
 
 /**

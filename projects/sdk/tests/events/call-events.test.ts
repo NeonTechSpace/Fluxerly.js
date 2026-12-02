@@ -72,6 +72,7 @@ const voiceState = (userId: string) => ({
     isSelfDeafened: false,
     isMobile: false,
     isSuppressed: false,
+    requestToSpeakTimestamp: null,
     isSelfVideoOn: false,
     isSelfStreaming: false,
     isE2eeCapable: true,

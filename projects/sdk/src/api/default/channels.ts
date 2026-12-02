@@ -138,6 +138,17 @@ export interface Channels {
         options?: RequestOptions,
     ): ResultAsync<GuildChannel, ChannelOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Return a community channel from the enabled channel cache when present, or fetch it remotely while coalescing
+     * concurrent misses for the same channelId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetch(
+        channelId: string,
+        options?: RequestOptions,
+    ): ResultAsync<GuildChannel, ChannelOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Fetch the community channels currently visible to the bot, without pagination.
      * The returned list is a point-in-time snapshot, not a subscription or completeness guarantee.
      * It never includes threads, which Fluxer lists separately: Use threads.fetchActive for the active ones.

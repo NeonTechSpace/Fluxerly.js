@@ -7,15 +7,23 @@ import inventory from "@content/guides/meta.json"
 import { featurePages } from "./links"
 import { siteOrigin } from "./site-address.mjs"
 import { titleCase } from "./title-case"
-import { model } from "./reference"
-import { checkedText, referenceText as condensedText, referenceTextProblems, tasksMarkdown as tasksText } from "./reference-text.ts"
+import { codes, model } from "./reference"
+import { endpoints } from "./endpoints"
+import {
+    checkedText,
+    codesMarkdown as codesText,
+    endpointsMarkdown as endpointsText,
+    referenceText as condensedText,
+    referenceTextProblems,
+    tasksMarkdown as tasksText,
+} from "./reference-text.ts"
 
 const raw = import.meta.glob<string>("@content/guides/*.md", { query: "?raw", import: "default", eager: true })
 export const site = siteOrigin
 const base = import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"
 const version = process.env.DOCS_VERSION ?? (JSON.parse(readFileSync("../sdk/package.json", "utf8")) as { version: string }).version
 const packageSpec = process.env.DOCS_PACKAGE_SPEC ?? "@neontechspace/fluxerly"
-const about = `Fluxerly.js is a Fluxer-native bot SDK for JavaScript, TypeScript and Effect. Requires Node.js 26.13 or newer, ESM and TypeScript 7\n\nVoice: Gateway signaling works today through \`client.voice\` (\`join\`, \`leave\`, \`updateState\`) with typed \`voiceServerUpdate\`, \`voiceSignal\`, \`voiceStateUpdate\` and \`gatewayError\` events, alongside member voice controls and voice notes. Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer, and bots needing live media today can pass \`voiceServerUpdate\` credentials directly to their own media client\n\nThese files describe SDK version ${version}`
+const about = `Fluxerly.js is a Fluxer-native bot SDK for JavaScript, TypeScript and Effect. Requires Node.js 26.13 or newer, ESM and TypeScript 7\n\nVoice: Gateway signaling works today through \`client.voice\` (\`join\`, \`joinAndWait\`, \`leave\`, \`updateState\`) with opt-in \`cache.voiceStates\`, guild voice-state REST helpers, \`client.stages\` and typed \`voiceServerUpdate\`, \`voiceSignal\`, \`voiceStateUpdate\` and \`gatewayError\` events, alongside member voice controls and voice notes. Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer, and bots needing live media today can pass \`voiceServerUpdate\` credentials directly to their own media client\n\nThese files describe SDK version ${version}`
 
 export const guides = Object.entries(raw)
     .map(([path, source]) => ({
@@ -33,6 +41,10 @@ const guideSlugs = new Set(guides.map((guide) => guide.slug))
 // Text is read away from the site, so every link is a full address in this version. A guide's link goes to its Markdown, which keeps a reader in text
 const absolute = (url: string) => `${site}${url.replace(/^\/docs\//, base)}`
 function linkOf(url: string): string {
+    const codesMatch = /^\/docs\/codes\/(#.*)?$/.exec(url)
+    if (codesMatch) return `${site}${base}codes.md${codesMatch[1] ?? ""}`
+    const endpointsMatch = /^\/docs\/api\/endpoints\/(#.*)?$/.exec(url)
+    if (endpointsMatch) return `${site}${base}api/endpoints.md${endpointsMatch[1] ?? ""}`
     const match = /^\/docs\/(?:([\w-]+)\/)?(#.*)?$/.exec(url)
     const slug = match?.[1] ?? "index"
     return match && guideSlugs.has(slug) ? `${site}${base}${slug}.md${match[2] ?? ""}` : absolute(url)
@@ -44,8 +56,8 @@ export const guideMarkdown = (source: string) => guideAsMarkdown(source).replace
 export const singleGuideMarkdown = (source: string) => guideMarkdown(source).replace(/^(?:# .*\n\n)?/, (title) => `${title}This guide describes SDK version ${version}\n\n`)
 
 const entryOf = (item: string | { title: string; href: string }) => {
-    // The docs menu links this index itself, which the index doesn't list
-    if (typeof item !== "string" && item.href === "/docs/llms.txt") return undefined
+    // The docs menu links this index itself and the codes reference, which the Reference section lists with its description
+    if (typeof item !== "string" && (item.href === "/docs/llms.txt" || item.href === "/docs/codes/")) return undefined
     if (typeof item !== "string") return `- [${item.title}](${linkOf(item.href)})`
     const guide = guides.find((candidate) => candidate.slug === item)
     if (!guide) return undefined
@@ -77,7 +89,7 @@ export function indexText(): string {
         ...startHere,
         ...features,
         ...groups,
-        `## Reference\n\n- [Client methods by task, JavaScript & TypeScript](${site}${base}api/tasks-js.md)\n- [Client methods by task, Effect API](${site}${base}api/tasks-effect.md)\n- [Every client method by task](${site}${base}api/tasks.md)\n- [The whole reference, condensed](${site}${base}llms-reference.txt): Every export with its signatures and members`,
+        `## Reference\n\n- [Client methods by task, JavaScript & TypeScript](${site}${base}api/tasks-js.md)\n- [Client methods by task, Effect API](${site}${base}api/tasks-effect.md)\n- [Every client method by task](${site}${base}api/tasks.md)\n- [Fluxer endpoints](${site}${base}api/endpoints.md): Every bot HTTP route mapped to its Fluxerly method or fallback\n- [Error and log codes](${site}${base}codes.md): Every SDK error code, operation reason and log record code\n- [The whole reference, condensed](${site}${base}llms-reference.txt): Every export with its signatures and members`,
         ...(versions.length ? [`## Other versions\n\n${versions.join("\n")}`] : []),
         `## Optional\n\n- [All guides in one file](${site}${base}llms-full.txt)`,
     ]
@@ -102,3 +114,7 @@ export const tasksMarkdownFor = (key: string) => {
 }
 
 export const referenceText = () => checkedText(condensedText(model.entries, { about, absolute }), referenceTextProblems(model.entries))
+
+export const codesMarkdown = () => codesText(codes, { about, absolute })
+
+export const endpointsMarkdown = () => endpointsText(endpoints, { about, absolute })

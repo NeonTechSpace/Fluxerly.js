@@ -1,9 +1,11 @@
 import {
     type GuildCreate,
     createClient,
+    defineBot,
     runBot,
     ConfigurationError,
     guards,
+    errors,
     type BotOptions,
     type BotEvents,
     type BotEventContext,
@@ -15,21 +17,41 @@ import {
     type ColorInput,
     type RgbColor,
     type PermissionBitInspection,
+    type PermissionName,
     type TextSplitOptions,
     type TextTruncateOptions,
     hierarchy,
     ChannelType,
     Permissions,
     MessageFlags,
+    StagePrivacyLevel,
+    UserFlags,
+    GuildDisabledOperations,
     EmbedBuilder,
     builders,
     commands,
     supervisor,
+    createRateLimitCoordinatorServer,
+    createHttpRateLimitCoordinator,
+    createFileCacheSnapshotStore,
     type ForwardMessageInput,
     type MessageSnapshot,
+    type User,
     type UserProfile,
+    type Guild,
+    type GuildRole,
     type GuildChannel,
     type GuildAnnouncementChannel,
+    type GuildStageChannel,
+    type StageChannelCreate,
+    type StageInstance,
+    type StageCountsUpdate,
+    type StageVoiceStatesSync,
+    type VoiceJoinQueued,
+    type ForumUnreads,
+    type GuildSubscriptionsInput,
+    type RtcRegion,
+    type VoiceServerUpdate,
     type ChannelFollowInput,
     type FollowedChannel,
     type ChannelFollowerStats,
@@ -67,22 +89,33 @@ import {
     type CacheEntriesOptions,
     type CachedResources,
     type CacheKind,
+    type CacheSnapshot,
+    type CacheSnapshotImportReport,
+    type CacheSnapshotStore,
     type ClientDiagnostics,
     type MessageCacheOptions,
     type MessageCacheSettings,
     type Collector,
     type CollectorOptions,
     type CollectorResult,
+    type CooldownStore,
+    type EventSubscriptionWithContext,
+    type EventWithContext,
     type MemberReference,
     type VoiceConnectionReference,
     type VoiceState,
     type VoiceStateSnapshot,
     type RoleHierarchyInput,
+    type InstanceLimits,
+    type InstanceLimitRule,
     type InstanceOptions,
     type ResolvedInstance,
     type AttachmentFileSource,
     type AttachmentInput,
     type AttachmentStreamSource,
+    type RateLimitCoordinator,
+    type RateLimitCoordinatorServer,
+    type SupervisorBroadcastEntry,
     type SupervisorOptions,
     type PrefixCommandMetadata,
     type CommandHelpOptions,
@@ -872,17 +905,17 @@ export async function searchIndexedMessages(
     if (page.isErr()) return undefined
     const observed: MessageSearchPage = page.value
     if (observed.indexing) return observed
-    const filters: Omit<MessageSearchQuery, "limit" | "page"> = { content: "todo" }
+    const filters: Omit<MessageSearchQuery, "cursor" | "limit" | "page"> = { content: "todo" }
     const limits: MessageSearchIterationLimits = { maxItems: 100, pageSize: 25 }
     for await (const result of client.messages.iterateSearch(context, filters, limits)) {
         if (result.isErr()) break
         const message: Message = result.value
         void message.id
     }
+    const cursorPage = client.messages.search(context, { cursor: ["opaque"] })
+    void cursorPage
     // @ts-expect-error Search context requires a decimal guild or channel ID
     client.messages.search({})
-    // @ts-expect-error The provider does not honor search cursors
-    client.messages.search(context, { cursor: ["opaque"] })
     // @ts-expect-error Iterator filters cannot set their own page
     client.messages.iterateSearch(context, { page: 2 }, { maxItems: 1 })
     // @ts-expect-error Iterator filters cannot replay a provider cursor
@@ -1243,4 +1276,277 @@ export function crosspostSourceTypes(source: CrosspostSource) {
     guild.approximateMemberCount = 0
     void invalidFeature
     return { withArtwork, futureFeature, counts, description, artwork, features, discoverable }
+}
+
+/** Packed declaration coverage for stage channels, stage instances, stage events and voice signaling/state workflows */
+export async function stageAndVoiceWorkflows(
+    client: Client,
+    guildId: string,
+    channelId: string,
+    target: MemberReference,
+    channel: GuildChannel,
+) {
+    if (channel.type === ChannelType.Stage) {
+        const stageChannel: GuildStageChannel = channel
+        const region: string | null | undefined = stageChannel.rtcRegion
+        void region
+    }
+    const createInput: StageChannelCreate = { type: ChannelType.Stage, name: "town-hall", bitrate: 64_000 }
+    await client.channels.create(guildId, createInput)
+    const requestToSpeak: bigint = Permissions.RequestToSpeak
+    const started = await client.stages.create({
+        channelId,
+        topic: "Community Q&A",
+        privacyLevel: StagePrivacyLevel.GuildOnly,
+        sendStartNotification: false,
+    })
+    const fetched = await client.stages.fetch(channelId)
+    const updated = await client.stages.edit(channelId, { topic: "Updated topic" })
+    const ended = await client.stages.delete(channelId, { disconnectAll: true, auditReason: "Stage finished" })
+
+    const stageEvents = [
+        client.on("stageInstanceCreate", (instance) => {
+            const live: StageInstance = instance
+            void live.topic
+        }),
+        client.on("stageInstanceUpdate", (instance) => void instance.privacyLevel),
+        client.on("stageInstanceDelete", (instance) => void instance.id),
+        client.on("stageCountsUpdate", (counts) => {
+            const update: StageCountsUpdate = counts
+            void [update.speakerCount, update.listenerCount, update.requestCount, update.videoEnabled]
+        }),
+        client.on("stageVoiceStatesSync", (sync) => {
+            const synced: StageVoiceStatesSync = sync
+            void synced.voiceStates
+        }),
+        client.on("voiceJoinQueued", (queued) => {
+            const notice: VoiceJoinQueued = queued
+            void notice.retryAfterMs
+        }),
+    ]
+
+    const regions: readonly RtcRegion[] = client.voice.getRegions()
+    const cachedState: VoiceState | undefined = client.voice.getState(guildId, "conn-1")
+    const guildStates: readonly VoiceState[] = client.voice.getGuildStates(guildId)
+    const channelStates: readonly VoiceState[] = client.voice.getChannelStates(guildId, channelId)
+    const userStates: readonly VoiceState[] = client.voice.getUserStates(guildId, target.userId)
+    const grant = await client.voice.joinAndWait({ guildId, channelId, selfDeaf: true }, { timeoutMs: 10_000 })
+    if (grant.isOk()) {
+        const server: VoiceServerUpdate = grant.value
+        void server.endpoint
+    }
+    const selfState = await client.voice.fetchSelfState(guildId)
+    const updateSelf = await client.voice.updateSelfState(guildId, {
+        channelId,
+        suppress: false,
+        requestToSpeakTimestamp: null,
+    })
+    const userState = await client.voice.fetchUserState(target)
+    const updateUser = await client.voice.updateUserState(target, { channelId, suppress: true })
+    return {
+        requestToSpeak,
+        started,
+        fetched,
+        updated,
+        ended,
+        stageEvents,
+        regions,
+        cachedState,
+        guildStates,
+        channelStates,
+        userStates,
+        selfState,
+        updateSelf,
+        userState,
+        updateUser,
+    }
+}
+
+/** Packed declaration coverage for ResolvedInstance version/limits, OAuth call/reads/prompt, op28/op14 and flags */
+export async function parityInstanceOAuthGatewayAndFlags(
+    client: Client,
+    oauthClient: OAuthClient,
+    user: User,
+    guild: Guild,
+) {
+    const resolved = await client.instance.resolve()
+    if (resolved.isOk()) {
+        const version: string | null = resolved.value.version
+        const limits: InstanceLimits | null = resolved.value.limits
+        const rule: InstanceLimitRule | undefined = limits?.rules[0]
+        void [version, limits?.defaultsHash, rule?.overrides]
+    }
+    const pkce = oauth.createPkce()
+    const authUrl = await oauthClient.authorizationUrl({
+        redirectUri: "https://app.example.test/callback",
+        scopes: [OAuthScopes.Identify, OAuthScopes.Guilds],
+        state: oauth.createState(),
+        codeChallenge: pkce.challenge,
+        prompt: "none",
+    })
+    const calledMe = await oauthClient.call("delegated-token", "GET /users/@me")
+    const calledGuild = await oauthClient.call("delegated-token", "GET /guilds/{guild_id}", {
+        params: { guild_id: "100" },
+    })
+    const oauthUser = await oauthClient.fetchUser("delegated-token")
+    const oauthGuild = await oauthClient.fetchGuild("delegated-token", "100")
+    const oauthRoles = await oauthClient.fetchGuildRoles("delegated-token", "100")
+    if (oauthRoles.isOk()) {
+        const roles: readonly GuildRole[] = oauthRoles.value
+        void roles
+    }
+
+    const forumSub = client.on("forumUnreads", (event) => {
+        const unreads: ForumUnreads = event
+        void unreads.threads[0]?.threadId
+    })
+    const forumRequest = await client.gateway.requestForumUnreads({
+        guildId: "100",
+        channelId: "200",
+        threads: [{ threadId: "300", ackMessageId: "400" }],
+    })
+    const subscriptionsInput: GuildSubscriptionsInput = {
+        "100": {
+            active: true,
+            sync: true,
+            typing: false,
+            memberListChannels: { "200": [[0, 99]] },
+            members: ["300"],
+            focusedChannelId: null,
+            threads: true,
+            threadMemberLists: ["400"],
+            stageAudience: { "500": [[0, 99]] },
+            stageWatch: ["500", "501"],
+        },
+    }
+    const updatedSubs = await client.gateway.updateSubscriptions(subscriptionsInput)
+
+    const isStaff = ((user.flags ?? 0) & UserFlags.Staff) !== 0
+    const sendDisabled = ((guild.disabledOperations ?? 0) & GuildDisabledOperations.SendMessage) !== 0
+    return {
+        authUrl,
+        calledMe,
+        calledGuild,
+        oauthUser,
+        oauthGuild,
+        forumSub,
+        forumRequest,
+        updatedSubs,
+        isStaff,
+        sendDisabled,
+    }
+}
+
+/** Packed declaration coverage for context subscribe, teardown, guard combinators, group hooks, errors, cache snapshots, rate-limit coordinator and supervisor IPC */
+export async function operationalSurfaceTypes(client: Client, entry: string, unknownError: unknown) {
+    const withContext: EventSubscriptionWithContext<"messageCreate"> = client.subscribe("messageCreate", {
+        includeContext: true,
+    })
+    const nextEvent = await withContext.next()
+    if (nextEvent.isOk() && nextEvent.value !== null) {
+        const envelope: EventWithContext<"messageCreate"> = nextEvent.value
+        const epoch: number = envelope.context.sessionEpoch
+        void [envelope.payload.id, epoch]
+    }
+
+    const defined = defineBot({
+        teardown: async (runningClient) => {
+            void runningClient.state
+        },
+    })
+    const botRun = runBot({ token: "fixture-only", processSignals: false, ...defined })
+
+    const sharedCooldowns: CooldownStore = commands.memoryCooldowns({ maxEntries: 50 })
+    const combinedGuard = guards.all([
+        guards.guildOnly(),
+        guards.any([guards.channelOnly("20"), guards.channelOnly(["21", "22"])], { deny: "Wrong channel" }),
+        guards.not(guards.channelOnly("99"), { deny: "Blocked channel" }),
+    ])
+    const router = commands
+        .create({ prefix: "!", cooldownStore: sharedCooldowns })
+        .registerGroup({
+            name: "mod",
+            guard: combinedGuard,
+            cooldown: { durationMs: 5_000, per: "user", store: sharedCooldowns },
+        })
+        .register({ name: "check", execute: ({ reply }) => reply("ok") }, { group: ["mod"] })
+
+    const requiredPerms: readonly PermissionName[] | undefined = errors.requiredPermissions(unknownError)
+    const httpStatus: number | undefined = errors.status(unknownError)
+    const missingStage: boolean = errors.isNotFound(unknownError, "stageInstance")
+    const missingVoice: boolean = errors.isNotFound(unknownError, "voiceState")
+
+    const coordinatorServer: RateLimitCoordinatorServer = createRateLimitCoordinatorServer({
+        host: "127.0.0.1",
+        port: 0,
+        authToken: "secret",
+    })
+    const coordinator: RateLimitCoordinator = createHttpRateLimitCoordinator({
+        url: "http://127.0.0.1:8080",
+        authToken: "secret",
+        timeoutMs: 250,
+    })
+    const snapshotStore: CacheSnapshotStore = createFileCacheSnapshotStore("/tmp/fluxerly-cache-snapshots")
+    const coordinatedClient = createClient({
+        token: "fixture-only",
+        rest: { rateLimitCoordinator: coordinator, coordinatorTimeoutMs: 250 },
+        cache: {
+            guilds: true,
+            voiceStates: true,
+            snapshotStore: { store: snapshotStore, hydrateOnConnect: true, persistOnShutdown: true },
+        },
+    })
+    const exported: CacheSnapshot = coordinatedClient.cache.exportSnapshot()
+    const imported: CacheSnapshotImportReport = coordinatedClient.cache.importSnapshot(exported, {
+        maxAgeMs: 60_000,
+        overwriteExisting: false,
+    })
+
+    const managed = supervisor.create({
+        entry,
+        totalShards: 2,
+        processes: 2,
+        watchdogMs: 30_000,
+    })
+    const broadcastResult = await managed.broadcast<{ readonly ok: boolean }>(
+        "health",
+        { ping: 1 },
+        { timeoutMs: 5_000 },
+    )
+    if (broadcastResult.isOk()) {
+        const entryResult: SupervisorBroadcastEntry<{ readonly ok: boolean }> | undefined = broadcastResult.value[0]
+        void entryResult?.childId
+    }
+    const routedResult = await managed.requestForGuild<number>("100", "guildCount", undefined, { timeoutMs: 5_000 })
+    const restartedChild = await managed.restartChild("process-0", { waitForReady: true, timeoutMs: 10_000 })
+    const rolled = await managed.rollingRestart({
+        maxUnavailable: 1,
+        delayBetweenMs: 500,
+        waitForReady: true,
+        timeoutMs: 10_000,
+    })
+    const childRun = supervisor.child.run({
+        token: "fixture-only",
+        configure: ({ ipc }) => {
+            const off = ipc.handle<{ readonly ping: number }, { readonly ok: boolean }>("health", () => ({ ok: true }))
+            void ipc.broadcast("health")
+            void ipc.requestForGuild("100", "guildCount")
+            off()
+        },
+    })
+
+    return {
+        botRun,
+        router,
+        requiredPerms,
+        httpStatus,
+        missingStage,
+        missingVoice,
+        coordinatorServer,
+        imported,
+        routedResult,
+        restartedChild,
+        rolled,
+        childRun,
+    }
 }

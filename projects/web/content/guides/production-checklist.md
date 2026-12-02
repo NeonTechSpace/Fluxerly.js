@@ -22,15 +22,18 @@ Explained in: [Returning the Result](/docs/reliability/#return-the-replys-result
 
 ## Running unattended
 
-- Turn on only the caches the bot reads, and size them for its communities
-- Give the process manager a stop timeout of about 30 seconds
-- Restart after a crash with a delay
-- Add a session store, so a quick restart resumes and gets the events it missed
-- Watch the connection and each event subscription the bot cannot work without, which `runBot` already does
+- Turn on only the caches the bot reads, size them for its communities, and use `getOrFetch` or `roles.getAllOrFetch` on hot lookups so concurrent cache misses share one REST request
+- Give the process manager a stop timeout of about 30 seconds, and set `shutdownDrainMs` on `FluxerClient.layer` or `FluxerClient.layerConfig` in Effect apps
+- Restart after a crash with a delay, set `watchdogMs` on multi-process supervisors and set `hungHandlerMs` on handlers that do slow I/O
+- Add a session store and an optional `cache.snapshotStore` so a quick restart resumes missed events with warm caches
+- Coordinate REST rate limits with `rest.rateLimitCoordinator` (such as `createRateLimitCoordinatorServer` and `createHttpRateLimitCoordinator`) whenever multiple hosts share one bot token
+- Consider `gateway: { compress: "zstd-stream" }` on high-traffic shards to shrink gateway bandwidth
+- Watch the connection, event queue depth (`queuedEvents` and `queuedBytes` in `client.diagnostics().events`) and each critical event subscription, which `runBot` already does
 
-Explained in: [Cache settings](/docs/configuration/#cache) · [Shutdown](/docs/deploying/#what-happens-on-shutdown) · [Restart policy](/docs/deploying/#restart-policy) · [Resuming after a restart](/docs/sharding/#resume-after-a-restart) · [Watching the connection](/docs/application-supervision/#watch-the-connection-and-subscription)
+Explained in: [Cache settings](/docs/configuration/#cache) · [Shutdown](/docs/deploying/#what-happens-on-shutdown) · [Restart policy](/docs/deploying/#restart-policy) · [Sharding and supervision](/docs/sharding/#resume-after-a-restart) · [Watching the connection](/docs/application-supervision/#watch-the-connection-and-subscription)
 
 ## Before each deploy
 
 - Run offline setup checks with [`fluxerly doctor --strict`](/docs/cli/#check-setup-offline-with-doctor)
-- Run offline tests, as in [writing a first test](/docs/testing/#write-a-first-test)
+- Run an opt-in read-only credential and shard check with [`fluxerly verify`](/docs/cli/#verify-credentials-on-demand-with-verify) when changing tokens, instances or shard counts
+- Run offline tests, as in [writing a first test](/docs/testing/#write-a-first-test), or rehearse interactive flows with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate)

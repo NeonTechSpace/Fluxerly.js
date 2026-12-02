@@ -225,9 +225,10 @@ export function fallbackOf(operation) {
 
 /** Routes that no SDK method sends, whose general rule above would mislead. Each states its own fallback and what its row says */
 export const routeExceptions = new Map([
-    // The SDK calls these two itself when it sends attachments
+    // The SDK calls these three itself when it sends attachments
     ["POST /channels/{}/attachments", { fallback: "rest", note: "Used automatically when sending attachments. Use client.rest.call for a standalone upload plan" }],
     ["POST /channels/{}/attachments/complete", { fallback: "rest", note: "Used automatically for multipart uploads. Use client.rest.call for a standalone completion" }],
+    ["POST /channels/{}/attachments/abort", { fallback: "rest", note: "Used automatically to clean up failed multipart uploads. Use client.rest.call for a standalone abort" }],
     // fluxer_api/src/api/channel/controllers/MessageInteractionController.ts serves the reaction list at this address and, with
     // pagination details, at /users after it
     ["GET /channels/{}/messages/{}/reactions/{}", { fallback: "rest", note: "An older form of the list client.messages.fetchReactionUsers reads through the newer route" }],
@@ -412,7 +413,7 @@ async function main() {
     const effectGaps = operations.filter((operation) => operation.routes.length && !effect(referencePath(operation.name))).map((operation) => operation.name)
     if (effectGaps.length) throw new Error(`The Effect reference lacks ${effectGaps.join(", ")}`)
 
-    const escapeHatches = new Set(["client.rest.request", "client.rest.call", "OAuthClient.request"])
+    const escapeHatches = new Set(["client.rest.request", "client.rest.call", "OAuthClient.request", "OAuthClient.call"])
     const mapped = operations.filter((operation) => !escapeHatches.has(operation.name))
     const typedRoutes = typedRestRoutes(await readFile(join(sdk, "src/rest-routes.ts"), "utf8"))
     const { map, missingDocs, unknownRoutes } = endpointMap({ kept, docs, operations: mapped, reference, typedRoutes })

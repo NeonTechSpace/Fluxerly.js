@@ -10,7 +10,7 @@ The site's character is not open for restyling without the owner asking:
 - The signal line with its numbered stations
 - The Motion and Still modes, and the one time spotlight on the switch for a first visit
 - The conductor's living face and its black hole, and the icons that move part by part (`scripts/icon-parts/parts.json`)
-- The cyan, violet and gold palette and the Outfit typeface
+- The cyan, violet and gold palette, the Outfit typeface and self-hosted JetBrains Mono (`public/fonts/jetbrains-mono.woff2`)
 
 ## Use the shared values
 
@@ -37,6 +37,8 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 
 ## Before finishing
 
+Run these commands from `projects/web/` (or with `pnpm --filter fluxerly-docs` from [projects/](/projects/)). Rebuild the SDK first with `pnpm --filter @neontechspace/fluxerly build` whenever SDK files changed
+
 | Command | When |
 | --- | --- |
 | `node scripts/checks/look.mjs <path> <out.png> <width>x<height> <selectors>` | After each change, a few seconds, with a site already running at `LOOK_URL` or `http://localhost:4321` |
@@ -44,11 +46,14 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 | `pnpm check:ui` | Once a round of changes is done. Must pass |
 | `pnpm check:ui --quick` | A shorter run on a few screens of each kind, on demand. Nothing runs by itself |
 
-Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs the type check, the tests and every screen side by side
+Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs the type check, the tests and every screen side by side, including the browser `/playground/` and the feature pages (including `/cli/`)
 
 ## Motion
 
-Every page should feel captivating and immersive, the docs calmer, and reading always comes first. Move only transforms and opacity, follow the page's scroll with scroll timelines where possible, and switch everything off under `html[data-still]`. Still stops everything that moves. A fade that only changes opacity in place, such as the mascot's preview sharpening into the full picture, may stay. The `html[data-still]` attribute already counts reduced motion when no choice is saved, and a media query would overrule a visitor's saved choice. Shared effects live in `src/styles/immersion.css`
+- Motion feel: Every page should feel captivating and immersive, with the docs calmer and reading always coming first
+- GPU-friendly animation: Animate only `transform` and `opacity`, following the page's scroll with scroll timelines where possible
+- Still mode: Respect `html[data-still]` instead of `@media (prefers-reduced-motion)`, because `html[data-still]` already accounts for reduced motion when no choice is saved and a media query would overrule a visitor's saved choice. Still stops everything that moves, while a fade that only changes opacity in place, such as the mascot's preview sharpening into the full picture, may stay
+- Shared rules: Keep shared motion effects in `src/styles/immersion.css`
 
 ## Visual changes
 

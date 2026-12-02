@@ -25,7 +25,7 @@ import type { RequestOptions, AuditedRequestOptions, CanManageOptions } from "./
  * Inputs are copied when called.
  * Results are snapshots, not gateway acknowledgement.
  * Role permissions use bigint, which requires explicit conversion before JSON serialization.
- * Every remote role mutation accepts AuditedRequestOptions. The fetchAll and fetchCanManage methods reject auditReason
+ * Every remote role mutation accepts AuditedRequestOptions. The fetchAll, getAllOrFetch and fetchCanManage methods reject auditReason
  *
  * @category Roles and permissions
  */
@@ -79,6 +79,17 @@ export interface Roles {
      * This always reads remotely, without pagination or background refresh
      */
     fetchAll(
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<readonly GuildRole[], GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Return the community's complete cached role list from roles.getAll when known complete, or fetch it remotely
+     * while coalescing concurrent misses for the same guildId onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getAllOrFetch(
         guildId: string,
         options?: RequestOptions,
     ): ResultAsync<readonly GuildRole[], GuildOperationFailure | CancelledError | ConfigurationError>

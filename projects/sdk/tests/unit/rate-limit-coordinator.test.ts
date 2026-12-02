@@ -1,0 +1,565 @@
+import { createServer } from "node:http"
+import { createConnection, type AddressInfo } from "node:net"
+import { afterEach, expect, test, vi } from "vitest"
+import { ConfigurationError } from "../../src/errors.js"
+import { createClient } from "../../src/index.js"
+import { onCoordinatorUnavailable } from "../../src/internal/rest/http-coordinator.js"
+import { restConfiguration } from "../../src/internal/rest/options.js"
+import {
+    createHttpRateLimitCoordinator,
+    createRateLimitCoordinatorServer,
+    type RateLimitCoordinator,
+} from "../../src/rate-limit-coordinator.js"
+import { hostedDiscoveryDocument } from "../support/hosted-discovery.js"
+import { captureLogs } from "../support/log-capture.js"
+import { fixtureHost } from "../support/loopback.js"
+import { expectErr, settle } from "../support/settle.js"
+
+const discoveryUrl = "https://fluxer.com/.well-known/fluxer"
+
+afterEach(() => {
+    vi.restoreAllMocks()
+})
+
+test("restConfiguration validates rateLimitCoordinator and coordinatorTimeoutMs and binds methods immutably", async () => {
+    const missingAcquire = restConfiguration({ rateLimitCoordinator: { report: async () => {} } })
+    expect(missingAcquire).toBeInstanceOf(ConfigurationError)
+    expect((missingAcquire as ConfigurationError).field).toBe("rateLimitCoordinator")
+
+    const missingReport = restConfiguration({ rateLimitCoordinator: { acquire: async () => ({ delayMs: 0 }) } })
+    expect(missingReport).toBeInstanceOf(ConfigurationError)
+    expect((missingReport as ConfigurationError).field).toBe("rateLimitCoordinator")
+
+    for (const bad of [9, 30_001, 1.5, "250", Number.NaN]) {
+        const result = restConfiguration({ coordinatorTimeoutMs: bad })
+        expect(result).toBeInstanceOf(ConfigurationError)
+        expect((result as ConfigurationError).field).toBe("coordinatorTimeoutMs")
+    }
+
+    let originalCalls = 0
+    const mutable = {
+        async acquire() {
+            originalCalls += 1
+            return { delayMs: 0 }
+        },
+        async report() {},
+    }
+    const valid = restConfiguration({ rateLimitCoordinator: mutable, coordinatorTimeoutMs: 500 })
+    expect(valid).not.toBeInstanceOf(ConfigurationError)
+    const config = valid as Exclude<typeof valid, ConfigurationError>
+    expect(config.coordinatorTimeoutMs).toBe(500)
+    // Mutating the caller object after validation does not change the bound coordinator
+    mutable.acquire = async () => ({ delayMs: 9_999 })
+    const grant = await config.rateLimitCoordinator!.acquire(
+        { method: "GET", routeKey: "k", routeTemplate: "/users/:id", provisionalBucket: "p", parameters: {} },
+        new AbortController().signal,
+    )
+    expect(grant).toEqual({ delayMs: 0 })
+    expect(originalCalls).toBe(1)
+})
+
+test("HTTP coordinator server enforces health, timing-safe Bearer auth, JSON validation and body size cap", async () => {
+    const authToken = "sidecar-secret-token-value"
+    await using server = createRateLimitCoordinatorServer({
+        host: await fixtureHost(),
+        authToken,
+        maxBodyBytes: 512,
+    })
+    const url = await server.start()
+    expect(server.url).toBe(url)
+    expect(server.address()).not.toBeNull()
+
+    // Health check works without auth
+    const health = await fetch(`${url}/health`)
+    expect(health.status).toBe(200)
+    expect(await health.json()).toEqual({ ok: true, buckets: 0, globalPauseMs: 0 })
+
+    // Missing, wrong-length and same-length wrong tokens are rejected with 401
+    const sampleAcquire = JSON.stringify({
+        method: "GET",
+        routeKey: "r:1|r:1",
+        routeTemplate: "/channels/:id/messages",
+        provisionalBucket: "r:1",
+        parameters: { channel_id: "77" },
+    })
+    for (const authorization of [undefined, "Bearer short", "Bearer sidecar-secret-token-WRONG", "Basic abc"]) {
+        const res = await fetch(`${url}/v1/acquire`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...(authorization === undefined ? {} : { Authorization: authorization }),
+            },
+            body: sampleAcquire,
+        })
+        expect(res.status).toBe(401)
+    }
+
+    // Valid token + valid payload succeeds
+    const okRes = await fetch(`${url}/v1/acquire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: sampleAcquire,
+    })
+    expect(okRes.status).toBe(200)
+    expect(await okRes.json()).toEqual({ delayMs: 0 })
+
+    // Malformed JSON and extra unknown fields return 400
+    const badJson = await fetch(`${url}/v1/acquire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: "{not-json",
+    })
+    expect(badJson.status).toBe(400)
+
+    const unknownField = await fetch(`${url}/v1/acquire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+            method: "GET",
+            routeKey: "r:1|r:1",
+            routeTemplate: "/channels/:id/messages",
+            provisionalBucket: "r:1",
+            parameters: {},
+            extra: true,
+        }),
+    })
+    expect(unknownField.status).toBe(400)
+
+    // Oversized body returns 413 Payload Too Large
+    const oversized = await fetch(`${url}/v1/acquire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+            method: "GET",
+            routeKey: "r:1|r:1",
+            routeTemplate: `/channels/${"a".repeat(600)}`,
+            provisionalBucket: "r:1",
+            parameters: {},
+        }),
+    })
+    expect(oversized.status).toBe(413)
+
+    // Unknown route returns 404
+    const missing = await fetch(`${url}/v1/unknown`)
+    expect(missing.status).toBe(404)
+})
+
+test("two hosts share bucket and global 429 pacing through one loopback HTTP coordinator server", async () => {
+    const authToken = "two-host-token"
+    await using server = createRateLimitCoordinatorServer({ host: await fixtureHost(), authToken })
+    const url = await server.start()
+
+    let host2FluxerCalls = 0
+    let host1Mode: "bucket429" | "global429" = "bucket429"
+
+    await using host1 = createClient({
+        token: "fixture-only-not-a-credential",
+        rest: {
+            rateLimitCoordinator: createHttpRateLimitCoordinator({ url, authToken, timeoutMs: 500 }),
+            coordinatorTimeoutMs: 500,
+        },
+        transport: {
+            fetch: async (target) => {
+                if (target === discoveryUrl) return Response.json(hostedDiscoveryDocument)
+                if (host1Mode === "bucket429") {
+                    return new Response(JSON.stringify({ retry_after: 0.45, global: false }), {
+                        status: 429,
+                        headers: {
+                            "retry-after": "0.45",
+                            "x-ratelimit-bucket": "shared-bucket-1",
+                            "x-ratelimit-limit": "5",
+                            "x-ratelimit-remaining": "0",
+                            "x-ratelimit-reset-after": "0.45",
+                        },
+                    })
+                }
+                return new Response(JSON.stringify({ retry_after: 0.5, global: true }), {
+                    status: 429,
+                    headers: {
+                        "retry-after": "0.5",
+                        "x-ratelimit-global": "true",
+                        "x-ratelimit-scope": "global",
+                    },
+                })
+            },
+        },
+    })
+
+    await using host2 = createClient({
+        token: "fixture-only-not-a-credential",
+        rest: {
+            rateLimitCoordinator: createHttpRateLimitCoordinator({ url, authToken, timeoutMs: 500 }),
+            coordinatorTimeoutMs: 500,
+        },
+        transport: {
+            fetch: async (target) => {
+                if (target === discoveryUrl) return Response.json(hostedDiscoveryDocument)
+                host2FluxerCalls += 1
+                return Response.json({ ok: true })
+            },
+        },
+    })
+
+    // Resolve instance on both hosts before timing rate-limit assertions
+    await settle(host1.instance.resolve())
+    await settle(host2.instance.resolve())
+
+    // 1. Host 1 hits a bucket 429 on /channels/77/messages and reports to the sidecar
+    const host1Err = await expectErr(
+        host1.rest.request({ method: "GET", path: "/channels/77/messages", timeoutMs: 120 }),
+    )
+    expect(host1Err).toMatchObject({ reason: "rateLimit" })
+
+    // Wait until sidecar records the bucket observation
+    await vi.waitFor(async () => {
+        const health = (await (await fetch(`${url}/health`)).json()) as { buckets: number }
+        expect(health.buckets).toBeGreaterThanOrEqual(1)
+    })
+
+    // Host 2 immediately refuses the same route when its deadline is shorter than the shared bucket pause
+    const host2FastFail = await expectErr(
+        host2.rest.request({ method: "GET", path: "/channels/77/messages", timeoutMs: 100 }),
+    )
+    expect(host2FastFail).toMatchObject({ reason: "rateLimit", outcome: "notDispatched" })
+    expect("retryAfterMs" in host2FastFail ? host2FastFail.retryAfterMs : null).toBeGreaterThan(0)
+    expect(host2FluxerCalls).toBe(0)
+
+    // With enough deadline, Host 2 paces locally and succeeds once the shared bucket window reopens
+    const host2Success = await settle(
+        host2.rest.request<{ ok: boolean }>({ method: "GET", path: "/channels/77/messages", timeoutMs: 2_000 }),
+    )
+    expect(host2Success.body).toEqual({ ok: true })
+    expect(host2FluxerCalls).toBe(1)
+
+    // 2. Host 1 hits a global 429 -> Host 2 refuses an unrelated route without dispatching to Fluxer
+    host1Mode = "global429"
+    const globalErr = await expectErr(
+        host1.rest.request({ method: "GET", path: "/channels/88/messages", timeoutMs: 120 }),
+    )
+    expect(globalErr).toMatchObject({ reason: "rateLimit" })
+
+    await vi.waitFor(async () => {
+        const health = (await (await fetch(`${url}/health`)).json()) as { globalPauseMs: number }
+        expect(health.globalPauseMs).toBeGreaterThan(0)
+    })
+
+    const callsBeforeGlobal = host2FluxerCalls
+    const host2GlobalFail = await expectErr(host2.rest.request({ method: "GET", path: "/users/99", timeoutMs: 100 }))
+    expect(host2GlobalFail).toMatchObject({ reason: "rateLimit", outcome: "notDispatched" })
+    expect(host2FluxerCalls).toBe(callsBeforeGlobal)
+})
+
+test("REST fails open with throttled ratelimit.coordinatorUnavailable Warn when sidecar is dead, slow or rejects auth", async () => {
+    // 1. Dead sidecar (closed server)
+    const deadServer = createRateLimitCoordinatorServer({ host: await fixtureHost() })
+    const deadUrl = await deadServer.start()
+    await deadServer.close()
+
+    const deadLogs = captureLogs()
+    await using deadClient = createClient({
+        token: "fixture-only-not-a-credential",
+        logging: deadLogs.logging,
+        rest: {
+            rateLimitCoordinator: createHttpRateLimitCoordinator({ url: deadUrl, timeoutMs: 100 }),
+            coordinatorTimeoutMs: 100,
+        },
+        transport: {
+            fetch: async (target) =>
+                target === discoveryUrl ? Response.json(hostedDiscoveryDocument) : Response.json({ alive: true }),
+        },
+    })
+    await settle(deadClient.instance.resolve())
+
+    // Send 3 requests against dead sidecar: All succeed (fail-open), Warn logged at most once per minute
+    for (let index = 0; index < 3; index++) {
+        const response = await settle(deadClient.rest.request<{ alive: boolean }>({ method: "GET", path: "/users/1" }))
+        expect(response.body).toEqual({ alive: true })
+    }
+    expect(deadLogs.withCode("ratelimit.coordinatorUnavailable")).toHaveLength(1)
+    expect(deadLogs.withCode("ratelimit.coordinatorUnavailable")[0]?.level).toBe("warn")
+
+    // 2. Slow/hanging custom coordinator bounded by coordinatorTimeoutMs fails open cleanly
+    const slowLogs = captureLogs()
+    const hangingCoordinator: RateLimitCoordinator = {
+        acquire: (_request, signal) =>
+            new Promise((_resolve, reject) => {
+                signal.addEventListener("abort", () => reject(new Error("aborted")))
+            }),
+        report: () => new Promise(() => {}),
+    }
+    await using slowClient = createClient({
+        token: "fixture-only-not-a-credential",
+        logging: slowLogs.logging,
+        rest: {
+            rateLimitCoordinator: hangingCoordinator,
+            coordinatorTimeoutMs: 40,
+        },
+        transport: {
+            fetch: async (target) =>
+                target === discoveryUrl ? Response.json(hostedDiscoveryDocument) : Response.json({ fast: true }),
+        },
+    })
+    await settle(slowClient.instance.resolve())
+    const fast = await settle(
+        slowClient.rest.request<{ fast: boolean }>({ method: "GET", path: "/users/2", timeoutMs: 1_500 }),
+    )
+    expect(fast.body).toEqual({ fast: true })
+    expect(slowLogs.withCode("ratelimit.coordinatorUnavailable")).toHaveLength(1)
+
+    // 3. Wrong authToken against a live sidecar fails open with Warn
+    await using authedServer = createRateLimitCoordinatorServer({
+        host: await fixtureHost(),
+        authToken: "right-token",
+    })
+    const authedUrl = await authedServer.start()
+    const authLogs = captureLogs()
+    await using wrongAuthClient = createClient({
+        token: "fixture-only-not-a-credential",
+        logging: authLogs.logging,
+        rest: {
+            rateLimitCoordinator: createHttpRateLimitCoordinator({
+                url: authedUrl,
+                authToken: "wrong-token",
+                timeoutMs: 250,
+            }),
+            coordinatorTimeoutMs: 250,
+        },
+        transport: {
+            fetch: async (target) =>
+                target === discoveryUrl ? Response.json(hostedDiscoveryDocument) : Response.json({ passed: true }),
+        },
+    })
+    await settle(wrongAuthClient.instance.resolve())
+    const passed = await settle(wrongAuthClient.rest.request<{ passed: boolean }>({ method: "GET", path: "/users/3" }))
+    expect(passed.body).toEqual({ passed: true })
+    expect(authLogs.withCode("ratelimit.coordinatorUnavailable")).toHaveLength(1)
+})
+
+test("HTTP coordinator client enforces streaming maxResponseBodyBytes on chunked responses without Content-Length", async () => {
+    let chunksSent = 0
+    let abortedByClient = false
+    const chunkedServer = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "application/json" })
+        response.on("close", () => {
+            if (!response.writableEnded) abortedByClient = true
+        })
+        const push = () => {
+            if (response.destroyed || response.writableEnded) return
+            chunksSent += 1
+            response.write("x".repeat(8_192))
+            if (chunksSent < 100) setTimeout(push, 1)
+            else response.end()
+        }
+        push()
+    })
+    const host = await fixtureHost()
+    await new Promise<void>((resolve) => chunkedServer.listen(0, host, resolve))
+    const address = chunkedServer.address() as AddressInfo
+    const url = `http://${address.address.includes(":") ? `[${address.address}]` : address.address}:${address.port}`
+    try {
+        const coordinator = createHttpRateLimitCoordinator({
+            url,
+            timeoutMs: 1_000,
+        })
+        // Fails open with delayMs: 0 once streaming reader cancels at the 64 KiB cap without buffering all 800 KiB
+        const grant = await coordinator.acquire(
+            { method: "GET", routeKey: "k", routeTemplate: "/users/:id", provisionalBucket: "p", parameters: {} },
+            new AbortController().signal,
+        )
+        expect(grant).toEqual({ delayMs: 0 })
+        await vi.waitFor(() => expect(abortedByClient || chunksSent < 50).toBe(true))
+    } finally {
+        await new Promise<void>((resolve) => chunkedServer.close(() => resolve()))
+    }
+})
+
+test("HTTP coordinator server rejects excessive retryAfterMs/resetAfterMs, closes oversized chunked 413s, and coalesces start/close", async () => {
+    const host = await fixtureHost()
+    const server = createRateLimitCoordinatorServer({ host, maxBodyBytes: 256 })
+
+    // Concurrent start() calls coalesce onto one listening server and URL
+    const [urlA, urlB] = await Promise.all([server.start(), server.start()])
+    expect(urlA).toBe(urlB)
+
+    // Excessive retryAfterMs and resetAfterMs are rejected with 400 and never poison globalUntil
+    for (const badBody of [
+        { routeKey: "r", provisionalBucket: "b", retryAfterMs: 1e308, global: true },
+        { routeKey: "r", provisionalBucket: "b", retryAfterMs: 86_400_001, global: true },
+        { routeKey: "r", provisionalBucket: "b", resetAfterMs: 86_400_001 },
+    ]) {
+        const badRes = await fetch(`${urlA}/v1/report`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(badBody),
+        })
+        expect(badRes.status).toBe(400)
+    }
+    const health = (await (await fetch(`${urlA}/health`)).json()) as { globalPauseMs: number; buckets: number }
+    expect(health.globalPauseMs).toBe(0)
+    expect(health.buckets).toBe(0)
+
+    // Oversized body returns 413 with Connection: close
+    const oversized = await fetch(`${urlA}/v1/acquire`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pad: "a".repeat(512) }),
+    })
+    expect(oversized.status).toBe(413)
+    expect(oversized.headers.get("connection")?.toLowerCase()).toBe("close")
+
+    await server.close()
+
+    // Calling close() while start() is binding rejects start() and leaks no server
+    const racing = createRateLimitCoordinatorServer({ host })
+    const starting = racing.start()
+    const closing = racing.close()
+    await expect(starting).rejects.toThrow(/closed/i)
+    await closing
+    expect(racing.url).toBeNull()
+})
+
+test("HTTP coordinator factories validate URLs, authToken header safety and unknown option keys", () => {
+    for (const badUrl of [
+        "http://user:pass@127.0.0.1:8080",
+        "http://127.0.0.1:8080/api?foo=bar",
+        "http://127.0.0.1:8080/api#frag",
+    ]) {
+        expect(() => createHttpRateLimitCoordinator({ url: badUrl })).toThrow(ConfigurationError)
+    }
+
+    for (const badToken of ["bad\r\ntoken", "bad\ntoken", "bad token", "bad\u0000token", ""]) {
+        expect(() => createHttpRateLimitCoordinator({ url: "http://127.0.0.1:8080", authToken: badToken })).toThrow(
+            ConfigurationError,
+        )
+        expect(() => createRateLimitCoordinatorServer({ authToken: badToken })).toThrow(ConfigurationError)
+    }
+
+    expect(() => createHttpRateLimitCoordinator({ url: "http://127.0.0.1:8080", timoutMs: 1_000 } as never)).toThrow(
+        expect.objectContaining({ _tag: "ConfigurationError", hint: expect.stringContaining("timeoutMs") }),
+    )
+    expect(() => createRateLimitCoordinatorServer({ portt: 8080 } as never)).toThrow(
+        expect.objectContaining({ _tag: "ConfigurationError", hint: expect.stringContaining("port") }),
+    )
+})
+
+test("HTTP coordinator aborts stalled response bodies, distinguishes body failure reasons, and guards sync listen throws", async () => {
+    const sampleRequest = {
+        method: "GET",
+        routeKey: "GET /channels/:id|1",
+        routeTemplate: "GET /channels/:id",
+        provisionalBucket: "GET /channels/:id",
+        parameters: { channelId: "1" },
+    }
+
+    // 1. Stalled response body aborts when coordinator timeoutMs fires and fails open
+    let stalledCancelled = 0
+    const unavailableReasons: string[] = []
+    const slowBodyCoord = createHttpRateLimitCoordinator({
+        url: "http://127.0.0.1:9999",
+        timeoutMs: 30,
+        fetch: async () =>
+            new Response(
+                new ReadableStream<Uint8Array>({
+                    cancel() {
+                        stalledCancelled += 1
+                    },
+                }),
+                { status: 200 },
+            ),
+    })
+    onCoordinatorUnavailable(slowBodyCoord, (err) => {
+        unavailableReasons.push(err instanceof Error ? err.message : String(err))
+    })
+    const grant = await slowBodyCoord.acquire(sampleRequest, new AbortController().signal)
+    expect(grant).toEqual({ delayMs: 0 })
+    expect(stalledCancelled).toBe(1)
+    expect(unavailableReasons[0]).toMatch(/timed out/i)
+
+    // 2. Distinguishes missing body, invalid UTF-8 and size-cap overflow in unavailability notices
+    const modes: Array<{
+        readonly label: string
+        readonly response: () => Response
+        readonly expected: RegExp
+    }> = [
+        { label: "missing", response: () => new Response(null, { status: 200 }), expected: /empty response body/i },
+        {
+            label: "invalidUtf8",
+            response: () => new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }),
+            expected: /invalid UTF-8/i,
+        },
+        {
+            label: "tooLarge",
+            response: () => new Response("x".repeat(16_384), { status: 200 }),
+            expected: /exceeded size cap/i,
+        },
+    ]
+    for (const entry of modes) {
+        const reasons: string[] = []
+        const coord = createHttpRateLimitCoordinator({
+            url: "http://127.0.0.1:9999",
+            fetch: async () => entry.response(),
+        })
+        onCoordinatorUnavailable(coord, (err) => {
+            reasons.push(err instanceof Error ? err.message : String(err))
+        })
+        expect(await coord.acquire(sampleRequest, new AbortController().signal)).toEqual({ delayMs: 0 })
+        expect(reasons).toHaveLength(1)
+        expect(reasons[0]).toMatch(entry.expected)
+    }
+
+    // 3. Synchronous httpServer.listen() throw (e.g. NUL byte in host) rejects cleanly without wedging startPromise
+    const badServer = createRateLimitCoordinatorServer({ host: "127.0.0.1\0bad" })
+    const firstErr = await badServer.start().catch((error: unknown) => error)
+    expect(firstErr).toBeInstanceOf(Error)
+    const secondErr = await badServer.start().catch((error: unknown) => error)
+    expect(secondErr).toBeInstanceOf(Error)
+    // Distinct rejection proves startPromise was cleared rather than staying wedged on the first rejected Promise
+    expect(secondErr).not.toBe(firstErr)
+    await badServer.close()
+})
+
+test("HTTP coordinator server settles cleanly on abrupt client TCP close mid-body", async () => {
+    // Live TCP abrupt close mid-body (Content-Length and chunked) against a real coordinator server
+    const server = createRateLimitCoordinatorServer({ host: await fixtureHost() })
+    const url = await server.start()
+    const address = server.address()!
+
+    const sendPartialAndDestroy = (rawRequest: string) =>
+        new Promise<void>((resolve, reject) => {
+            const socket = createConnection({ host: address.host, port: address.port }, () => {
+                socket.write(rawRequest, () => {
+                    socket.destroy()
+                })
+            })
+            socket.once("close", () => resolve())
+            socket.once("error", reject)
+        })
+
+    await sendPartialAndDestroy(
+        'POST /v1/acquire HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"method":"GET","part":',
+    )
+    await sendPartialAndDestroy(
+        'POST /v1/acquire HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{"method":"GET",',
+    )
+
+    // Server remains healthy and responsive after abrupt disconnects, and close() completes promptly
+    const health = await fetch(`${url}/health`)
+    expect(health.status).toBe(200)
+    expect(await health.json()).toEqual({ ok: true, buckets: 0, globalPauseMs: 0 })
+
+    const acquire = await fetch(`${url}/v1/acquire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            method: "GET",
+            routeKey: "r:1|r:1",
+            routeTemplate: "/channels/:id/messages",
+            provisionalBucket: "r:1",
+            parameters: { channel_id: "1" },
+        }),
+    })
+    expect(acquire.status).toBe(200)
+    expect(await acquire.json()).toEqual({ delayMs: 0 })
+
+    await server.close()
+})

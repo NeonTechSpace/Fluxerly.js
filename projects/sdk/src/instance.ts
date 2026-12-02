@@ -58,6 +58,8 @@ export interface InstanceEndpoints {
 export interface ResolvedInstance {
     /** Provider code-version indicator from discovery. It is not an API path version */
     readonly apiCodeVersion: number
+    /** Server version string advertised by discovery, or null when omitted */
+    readonly version: string | null
     /** Exact validated service bases from discovery */
     readonly endpoints: InstanceEndpoints
     /** Whether this instance advertises temporary upload URLs for attachment transfers */
@@ -85,6 +87,52 @@ export interface ResolvedInstance {
      * Links and OAuth URLs always use the discovered web application base in endpoints, so they follow a migrated domain
      */
     readonly domainMigration: InstanceDomainMigration | null
+    /** Instance limit rules advertised by discovery, or null when discovery omitted limits.
+     * Deeply frozen when present. A malformed limits object makes the discovery document invalid
+     */
+    readonly limits: InstanceLimits | null
+}
+
+/**
+ * Match criteria on an instance limit rule from discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceLimitFilters {
+    /** Account traits required for the rule to apply */
+    readonly traits?: readonly string[]
+    /** Community feature names required for the rule to apply */
+    readonly guildFeatures?: readonly string[]
+}
+
+/**
+ * One rule overriding default instance limits for matching accounts or communities
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceLimitRule {
+    /** Rule identifier */
+    readonly id: string
+    /** Optional traits or community features required for this rule */
+    readonly filters?: InstanceLimitFilters
+    /** Numeric limit values keyed by Fluxer limit key name */
+    readonly overrides: Readonly<Record<string, number>>
+}
+
+/**
+ * Instance limit configuration advertised by discovery in `/.well-known/fluxer`
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceLimits {
+    /** Schema version of the limits document */
+    readonly version: number
+    /** Trait names defined by this instance */
+    readonly traitDefinitions: readonly string[]
+    /** Ordered limit override rules */
+    readonly rules: readonly InstanceLimitRule[]
+    /** Hash of the instance's default limits */
+    readonly defaultsHash: string
 }
 
 /** A web domain migration announced by instance discovery, such as hosted Fluxer moving its web app to a new domain.

@@ -49,11 +49,11 @@ export async function searchChannel(client: Client, channelId: string, text: str
 }
 ```
 
-The helper returns the matching messages, a failed Result, or `undefined` while Fluxer is still preparing its search index. It does not wait for the index or add results to the cache. To read the next page, increase `page` and keep `limit` unchanged
+The helper returns the matching messages, a failed Result, or `undefined` while Fluxer is still preparing its search index. It does not wait for the index or add results to the cache. To read another page up to page 400, increase `page` while keeping `limit` unchanged. To read past page 400, pass the `cursor` value returned on the previous `MessageSearchResultsPage` without `page` instead
 
 Search pages also include channel snapshots. An unnamed group DM has `name: null`, while another private channel may omit the name. The `includeNsfw` filter requests age-restricted channel results. In an age-restricted community, guild search includes those results for eligible callers, including bots, even when the filter is omitted or false. Channel access checks still apply
 
-To search several pages, use [`iterateSearch`](/docs/api/js-ts/messages/#messages-iteratesearch) with `maxItems` as the limit. Results can shift while the index changes during the scan
+To search several pages, use [`iterateSearch`](/docs/api/js-ts/messages/#messages-iteratesearch) with `maxItems` as the limit. When Fluxer returns a `cursor`, `iterateSearch` automatically switches to cursor paging so scans continue past page 400 without extra code. Results can shift while the index changes during the scan
 
 ## Limit the message cache
 
@@ -119,6 +119,10 @@ export async function readCachedOrFetch(client: Client, message: MessageReferenc
 A cached copy returns immediately without a request. Otherwise the helper [fetches](/docs/api/js-ts/messages/#messages-fetch) the message with a five-second deadline, and `orThrow` throws if that fails
 
 The [`get`](/docs/api/js-ts/messages/#messages-get) method returns `undefined` when the client has no usable copy. A cached copy is a [frozen snapshot](/docs/glossary/#frozen-snapshot) of the message as it was when observed, so use `fetch` when the task needs its current state
+
+When several handlers may miss the cache for the same key at once, call `getOrFetch` (available on `messages`, `guilds`, `channels`, `members`, `users` and `directMessages`) or `roles.getAllOrFetch(guildId)` instead of writing a manual `get` then `fetch` check. Concurrent callers share one in-flight REST request and receive the same result without sending duplicate HTTP calls
+
+To keep enabled caches warm across restarts, configure `cache.snapshotStore` with `createFileCacheSnapshotStore` or a custom `CacheSnapshotStore`, or transfer state manually with `client.cache.exportSnapshot()` and `client.cache.importSnapshot()`, as [warm caches across restarts](/docs/sharding/#warm-caches-across-restarts-with-snapshots) shows
 
 A cached channel's `lastMessageId` is kept from when the channel was observed. Sending messages or creating posts does not update it, so fetch the channel with `client.channels.fetch` for a current value
 

@@ -111,11 +111,13 @@ export type {
     PaginateOptions,
     PermissionFetchOptions,
     RequestOptions,
+    StageInstanceDeleteOptions,
     TimeoutOptions,
+    VoiceJoinWaitOptions,
     WebhookMessageOperationOptions,
 } from "./api/default/options.js"
 export { createWebhookClient } from "./api/default/webhook-client.js"
-export type { WebhookClient } from "./api/default/webhook-client.js"
+export type { CreateWebhookClient, WebhookClient } from "./api/default/webhook-client.js"
 export { oauth } from "./api/default/oauth.js"
 export type { OAuthClient } from "./api/default/oauth.js"
 export { orThrow } from "./api/default/results.js"
@@ -164,6 +166,7 @@ export type {
     CommandCooldownRequest,
     CommandCooldownPer,
     GuardCacheOptions,
+    GuardCombinatorOptions,
     GuardMessageRefinement,
     GuildMessage,
     GuildMessageRefinement,
@@ -196,6 +199,8 @@ export type {
     PrefixCommandContext,
     PrefixCommandExecutionContext,
     PrefixCommandCooldown,
+    PrefixCommandGroup,
+    PrefixCommandGroupCooldown,
     PrefixCommandUnmatchedContext,
     PrefixCommandsOptions,
     PrefixCommandGuard,
@@ -272,7 +277,10 @@ export type {
     EventMiddleware,
     MiddlewareRegistration,
     Subscription,
+    EventSubscribeOptions,
     EventSubscription,
+    EventSubscriptionWithContext,
+    EventWithContext,
     EventHandlerOptions,
     StateObserver,
     EventWaitOptions,
@@ -324,15 +332,23 @@ export type { GatewayDispatchPayloads, GatewayErrorData, GatewayPayloadObjects }
 export type { GatewayCommands } from "./api/default/gateway.js"
 export { GatewayOperationError, GatewaySendError } from "./gateway.js"
 export type {
+    ForumUnreadEntry,
+    ForumUnreads,
+    ForumUnreadsRequest,
+    ForumUnreadsThreadInput,
     GatewayBotInfo,
     GatewayOperation,
     GatewayOperationFailure,
     GatewaySendFailure,
     GatewaySessionStartLimit,
+    GuildMemberListRange,
+    GuildSubscriptionInput,
+    GuildSubscriptionsInput,
 } from "./gateway.js"
 export type { Voice } from "./api/default/voice.js"
 export { VoiceError } from "./voice.js"
 export type {
+    RtcRegion,
     VoiceFailure,
     VoiceIceServer,
     VoiceJoinInput,
@@ -343,7 +359,7 @@ export type {
 } from "./voice.js"
 export type { RestCallInput, RestRequest, RestRequests } from "./api/default/rest.js"
 export { RestRequestError } from "./rest.js"
-export type { RestRoutes } from "./rest-routes.js"
+export type { OAuthRestRoutes, RestRoutes } from "./rest-routes.js"
 export type {
     RestCallArguments,
     RestOperation,
@@ -493,6 +509,7 @@ export type {
     GuildTextChannel,
     GuildAnnouncementChannel,
     GuildVoiceChannel,
+    GuildStageChannel,
     GuildCategoryChannel,
     GuildLinkChannel,
     GuildUnknownChannel,
@@ -500,6 +517,7 @@ export type {
     TextChannelCreate,
     AnnouncementChannelCreate,
     VoiceChannelCreate,
+    StageChannelCreate,
     CategoryChannelCreate,
     LinkChannelCreate,
     ChannelCreate,
@@ -530,6 +548,20 @@ export type {
     ForumChannelCreate,
     MediaChannelCreate,
 } from "./channels.js"
+export type { Stages } from "./api/default/stages.js"
+export { StagePrivacyLevel } from "./stages.js"
+export type {
+    SelfVoiceStateUpdate,
+    StageCounts,
+    StageCountsUpdate,
+    StageInstance,
+    StageInstanceCreate,
+    StageInstanceEdit,
+    StagePrivacyLevelValue,
+    StageVoiceStatesSync,
+    UserVoiceStateUpdate,
+    VoiceJoinQueued,
+} from "./stages.js"
 export type { Threads } from "./api/default/threads.js"
 export type {
     ThreadCreate,
@@ -573,6 +605,7 @@ export {
     Permissions,
     GuildSystemChannelFlags,
     GuildDefaultMessageNotifications,
+    GuildDisabledOperations,
     GuildVerificationLevels,
     GuildMfaLevels,
     GuildNsfwLevels,
@@ -593,6 +626,7 @@ export type {
     GuildVanityUrlUsage,
     GuildSystemChannelFlag,
     GuildDefaultMessageNotification,
+    GuildDisabledOperation,
     GuildVerificationLevel,
     GuildMfaLevel,
     GuildNsfwLevel,
@@ -699,7 +733,7 @@ export type {
 // Webhooks, OAuth, users, direct messages, application, instance and presence
 // ---------------------------------------------------------------------------
 export type { Webhooks } from "./api/default/webhooks.js"
-export { WebhookOperationError, WebhookType } from "./webhooks.js"
+export { parseWebhookUrl, WebhookOperationError, WebhookType } from "./webhooks.js"
 export type {
     Webhook,
     WebhookBase,
@@ -721,6 +755,8 @@ export type {
     WebhookMessageEdit,
     WebhookForumPostOptions,
     WebhookClientOptions,
+    ParsedWebhookUrl,
+    WebhookClientUrlOptions,
     WebhookOperation,
     WebhookOperationFailure,
 } from "./webhooks.js"
@@ -729,6 +765,8 @@ export type {
     OAuthAuthorizationInput,
     OAuthActiveIntrospection,
     OAuthAuthorization,
+    OAuthCallArguments,
+    OAuthCallInput,
     OAuthConnection,
     OAuthCodeExchangeInput,
     OAuthConfig,
@@ -740,14 +778,18 @@ export type {
     OAuthPkce,
     OAuthRequestInput,
     OAuthRequestResponse,
+    OAuthRestRoute,
+    OAuthRestRouteInput,
+    OAuthRestRouteResponse,
     OAuthScope,
     OAuthTokens,
 } from "./oauth.js"
 export type { Users } from "./api/default/users.js"
 export type { DirectMessages } from "./api/default/direct-messages.js"
-export { UserOperationError } from "./users.js"
+export { UserFlags, UserOperationError } from "./users.js"
 export type {
     User,
+    UserFlag,
     ProfileBadge,
     UserProfile,
     UserProfileFields,
@@ -777,6 +819,9 @@ export type {
     InstanceBadgeQuery,
     InstanceDomainMigration,
     InstanceEndpoints,
+    InstanceLimitFilters,
+    InstanceLimitRule,
+    InstanceLimits,
     InstanceOptions,
     InstanceResolveError,
     ResolvedInstance,
@@ -834,18 +879,24 @@ export type {
     ShardState,
 } from "./sharding.js"
 export { supervisor } from "./api/default/supervisor.js"
-export { SupervisorChildError, SupervisorError } from "./supervisor.js"
+export { SupervisorChildError, SupervisorError, SupervisorIpcError } from "./supervisor.js"
 export type {
     SupervisorAssignment,
     SupervisorAssignmentOptions,
+    SupervisorBroadcastEntry,
     SupervisorChildDiagnostics,
     SupervisorChildSharding,
     SupervisorChildState,
     SupervisorChildStatus,
     SupervisorFileUrl,
     SupervisorIdentifyOptions,
+    SupervisorIpcHandler,
+    SupervisorIpcReason,
+    SupervisorIpcRemoteError,
     SupervisorOptions,
+    SupervisorRestartChildOptions,
     SupervisorRestartOptions,
+    SupervisorRollingRestartOptions,
     SupervisorState,
     SupervisorStatus,
     SupervisorWaitOptions,
@@ -853,9 +904,33 @@ export type {
 export type {
     Supervisor,
     SupervisorChildContext,
+    SupervisorChildIpc,
     SupervisorChildOptions,
+    SupervisorIpcOptions,
     SupervisorTools,
 } from "./default-supervisor.js"
+export { createHttpRateLimitCoordinator, createRateLimitCoordinatorServer } from "./rate-limit-coordinator.js"
+export type {
+    HttpRateLimitCoordinatorOptions,
+    RateLimitAcquireRequest,
+    RateLimitCoordinator,
+    RateLimitCoordinatorServer,
+    RateLimitCoordinatorServerOptions,
+    RateLimitGrant,
+    RateLimitReport,
+} from "./rate-limit-coordinator.js"
+export { createFileCacheSnapshotStore, deserializeCacheSnapshot, serializeCacheSnapshot } from "./cache-snapshot.js"
+export type {
+    CacheSnapshot,
+    CacheSnapshotEntries,
+    CacheSnapshotEntry,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+    CacheSnapshotScope,
+    CacheSnapshotShardSession,
+    CacheSnapshotStore,
+    CacheSnapshotSyncOptions,
+} from "./cache-snapshot.js"
 export type { CacheObserver, ClientCache } from "./api/default/cache.js"
 export type {
     CacheChange,

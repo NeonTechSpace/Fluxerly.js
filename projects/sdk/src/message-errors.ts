@@ -164,6 +164,7 @@ export class MessageOperationError extends FluxerlyError {
     /** The requested operation, independent of the gateway connection state */
     readonly operation:
         | "messages.get"
+        | "messages.getOrFetch"
         | "typing"
         | "fetch"
         | "publish"

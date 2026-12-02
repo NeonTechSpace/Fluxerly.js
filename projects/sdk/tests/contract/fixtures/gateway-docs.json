@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "75781bf9f9f12231bfcb81fe0d901f09bb8b9162",
+        "commit": "99c155e35dae71810de02e044bc0975c861f3af0",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "554b7923af5acce87f2f7e9649e0722e329dea7c44015cf61019740e5fbd617d"
+        "sha256": "5edebab1b88eb89536a87f6a276ba8189cd10700750099c039266179f8c9f817"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1359,6 +1359,13 @@
                     "type": "array[voice state object]",
                     "description": "Changed voice states, with a null `channel_id` for someone who left",
                     "shape": { "kind": "array", "item": { "kind": "ref", "object": "voice-state-object" } }
+                },
+                {
+                    "name": "stage_counts",
+                    "optional": true,
+                    "type": "array[stage count object]",
+                    "description": "Changed counts of stage channels the session can view",
+                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "stage-count-object" } }
                 }
             ]
         },
@@ -1606,6 +1613,13 @@
                     "shape": { "kind": "array", "item": { "kind": "integer" } }
                 },
                 {
+                    "name": "stage_channels",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` when the Gateway supports stage channels",
+                    "shape": { "kind": "boolean" }
+                },
+                {
                     "name": "_timings",
                     "optional": true,
                     "type": "object",
@@ -1761,6 +1775,106 @@
             "prose": "The account's live sessions changed. The payload is an array of every session presence object, and it replaces the `sessions` list from Ready.",
             "payload": { "object": "session-presence-object", "array": true },
             "fields": []
+        },
+        "STAGE_AUDIENCE_LIST_UPDATE": {
+            "file": "events.md",
+            "anchor": "stage-audience-list-update",
+            "scope": "Member list subscription",
+            "prose": "The audience list of a stage that the session subscribed to with `stage_audience` in Lazy Request changed. Fluxer sends it at most once a second for each session. The list has stage moderators in the audience first, then invited members, then raised hands from the oldest, and then everyone else in the order they joined.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The guild the stage belongs to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The stage channel",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "count",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "Members in the audience",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "ops",
+                    "optional": false,
+                    "type": "array[stage audience list operation object]",
+                    "description": "Operations to apply in order",
+                    "shape": {
+                        "kind": "array",
+                        "item": { "kind": "ref", "object": "stage-audience-list-operation-object" }
+                    }
+                }
+            ]
+        },
+        "STAGE_COUNTS_UPDATE": {
+            "file": "events.md",
+            "anchor": "stage-counts-update",
+            "scope": "Channel visibility",
+            "prose": "The counts of a stage channel changed. A stage channel has counts while it has a live stage or people in the audience, so counts also come for a stage that hasn't started yet. Active sessions that can view the channel and have the `STAGE_CHANNELS` flag receive it at most every 2 seconds, or every 10 seconds in a large guild, and only when a rounded value changed. A passive session gets the counts in Passive Updates. The payload is a stage count object with `guild_id` added.",
+            "payload": { "object": "stage-count-object" },
+            "fields": []
+        },
+        "STAGE_INSTANCE_CREATE": {
+            "file": "events.md",
+            "anchor": "stage-instance-create",
+            "scope": "Channel visibility",
+            "prose": "A stage went live. The payload is the stage instance object. Sessions that can view the channel and have the `STAGE_CHANNELS` session flag, and bots, receive it, and the same goes for Stage Instance Update and Stage Instance Delete.",
+            "payload": { "link": "/http-api/stage-instances/#stage-instance-object" },
+            "fields": []
+        },
+        "STAGE_INSTANCE_DELETE": {
+            "file": "events.md",
+            "anchor": "stage-instance-delete",
+            "scope": "Channel visibility",
+            "prose": "A stage ended. The payload is the stage instance object as it was before. When the stage channel is deleted, this comes before Channel Delete.",
+            "payload": { "link": "/http-api/stage-instances/#stage-instance-object" },
+            "fields": []
+        },
+        "STAGE_INSTANCE_UPDATE": {
+            "file": "events.md",
+            "anchor": "stage-instance-update",
+            "scope": "Channel visibility",
+            "prose": "A live stage changed. The payload is the stage instance object.",
+            "payload": { "link": "/http-api/stage-instances/#stage-instance-object" },
+            "fields": []
+        },
+        "STAGE_VOICE_STATES_SYNC": {
+            "file": "events.md",
+            "anchor": "stage-voice-states-sync",
+            "scope": "Guild connection",
+            "prose": "The voice states of a stage that a session should have, in a large guild. A session receives it when it starts watching a stage with `stage_watch` in Lazy Request or joins the audience of a stage it doesn't watch, and receives it with an empty `voice_states` when it stops watching or leaves. Replace every voice state you have for the channel, except your own, with the ones in `voice_states`.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The guild the stage belongs to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The stage channel",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "voice_states",
+                    "optional": false,
+                    "type": "array[voice state object]",
+                    "description": "The speakers, and for a stage moderator the members with a raised hand or an open invite",
+                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "voice-state-object" } }
+                }
+            ]
         },
         "THREAD_CREATE": {
             "file": "threads.md",
@@ -2081,11 +2195,40 @@
             "payload": { "link": "/http-api/users/#user-object" },
             "fields": []
         },
+        "VOICE_JOIN_QUEUED": {
+            "file": "events.md",
+            "anchor": "voice-join-queued",
+            "scope": "Current session",
+            "prose": "The Gateway didn't admit a Voice State Update to a stage channel yet because many people are joining, and holding it would have taken more than 3 seconds. Only the session that sent it receives this. The user now has a place in line for that stage, and `retry_after_ms` grows with the place. Send the same join again after `retry_after_ms`, with a random delay of up to 250 milliseconds. A join sent on time is admitted once its turn comes, or gets this event again with a shorter wait. The place is kept for 30 seconds past `retry_after_ms`, so a user who gives up loses it.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The guild the stage belongs to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The stage channel",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "retry_after_ms",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The milliseconds to wait before sending the join again",
+                    "shape": { "kind": "integer" }
+                }
+            ]
+        },
         "VOICE_SERVER_UPDATE": {
             "file": "events.md",
             "anchor": "voice-server-update",
             "scope": "Current session",
-            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant has `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you connect to each peer over WebRTC. Connect to LiveKit with a LiveKit grant. On a LiveKit grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates this key A new grant comes when the connection opens, moves to another channel or changes region. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant.",
+            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant has `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you connect to each peer over WebRTC. Connect to LiveKit with a LiveKit grant. On a LiveKit grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates this key On a LiveKit grant for a guild voice or stage channel A new grant comes when the connection opens, moves to another channel or changes region, and in a stage channel when the member becomes a speaker or moves to the audience. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant.",
             "fields": [
                 {
                     "name": "token",
@@ -2142,6 +2285,20 @@
                     "type": "string",
                     "description": "Room key for the channel's call media, issued by the server",
                     "shape": { "kind": "string" }
+                },
+                {
+                    "name": "room",
+                    "optional": true,
+                    "type": "string",
+                    "description": "The LiveKit room the grant is for",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "shard",
+                    "optional": true,
+                    "type": "?integer",
+                    "description": "The audience room number in a stage, null for the main room",
+                    "shape": { "kind": "integer", "nullable": true }
                 }
             ]
         },
@@ -2258,6 +2415,13 @@
                     "optional": false,
                     "type": "integer",
                     "description": "Online members who can view the channel",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "listener_count",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "The rounded audience size of a stage channel, as in Stage Counts Update",
                     "shape": { "kind": "integer" }
                 }
             ]
@@ -2479,6 +2643,27 @@
                         "kind": "array",
                         "item": { "kind": "rest", "name": "thread", "link": "/http-api/threads/#thread-object" }
                     }
+                },
+                {
+                    "name": "stage_instances",
+                    "optional": true,
+                    "type": "array[stage instance object]",
+                    "description": "The live stages in channels the session can view",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "stage instance",
+                            "link": "/http-api/stage-instances/#stage-instance-object"
+                        }
+                    }
+                },
+                {
+                    "name": "stage_counts",
+                    "optional": true,
+                    "type": "array[stage count object]",
+                    "description": "The counts of stage channels the session can view that have a live stage or people in the audience",
+                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "stage-count-object" } }
                 }
             ]
         },
@@ -2733,6 +2918,112 @@
                 }
             ]
         },
+        "stage-audience-list-item-object": {
+            "title": "Stage audience list item object",
+            "file": "events.md",
+            "fields": [
+                {
+                    "name": "voice_state",
+                    "optional": false,
+                    "type": "voice state object",
+                    "description": "The audience member's voice state",
+                    "shape": { "kind": "ref", "object": "voice-state-object" }
+                },
+                {
+                    "name": "member",
+                    "optional": false,
+                    "type": "guild member object",
+                    "description": "The audience member",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "guild member",
+                        "link": "/http-api/guild-members/#guild-member-object"
+                    }
+                }
+            ]
+        },
+        "stage-audience-list-operation-object": {
+            "title": "Stage audience list operation object",
+            "file": "events.md",
+            "fields": [
+                {
+                    "name": "op",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`SYNC`, `INSERT`, `UPDATE` or `DELETE`",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "range",
+                    "optional": true,
+                    "type": "array[integer]",
+                    "description": "The inclusive `[start, end]` range a `SYNC` replaces",
+                    "shape": { "kind": "array", "item": { "kind": "integer" } }
+                },
+                {
+                    "name": "items",
+                    "optional": true,
+                    "type": "array[stage audience list item object]",
+                    "description": "The items of a `SYNC`",
+                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "stage-audience-list-item-object" } }
+                },
+                {
+                    "name": "index",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "The position an `INSERT`, `UPDATE` or `DELETE` applies to",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "item",
+                    "optional": true,
+                    "type": "stage audience list item object",
+                    "description": "The item of an `INSERT` or `UPDATE`",
+                    "shape": { "kind": "ref", "object": "stage-audience-list-item-object" }
+                }
+            ]
+        },
+        "stage-count-object": {
+            "title": "Stage count object",
+            "file": "events.md",
+            "fields": [
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The stage channel",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "listener_count",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "Members in the audience",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "speaker_count",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "Speakers",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "request_count",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "Audience members with a raised hand",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "video_enabled",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether speakers can share video, which is false while the stage has more participants than the guild's `max_stage_video_channel_users`",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
         "voice-state-object": {
             "title": "Voice state object",
             "file": "events.md",
@@ -2837,8 +3128,15 @@
                     "name": "suppress",
                     "optional": false,
                     "type": "boolean",
-                    "description": "Whether the participant is suppressed",
+                    "description": "Whether the participant is suppressed, which in a stage channel means in the audience",
                     "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "request_to_speak_timestamp",
+                    "optional": false,
+                    "type": "?ISO8601 timestamp",
+                    "description": "When the participant raised a hand or was invited to speak in a stage channel, null otherwise",
+                    "shape": { "kind": "timestamp", "nullable": true }
                 },
                 {
                     "name": "viewer_stream_keys",
@@ -3010,14 +3308,14 @@
                     "name": "bitrate",
                     "optional": true,
                     "type": "?integer",
-                    "description": "The bitrate in bits per second (voice channels)",
+                    "description": "The bitrate in bits per second (voice and stage channels)",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
                     "name": "user_limit",
                     "optional": true,
                     "type": "?integer",
-                    "description": "The most members allowed in the channel at once, `0` for no limit (voice channels)",
+                    "description": "The most members allowed in the channel at once, `0` for no limit, or for the instance limit in a stage channel (voice and stage channels)",
                     "shape": { "kind": "integer", "nullable": true }
                 },
                 {
@@ -3031,7 +3329,7 @@
                     "name": "rtc_region",
                     "optional": true,
                     "type": "?string",
-                    "description": "The ID of the RTC region, null for automatic (voice channels)",
+                    "description": "The ID of the RTC region, null for automatic (voice and stage channels)",
                     "shape": { "kind": "string", "nullable": true }
                 },
                 {
@@ -3861,6 +4159,13 @@
                     "optional": false,
                     "type": "integer",
                     "description": "AFK timeout in seconds (60-3600)",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "max_stage_video_channel_users",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The most participants a stage can have while speakers share video (300 by default, set by instance staff)",
                     "shape": { "kind": "integer" }
                 },
                 {
@@ -5643,6 +5948,61 @@
                     "type": "integer",
                     "description": "The read state flags, only on threads, forum channels and media channels",
                     "shape": { "kind": "integer" }
+                }
+            ]
+        },
+        "/http-api/stage-instances/#stage-instance-object": {
+            "title": "Stage instance object",
+            "file": "stage-instances.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the stage instance",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the guild",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the stage channel",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "topic",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The topic of the stage (1-120 characters)",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "privacy_level",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The privacy level, always `2`",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "discoverable_disabled",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Always `true`",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "guild_scheduled_event_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "Always null",
+                    "shape": { "kind": "snowflake", "nullable": true }
                 }
             ]
         },

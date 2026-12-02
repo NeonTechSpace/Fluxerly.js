@@ -206,7 +206,11 @@ export async function sendVoiceNote(client: Client, channelId: string, audio: Ui
 
 With ffmpeg, `ffmpeg -i note.ogg -af 'pan=mono|c0=c0' -ar 48000 -f f32le -` writes the first channel as 32-bit float samples at 48,000 samples per second. Mixing the channels, as `-ac 1` does, gives other bars for a stereo file. Copy the output into a `Float32Array`, for example with `new Float32Array(new Uint8Array(output).buffer)`, and pass 48000 as the rate. Exact parity with Fluxer's apps needs the same first-channel samples at the same sample rate, which another decoder or resampling can change slightly. Ordinary decoded sample scales work, such as floats from -1 through 1 or 16-bit integers from a WAV file, because the waveform is relative to the loudest part
 
-A voice note cannot have visible content, embeds or stickers, and the SDK refuses those before sending. Blank content or only invisible characters, such as a zero-width space, still count as no content. Fluxer also checks that the file is audio and that it is no longer than the instance allows, 1,200 seconds by default. The `messages.send` and `messages.reply` methods, direct message sends, the first message of a forum or media post and webhook sends and replies accept voice notes. A waveform holds at most 4,096 characters, except in a webhook send or reply. Webhook files always go as multipart, where Fluxer reads a waveform of at most 256 characters, so a longer waveform fails locally on `attachments[].waveform`. A `voiceWaveform` result fits for audio up to 19.2 seconds, and `voiceWaveform(samples, sampleRate, { maxPoints: 192 })` fits for audio of any length. For audio over 19.2 seconds, each of its bars covers more audio than in a note recorded in Fluxer. Edits and webhook forwards do not accept voice notes. To keep an existing voice note as a voice note, omit `flags` when editing it. On the bot's own message, and on a webhook message edited through its webhook, supplying flags, including 0, clears its voice-note flag, and an edit cannot set it again. When the bot client edits another author's message, Fluxer requires Manage Messages in a community and changes only `SuppressEmbeds`, keeping the other flags
+A voice note cannot carry visible text, embeds or stickers, and the SDK refuses those before sending. Blank content or invisible characters such as a zero-width space still count as empty. Fluxer also checks that the upload is audio within the instance's length limit, 1,200 seconds by default. Voice notes work in `messages.send`, `messages.reply`, direct message sends, the first message of a forum or media post, and webhook sends and replies
+
+A waveform holds up to 4,096 characters on bot sends, or up to 256 characters on webhook sends and replies because webhook uploads always use multipart form data. A longer webhook waveform fails locally on `attachments[].waveform`. Default `voiceWaveform` output fits within 256 characters for audio up to 19.2 seconds, while `voiceWaveform(samples, sampleRate, { maxPoints: 192 })` fits any audio length by letting each bar cover a longer slice of audio
+
+Edits and webhook forwards do not accept voice notes. To keep an existing voice note as a voice note when editing it, omit `flags`: Passing any `flags` value, including `0`, clears the voice-note flag on the bot's own message or a webhook's own message, and an edit cannot restore it. When a bot edits another author's message in a community, Fluxer requires Manage Messages and changes only `SuppressEmbeds`, leaving other flags untouched
 
 ## Download an attachment when needed
 
@@ -232,7 +236,20 @@ Check the file type and contents before processing downloaded bytes. The downloa
 
 Buffered downloads and `attachments.stream` preserve a sanitized cause for discovery and transport failures, including a safe code such as `ECONNRESET` when available. The original transport error, attachment URL and response body are not retained in that cause
 
-Attachment links can expire while the file still exists. The SDK does not refresh links automatically. Before downloading a stored link, call `attachments.refreshUrls` and use the returned URL. Refreshing does not restore a deleted file
+Attachment links can expire while the file still exists. Pass `refreshOnExpiry: true` to `attachments.download` or `attachments.stream` to refresh an expired signed link once automatically and retry the download, or call `attachments.refreshUrls` explicitly before downloading a batch of stored links. Refreshing does not restore a deleted file
+
+```ts
+import type { Attachment, Client } from "@neontechspace/fluxerly"
+
+export function downloadWithRefresh(client: Client, attachment: Attachment) {
+    return client.attachments.download(attachment, {
+        maxBytes: 64 * 1024,
+        refreshOnExpiry: true,
+    })
+}
+```
+
+To refresh URLs ahead of time without starting a download yet, call `attachments.refreshUrls` directly:
 
 ```ts
 import type { Attachment, Client } from "@neontechspace/fluxerly"
@@ -306,4 +323,4 @@ Returning the reply's Result lets the [command router](/docs/glossary/#command-r
 
 Helpers that take a `client`, such as `postSchedule` above, receive it from the command context, for example with `execute: ({ client, message }) => postSchedule(client, message.channelId)`
 
-Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program
+Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, [history and cache](/docs/history-and-cache/) to read message history and search past page 400 with cursors, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program

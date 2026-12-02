@@ -417,8 +417,10 @@ async function main() {
             "another version's Markdown links must stay in that version",
         )
         // The text files for AI tools: Every link is a full address, guides link to their Markdown, and the reference carries real signatures
+        const readOptional = (path) => read(path).catch(() => null)
         const reference = await read("docs/nightly/llms-reference.txt")
         const index = await read("docs/nightly/llms.txt")
+        const rootIndex = await read("llms.txt")
         expect(
             index.includes("https://fluxerly.neontechspace.com/docs/nightly/quick-start.md"),
             "a version's llms.txt must list that version's Markdown",
@@ -430,6 +432,38 @@ async function main() {
         expect(
             index.includes("https://fluxerly.neontechspace.com/docs/nightly/changelog/"),
             "a version's llms.txt must keep the docs menu's other links",
+        )
+        const [codesMd, endpointsMd, nightlyCodesMd, nightlyEndpointsMd] = await Promise.all([
+            readOptional("docs/codes.md"),
+            readOptional("docs/api/endpoints.md"),
+            readOptional("docs/nightly/codes.md"),
+            readOptional("docs/nightly/api/endpoints.md"),
+        ])
+        expect(
+            codesMd !== null && codesMd.includes(stable),
+            "docs/codes.md must exist and name the newest version",
+        )
+        expect(
+            endpointsMd !== null && endpointsMd.includes(stable),
+            "docs/api/endpoints.md must exist and name the newest version",
+        )
+        expect(
+            nightlyCodesMd !== null && nightlyCodesMd.includes(nightly),
+            "docs/nightly/codes.md must exist and name the nightly version",
+        )
+        expect(
+            nightlyEndpointsMd !== null && nightlyEndpointsMd.includes(nightly),
+            "docs/nightly/api/endpoints.md must exist and name the nightly version",
+        )
+        expect(
+            rootIndex.includes("https://fluxerly.neontechspace.com/docs/codes.md") &&
+                rootIndex.includes("https://fluxerly.neontechspace.com/docs/api/endpoints.md"),
+            "llms.txt must link docs/codes.md and docs/api/endpoints.md",
+        )
+        expect(
+            index.includes("https://fluxerly.neontechspace.com/docs/nightly/codes.md") &&
+                index.includes("https://fluxerly.neontechspace.com/docs/nightly/api/endpoints.md"),
+            "docs/nightly/llms.txt must link docs/nightly/codes.md and docs/nightly/api/endpoints.md",
         )
         expect(
             reference.includes("Page: https://fluxerly.neontechspace.com/docs/nightly/api/") &&
@@ -483,8 +517,9 @@ async function main() {
         expect(!index.includes("nightly/llms.txt"), "a version's llms.txt must not list itself")
         expect(
             !index.includes("## What Fluxerly includes") &&
-                (await read("llms.txt")).includes("https://fluxerly.neontechspace.com/raw/"),
-            "only the newest version's llms.txt must list the feature pages",
+                rootIndex.includes("https://fluxerly.neontechspace.com/raw/") &&
+                rootIndex.includes("https://fluxerly.neontechspace.com/cli/"),
+            "only the newest version's llms.txt must list the feature pages including /cli/",
         )
         // Apps that show link previews skip a share picture they find too heavy
         const shareImage =
@@ -776,7 +811,7 @@ async function main() {
                 home.includes("npx @neontechspace/fluxerly@nightly init"),
             "with no Stable yet, the homepage must install the nightly",
         )
-        for (const path of ["index.html", "first-reply/index.html"]) {
+        for (const path of ["index.html", "first-reply/index.html", "cli/index.html"]) {
             const words = (await readFile(join(nightlyOut, path), "utf8")).replace(/<[^>]+>/g, "")
             expect(
                 !/@neontechspace\/fluxerly (?:init|$)/m.test(words),

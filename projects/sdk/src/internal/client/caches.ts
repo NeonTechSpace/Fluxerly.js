@@ -39,6 +39,7 @@ import type { RestOwner } from "../rest.js"
 import { guildShardId, type ShardPlan } from "../sharding.js"
 import { unsupportedKeyHint } from "../suggest.js"
 import type { UserCache } from "../user-cache.js"
+import { parseVoiceStateCacheKey, type VoiceStateCache } from "../voice-cache.js"
 import { clearCaches, type ClientCaches } from "./intake.js"
 import { formatDuration } from "./lifetime.js"
 
@@ -52,6 +53,7 @@ const cacheKinds = [
     "directMessages",
     "emojis",
     "stickers",
+    "voiceStates",
 ] as const satisfies readonly CacheKind[]
 
 const emptyEntries = Object.freeze([])
@@ -122,6 +124,7 @@ export interface ClientCacheStores<M extends MessageCore> {
     readonly resources: GuildCache | undefined
     readonly channelCache: ChannelCache | undefined
     readonly userCache: UserCache
+    readonly voiceStates?: VoiceStateCache | undefined
 }
 
 /** Caches and gateway-state owners closed or invalidated together on shard gaps and client shutdown */
@@ -150,6 +153,8 @@ function readEntries<M extends MessageCore, K extends CacheKind>(
         case "users":
         case "directMessages":
             return caches.userCache.entries(kind, limit) as readonly CachedResources<M>[K][]
+        case "voiceStates":
+            return (caches.voiceStates?.entries(limit) ?? emptyEntries) as readonly CachedResources<M>[K][]
     }
 }
 
@@ -204,6 +209,8 @@ export function clearClientCache<M extends MessageCore>(caches: ClientCaches<M>,
         case "users":
         case "directMessages":
             return caches.userCache.invalidate(valid)
+        case "voiceStates":
+            return caches.voiceStates?.clear()
     }
 }
 
@@ -214,6 +221,12 @@ export function deleteClientCacheEntry<M extends MessageCore>(
     key: string,
 ): void {
     const valid = validCacheKind(kind)
+    if (valid === "voiceStates") {
+        if (parseVoiceStateCacheKey(key) === undefined)
+            throw new ConfigurationError("key", "A voiceStates cache key must be guildId:connectionId")
+        caches.voiceStates?.deleteKey(key)
+        return
+    }
     const format = cachePairKeys[valid as keyof typeof cachePairKeys] as string | undefined
     const split = typeof key === "string" ? key.split(":") : []
     const parts = split.map(inputId)
@@ -261,6 +274,7 @@ export function buildClientDiagnostics<M extends MessageCore>(options: {
         directMessages: freezeCacheDiagnostic(caches.userCache.diagnostics("directMessages")),
         emojis: freezeCacheDiagnostic(caches.resources?.diagnostics("emojis")),
         stickers: freezeCacheDiagnostic(caches.resources?.diagnostics("stickers")),
+        voiceStates: freezeCacheDiagnostic(caches.voiceStates?.diagnostics()),
     })
     return Object.freeze({
         state,
@@ -292,15 +306,17 @@ export function closeClientResources<M extends MessageCore>(owners: ClientResour
     owners.userCache.close()
     owners.presence.close()
     owners.channelCache?.close()
+    owners.voiceStates?.close()
 }
 
 /** Release a shard's guild-scoped entries when its next connection starts a new session, which replays nothing */
 export function clearShardGuildResources<M extends MessageCore>(
-    owners: Pick<ClientResourceOwners<M>, "resources" | "channelCache">,
+    owners: Pick<ClientResourceOwners<M>, "resources" | "channelCache" | "voiceStates">,
     affects: (guildId: string | null | undefined) => boolean,
 ): void {
     owners.resources?.gap(affects)
     owners.channelCache?.gap(affects)
+    owners.voiceStates?.clearShardGuilds(affects)
 }
 
 /**
@@ -344,6 +360,7 @@ export function refillRestoredCaches(options: {
     readonly channelCache: ChannelCache | undefined
     readonly logical: LogicalScheduler
     readonly logging: ClientLogger
+    readonly skipGuild?: ((guildId: string) => boolean) | undefined
     readonly guild: <A>(
         operation: GuildOperation,
         build: () => GuildRequest<A> | InputValidationFailure,
@@ -355,7 +372,7 @@ export function refillRestoredCaches(options: {
         options?: RequestOptions,
     ) => Effect.Effect<A, ChannelOperationError | ClientClosedError>
 }): Effect.Effect<void> {
-    const { shards, plan, resources, channelCache, logical, logging, guild, channel } = options
+    const { shards, plan, resources, channelCache, logical, logging, skipGuild, guild, channel } = options
     const guildsEnabled = resources?.diagnostics("guilds").configured === true
     const rolesEnabled = resources?.diagnostics("roles").configured === true
     const channelsEnabled = channelCache !== undefined
@@ -367,6 +384,7 @@ export function refillRestoredCaches(options: {
         let failed = 0
         let firstError: unknown
         let stopped: string | undefined
+        let skippedHydrated = 0
         while (true) {
             const page = yield* Effect.result(
                 guild("guilds.fetchPage", () =>
@@ -385,8 +403,14 @@ export function refillRestoredCaches(options: {
                 stopped = "the bot's community list returned a page that did not move past the previous one"
                 break
             }
-            for (const item of page.success)
-                if (shards.has(guildShardId(item.id, plan.totalShards))) guildIds.push(item.id)
+            for (const item of page.success) {
+                if (!shards.has(guildShardId(item.id, plan.totalShards))) continue
+                if (skipGuild?.(item.id) === true) {
+                    skippedHydrated += 1
+                    continue
+                }
+                guildIds.push(item.id)
+            }
             if (page.success.length < refillGuildPageSize) break
             after = page.success.at(-1)!.id
         }
@@ -429,7 +453,13 @@ export function refillRestoredCaches(options: {
                       : `Refilled the caches of ${refilled} communit${refilled === 1 ? "y" : "ies"} after ${shardText} resumed saved sessions, in ${formatDuration(durationMs)}`,
             durationMs,
             ...(firstError === undefined ? {} : { error: firstError }),
-            fields: { guilds: guildIds.length, refilled, failed, shards: shards.size },
+            fields: {
+                guilds: guildIds.length,
+                refilled,
+                failed,
+                shards: shards.size,
+                ...(skippedHydrated > 0 ? { skippedHydrated } : {}),
+            },
         })
     })
 }

@@ -3,12 +3,14 @@ import {
     type WebhookTokenEdit,
     type WebhookMessageInput,
     type WebhookMessageEdit,
-    type WebhookClientOptions,
+    type WebhookClientUrlOptions,
+    type WebhookCredentials,
     type WebhookOperationFailure,
     type WebhookMessageOperationOptions,
 } from "#sdk/webhooks"
 import {
     makeWebhookClient,
+    makeWebhookClientFromUrl,
     webhookTokenFetch,
     webhookTokenEdit,
     webhookTokenDelete,
@@ -18,11 +20,34 @@ import {
     webhookMessageDelete,
 } from "#sdk/internal/webhooks"
 import * as Effect from "effect/Effect"
+import type * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import type { MessageBuilder } from "#sdk/builders"
 import type { Message } from "#sdk/messages"
 import { type ResolvedInstance, effectInstance, type Instance } from "./instance.js"
 import type { RequestOptions } from "#sdk/client"
+
+/**
+ * Credentials and limits for the Effect API's `createWebhookClient`.
+ * Accepts a plain token string, a `Redacted.Redacted<string>` token, or `WebhookCredentials` from `webhooks.create`
+ *
+ * @category Invites and webhooks
+ */
+export type WebhookClientOptions = (
+    | {
+          /** Decimal ID of the webhook to use */
+          readonly id: string
+          /** Webhook secret token as plain text or Effect Redacted, of 1 through 256 letters, digits, underscores or hyphens */
+          readonly token: string | Redacted.Redacted<string>
+          /** Do not combine a token with WebhookCredentials */
+          readonly revealToken?: never
+      }
+    | (WebhookCredentials & {
+          /** Do not combine WebhookCredentials with a token */
+          readonly token?: never
+      })
+) &
+    WebhookClientUrlOptions
 
 /** Send and manage one incoming webhook's messages using its webhook token.
  * Follower webhooks have no exposed token and Fluxer rejects their token-authenticated operations with UNKNOWN_WEBHOOK.
@@ -158,30 +183,11 @@ export interface WebhookClient {
     shutdown(): Effect.Effect<void>
 }
 
-/**
- * Create a webhook-only client for hosted Fluxer or an explicitly selected self-hosted instance, from { id, token } or redacted creation credentials.
- * Validate the inputs locally without requests. The client copies the credential into its own redacted reference.
- * Creation starts when the Effect executes. Closing its Scope shuts down the client.
- * The Effect Clock available when creation executes owns this client's request queue and deadlines. Providing a
- * different Clock around a later operation does not replace that owner Clock.
- * The SDK does not persist the token, connect a gateway or authenticate as a bot. Reuse one client per credential to share request slots, queue limits and rate-limit waits.
- * Invalid configuration is misuse and dies with ConfigurationError, and other defects retain their Cause
- * @example
- * ```ts
- * import { Effect } from "effect"
- * import { createWebhookClient } from "@neontechspace/fluxerly/effect"
- * export const webhookExample = (id: string, token: string) => Effect.scoped(Effect.gen(function* () {
- *     const webhook = yield* createWebhookClient({ id, token })
- *     const message = yield* webhook.send({ content: "Deploying…" })
- *     return yield* webhook.editMessage(message.id, { content: "Deployed" })
- * }))
- * ```
- *
- * @category Invites and webhooks
- */
-export function createWebhookClient(options: WebhookClientOptions): Effect.Effect<WebhookClient, never, Scope.Scope> {
+function buildNativeWebhookClient(
+    ownerEffect: ReturnType<typeof makeWebhookClient>,
+): Effect.Effect<WebhookClient, never, Scope.Scope> {
     return Effect.gen(function* () {
-        const owner = yield* makeWebhookClient(options, true).pipe(Effect.orDie)
+        const owner = yield* ownerEffect.pipe(Effect.orDie)
         yield* Effect.addFinalizer(() => owner.shutdown())
         let instance: ResolvedInstance | undefined
         return Object.freeze({
@@ -210,3 +216,57 @@ export function createWebhookClient(options: WebhookClientOptions): Effect.Effec
         })
     })
 }
+
+/**
+ * Factory for Effect-API webhook clients, callable with credentials options or through `fromUrl`
+ *
+ * @category Invites and webhooks
+ */
+export interface CreateWebhookClient {
+    (options: WebhookClientOptions): Effect.Effect<WebhookClient, never, Scope.Scope>
+    /**
+     * Parse a Fluxer incoming webhook URL (or a Redacted URL string) and create a scoped webhook client when run.
+     * Extracts the decimal ID, secret token and self-hosted `instance` origin when the URL does not target hosted Fluxer.
+     * Invalid URLs or conflicting credential keys die with ConfigurationError without quoting the URL or token
+     */
+    fromUrl(
+        url: string | URL | Redacted.Redacted<string>,
+        options?: WebhookClientUrlOptions,
+    ): Effect.Effect<WebhookClient, never, Scope.Scope>
+}
+
+/**
+ * Create a webhook-only client for hosted Fluxer or an explicitly selected self-hosted instance, from `{ id, token }`
+ * (plain or Redacted), redacted creation credentials, or `createWebhookClient.fromUrl`.
+ * Validate the inputs locally without requests. The client copies the credential into its own redacted reference.
+ * Creation starts when the Effect executes. Closing its Scope shuts down the client.
+ * The Effect Clock available when creation executes owns this client's request queue and deadlines. Providing a
+ * different Clock around a later operation does not replace that owner Clock.
+ * The SDK does not persist the token, connect a gateway or authenticate as a bot. Reuse one client per credential to share request slots, queue limits and rate-limit waits.
+ * Invalid configuration is misuse and dies with ConfigurationError, and other defects retain their Cause
+ * @example
+ * ```ts
+ * import { Effect } from "effect"
+ * import { createWebhookClient } from "@neontechspace/fluxerly/effect"
+ * export const webhookExample = (id: string, token: string) => Effect.scoped(Effect.gen(function* () {
+ *     const webhook = yield* createWebhookClient({ id, token })
+ *     const message = yield* webhook.send({ content: "Deploying…" })
+ *     return yield* webhook.editMessage(message.id, { content: "Deployed" })
+ * }))
+ * ```
+ *
+ * @category Invites and webhooks
+ */
+export const createWebhookClient: CreateWebhookClient = Object.assign(
+    function createWebhookClient(options: WebhookClientOptions): Effect.Effect<WebhookClient, never, Scope.Scope> {
+        return buildNativeWebhookClient(makeWebhookClient(options, true))
+    },
+    {
+        fromUrl(
+            url: string | URL | Redacted.Redacted<string>,
+            options?: WebhookClientUrlOptions,
+        ): Effect.Effect<WebhookClient, never, Scope.Scope> {
+            return buildNativeWebhookClient(makeWebhookClientFromUrl(url, options, true))
+        },
+    },
+)

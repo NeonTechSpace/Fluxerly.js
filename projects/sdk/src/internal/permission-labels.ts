@@ -1,7 +1,7 @@
 /**
  * Fluxer's English permission labels, shared by permissionBits.label, missing-permission hints and guard denials.
  * Invariant: Each label is the title that Fluxer's own client shows for the permission, from
- * fluxer_app/src/features/permissions/utils/PermissionLabelDescriptors.ts at commit 8a7c791, never derived from the
+ * fluxer_app/src/features/permissions/utils/PermissionLabelDescriptors.ts at commit 99c155e, never derived from the
  * identifier. Fluxer's client fills the mention-everyone title from its @everyone, @here and @roles placeholders
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
@@ -39,6 +39,7 @@ const permissionLabels = Object.freeze({
     ManageRoles: "Manage roles",
     ManageWebhooks: "Manage webhooks",
     ManageExpressions: "Manage emoji & stickers",
+    RequestToSpeak: "Request to speak",
     ManageThreads: "Manage threads",
     CreatePublicThreads: "Create public threads",
     CreatePrivateThreads: "Create private threads",

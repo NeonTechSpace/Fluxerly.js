@@ -208,6 +208,142 @@ test("retryAfterMs never throws for values that reject inspection", () => {
     expect(errors.retryAfterMs(Cause.fail(throwingReads))).toBeUndefined()
 })
 
+test("requiredPermissions reads frozen permission names from SDK errors and Effect Causes, ignoring hostile inputs", () => {
+    const missingPermissions = apiErrorDetail({ code: "MISSING_PERMISSIONS" })
+    const guildError = new GuildOperationError({
+        operation: "roles.edit",
+        reason: "rejected",
+        outcome: "rejected",
+        status: 403,
+        apiError: missingPermissions,
+    })
+    const channelError = new ChannelOperationError({
+        operation: "channels.edit",
+        reason: "rejected",
+        outcome: "rejected",
+        status: 403,
+        apiError: missingPermissions,
+    })
+    const guildPerms = errors.requiredPermissions(guildError)
+    expect(guildPerms).toEqual(["ManageRoles"])
+    expect(Object.isFrozen(guildPerms)).toBe(true)
+    expect(errors.requiredPermissions(channelError)).toEqual(["ViewChannel", "ManageChannels"])
+
+    const fail = (error: unknown) => Cause.makeFailReason(error)
+    expect(errors.requiredPermissions(Cause.fail(guildError))).toEqual(["ManageRoles"])
+    expect(
+        errors.requiredPermissions(
+            Cause.fromReasons([fail(new Error("application")), fail(channelError), Cause.makeDieReason(guildError)]),
+        ),
+    ).toEqual(["ViewChannel", "ManageChannels"])
+    expect(errors.requiredPermissions(Cause.die(guildError))).toBeUndefined()
+    expect(errors.requiredPermissions(Cause.fromReasons([]))).toBeUndefined()
+
+    for (const value of [
+        new GuildOperationError({ operation: "roles.edit", reason: "rejected", outcome: "rejected", status: 400 }),
+        new AuthenticationError(),
+        new Error("application"),
+        Object.assign(new Error("look-alike"), { details: { requiredPermissions: ["ManageRoles"] } }),
+        { details: { requiredPermissions: ["ManageRoles"] } },
+        "text",
+        null,
+        undefined,
+    ])
+        expect(errors.requiredPermissions(value)).toBeUndefined()
+
+    const hostile = new Proxy(
+        {},
+        {
+            getPrototypeOf() {
+                throw new Error("trap")
+            },
+            get() {
+                throw new Error("trap")
+            },
+        },
+    )
+    const throwingReads = new Proxy(guildError, {
+        get() {
+            throw new Error("trap")
+        },
+    })
+    expect(errors.requiredPermissions(hostile)).toBeUndefined()
+    expect(errors.requiredPermissions(throwingReads)).toBeUndefined()
+    expect(errors.requiredPermissions(Cause.fail(throwingReads))).toBeUndefined()
+    expect(native.errors.requiredPermissions).toBe(errors.requiredPermissions)
+})
+
+test("status reads HTTP status codes from SDK errors and Causes while excluding gateway close codes and hostile inputs", () => {
+    const guildError = new GuildOperationError({
+        operation: "roles.edit",
+        reason: "rejected",
+        outcome: "rejected",
+        status: 404,
+    })
+    const restError = new RestRequestError({
+        operation: "rest.request",
+        reason: "rejected",
+        outcome: "rejected",
+        status: 503,
+    })
+    const downloadError = new AttachmentDownloadError({ reason: "response", status: 403 })
+    const discoveryError = new ConnectionError("discovery", "network", 502)
+    const gatewayCloseError = new ConnectionError("gateway", "closed", 4004)
+    const shardGatewayError = new ShardConnectionError(0, gatewayCloseError)
+    const shardDiscoveryError = new ShardConnectionError(0, discoveryError)
+
+    expect(errors.status(guildError)).toBe(404)
+    expect(errors.status(restError)).toBe(503)
+    expect(errors.status(downloadError)).toBe(403)
+    expect(errors.status(discoveryError)).toBe(502)
+    expect(errors.status(shardDiscoveryError)).toBe(502)
+    // Gateway ConnectionError stores WebSocket close codes such as 4004, not HTTP status codes
+    expect(errors.status(gatewayCloseError)).toBeUndefined()
+    expect(errors.status(shardGatewayError)).toBeUndefined()
+
+    const fail = (error: unknown) => Cause.makeFailReason(error)
+    expect(errors.status(Cause.fail(restError))).toBe(503)
+    expect(
+        errors.status(Cause.fromReasons([fail(gatewayCloseError), fail(new Error("application")), fail(guildError)])),
+    ).toBe(404)
+    expect(errors.status(Cause.fail(gatewayCloseError))).toBeUndefined()
+    expect(errors.status(Cause.die(restError))).toBeUndefined()
+    expect(errors.status(Cause.fromReasons([]))).toBeUndefined()
+
+    for (const value of [
+        new GuildOperationError({ operation: "roles.edit", reason: "network", outcome: "notDispatched" }),
+        new AuthenticationError(),
+        new Error("application"),
+        Object.assign(new Error("look-alike"), { status: 500 }),
+        { status: 500 },
+        "text",
+        null,
+        undefined,
+    ])
+        expect(errors.status(value)).toBeUndefined()
+
+    const hostile = new Proxy(
+        {},
+        {
+            getPrototypeOf() {
+                throw new Error("trap")
+            },
+            get() {
+                throw new Error("trap")
+            },
+        },
+    )
+    const throwingReads = new Proxy(restError, {
+        get() {
+            throw new Error("trap")
+        },
+    })
+    expect(errors.status(hostile)).toBeUndefined()
+    expect(errors.status(throwingReads)).toBeUndefined()
+    expect(errors.status(Cause.fail(throwingReads))).toBeUndefined()
+    expect(native.errors.status).toBe(errors.status)
+})
+
 test("match calls the handler for the error tag or the fallback", () => {
     const pick = (value: ConfigurationError | AuthenticationError) => value
     const failure = pick(new ConfigurationError("token", "Token must be a string"))
@@ -714,9 +850,11 @@ test("isNotFound accepts every NotFoundResource and throws HelperError for anoth
         member: "UNKNOWN_MEMBER",
         message: "UNKNOWN_MESSAGE",
         role: "UNKNOWN_ROLE",
+        stageInstance: "UNKNOWN_STAGE_INSTANCE",
         sticker: "UNKNOWN_STICKER",
         threadMember: "UNKNOWN_THREAD_MEMBER",
         user: "UNKNOWN_USER",
+        voiceState: "UNKNOWN_VOICE_STATE",
         webhook: "UNKNOWN_WEBHOOK",
     }
     const resources = Object.keys(codes) as NotFoundResource[]

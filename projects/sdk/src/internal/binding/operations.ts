@@ -52,8 +52,16 @@ import type {
     VoiceMuteInput,
 } from "#sdk/guilds"
 import type { DiscoveryApplicationEdit, DiscoveryApplicationInput, DiscoverySearchQuery } from "#sdk/discovery"
+import type { ForumUnreadsRequest, GuildSubscriptionsInput } from "#sdk/gateway"
 import type { PresenceInput } from "#sdk/presence"
-import type { VoiceJoinInput, VoiceStateUpdateInput } from "#sdk/voice"
+import type {
+    SelfVoiceStateUpdate,
+    StageInstanceCreate,
+    StageInstanceDeleteOptions,
+    StageInstanceEdit,
+    UserVoiceStateUpdate,
+} from "#sdk/stages"
+import type { VoiceJoinInput, VoiceJoinWaitOptions, VoiceStateUpdateInput } from "#sdk/voice"
 import type { DirectMessageGroupEdit, UserProfileQuery } from "#sdk/users"
 import type { WebhookCreate, WebhookEdit } from "#sdk/webhooks"
 import type {
@@ -201,13 +209,32 @@ import {
     userFetch,
     userProfile,
 } from "#sdk/internal/users"
+import {
+    stageInstanceCreate,
+    stageInstanceDelete,
+    stageInstanceEdit,
+    stageInstanceFetch,
+    voiceStateFetchSelf,
+    voiceStateFetchUser,
+    voiceStateUpdateSelf,
+    voiceStateUpdateUser,
+} from "#sdk/internal/stages"
 import { vanityUrlEdit, vanityUrlFetch } from "#sdk/internal/vanity-url"
-import { webhookCreate, webhookDelete, webhookEdit, webhookFetch, webhookList } from "#sdk/internal/webhooks"
+import {
+    webhookCreate,
+    webhookDelete,
+    webhookEdit,
+    webhookFetch,
+    webhookFetchCredentials,
+    webhookList,
+} from "#sdk/internal/webhooks"
 import {
     defaultAttachmentStream,
     defaultCacheClear,
     defaultCacheDelete,
     defaultCacheEntries,
+    defaultCacheExportSnapshot,
+    defaultCacheImportSnapshot,
     defaultCollect,
     defaultCollectReactions,
     defaultInstanceResolve,
@@ -222,6 +249,8 @@ import {
     nativeCacheClear,
     nativeCacheDelete,
     nativeCacheEntries,
+    nativeCacheExportSnapshot,
+    nativeCacheImportSnapshot,
     nativeCollect,
     nativeCollectReactions,
     nativeInstanceResolve,
@@ -345,6 +374,8 @@ function defineOperations<M extends MessageCore>() {
             clear: custom(defaultCacheClear<M>, nativeCacheClear<M>),
             delete: custom(defaultCacheDelete<M>, nativeCacheDelete<M>),
             onChange: custom(defaultCacheOnChange<M>, nativeCacheOnChange<M>),
+            exportSnapshot: custom(defaultCacheExportSnapshot<M>, nativeCacheExportSnapshot<M>),
+            importSnapshot: custom(defaultCacheImportSnapshot<M>, nativeCacheImportSnapshot<M>),
         },
         logging: {
             configure: pure((owner: Owner, settings: LogLevelSettings) => configureLogging(owner.logging, settings)),
@@ -361,17 +392,69 @@ function defineOperations<M extends MessageCore>() {
             send: op(3, (owner: Owner, shardId: number, opcode: number, data: unknown, ...options: readonly []) =>
                 owner.gatewaySend(shardId, opcode, data, (options as readonly unknown[])[0]),
             ),
+            requestForumUnreads: op(1, (owner: Owner, input: ForumUnreadsRequest, ...options: readonly []) =>
+                owner.gatewayRequestForumUnreads(input, (options as readonly unknown[])[0], true),
+            ),
+            updateSubscriptions: op(
+                1,
+                (owner: Owner, subscriptions: GuildSubscriptionsInput, ...options: readonly []) =>
+                    owner.gatewayUpdateSubscriptions(subscriptions, (options as readonly unknown[])[0], true),
+            ),
         },
         voice: {
             // The default API passes OperationOptions as a second argument, which the public Effect member does not have
             join: op(1, (owner: Owner, input: VoiceJoinInput, ...options: readonly []) =>
                 owner.voiceJoin(input, (options as readonly unknown[])[0]),
             ),
+            joinAndWait: op(1, (owner: Owner, input: VoiceJoinInput, options?: VoiceJoinWaitOptions) =>
+                owner.voiceJoinAndWait(input, options, true),
+            ),
             leave: op(1, (owner: Owner, guildId: string, ...options: readonly []) =>
                 owner.voiceLeave(guildId, (options as readonly unknown[])[0]),
             ),
             updateState: op(1, (owner: Owner, input: VoiceStateUpdateInput, ...options: readonly []) =>
                 owner.voiceUpdateState(input, (options as readonly unknown[])[0]),
+            ),
+            getRegions: get((owner: Owner) => owner.voiceGetRegions()),
+            getState: get((owner: Owner, guildId: string, connectionId: string) =>
+                owner.voiceGetState(guildId, connectionId),
+            ),
+            getGuildStates: get((owner: Owner, guildId: string) => owner.voiceGetGuildStates(guildId)),
+            getChannelStates: get((owner: Owner, guildId: string, channelId: string) =>
+                owner.voiceGetChannelStates(guildId, channelId),
+            ),
+            getUserStates: get((owner: Owner, guildId: string, userId: string) =>
+                owner.voiceGetUserStates(guildId, userId),
+            ),
+            fetchSelfState: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                owner.guild("voice.fetchSelfState", () => voiceStateFetchSelf(guildId), options),
+            ),
+            fetchUserState: op(1, (owner: Owner, target: MemberReference, options?: RequestOptions) =>
+                owner.guild("voice.fetchUserState", () => voiceStateFetchUser(target), options),
+            ),
+            updateSelfState: op(
+                2,
+                (owner: Owner, guildId: string, input: SelfVoiceStateUpdate, options?: RequestOptions) =>
+                    owner.guild("voice.updateSelfState", () => voiceStateUpdateSelf(guildId, input), options),
+            ),
+            updateUserState: op(
+                2,
+                (owner: Owner, target: MemberReference, input: UserVoiceStateUpdate, options?: RequestOptions) =>
+                    owner.guild("voice.updateUserState", () => voiceStateUpdateUser(target, input), options),
+            ),
+        },
+        stages: {
+            create: op(1, (owner: Owner, input: StageInstanceCreate, options?: AuditedRequestOptions) =>
+                owner.channel("stages.create", () => stageInstanceCreate(input), options),
+            ),
+            fetch: op(1, (owner: Owner, channelId: string, options?: RequestOptions) =>
+                owner.channel("stages.fetch", () => stageInstanceFetch(channelId), options),
+            ),
+            edit: op(2, (owner: Owner, channelId: string, input: StageInstanceEdit, options?: AuditedRequestOptions) =>
+                owner.channel("stages.edit", () => stageInstanceEdit(channelId, input), options),
+            ),
+            delete: op(1, (owner: Owner, channelId: string, options?: StageInstanceDeleteOptions) =>
+                owner.channel("stages.delete", () => stageInstanceDelete(channelId, options), options),
             ),
         },
         application: {
@@ -387,6 +470,9 @@ function defineOperations<M extends MessageCore>() {
             getSelf: get((owner: Owner) => owner.getSelf()),
             fetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
                 owner.user("users.fetch", () => userFetch(id), options),
+            ),
+            getOrFetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
+                owner.getOrFetchUser(id, options),
             ),
             fetchSelf: op(0, (owner: Owner, options?: RequestOptions) =>
                 owner.user("users.fetchSelf", () => userFetch("@me"), options),
@@ -411,6 +497,9 @@ function defineOperations<M extends MessageCore>() {
             ),
             fetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
                 owner.user("directMessages.fetch", () => directMessageFetch(id), options),
+            ),
+            getOrFetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
+                owner.getOrFetchDirectMessage(id, options),
             ),
             fetchAll: op(0, (owner: Owner, options?: RequestOptions) =>
                 owner.user("directMessages.fetchAll", () => directMessageList(), options),
@@ -438,6 +527,9 @@ function defineOperations<M extends MessageCore>() {
             ),
             fetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
                 owner.webhook("webhooks.fetch", () => webhookFetch(id), options),
+            ),
+            fetchCredentials: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
+                owner.webhook("webhooks.fetchCredentials", () => webhookFetchCredentials(id), options),
             ),
             fetchForChannel: op(1, (owner: Owner, channelId: string, options?: RequestOptions) =>
                 owner.webhook("webhooks.fetchForChannel", () => webhookList(channelId, "channels"), options),
@@ -594,6 +686,9 @@ function defineOperations<M extends MessageCore>() {
             fetch: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.guild("guilds.fetch", () => guildFetch(guildId), options),
             ),
+            getOrFetch: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                owner.getOrFetchGuild(guildId, options),
+            ),
         },
         channels: {
             follow: op(
@@ -612,6 +707,9 @@ function defineOperations<M extends MessageCore>() {
             get: get((owner: Owner, channelId: string) => owner.getChannel(channelId)),
             fetch: op(1, (owner: Owner, channelId: string, options?: RequestOptions) =>
                 owner.channel("channels.fetch", () => channelFetch(channelId), options),
+            ),
+            getOrFetch: op(1, (owner: Owner, channelId: string, options?: RequestOptions) =>
+                owner.getOrFetchChannel(channelId, options),
             ),
             fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.channel("channels.fetchAll", () => channelList(guildId), options),
@@ -754,6 +852,9 @@ function defineOperations<M extends MessageCore>() {
             fetch: op(1, (owner: Owner, member: MemberReference, options?: RequestOptions) =>
                 owner.guild("members.fetch", () => memberFetch(member), options),
             ),
+            getOrFetch: op(1, (owner: Owner, member: MemberReference, options?: RequestOptions) =>
+                owner.getOrFetchMember(member, options),
+            ),
             fetchSelf: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.fetchSelfMember(guildId, options),
             ),
@@ -798,6 +899,9 @@ function defineOperations<M extends MessageCore>() {
             getAll: get((owner: Owner, guildId: string) => owner.getRoleList(guildId)),
             fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.guild("roles.fetchAll", () => roleList(guildId), options),
+            ),
+            getAllOrFetch: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                owner.getAllOrFetchRoles(guildId, options),
             ),
             fetchCanManage: op(1, (owner: Owner, role: RoleReference, options?: CanManageOptions) =>
                 fetchCanManageRole(owner, role, options),
@@ -936,11 +1040,13 @@ function defineOperations<M extends MessageCore>() {
                 (
                     owner: Owner,
                     context: MessageSearchContext,
-                    filters: Omit<MessageSearchQuery, "limit" | "page"> & {
+                    filters: Omit<MessageSearchQuery, "limit" | "page" | "cursor"> & {
                         /** Use limits.pageSize instead of filters.limit when iterating search results */
                         readonly limit?: never
                         /** Traversal manages page numbers automatically, so do not set filters.page */
                         readonly page?: never
+                        /** Traversal manages search cursors automatically, so do not set filters.cursor */
+                        readonly cursor?: never
                     },
                     limits: MessageSearchIterationLimits,
                     options?: RequestOptions,
@@ -1106,6 +1212,12 @@ function defineOperations<M extends MessageCore>() {
                 "fetch",
                 op(1, (owner: Owner, message: MessageReference, options?: RequestOptions) =>
                     owner.fetch(message, options),
+                ),
+            ),
+            getOrFetch: named(
+                "messages.getOrFetch",
+                op(1, (owner: Owner, message: MessageReference, options?: RequestOptions) =>
+                    owner.getOrFetchMessage(message, options),
                 ),
             ),
             fetchHistory: named(

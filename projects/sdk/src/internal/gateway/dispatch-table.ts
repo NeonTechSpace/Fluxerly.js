@@ -24,6 +24,7 @@ import {
 } from "../guilds.js"
 import { decodeChannelEvent, channelEvents, decodeThread } from "../channel-decode.js"
 import {
+    decodeForumUnreads,
     decodeThreadCreate,
     decodeThreadDeletion,
     decodeThreadListSync,
@@ -38,6 +39,12 @@ import type { CountGatewayOwner } from "../counts.js"
 import type { MemberChunkOwner } from "../member-chunks.js"
 import { decodeCallCreate, decodeCallDelete, decodeCallUpdate, decodeEntranceSoundPlay } from "../calls.js"
 import { decodeVoiceServerUpdate, decodeVoiceSignal } from "../decode/voice.js"
+import {
+    decodeStageCountsUpdate,
+    decodeStageInstance,
+    decodeStageVoiceStatesSync,
+    decodeVoiceJoinQueued,
+} from "../stages.js"
 
 /** Decoder result for a well-formed dispatch the SDK deliberately does not deliver */
 const ignored: unique symbol = Symbol("ignored dispatch")
@@ -52,7 +59,7 @@ export interface DispatchContext {
 /** Where decoded dispatches go. Every sink is optional except subscriber delivery */
 export interface DispatchSinks {
     /** Deliver a decoded event to the client's intake, which updates caches before subscribers see it */
-    readonly emit: <K extends EventName>(event: K, value: EventMap<MessageCore>[K]) => void
+    readonly emit: <K extends EventName>(event: K, value: EventMap<MessageCore>[K], bytes?: number) => void
     /** Guild, channel and member cache intake over the raw body. Present when the guild, channel or message cache is enabled */
     readonly guildCache?: ((type: string, body: unknown) => void) | undefined
     readonly presence?: Pick<PresenceGatewayOwner, "guildCreate"> | undefined
@@ -87,6 +94,30 @@ const guildCache = (body: unknown, sinks: DispatchSinks, type: string) => sinks.
 interface GuildCreateDispatch {
     readonly guild: EventMap["guildCreate"]
     readonly voice: ReturnType<typeof decodeVoiceStateSnapshot>
+    readonly rawVoiceStates?: unknown
+    readonly rawBody?: unknown
+}
+
+/**
+ * Split one GUILD_CREATE frame's byte count between guildCreate and voiceStateSnapshot so their sum never exceeds
+ * totalBytes and both receive a positive share whenever totalBytes >= 2
+ */
+function splitGuildCreateBytes(
+    totalBytes: number,
+    rawVoiceStates: unknown,
+    rawBody: unknown,
+): readonly [guildBytes: number, voiceBytes: number] {
+    const total = Math.max(0, totalBytes)
+    if (total <= 1) return [total, 0]
+    const rawVoiceBytes = Buffer.byteLength(JSON.stringify(rawVoiceStates))
+    let voiceBytes: number
+    if (rawVoiceBytes < total) {
+        voiceBytes = Math.max(1, rawVoiceBytes)
+    } else {
+        const rawBodyBytes = Math.max(rawVoiceBytes + 1, Buffer.byteLength(JSON.stringify(rawBody)))
+        voiceBytes = Math.min(total - 1, Math.max(1, Math.round((total * rawVoiceBytes) / rawBodyBytes)))
+    }
+    return [total - voiceBytes, voiceBytes]
 }
 
 function decodeTypingStart(value: unknown): EventMap["typingStart"] | undefined {
@@ -189,13 +220,19 @@ const entries: Record<string, DispatchEntry<unknown>> = {
             if (!guild) return undefined
             if (!record(body) || !Object.hasOwn(body, "voice_states")) return { guild, voice: undefined }
             const voice = decodeVoiceStateSnapshot(body)
-            return voice ? { guild, voice } : undefined
+            return voice ? { guild, voice, rawVoiceStates: body.voice_states, rawBody: body } : undefined
         },
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
-        project: ({ guild, voice }, sinks) => {
-            sinks.emit("guildCreate", guild)
+        project: ({ guild, voice, rawVoiceStates, rawBody }, sinks) => {
+            if (voice) {
+                const [guildBytes, voiceBytes] = splitGuildCreateBytes(sinks.bytes, rawVoiceStates, rawBody)
+                sinks.emit("guildCreate", guild, guildBytes)
+                sinks.presence?.guildCreate(guild.id)
+                sinks.emit("voiceStateSnapshot", voice, voiceBytes)
+                return
+            }
+            sinks.emit("guildCreate", guild, sinks.bytes)
             sinks.presence?.guildCreate(guild.id)
-            if (voice) sinks.emit("voiceStateSnapshot", voice)
         },
     }),
     ...Object.fromEntries(
@@ -230,6 +267,36 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         event: "voiceSignal",
         decode: decodeVoiceSignal,
         project: (signal, sinks) => sinks.emit("voiceSignal", signal),
+    }),
+    VOICE_JOIN_QUEUED: entry({
+        event: "voiceJoinQueued" as EventName,
+        decode: decodeVoiceJoinQueued,
+        project: (queued, sinks) => sinks.emit("voiceJoinQueued" as EventName, queued as never),
+    }),
+    STAGE_INSTANCE_CREATE: entry({
+        event: "stageInstanceCreate" as EventName,
+        decode: (body) => decodeStageInstance(body),
+        project: (stage, sinks) => sinks.emit("stageInstanceCreate" as EventName, stage as never),
+    }),
+    STAGE_INSTANCE_UPDATE: entry({
+        event: "stageInstanceUpdate" as EventName,
+        decode: (body) => decodeStageInstance(body),
+        project: (stage, sinks) => sinks.emit("stageInstanceUpdate" as EventName, stage as never),
+    }),
+    STAGE_INSTANCE_DELETE: entry({
+        event: "stageInstanceDelete" as EventName,
+        decode: (body) => decodeStageInstance(body),
+        project: (stage, sinks) => sinks.emit("stageInstanceDelete" as EventName, stage as never),
+    }),
+    STAGE_COUNTS_UPDATE: entry({
+        event: "stageCountsUpdate" as EventName,
+        decode: decodeStageCountsUpdate,
+        project: (counts, sinks) => sinks.emit("stageCountsUpdate" as EventName, counts as never),
+    }),
+    STAGE_VOICE_STATES_SYNC: entry({
+        event: "stageVoiceStatesSync" as EventName,
+        decode: decodeStageVoiceStatesSync,
+        project: (sync, sinks) => sinks.emit("stageVoiceStatesSync" as EventName, sync as never),
     }),
     // Private calls and entrance sounds are notices only and never write a cache
     CALL_CREATE: entry({
@@ -324,6 +391,11 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         decode: decodeThreadMemberUpdate,
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
         project: (update, sinks) => sinks.emit("threadMemberUpdate", update),
+    }),
+    FORUM_UNREADS: entry({
+        event: "forumUnreads" as EventName,
+        decode: decodeForumUnreads,
+        project: (unreads, sinks) => sinks.emit("forumUnreads" as EventName, unreads as never),
     }),
     GUILD_AUDIT_LOG_ENTRY_CREATE: entry({
         event: "guildAuditLogEntryCreate",

@@ -14,37 +14,51 @@
  */
 import type { ChildProcess } from "node:child_process"
 import * as Cause from "effect/Cause"
-import type * as Context from "effect/Context"
+import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
-import type { ConfigurationError } from "#sdk/errors"
+import * as Scope from "effect/Scope"
+import { ConfigurationError } from "#sdk/errors"
+import { maximumTimerMs } from "#sdk/internal/clock"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
-import { record } from "#sdk/internal/decode/primitives"
-import { suspendMarked } from "#sdk/internal/defects"
+import { record, safeInteger } from "#sdk/internal/decode/primitives"
+import { callerFields, readCaller, suspendMarked } from "#sdk/internal/defects"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { admitReshard } from "#sdk/internal/sharding"
-import { SupervisorError, type SupervisorOptions, type SupervisorState, type SupervisorStatus } from "#sdk/supervisor"
+import { unsupportedKeyHint } from "#sdk/internal/suggest"
+import {
+    SupervisorError,
+    type SupervisorBroadcastEntry,
+    type SupervisorIpcError,
+    type SupervisorOptions,
+    type SupervisorState,
+    type SupervisorStatus,
+} from "#sdk/supervisor"
 import {
     buildPlannedSlots,
     childSlot,
     countSupervisorGuilds,
     supervisorStatusSnapshot,
     type AutomaticPlan,
+    type ChildRestartState,
     type ChildSlot,
     type ProcessSplit,
 } from "./supervisor/assignments.js"
 import { SupervisorCoordinator, type CoordinatorLogEntry } from "./supervisor/coordination.js"
-import { supervisorSettings, type SupervisorConfiguration } from "./supervisor/options.js"
+import { SupervisorIpc } from "./supervisor/ipc.js"
+import { supervisorOptionError, supervisorSettings, type SupervisorConfiguration } from "./supervisor/options.js"
 import {
     clearSlotDisconnectTimer,
     clearSlotExitTimers,
     clearSlotLifecycleTimers,
+    clearSlotWatchdogTimer,
     evaluateRestart,
     forkSupervisorChild,
     logSupervisorEvent,
     sendChildIpcMessage,
+    sendOptionalChildIpcMessage,
     stopChildProcess,
 } from "./supervisor/process.js"
 import {
@@ -54,12 +68,91 @@ import {
     isDiagnosticsFrame,
     isStateFrame,
     parseChildEndFrame,
+    positiveTimer,
 } from "./supervisor/protocol.js"
 
 export { supervisorOptionError } from "./supervisor/options.js"
 export { maximumForwardedLineLength } from "./supervisor/output.js"
 export { ChildBridge, childClientOptions, readChildOptions, type ChildSettings } from "./supervisor/child-bridge.js"
 export { childFailureReason } from "./supervisor/protocol.js"
+
+const maximumChildIdLength = 128
+
+interface RollingRestartController {
+    cancelled: boolean
+    error: SupervisorError | undefined
+    delayTimer: ReturnType<typeof setTimeout> | undefined
+    cancelDelay: ((error: SupervisorError) => void) | undefined
+}
+
+function parseRestartChildOptions(
+    options: unknown,
+): { readonly waitForReady: boolean; readonly timeoutMs: number | undefined } | ConfigurationError {
+    if (options === undefined) return { waitForReady: true, timeoutMs: undefined }
+    const invalid = supervisorOptionError(
+        options,
+        ["waitForReady", "timeoutMs"],
+        "configuration",
+        "Supervisor child restart options",
+    )
+    if (invalid) return invalid
+    const field = callerFields(options as Record<string, unknown>)
+    const waitInput = field("waitForReady")
+    const waitForReady = waitInput === undefined ? true : waitInput
+    if (typeof waitForReady !== "boolean")
+        return new ConfigurationError("configuration", 'The restart option "waitForReady" must be a boolean')
+    const timeoutMs = field("timeoutMs")
+    if (timeoutMs !== undefined && !positiveTimer(timeoutMs))
+        return new ConfigurationError(
+            "timeoutMs",
+            'The restart option "timeoutMs" must be an integer from 1 through 2,147,483,647 milliseconds',
+        )
+    return { waitForReady, timeoutMs }
+}
+
+function parseRollingRestartOptions(options: unknown):
+    | {
+          readonly maxUnavailable: number
+          readonly delayBetweenMs: number
+          readonly waitForReady: boolean
+          readonly timeoutMs: number | undefined
+      }
+    | ConfigurationError {
+    if (options === undefined) return { maxUnavailable: 1, delayBetweenMs: 0, waitForReady: true, timeoutMs: undefined }
+    const invalid = supervisorOptionError(
+        options,
+        ["maxUnavailable", "delayBetweenMs", "waitForReady", "timeoutMs"],
+        "configuration",
+        "Supervisor rolling restart options",
+    )
+    if (invalid) return invalid
+    const field = callerFields(options as Record<string, unknown>)
+    const maxUnavailableInput = field("maxUnavailable")
+    const maxUnavailable = maxUnavailableInput === undefined ? 1 : maxUnavailableInput
+    if (!safeInteger(maxUnavailable) || maxUnavailable < 1)
+        return new ConfigurationError(
+            "configuration",
+            'The rolling restart option "maxUnavailable" must be a positive safe integer',
+        )
+    const delayInput = field("delayBetweenMs")
+    const delayBetweenMs = delayInput === undefined ? 0 : delayInput
+    if (!safeInteger(delayBetweenMs) || delayBetweenMs < 0 || delayBetweenMs > maximumTimerMs)
+        return new ConfigurationError(
+            "delayMs",
+            'The rolling restart option "delayBetweenMs" must be an integer from 0 through 2,147,483,647 milliseconds',
+        )
+    const waitInput = field("waitForReady")
+    const waitForReady = waitInput === undefined ? true : waitInput
+    if (typeof waitForReady !== "boolean")
+        return new ConfigurationError("configuration", 'The rolling restart option "waitForReady" must be a boolean')
+    const timeoutMs = field("timeoutMs")
+    if (timeoutMs !== undefined && !positiveTimer(timeoutMs))
+        return new ConfigurationError(
+            "timeoutMs",
+            'The rolling restart option "timeoutMs" must be an integer from 1 through 2,147,483,647 milliseconds',
+        )
+    return { maxUnavailable, delayBetweenMs, waitForReady, timeoutMs }
+}
 
 export class SupervisorOwner {
     /** One slot per assignment. Empty for an automatic plan until its count completes */
@@ -72,6 +165,10 @@ export class SupervisorOwner {
     readonly #reshards: number[] = []
     /** The plan being replaced while its children stop and the communities are counted again */
     #resharding: { readonly previousTotalShards: number; readonly childId: string } | undefined
+    /** Active rolling restart controller, preventing overlapping rolling restarts */
+    #rollingRestart: RollingRestartController | undefined
+    /** Per-restart deadline for intentional child replacements */
+    readonly #restartTimeouts = new WeakMap<ChildRestartState, number>()
     readonly #native: boolean
     readonly #startup = Deferred.makeUnsafe<void, SupervisorError>()
     readonly #terminal = Deferred.makeUnsafe<void, SupervisorError>()
@@ -79,11 +176,14 @@ export class SupervisorOwner {
     #readiness = Deferred.makeUnsafe<void, SupervisorError>()
     #readyObserved = false
     #configuration: SupervisorConfiguration | undefined
+    /** Effect services captured from create() and start() for running EffectIdentifyCoordinator permits */
+    #coordinatorContext: Context.Context<never> | undefined
     #state: SupervisorState = "idle"
     #stopping = false
     #failed = false
     #failure: SupervisorError | undefined
     readonly #coordination: SupervisorCoordinator
+    readonly #ipc: SupervisorIpc
 
     constructor(configuration: SupervisorConfiguration, native = false) {
         this.#configuration = configuration
@@ -94,20 +194,33 @@ export class SupervisorOwner {
             isResharding: () => this.#resharding !== undefined,
             minimumSpacingMs: () => this.#configuration!.minimumSpacingMs,
             coordinator: () => this.#configuration!.coordinator,
+            context: () => this.#coordinatorContext ?? this.#configuration?.logger.context,
             slots: () => this.#slots,
             send: (slot, message) => this.#send(slot, message),
             fail: (error) => this.#fail(error),
             requestStop: (slot) => this.#requestStop(slot),
             log: (entry) => this.#log(entry),
         })
+        this.#ipc = new SupervisorIpc({
+            state: () => this.#state,
+            isStoppingOrFailed: () => this.#stopping || this.#failed,
+            isResharding: () => this.#resharding !== undefined,
+            slots: () => this.#slots,
+            sendIpc: (slot, message, onFailure) => sendOptionalChildIpcMessage(slot, message, onFailure),
+        })
     }
 
     start(): Effect.Effect<void, SupervisorError> {
         const owner = this
         return Effect.uninterruptibleMask((restore) =>
-            Effect.suspend(() => {
+            Effect.withFiber((fiber) => {
                 if (owner.#state === "closed" || owner.#state === "failed" || owner.#state === "stopping")
                     return Effect.fail(new SupervisorError(null, "closed"))
+                if (owner.#native && owner.#state === "idle") {
+                    const startContext = omitRejectionScope(omitOwnedWorker(Context.omit(Scope.Scope)(fiber.context)))
+                    const base = owner.#configuration?.logger.context
+                    owner.#coordinatorContext = base ? Context.merge(base, startContext) : startContext
+                }
                 owner.#beginStart()
                 return restore(Deferred.await(owner.#startup)).pipe(Effect.onInterrupt(() => owner.shutdown()))
             }),
@@ -136,6 +249,283 @@ export class SupervisorOwner {
         return Effect.uninterruptible(
             Effect.sync(() => this.#beginShutdown()).pipe(Effect.andThen(Deferred.await(this.#stopped))),
         )
+    }
+
+    broadcast<T = unknown>(
+        topic: unknown,
+        payload: unknown,
+        options?: unknown,
+    ): Effect.Effect<readonly SupervisorBroadcastEntry<T>[], SupervisorIpcError> {
+        return this.#ipc.broadcast<T>(topic, payload, options)
+    }
+
+    requestForGuild<T = unknown>(
+        guildId: unknown,
+        topic: unknown,
+        payload: unknown,
+        options?: unknown,
+    ): Effect.Effect<T, SupervisorIpcError> {
+        return this.#ipc.requestForGuild<T>(guildId, topic, payload, options)
+    }
+
+    restartChild(childId: unknown, options?: unknown): Effect.Effect<void, SupervisorError | ConfigurationError> {
+        return suspendMarked((): Effect.Effect<void, SupervisorError | ConfigurationError> => {
+            if (typeof childId !== "string" || childId.trim().length === 0 || childId.length > maximumChildIdLength)
+                return Effect.fail(
+                    new ConfigurationError(
+                        "childId",
+                        `Supervisor child IDs must be non-blank strings of at most ${maximumChildIdLength} characters`,
+                    ),
+                )
+            const parsed = readCaller(() => parseRestartChildOptions(options))
+            if (parsed instanceof ConfigurationError) return Effect.fail(parsed)
+            if (this.#state === "failed") return Effect.fail(this.#failure ?? new SupervisorError(null, "closed"))
+            if (this.#state !== "running" || this.#stopping || this.#resharding !== undefined)
+                return Effect.fail(new SupervisorError(null, "closed"))
+            if (this.#rollingRestart !== undefined)
+                return Effect.fail(
+                    new ConfigurationError("supervisor", "A rolling restart is already in progress", {
+                        hint: "Wait for the current rollingRestart call to finish before restarting individual children",
+                    }),
+                )
+            const slot = this.#slots.find((current) => current.configuration.id === childId)
+            if (!slot)
+                return Effect.fail(
+                    new ConfigurationError("childId", `Unknown supervisor child ${JSON.stringify(childId)}`, {
+                        hint: unsupportedKeyHint(
+                            childId,
+                            this.#slots.map((current) => current.configuration.id),
+                            "children",
+                        ),
+                    }),
+                )
+            if (slot.intentionalRestart !== undefined)
+                return Effect.fail(
+                    new ConfigurationError(
+                        "childId",
+                        `Supervisor child ${JSON.stringify(childId)} is already restarting`,
+                        {
+                            hint: "Wait for the active restart of this child to finish before restarting it again",
+                        },
+                    ),
+                )
+            const timeoutMs = parsed.timeoutMs ?? this.#configuration!.startupTimeoutMs
+            return this.#restartSlot(slot, parsed.waitForReady, timeoutMs)
+        })
+    }
+
+    rollingRestart(options?: unknown): Effect.Effect<void, SupervisorError | ConfigurationError> {
+        const owner = this
+        return suspendMarked((): Effect.Effect<void, SupervisorError | ConfigurationError> => {
+            const parsed = readCaller(() => parseRollingRestartOptions(options))
+            if (parsed instanceof ConfigurationError) return Effect.fail(parsed)
+            if (owner.#state === "failed") return Effect.fail(owner.#failure ?? new SupervisorError(null, "closed"))
+            if (owner.#state !== "running" || owner.#stopping || owner.#resharding !== undefined)
+                return Effect.fail(new SupervisorError(null, "closed"))
+            if (owner.#rollingRestart !== undefined)
+                return Effect.fail(
+                    new ConfigurationError("supervisor", "A rolling restart is already in progress", {
+                        hint: "Wait for the current rollingRestart call to finish before starting another",
+                    }),
+                )
+            if (owner.#slots.some((slot) => slot.intentionalRestart !== undefined))
+                return Effect.fail(
+                    new ConfigurationError("supervisor", "A child restart is already in progress", {
+                        hint: "Wait for active child restarts to finish before starting a rolling restart",
+                    }),
+                )
+            const targets = [...owner.#slots]
+            const timeoutMs = parsed.timeoutMs ?? owner.#configuration!.startupTimeoutMs
+            const controller: RollingRestartController = {
+                cancelled: false,
+                error: undefined,
+                delayTimer: undefined,
+                cancelDelay: undefined,
+            }
+            owner.#rollingRestart = controller
+            const waves: ChildSlot[][] = []
+            for (let index = 0; index < targets.length; index += parsed.maxUnavailable)
+                waves.push(targets.slice(index, index + parsed.maxUnavailable))
+            return Effect.gen(function* () {
+                for (let index = 0; index < waves.length; index += 1) {
+                    if (controller.cancelled || owner.#stopping || owner.#failed || owner.#resharding !== undefined)
+                        return yield* Effect.fail(
+                            controller.error ?? owner.#failure ?? new SupervisorError(null, "closed"),
+                        )
+                    const wave = waves[index]!
+                    yield* Effect.all(
+                        wave.map((slot) => owner.#restartSlot(slot, parsed.waitForReady, timeoutMs)),
+                        { concurrency: "unbounded" },
+                    )
+                    if (index < waves.length - 1 && parsed.delayBetweenMs > 0)
+                        yield* owner.#waitRollingDelay(controller, parsed.delayBetweenMs)
+                }
+            }).pipe(
+                Effect.ensuring(
+                    Effect.sync(() => {
+                        if (controller.delayTimer) clearTimeout(controller.delayTimer)
+                        controller.delayTimer = undefined
+                        controller.cancelDelay = undefined
+                        if (owner.#rollingRestart === controller) owner.#rollingRestart = undefined
+                    }),
+                ),
+            )
+        })
+    }
+
+    #restartSlot(slot: ChildSlot, waitForReady: boolean, timeoutMs: number): Effect.Effect<void, SupervisorError> {
+        return Effect.suspend(() => {
+            if (this.#stopping || this.#failed || this.#resharding !== undefined)
+                return Effect.fail(this.#failure ?? new SupervisorError(null, "closed"))
+            const done = Deferred.makeUnsafe<void, SupervisorError>()
+            const restart: ChildRestartState = {
+                spawnedGeneration: undefined,
+                waitForReady,
+                done,
+                timer: undefined,
+            }
+            this.#restartTimeouts.set(restart, timeoutMs)
+            restart.timer = setTimeout(() => {
+                restart.timer = undefined
+                this.#timeoutIntentionalRestart(slot, restart)
+            }, timeoutMs)
+            slot.intentionalRestart = restart
+            clearSlotLifecycleTimers(slot)
+            if (slot.child) {
+                slot.respawnOnExit = true
+                this.#requestStop(slot)
+            } else {
+                slot.respawnOnExit = false
+                this.#spawn(slot, restart)
+                if (!this.#failed && slot.intentionalRestart === restart) restart.spawnedGeneration = slot.generation
+            }
+            return Deferred.await(done).pipe(
+                Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                        if (restart.timer) clearTimeout(restart.timer)
+                        restart.timer = undefined
+                        if (slot.intentionalRestart === restart) slot.intentionalRestart = undefined
+                    }),
+                ),
+            )
+        })
+    }
+
+    #waitRollingDelay(controller: RollingRestartController, delayMs: number): Effect.Effect<void, SupervisorError> {
+        return Effect.callback<void, SupervisorError>((resume) => {
+            if (controller.cancelled || this.#stopping || this.#failed || this.#resharding !== undefined) {
+                resume(Effect.fail(controller.error ?? this.#failure ?? new SupervisorError(null, "closed")))
+                return
+            }
+            const timer = setTimeout(() => {
+                controller.delayTimer = undefined
+                controller.cancelDelay = undefined
+                if (controller.cancelled || this.#stopping || this.#failed || this.#resharding !== undefined) {
+                    resume(Effect.fail(controller.error ?? this.#failure ?? new SupervisorError(null, "closed")))
+                    return
+                }
+                resume(Effect.void)
+            }, delayMs)
+            controller.delayTimer = timer
+            controller.cancelDelay = (error) => {
+                clearTimeout(timer)
+                controller.delayTimer = undefined
+                controller.cancelDelay = undefined
+                resume(Effect.fail(error))
+            }
+            return Effect.sync(() => {
+                clearTimeout(timer)
+                if (controller.delayTimer === timer) {
+                    controller.delayTimer = undefined
+                    controller.cancelDelay = undefined
+                }
+            })
+        })
+    }
+
+    #cancelAllRestarts(error: SupervisorError) {
+        for (const slot of this.#slots) {
+            slot.respawnOnExit = false
+            const restart = slot.intentionalRestart
+            if (!restart) continue
+            if (restart.timer) clearTimeout(restart.timer)
+            restart.timer = undefined
+            slot.intentionalRestart = undefined
+            Deferred.doneUnsafe(restart.done, Effect.fail(error))
+        }
+        const rolling = this.#rollingRestart
+        if (rolling) {
+            rolling.cancelled = true
+            rolling.error = error
+            rolling.cancelDelay?.(error)
+        }
+    }
+
+    #completeIntentionalRestart(slot: ChildSlot) {
+        const restart = slot.intentionalRestart
+        if (!restart) return
+        if (restart.timer) clearTimeout(restart.timer)
+        restart.timer = undefined
+        slot.intentionalRestart = undefined
+        Deferred.doneUnsafe(restart.done, Effect.void)
+    }
+
+    #timeoutIntentionalRestart(slot: ChildSlot, restart: ChildRestartState) {
+        if (slot.intentionalRestart !== restart) return
+        if (restart.timer) clearTimeout(restart.timer)
+        restart.timer = undefined
+        slot.intentionalRestart = undefined
+        const timedOutGeneration = restart.spawnedGeneration
+        if (timedOutGeneration !== undefined && slot.generation === timedOutGeneration && slot.startupTimer) {
+            clearTimeout(slot.startupTimer)
+            slot.startupTimer = undefined
+        }
+        Deferred.doneUnsafe(restart.done, Effect.fail(new SupervisorError(slot.configuration.id, "startupTimeout")))
+        // A replacement child that never finished configure (ready) cannot stay orphaned in "starting" with no timer.
+        // Stop it so it exits or is force-terminated after shutdownTimeoutMs, then recovers under the restart policy
+        if (
+            !this.#stopping &&
+            !this.#failed &&
+            this.#resharding === undefined &&
+            timedOutGeneration !== undefined &&
+            slot.generation === timedOutGeneration &&
+            slot.child !== undefined &&
+            !slot.ready
+        ) {
+            this.#log({
+                level: "warn",
+                code: "supervisor.startupTimeout",
+                message: `Replacement child ${slot.configuration.id} did not become ready before the restart deadline, so the supervisor stops it`,
+                slot,
+            })
+            this.#requestStop(slot)
+        }
+    }
+
+    #resetWatchdog(slot: ChildSlot, child: ChildProcess, generation: number) {
+        clearSlotWatchdogTimer(slot)
+        const watchdogMs = this.#configuration?.watchdogMs
+        if (watchdogMs === undefined || this.#stopping || this.#failed) return
+        slot.watchdogTimer = setTimeout(() => {
+            slot.watchdogTimer = undefined
+            if (
+                this.#stopping ||
+                this.#failed ||
+                this.#resharding !== undefined ||
+                slot.child !== child ||
+                slot.generation !== generation ||
+                slot.state !== "running"
+            )
+                return
+            this.#log({
+                level: "warn",
+                code: "supervisor.watchdogTimeout",
+                message: `Child ${slot.configuration.id} did not send diagnostics within ${watchdogMs} ms (watchdogMs), so the supervisor stops it for restart`,
+                slot,
+                fields: { watchdogMs, lastReceivedAt: slot.diagnostics?.receivedAt ?? null },
+            })
+            this.#requestStop(slot)
+        }, watchdogMs)
     }
 
     /** Whether every child reported Connected. An automatic plan that is still counting has no children yet */
@@ -193,6 +583,8 @@ export class SupervisorOwner {
         }
         this.#resharding = { previousTotalShards, childId: slot.configuration.id }
         this.#coordination.onReshardStart()
+        this.#ipc.onShutdownOrReshard()
+        this.#cancelAllRestarts(new SupervisorError(null, "closed"))
         for (const current of this.#slots) {
             clearSlotLifecycleTimers(current)
             if (current.child) this.#requestStop(current)
@@ -233,7 +625,7 @@ export class SupervisorOwner {
         this.#spawnAll()
     }
 
-    #spawn(slot: ChildSlot) {
+    #spawn(slot: ChildSlot, replacementRestart?: ChildRestartState) {
         if (this.#stopping || this.#failed) return
         clearSlotDisconnectTimer(slot)
         slot.generation += 1
@@ -272,9 +664,19 @@ export class SupervisorOwner {
             fields: { generation: slot.generation },
         })
         slot.child = child
-        const startupTimeoutMs = configuration.startupTimeoutMs
+        const restartTimeoutMs =
+            replacementRestart === undefined ? undefined : this.#restartTimeouts.get(replacementRestart)
+        const startupTimeoutMs =
+            restartTimeoutMs === undefined
+                ? configuration.startupTimeoutMs
+                : Math.max(configuration.startupTimeoutMs, restartTimeoutMs)
         slot.startupTimer = setTimeout(() => {
+            slot.startupTimer = undefined
             if (slot.child !== child || slot.generation !== generation || slot.ready) return
+            if (replacementRestart !== undefined && slot.intentionalRestart === replacementRestart) {
+                this.#timeoutIntentionalRestart(slot, replacementRestart)
+                return
+            }
             this.#log({
                 level: "error",
                 code: "supervisor.startupTimeout",
@@ -314,13 +716,17 @@ export class SupervisorOwner {
 
     #disconnect(slot: ChildSlot, child: ChildProcess, generation: number) {
         if (slot.child !== child || slot.generation !== generation) return
+        clearSlotWatchdogTimer(slot)
         slot.connectionState = null
         slot.diagnostics = null
         this.#refreshReadiness()
+        this.#ipc.onChildClosed(slot, generation)
         if (this.#stopping || this.#failed || slot.disconnectTimer) return
         if (slot.startupTimer) clearTimeout(slot.startupTimer)
         slot.startupTimer = undefined
         this.#coordination.onChildDisconnected(slot, generation)
+        // An intentionally restarting child already has stopTimer guarding its exit, so avoid failing the supervisor
+        if (slot.respawnOnExit) return
         // A normal process exit closes IPC just before its exit event. Reuse the configured graceful deadline
         // before classifying a still-running current child as a terminal supervisor failure
         const shutdownTimeoutMs = this.#configuration!.shutdownTimeoutMs
@@ -359,8 +765,9 @@ export class SupervisorOwner {
             return this.#fail(new SupervisorError(slot.configuration.id, "protocol"))
         if ("generation" in message && message.generation !== generation) return
         if (
-            this.#lifecycleMessage(slot, generation, message) ||
+            this.#lifecycleMessage(slot, child, generation, message) ||
             this.#coordination.handleIdentifyMessage(slot, generation, message) ||
+            this.#ipc.handleMessage(slot, generation, message) ||
             this.#endMessage(slot, message)
         )
             return
@@ -368,7 +775,12 @@ export class SupervisorOwner {
     }
 
     /** Handle a child's hello, diagnostics, state or ready message. Returns false for any other message */
-    #lifecycleMessage(slot: ChildSlot, generation: number, message: Record<string, unknown>): boolean {
+    #lifecycleMessage(
+        slot: ChildSlot,
+        child: ChildProcess,
+        generation: number,
+        message: Record<string, unknown>,
+    ): boolean {
         if (message.type === "hello") {
             if (!hasExactKeys(message, ["type"]) || slot.hello) {
                 this.#fail(new SupervisorError(slot.configuration.id, "protocol"))
@@ -391,6 +803,7 @@ export class SupervisorOwner {
         }
         if (isDiagnosticsFrame(message) && slot.ready) {
             slot.diagnostics = Object.freeze({ receivedAt: Date.now(), client: deepFreeze(message.diagnostics) })
+            this.#resetWatchdog(slot, child, generation)
             return true
         }
         if (isStateFrame(message) && slot.hello && !slot.ready) return true
@@ -400,15 +813,29 @@ export class SupervisorOwner {
             slot.state = "running"
             if (slot.startupTimer) clearTimeout(slot.startupTimer)
             slot.startupTimer = undefined
+            this.#resetWatchdog(slot, child, generation)
             if (this.#slots.every((current) => current.ready)) {
                 this.#state = "running"
                 Deferred.doneUnsafe(this.#startup, Effect.void)
             }
+            if (
+                slot.intentionalRestart !== undefined &&
+                slot.intentionalRestart.spawnedGeneration === generation &&
+                !slot.intentionalRestart.waitForReady
+            )
+                this.#completeIntentionalRestart(slot)
             return true
         }
         if (isStateFrame(message) && slot.hello && slot.ready) {
             slot.connectionState = message.state
             this.#refreshReadiness()
+            if (
+                message.state === "Connected" &&
+                slot.intentionalRestart !== undefined &&
+                slot.intentionalRestart.spawnedGeneration === generation &&
+                slot.intentionalRestart.waitForReady
+            )
+                this.#completeIntentionalRestart(slot)
             return true
         }
         return false
@@ -476,15 +903,29 @@ export class SupervisorOwner {
         this.#refreshReadiness()
         clearSlotExitTimers(slot)
         this.#coordination.onChildExited(slot, generation)
+        this.#ipc.onChildClosed(slot, generation)
         if (this.#stopping || this.#failed) {
+            slot.respawnOnExit = false
             slot.state = this.#failed ? "failed" : "closed"
             this.#checkStopped()
             return
         }
         if (this.#resharding !== undefined) {
+            slot.respawnOnExit = false
             slot.state = "closed"
             return this.#continueReshard()
         }
+        if (slot.respawnOnExit) {
+            slot.respawnOnExit = false
+            const restart = slot.intentionalRestart
+            this.#spawn(slot, restart)
+            if (!this.#failed && restart !== undefined && slot.intentionalRestart === restart)
+                restart.spawnedGeneration = slot.generation
+            this.#coordination.scheduleGrant()
+            return
+        }
+        const pendingRestart =
+            slot.intentionalRestart?.spawnedGeneration === generation ? slot.intentionalRestart : undefined
         const decision = evaluateRestart(slot, this.#configuration!.restart, performance.now())
         if (decision.kind === "disabled") {
             slot.state = "failed"
@@ -509,6 +950,12 @@ export class SupervisorOwner {
             })
             this.#fail(new SupervisorError(slot.configuration.id, "restartLimit"))
             return
+        }
+        if (pendingRestart !== undefined && slot.intentionalRestart === pendingRestart) {
+            if (pendingRestart.timer) clearTimeout(pendingRestart.timer)
+            pendingRestart.timer = undefined
+            slot.intentionalRestart = undefined
+            Deferred.doneUnsafe(pendingRestart.done, Effect.fail(new SupervisorError(slot.configuration.id, "closed")))
         }
         slot.state = "restarting"
         this.#log({
@@ -557,6 +1004,8 @@ export class SupervisorOwner {
         this.#stopping = true
         if (!this.#failed) this.#state = "stopping"
         this.#coordination.onShutdownStart()
+        this.#ipc.onShutdownOrReshard()
+        this.#cancelAllRestarts(this.#failure ?? new SupervisorError(null, "closed"))
         // The count's own cleanup closes its transient client, and #planned then completes the shutdown
         if (this.#counting) Effect.runFork(Fiber.interrupt(this.#counting))
         for (const slot of this.#slots) {
@@ -587,6 +1036,7 @@ export class SupervisorOwner {
         // Report duplicate records that no later record announced, as the logging options promise for shutdown
         this.#configuration?.logger.flush()
         this.#configuration = undefined
+        this.#coordinatorContext = undefined
         Deferred.doneUnsafe(this.#stopped, Effect.void)
     }
 }
@@ -598,7 +1048,10 @@ export function createSupervisor(
     return suspendMarked(() => supervisorSettings(options, native)).pipe(
         Effect.tap((configuration) =>
             Effect.withFiber((fiber) => {
-                if (native) configuration.logger.context = omitRejectionScope(omitOwnedWorker(fiber.context))
+                if (native)
+                    configuration.logger.context = omitRejectionScope(
+                        omitOwnedWorker(Context.omit(Scope.Scope)(fiber.context)),
+                    )
                 return Effect.void
             }),
         ),

@@ -33,6 +33,7 @@ import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import { maximumTimerMs, nowMs } from "./clock.js"
+import { guardVerdict } from "./command-guards.js"
 import type { ClientLogger } from "./logging.js"
 import { closestMatch, unsupportedKeyHint } from "./suggest.js"
 import { identifyCommand } from "./events.js"
@@ -63,12 +64,19 @@ export interface RouterSettings<M extends MessageCore> extends PrefixCommandPars
     readonly prefix: string | readonly string[] | ((message: M) => unknown)
 }
 
+/** One matched ancestor group with its canonical path and adapter-owned hooks */
+export interface MatchedCommandGroup<G> {
+    readonly path: readonly string[]
+    readonly hook: G
+}
+
 /** Shared immutable command lookup state. Entry-point adapters own callback and error boundaries */
-export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends MessageCore = Message> {
+export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends MessageCore = Message, G = unknown> {
     readonly #definitions: ReadonlyMap<string, D>
     readonly #commands: readonly PrefixCommandMetadata[]
     readonly #groups: readonly PrefixCommandGroupMetadata[]
     readonly #groupLookup: ReadonlyMap<string, PrefixCommandGroupMetadata>
+    readonly #groupHooks: ReadonlyMap<string, G>
     readonly #entries: readonly PrefixCommandMetadata[]
     readonly #options: Readonly<RouterSettings<M>>
     #visibleEntries: readonly PrefixCommandMetadata[] | undefined
@@ -86,6 +94,7 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         groupLookup: ReadonlyMap<string, PrefixCommandGroupMetadata> = new Map(),
         entries: readonly PrefixCommandMetadata[] = commands,
         shared?: { readonly cooldowns: LocalMemoryCooldownStore; readonly feedback: ExpiringKeys },
+        groupHooks: ReadonlyMap<string, G> = new Map(),
     ) {
         // Only the reads of the caller options are marked as application input, not building the registry
         this.#options = readCaller(() => copyOptions<M>(options, adapterKeys))
@@ -93,6 +102,7 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         this.#commands = commands
         this.#groups = groups
         this.#groupLookup = groupLookup
+        this.#groupHooks = groupHooks
         this.#entries = entries
         // Read the router-level cooldown options once, after the option shape has been validated
         this.cooldowns =
@@ -133,11 +143,34 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         groups: readonly PrefixCommandGroupMetadata[],
         groupLookup: ReadonlyMap<string, PrefixCommandGroupMetadata>,
         entries: readonly PrefixCommandMetadata[],
-    ): PrefixCommandRegistry<D, M> {
-        return new PrefixCommandRegistry<D, M>(this.#options, [], definitions, commands, groups, groupLookup, entries, {
-            cooldowns: this.cooldowns,
-            feedback: this.feedback,
-        })
+        groupHooks: ReadonlyMap<string, G> = this.#groupHooks,
+    ): PrefixCommandRegistry<D, M, G> {
+        return new PrefixCommandRegistry<D, M, G>(
+            this.#options,
+            [],
+            definitions,
+            commands,
+            groups,
+            groupLookup,
+            entries,
+            {
+                cooldowns: this.cooldowns,
+                feedback: this.feedback,
+            },
+            groupHooks,
+        )
+    }
+
+    /** Matched ancestor group hooks for a command path, ordered outermost to innermost */
+    groupHooks(path: readonly string[] | undefined): readonly MatchedCommandGroup<G>[] {
+        if (path === undefined || path.length < 2 || this.#groupHooks.size === 0) return Object.freeze([])
+        const matched: MatchedCommandGroup<G>[] = []
+        for (let depth = 1; depth < path.length; depth += 1) {
+            const prefix = path.slice(0, depth)
+            const hook = this.#groupHooks.get(JSON.stringify(prefix))
+            if (hook !== undefined) matched.push(Object.freeze({ path: Object.freeze(prefix), hook }))
+        }
+        return Object.freeze(matched)
     }
 
     /** Immutable registration-order help metadata with no callbacks or local storage references */
@@ -170,19 +203,19 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
     }
 
     /** Retain an adapter-validated owned definition in a separate registry. Existing routers and subscriptions keep their previous definitions */
-    register(stored: D, options?: PrefixCommandRegistrationOptions): PrefixCommandRegistry<D, M> {
+    register(stored: D, options?: PrefixCommandRegistrationOptions): PrefixCommandRegistry<D, M, G> {
         return this.registerAtParent(stored, this.registrationParent(options))
     }
 
     /** Register an already snapshotted batch into one new registry, leaving this registry unchanged if any entry fails */
-    registerMany(stored: readonly D[], options?: PrefixCommandRegistrationOptions): PrefixCommandRegistry<D, M> {
+    registerMany(stored: readonly D[], options?: PrefixCommandRegistrationOptions): PrefixCommandRegistry<D, M, G> {
         const parent = this.registrationParent(options)
-        let registry: PrefixCommandRegistry<D, M> = this
+        let registry: PrefixCommandRegistry<D, M, G> = this
         for (const definition of stored) registry = registry.registerAtParent(definition, parent)
         return registry
     }
 
-    private registerAtParent(stored: D, parent: readonly string[]): PrefixCommandRegistry<D, M> {
+    private registerAtParent(stored: D, parent: readonly string[]): PrefixCommandRegistry<D, M, G> {
         const keys = this.registrationKeys(stored, parent)
         const definitions = new Map(this.#definitions)
         for (const key of keys) definitions.set(key, stored)
@@ -199,7 +232,8 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
     registerGroup(
         value: PrefixCommandGroupDefinition,
         options?: PrefixCommandRegistrationOptions,
-    ): PrefixCommandRegistry<D, M> {
+        hook?: G,
+    ): PrefixCommandRegistry<D, M, G> {
         const definition = readCaller(() => {
             validateCommandShape(value, ["name", "aliases", "description", "hidden"])
             const aliases = value.aliases
@@ -214,19 +248,22 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         })
         const parent = this.registrationParent(options)
         const keys = this.registrationKeys(definition, parent)
+        const path = Object.freeze([...parent, definition.name])
         const metadata: PrefixCommandGroupMetadata = Object.freeze({
             ...definition,
             kind: "group",
-            path: Object.freeze([...parent, definition.name]),
+            path,
         })
         const lookup = new Map(this.#groupLookup)
         for (const key of keys) lookup.set(key, metadata)
+        const hooks = hook === undefined ? this.#groupHooks : new Map(this.#groupHooks).set(JSON.stringify(path), hook)
         return this.derive(
             this.#definitions,
             this.#commands,
             Object.freeze([...this.#groups, metadata]),
             lookup,
             Object.freeze([...this.#entries, metadata]),
+            hooks,
         )
     }
 
@@ -510,6 +547,19 @@ export function snapshotCommandCooldown(value: unknown): StoredCooldown | undefi
     })
 }
 
+/** Validate an optional router-level cooldown store */
+export function validateCooldownStore(store: unknown): void {
+    if (
+        store !== undefined &&
+        (typeof store !== "object" || store === null || typeof (store as { claim?: unknown }).claim !== "function")
+    )
+        throw new ConfigurationError(
+            "cooldownStore",
+            'The option "cooldownStore" must be an object with a claim method',
+            { hint: "Pass commands.memoryCooldowns() or a custom store implementing claim({ key, durationMs })" },
+        )
+}
+
 /** The default cooldown key suffix for one invocation, selected by per */
 export function cooldownSuffix(per: CommandCooldownPer, message: MessageCore): string {
     if (per === "channel") return `channel:${message.channelId}`
@@ -599,12 +649,15 @@ export interface CommandDispatchAdapter<
     E = never,
     R = never,
     M extends MessageCore = Message,
+    G = unknown,
 > {
     /** Run a prefix resolver for one message in the adapter's style, producing its raw value for validation */
     readonly prefix: (resolver: (message: M) => unknown, message: M) => Effect.Effect<unknown, E, R>
     /** The bot's user ID for mentionPrefix, or undefined when it is not available yet */
     readonly selfId?: () => Effect.Effect<string | undefined>
     readonly context: (match: PrefixCommandMatch<D>) => C
+    /** Evaluate one ancestor group's guards before the command's own guards */
+    readonly groupGuard?: (group: MatchedCommandGroup<G>, context: C) => Effect.Effect<unknown, E, R>
     /** Evaluate the command's guards, producing a boolean or `{ deny }` verdict */
     readonly guard: (definition: D, context: C) => Effect.Effect<unknown, E, R>
     /** Run router middleware around the rest of a matched command. The rest never runs if middleware does not call it */
@@ -617,6 +670,14 @@ export interface CommandDispatchAdapter<
     readonly executionContext?: (context: C, values: Readonly<Record<string, unknown>>) => X
     /** Evaluate the command's post-parse guards with converted values, before cooldown claims */
     readonly afterParse?: (definition: D, context: X) => Effect.Effect<unknown, E, R>
+    /** Claim one ancestor group's cooldown before the command's own cooldown */
+    readonly groupCooldown?: (
+        group: MatchedCommandGroup<G>,
+        context: X,
+        routerStore: LocalMemoryCooldownStore,
+        groups: readonly MatchedCommandGroup<G>[],
+        groupIndex: number,
+    ) => Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, E, R>
     /**
      * Claim the command's cooldown, producing the namespaced key and the store's unvalidated claim, or undefined when
      * the command has no cooldown
@@ -625,6 +686,7 @@ export interface CommandDispatchAdapter<
         definition: D,
         context: X,
         routerStore: LocalMemoryCooldownStore,
+        groups: readonly MatchedCommandGroup<G>[],
     ) => Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, E, R>
     /** The command's effective rejection feedback: The router's reply, an application callback or none */
     readonly feedback?: (definition: D) => "reply" | "callback" | undefined
@@ -694,29 +756,11 @@ export function routerSubscriptionOptions(options: unknown, queue?: HookQueue): 
     return frozen
 }
 
-/** Validate a guard verdict: `true` allows, `false` denies without a reason and `{ deny }` denies with one */
-function guardVerdict(value: unknown): true | { readonly reason?: string } {
-    if (value === true) return true
-    if (value === false) return {}
-    if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { deny?: unknown }).deny === "string" &&
-        (value as { deny: string }).deny.length > 0
-    )
-        return { reason: (value as { deny: string }).deny }
-    throw new ConfigurationError(
-        "command",
-        "A command guard must return a boolean or an object with a non-empty deny string",
-        { hint: 'Return true to allow, false to deny silently, or { deny: "Reason" } to deny with a message' },
-    )
-}
-
 /** Prefixes to try for one message: The configured or resolved prefixes, plus the bot mention when enabled */
-function prefixesFor<D extends PrefixCommandDefinition, C, X, E, R, M extends MessageCore>(
-    registry: PrefixCommandRegistry<D, M>,
+function prefixesFor<D extends PrefixCommandDefinition, C, X, E, R, M extends MessageCore, G>(
+    registry: PrefixCommandRegistry<D, M, G>,
     message: M,
-    adapter: CommandDispatchAdapter<D, C, X, E, R, M>,
+    adapter: CommandDispatchAdapter<D, C, X, E, R, M, G>,
 ): Effect.Effect<unknown, E, R> {
     return Effect.gen(function* () {
         const source = registry.prefix
@@ -732,10 +776,10 @@ function prefixesFor<D extends PrefixCommandDefinition, C, X, E, R, M extends Me
 }
 
 /** Dispatch one resolved command through the caller's Effect runtime without a queue, send or retry */
-export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M extends MessageCore>(
-    registry: PrefixCommandRegistry<D, M>,
+export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M extends MessageCore, G = unknown>(
+    registry: PrefixCommandRegistry<D, M, G>,
     message: M,
-    adapter: CommandDispatchAdapter<D, C, X, E, R, M>,
+    adapter: CommandDispatchAdapter<D, C, X, E, R, M, G>,
 ): Effect.Effect<void, ConfigurationError | E, R> {
     const active = (): Effect.Effect<void> =>
         adapter.active === undefined
@@ -868,6 +912,33 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
 
     function checkedCommand(matched: PrefixCommandMatch<D>, context: C) {
         return Effect.gen(function* () {
+            const groups = registry.groupHooks(matched.path)
+            if (adapter.groupGuard !== undefined) {
+                for (const group of groups) {
+                    yield* active()
+                    const groupVerdict = guardVerdict(yield* adapter.groupGuard(group, context))
+                    if (groupVerdict !== true) {
+                        yield* active()
+                        yield* reject(
+                            matched.definition,
+                            context,
+                            Object.freeze({
+                                _tag: "CommandGuardRejected",
+                                ...(groupVerdict.reason === undefined ? {} : { reason: groupVerdict.reason }),
+                            }),
+                            {
+                                key: JSON.stringify([
+                                    "guard",
+                                    matched.path ?? [matched.definition.name],
+                                    message.author.id,
+                                ]),
+                                until: (now) => now + guardFeedbackWindowMs,
+                            },
+                        )
+                        return
+                    }
+                }
+            }
             const verdict = guardVerdict(yield* adapter.guard(matched.definition, context))
             if (verdict !== true) {
                 yield* active()
@@ -927,9 +998,40 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                     return
                 }
             }
+            if (adapter.groupCooldown !== undefined) {
+                for (let index = 0; index < groups.length; index += 1) {
+                    yield* active()
+                    const claimed = yield* adapter.groupCooldown(
+                        groups[index]!,
+                        executionContext,
+                        registry.cooldowns,
+                        groups,
+                        index,
+                    )
+                    if (claimed !== undefined) {
+                        yield* configurationEffect(() => validateCooldownClaim(claimed.claim))
+                        const claim = claimed.claim as CommandCooldownClaim
+                        if (claim._tag === "CooldownActive") {
+                            yield* active()
+                            yield* reject(
+                                matched.definition,
+                                context,
+                                Object.freeze({ _tag: "CommandCooldownActive", retryAtMs: claim.retryAtMs }),
+                                { key: JSON.stringify(["cooldown", claimed.key]), until: () => claim.retryAtMs },
+                            )
+                            return
+                        }
+                    }
+                }
+            }
             if (adapter.cooldown !== undefined) {
                 yield* active()
-                const claimed = yield* adapter.cooldown(matched.definition, executionContext, registry.cooldowns)
+                const claimed = yield* adapter.cooldown(
+                    matched.definition,
+                    executionContext,
+                    registry.cooldowns,
+                    groups,
+                )
                 if (claimed !== undefined) {
                     yield* configurationEffect(() => validateCooldownClaim(claimed.claim))
                     const claim = claimed.claim as CommandCooldownClaim
@@ -1130,7 +1232,7 @@ function expectation(argument: NonNullable<PrefixCommandMetadata["arguments"]>[n
 const routerOptionKeys = ["prefix", "parse", "ignoreBots", "caseSensitive", "mentionPrefix", "cooldowns"] as const
 
 /** Router option keys both APIs add to the shared ones, validated by each API's adapter */
-export const routerAdapterKeys = ["onUnmatched", "onReject", "use"] as const
+export const routerAdapterKeys = ["onUnmatched", "onReject", "use", "cooldownStore"] as const
 
 /** Subscription delivery settings that a runBot commands option passes to the router's attach unchanged */
 export const botCommandDeliveryKeys = [
@@ -1140,6 +1242,7 @@ export const botCommandDeliveryKeys = [
     "overflow",
     "maxPendingMessages",
     "maxPendingBytes",
+    "hungHandlerMs",
 ] as const
 
 /**

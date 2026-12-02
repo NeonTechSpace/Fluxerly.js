@@ -48,15 +48,17 @@ function parsePermissions(raw: string): bigint | PermissionParseError {
             const match = name.length > 64 ? undefined : closestMatch(name.toLowerCase(), permissionCandidates)
             return match ? [`${JSON.stringify(match)} for ${JSON.stringify(name)}`] : []
         })
-        const didYouMean =
+        const closest =
             suggestions.length === 1 && unknown.length === 1
-                ? `Did you mean ${suggestions[0]!.split(" for ")[0]}? `
-                : suggestions.length > 0
-                  ? `Did you mean ${suggestions.join(", ")}? `
-                  : ""
+                ? `Closest match: ${suggestions[0]!.split(" for ")[0]}. `
+                : suggestions.length === 1
+                  ? `Closest match: ${suggestions[0]}. `
+                  : suggestions.length > 1
+                    ? `Closest matches: ${suggestions.join(", ")}. `
+                    : ""
         return {
             error: `Unknown permission names: ${unknown.join(", ")}`,
-            hint: `${didYouMean}Example: --permissions ViewChannel,SendMessages,ReadMessageHistory`,
+            hint: `${closest}Example: --permissions ViewChannel,SendMessages,ReadMessageHistory`,
         }
     }
     return permissionBits.from(names as PermissionName[])

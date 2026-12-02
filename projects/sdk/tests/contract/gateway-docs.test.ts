@@ -238,6 +238,15 @@ const objects: Readonly<Record<string, (f: Fixtures) => unknown>> = {
     "thread-member-object": (f) => threadMember(f),
     "guild-emoji-object": (f) => ({ id: f.nextId(), name: "party", animated: false }),
     "guild-sticker-object": (f) => ({ id: f.nextId(), name: "Fixture", animated: false, description: "", tags: [] }),
+    "stage-instance-object": (f) => ({
+        id: f.nextId(),
+        guild_id: f.ids.guild,
+        channel_id: f.ids.channel,
+        topic: "Weekly town hall",
+        privacy_level: 2,
+        discoverable_disabled: true,
+        guild_scheduled_event_id: null,
+    }),
 }
 
 /** Fixed values for documented fields where a plain placeholder would not describe the field */
@@ -311,6 +320,7 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
     GUILD_CREATE: (f) => ({ id: f.ids.guild, unavailable: false, presences: [] }),
     CALL_CREATE: (f) => ({ voice_states: [callVoiceState(f)] }),
     CALL_UPDATE: (f) => ({ voice_states: [callVoiceState(f)] }),
+    FORUM_UNREADS: (f) => ({ threads: [{ thread_id: f.nextId(), count: 1 }] }),
     GUILD_AUDIT_LOG_ENTRY_CREATE: (f) => ({
         id: f.nextId(),
         action_type: AuditLogActions.RoleUpdate,
@@ -341,6 +351,9 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
     MESSAGE_CREATE: (f) => ({ ...f.message({ member: memberWithoutUser(f) }) }),
     MESSAGE_UPDATE: (f) => ({ ...f.message({ member: memberWithoutUser(f) }) }),
     MESSAGE_DELETE: (f) => ({ member: memberWithoutUser(f) }),
+    STAGE_INSTANCE_CREATE: (f) => ({ ...(objects["stage-instance-object"]!(f) as Record<string, unknown>) }),
+    STAGE_INSTANCE_UPDATE: (f) => ({ ...(objects["stage-instance-object"]!(f) as Record<string, unknown>) }),
+    STAGE_INSTANCE_DELETE: (f) => ({ ...(objects["stage-instance-object"]!(f) as Record<string, unknown>) }),
     THREAD_DELETE: () => ({ type: 11 }),
     THREAD_LIST_SYNC: (f) => {
         const thread = f.thread()
@@ -363,12 +376,25 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
  */
 const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
     CHANNEL_UPDATE_BULK: [["guild_id", "channels[].guild_id"]],
-    GUILD_CREATE: [["id", "properties.id", "voice_states[].guild_id", "channels[].guild_id", "threads[].guild_id"]],
+    GUILD_CREATE: [
+        [
+            "id",
+            "properties.id",
+            "voice_states[].guild_id",
+            "channels[].guild_id",
+            "threads[].guild_id",
+            "stage_instances[].guild_id",
+        ],
+    ],
     GUILD_DELETE: [["id", "guild_id"]],
     GUILD_UPDATE: [["id", "guild_id"]],
     MESSAGE_REACTION_ADD: [["user_id", "member.user.id"]],
     MESSAGE_REACTION_ADD_MANY: [["reactions[].user_id", "reactions[].member.user.id"]],
     MESSAGE_REACTION_REMOVE: [["user_id", "member.user.id"]],
+    STAGE_VOICE_STATES_SYNC: [
+        ["guild_id", "voice_states[].guild_id"],
+        ["channel_id", "voice_states[].channel_id"],
+    ],
     TYPING_START: [["user_id", "member.user.id"]],
     THREAD_LIST_SYNC: [
         ["guild_id", "threads[].guild_id"],

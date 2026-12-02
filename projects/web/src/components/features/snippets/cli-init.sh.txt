@@ -1,0 +1,6 @@
+# Scaffold a TypeScript moderation bot into my-bot/
+fluxerly init my-bot --example moderation --template ts
+
+# Available examples: starter, small-bot, moderation,
+# reaction-roles, tickets, welcome
+fluxerly init my-tickets --example tickets --template effect --no-install

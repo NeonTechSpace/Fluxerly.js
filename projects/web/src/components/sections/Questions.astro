@@ -68,7 +68,7 @@ export const questions: Question[] = [
     {
         id: "voice",
         question: "Can It Join Voice?",
-        answer: 'Yes for gateway signaling and member controls. Today <code class="inline-code">client.voice</code> handles joining, leaving, voice state updates and typed voice grants, signals and refusals cleanly alongside member voice controls and voice notes. Built-in audio transport and playback are planned for Fluxer\'s own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed grant straight to their own media client',
+        answer: 'Yes for gateway signaling, stage channels and member controls. Today <code class="inline-code">client.voice</code> handles joins via <code class="inline-code">joinAndWait</code>, voice-state caching and typed grants, signals and refusals alongside <code class="inline-code">client.stages</code>, moderation controls and voice notes. Built-in audio streaming is planned for Fluxer\'s native voice engine, and bots needing audio now can hand the typed grant straight to their own media client',
         href: guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection"),
         link: "Voice Controls and Signaling",
     },
@@ -108,7 +108,7 @@ export const questions: Question[] = [
     {
         id: "testing",
         question: "How Do I Test Without a Token?",
-        answer: "The testing entry point creates a real client connected to an in-memory Fluxer. Tests deliver events, answer requests and check what the bot sent, with no network and no account",
+        answer: 'The testing entry point connects a real client to an in-memory Fluxer so tests deliver events, stub responses and check replies with no network or account. For interactive local runs, <code class="inline-code">fluxerly simulate</code> exercises the bot offline and exports recorded sessions as tests. Once a real token is ready, opt-in <code class="inline-code">fluxerly verify</code> confirms the credentials and gateway discovery read-only on demand',
         href: guide("testing"),
         link: "Testing Guide",
     },

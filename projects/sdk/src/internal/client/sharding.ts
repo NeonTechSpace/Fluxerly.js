@@ -12,6 +12,7 @@ import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Semaphore from "effect/Semaphore"
+import type { CacheSnapshotShardSession, CacheSnapshotSyncOptions } from "#sdk/cache-snapshot"
 import type { ChannelOperation, ChannelOperationError } from "#sdk/channels"
 import type { RequestOptions } from "#sdk/client"
 import {
@@ -25,12 +26,14 @@ import {
 } from "#sdk/errors"
 import { GuildOperationError, type GuildOperation } from "#sdk/guilds"
 import type { InputValidationFailure } from "#sdk/input-validation"
-import type { MessageCore } from "#sdk/messages"
+import type { MessageCore, MessageField } from "#sdk/messages"
+import type { SessionSnapshot, SessionStore } from "#sdk/sharding"
 import type { ChannelCache } from "../channel-cache.js"
 import type { ChannelRequest } from "../channels.js"
 import { nowMs } from "../clock.js"
 import type { Configuration } from "../configuration.js"
 import type { CountOwner } from "../counts.js"
+import { record } from "../decode/primitives.js"
 import { failures, keepConvertedFailures, mapFailureCause } from "../effect-failures.js"
 import type { EventBus } from "../events.js"
 import { AttemptFailure } from "../gateway.js"
@@ -44,14 +47,23 @@ import type { ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
 import type { MemberChunkOwner } from "../member-chunks.js"
 import type { PresenceOwner } from "../presence.js"
-import { admitReshard, automaticShardPlan, guildsPerShard, largerShardPlan, type ShardPlan } from "../sharding.js"
+import {
+    admitReshard,
+    automaticShardPlan,
+    guildsPerShard,
+    guildShardId,
+    largerShardPlan,
+    type ShardPlan,
+} from "../sharding.js"
 import type { SocketFactory } from "../transport/index.js"
 import { identifySpacingMs, startupBudgetMs } from "./backoff.js"
-import { refillRestoredCaches } from "./caches.js"
+import { refillRestoredCaches, type ClientCacheStores } from "./caches.js"
 import type { ClientCaches } from "./intake.js"
 import { formatDuration, superviseShards } from "./lifetime.js"
 import type { IdentifyGate } from "./setup.js"
 import { runShardLoop, type ShardLoopHost } from "./shard-loop.js"
+import { runShardingHook } from "./sharding-hook.js"
+import { hydrateClientSnapshot, type HydratedSnapshotRecord } from "./snapshot-lifecycle.js"
 import type { ClientState, WorkerRun } from "./state.js"
 
 /** Guild list page size used to count guilds for automatic sharding, the largest Fluxer accepts */
@@ -88,6 +100,10 @@ export interface ShardCoordinatorHost<M extends MessageCore> {
     readonly presence: PresenceOwner
     readonly resources: GuildCache | undefined
     readonly channelCache: ChannelCache | undefined
+    readonly caches?: ClientCacheStores<M> | undefined
+    readonly snapshotSync?: CacheSnapshotSyncOptions | undefined
+    readonly messageFields?: readonly MessageField[] | null | undefined
+    readonly clientFingerprint?: string | undefined
     readonly identifyGate: IdentifyGate | undefined
     readonly shardHost: () => ShardLoopHost<M>
     readonly guild: <A>(
@@ -111,11 +127,22 @@ export class ShardCoordinator<M extends MessageCore> {
     #reshards: number[] = []
     /** Shards that resumed a session from the session store, whose guild caches wait for a refill */
     readonly #restoredShards = new Set<number>()
+    /** Exact session cursors loaded from the session store for each restored shard */
+    readonly #restoredSessions = new Map<number, CacheSnapshotShardSession>()
+    /** Fresh cache snapshot hydration facts used to skip redundant REST refills on session resume */
+    #hydratedSnapshot: HydratedSnapshotRecord | undefined
 
     constructor(private readonly host: ShardCoordinatorHost<M>) {}
 
-    markRestored(shardId: number): void {
+    markRestored(shardId: number, session?: CacheSnapshotShardSession): void {
         this.#restoredShards.add(shardId)
+        if (session !== undefined) this.#restoredSessions.set(shardId, session)
+        else this.#restoredSessions.delete(shardId)
+    }
+
+    /** Record freshly hydrated guilds from startup snapshot hydration so session resume can skip redundant refills */
+    recordHydratedSnapshot(record: HydratedSnapshotRecord): void {
+        this.#hydratedSnapshot = record
     }
 
     /**
@@ -129,11 +156,10 @@ export class ShardCoordinator<M extends MessageCore> {
         const plan = state.plan!
         const coordinator = state.activeConfiguration()?.identifyCoordinator
         const permit = coordinator
-            ? // @effect-diagnostics-next-line unknownInEffectCatch:off
-              Effect.tryPromise({
-                  try: (signal) => Promise.resolve(coordinator.permit(shardId, plan.totalShards, signal)),
-                  catch: (error) => error,
-              }).pipe(
+            ? runShardingHook<void>(
+                  (signal) => coordinator.permit(shardId, plan.totalShards, signal),
+                  logging.context,
+              ).pipe(
                   Effect.asVoid,
                   // The coordinator is application code, so its failures are unknown values and stay as raised
                   mapFailureCause(keepConvertedFailures, (error) => {
@@ -306,8 +332,25 @@ export class ShardCoordinator<M extends MessageCore> {
         const coordinator = this
         const { state } = this.host
         return Effect.gen(function* () {
+            coordinator.#restoredShards.clear()
+            coordinator.#restoredSessions.clear()
+            const hadPlan = state.plan !== undefined
             // Automatic sizing counts guilds under its own deadline, so the shard group always gets its full budget
             let plan = state.plan ?? (yield* coordinator.#automaticPlan(configuration))
+            if (!hadPlan) {
+                const clientFingerprint = coordinator.host.clientFingerprint ?? state.clientFingerprint
+                yield* hydrateClientSnapshot({
+                    caches: coordinator.host.caches,
+                    snapshotSync: coordinator.host.snapshotSync,
+                    plan,
+                    messageFields: coordinator.host.messageFields ?? null,
+                    ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+                    closingOrClosed: () => state.closingOrClosed(),
+                    logging: coordinator.host.logging,
+                    logical: coordinator.host.logical,
+                    onHydrated: (record) => coordinator.recordHydratedSnapshot(record),
+                })
+            }
             // The refill waits for the whole group, and a failed startup ends this worker and the refill with it
             yield* Effect.forkChild(
                 Effect.exit(Deferred.await(startup)).pipe(
@@ -429,6 +472,8 @@ export class ShardCoordinator<M extends MessageCore> {
         const { state, presence, logging } = this.host
         return Effect.gen(function* () {
             const waiting = run.groupReady ? "Recovering" : "Connecting"
+            coordinator.#restoredShards.clear()
+            coordinator.#restoredSessions.clear()
             for (const shard of state.shards.values()) {
                 state.gapShard(shard.shardId, false)
                 shard.state = waiting
@@ -459,9 +504,45 @@ export class ShardCoordinator<M extends MessageCore> {
         })
     }
 
+    #shouldSkipRefill(guildId: string, restoredSessions: ReadonlyMap<number, CacheSnapshotShardSession>): boolean {
+        const hydrated = this.#hydratedSnapshot
+        if (hydrated === undefined || hydrated.shardSessions === undefined) return false
+        if (Date.now() - hydrated.exportedAt > hydrated.maxSnapshotAgeMs) return false
+        const plan = this.host.state.plan
+        if (plan === undefined) return false
+        const shardId = guildShardId(guildId, plan.totalShards)
+        const restoredCursor = restoredSessions.get(shardId)
+        const shardKey = String(shardId)
+        const snapshotCursor = Object.hasOwn(hydrated.shardSessions, shardKey)
+            ? hydrated.shardSessions[shardKey]
+            : undefined
+        if (
+            restoredCursor === undefined ||
+            snapshotCursor === undefined ||
+            snapshotCursor.id !== restoredCursor.id ||
+            snapshotCursor.sequence !== restoredCursor.sequence
+        )
+            return false
+        const resources = this.host.resources
+        const channelCache = this.host.channelCache
+        const guildsEnabled = resources?.diagnostics("guilds").configured === true
+        const rolesEnabled = resources?.diagnostics("roles").configured === true
+        const channelsEnabled = channelCache !== undefined
+        if (
+            guildsEnabled &&
+            (!hydrated.hydratedGuildIds.has(guildId) || resources.peek("guilds", guildId) === undefined)
+        )
+            return false
+        if (rolesEnabled && !resources.hasCompleteRoles(guildId)) return false
+        if (channelsEnabled && !channelCache.hasCompleteGuild(guildId)) return false
+        return guildsEnabled || rolesEnabled || channelsEnabled
+    }
+
     #refillRestored(): Effect.Effect<void> {
         const shards = new Set(this.#restoredShards)
+        const restoredSessions = new Map(this.#restoredSessions)
         this.#restoredShards.clear()
+        this.#restoredSessions.clear()
         const plan = this.host.state.plan
         if (shards.size === 0 || plan === undefined) return Effect.void
         return refillRestoredCaches({
@@ -471,6 +552,7 @@ export class ShardCoordinator<M extends MessageCore> {
             channelCache: this.host.channelCache,
             logical: this.host.logical,
             logging: this.host.logging,
+            skipGuild: (guildId) => this.#shouldSkipRefill(guildId, restoredSessions),
             guild: this.host.guild,
             channel: this.host.channel,
         })
@@ -506,6 +588,44 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         sharding,
         readyUser,
     } = options
+    const loadedSessions = new Map<number, CacheSnapshotShardSession>()
+    const recordLoadedSession = (shardId: number, value: unknown): void => {
+        if (
+            record(value) &&
+            typeof value.sessionId === "string" &&
+            value.sessionId.length > 0 &&
+            typeof value.sequence === "number" &&
+            Number.isSafeInteger(value.sequence) &&
+            value.sequence >= 0
+        ) {
+            loadedSessions.set(shardId, Object.freeze({ id: value.sessionId, sequence: value.sequence }))
+        } else {
+            loadedSessions.delete(shardId)
+        }
+    }
+    const sessions: SessionStore | undefined =
+        configuration.sessions === undefined
+            ? undefined
+            : {
+                  load(shardId) {
+                      loadedSessions.delete(shardId)
+                      const result: unknown = configuration.sessions!.load(shardId)
+                      if (Effect.isEffect(result)) {
+                          return (result as Effect.Effect<SessionSnapshot | undefined, unknown, never>).pipe(
+                              Effect.tap((snapshot) => Effect.sync(() => recordLoadedSession(shardId, snapshot))),
+                          ) as unknown as Promise<SessionSnapshot | undefined>
+                      }
+                      return Promise.resolve(
+                          result as SessionSnapshot | undefined | PromiseLike<SessionSnapshot | undefined>,
+                      ).then((snapshot) => {
+                          recordLoadedSession(shardId, snapshot)
+                          return snapshot
+                      })
+                  },
+                  save(shardId, snapshot) {
+                      return configuration.sessions!.save(shardId, snapshot)
+                  },
+              }
     return {
         logging,
         instance,
@@ -517,18 +637,27 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         sockets,
         state: () => state.connectionState,
         setShardState: (shard, next) => state.setShardState(shard, next),
-        newSession: (shardId) => state.clearShardGuilds(shardId),
+        newSession: (shardId) => {
+            loadedSessions.delete(shardId)
+            state.clearShardGuilds(shardId)
+        },
         nextSessionEpoch: () => state.nextSessionEpoch(),
         identify: (shardId, send) => sharding.identifyPermit(shardId, send),
         identifyFields: (shardId) => sharding.identifyFields(configuration, shardId),
-        sessions: configuration.sessions,
+        sessions,
         saveSessionOnClose: (shardId) =>
             configuration.sessions !== undefined &&
             state.lifecycle.kind === "closing" &&
             state.lifecycle.saveOnClose?.has(shardId) === true,
         ...(configuration.reshard ? { reshard: (shardId: number) => sharding.acceptReshard(shardId) } : {}),
         ...(configuration.sessions && configuration.refillCaches
-            ? { restored: (shardId: number) => sharding.markRestored(shardId) }
+            ? {
+                  restored: (shardId: number) => {
+                      const cursor = loadedSessions.get(shardId)
+                      loadedSessions.delete(shardId)
+                      sharding.markRestored(shardId, cursor)
+                  },
+              }
             : {}),
         // Fluxer replays missed dispatches on Resume except member chunks, member-list updates, guild sync, THREAD_LIST_SYNC
         // and thread member-list updates, so cached threads may be stale

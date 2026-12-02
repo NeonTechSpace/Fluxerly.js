@@ -432,6 +432,7 @@ const layoutRouteWeight = {
     "/docs/api/tasks/": 4,
     "/docs/codes/": 4,
     "/playground/": 3,
+    "/cli/": 2,
     "/commands/": 2,
     "/effect/": 2,
     "/first-reply/": 2,

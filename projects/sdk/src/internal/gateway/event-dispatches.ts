@@ -43,6 +43,7 @@ const eventDispatchMap = {
     threadListSync: ["THREAD_LIST_SYNC"],
     threadMembersUpdate: ["THREAD_MEMBERS_UPDATE"],
     threadMemberUpdate: ["THREAD_MEMBER_UPDATE"],
+    forumUnreads: ["FORUM_UNREADS"],
     channelPinsUpdate: ["CHANNEL_PINS_UPDATE"],
     guildMemberAdd: ["GUILD_MEMBER_ADD"],
     guildMemberUpdate: ["GUILD_MEMBER_UPDATE"],
@@ -52,6 +53,12 @@ const eventDispatchMap = {
     voiceStateUpdate: ["VOICE_STATE_UPDATE"],
     voiceServerUpdate: ["VOICE_SERVER_UPDATE"],
     voiceSignal: ["VOICE_SIGNAL"],
+    voiceJoinQueued: ["VOICE_JOIN_QUEUED"],
+    stageInstanceCreate: ["STAGE_INSTANCE_CREATE"],
+    stageInstanceUpdate: ["STAGE_INSTANCE_UPDATE"],
+    stageInstanceDelete: ["STAGE_INSTANCE_DELETE"],
+    stageCountsUpdate: ["STAGE_COUNTS_UPDATE"],
+    stageVoiceStatesSync: ["STAGE_VOICE_STATES_SYNC"],
     guildBanAdd: ["GUILD_BAN_ADD"],
     guildBanRemove: ["GUILD_BAN_REMOVE"],
     guildRoleDelete: ["GUILD_ROLE_DELETE"],
@@ -65,7 +72,7 @@ const eventDispatchMap = {
     messageDeleteBulk: ["MESSAGE_DELETE_BULK"],
     messageReactionAdd: ["MESSAGE_REACTION_ADD"],
     // Fluxer filters ADD before buffering it, then generates MANY without filtering its name. Filtering follows ADD
-    // (session_dispatch and session_dispatch_voice at fluxerapp/fluxer commit 841fb7af4174fc8fc025307776e87e7dba51a669)
+    // (fluxer_gateway/src/fluxer_gateway/session/dispatch.gleam:164-166 at 99c155e3)
     messageReactionAddMany: ["MESSAGE_REACTION_ADD"],
     messageReactionRemove: ["MESSAGE_REACTION_REMOVE"],
     messageReactionRemoveAll: ["MESSAGE_REACTION_REMOVE_ALL"],
@@ -84,10 +91,17 @@ export const eventDispatchTypes: Readonly<Record<string, readonly string[]>> = O
 /**
  * Dispatch types SDK-owned state and post-connect signaling need whatever the application registers.
  * GUILD_CREATE replays presence member selections for guilds that become available, GUILD_DELETE clears every
- * cache category for a removed or unavailable guild, and VOICE_SERVER_UPDATE is sent only to the session that
- * explicitly sends opcode 4, so keeping it costs no idle traffic and allows post-connect `waitFor("voiceServerUpdate")`
+ * cache category for a removed or unavailable guild, VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to the
+ * session that explicitly sends opcode 4, and FORUM_UNREADS is sent only in answer to opcode 28, so keeping them costs
+ * no idle traffic and allows post-connect waits and typed requests under ignoredEvents: "auto"
  */
-const alwaysNeeded: readonly string[] = ["GUILD_CREATE", "GUILD_DELETE", "VOICE_SERVER_UPDATE"]
+const alwaysNeeded: readonly string[] = [
+    "GUILD_CREATE",
+    "GUILD_DELETE",
+    "VOICE_SERVER_UPDATE",
+    "VOICE_JOIN_QUEUED",
+    "FORUM_UNREADS",
+]
 const alwaysNeededSet: ReadonlySet<string> = new Set(alwaysNeeded)
 
 /** Every dispatch type that automatic filtering may suppress, in a stable order */
@@ -116,7 +130,16 @@ export const protectedDispatchTypes: ReadonlySet<string> = new Set([
 
 /** Cache categories that consume gateway dispatches, as configured at creation */
 export type FilterCacheKind =
-    "messages" | "guilds" | "members" | "roles" | "channels" | "users" | "directMessages" | "emojis" | "stickers"
+    | "messages"
+    | "guilds"
+    | "members"
+    | "roles"
+    | "channels"
+    | "users"
+    | "directMessages"
+    | "emojis"
+    | "stickers"
+    | "voiceStates"
 
 /** Dispatch types each enabled cache category reads to stay consistent with Fluxer */
 const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> = Object.freeze({
@@ -164,6 +187,7 @@ const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> =
     ],
     emojis: ["GUILD_EMOJIS_UPDATE"],
     stickers: ["GUILD_STICKERS_UPDATE"],
+    voiceStates: ["VOICE_STATE_UPDATE", "STAGE_VOICE_STATES_SYNC"],
 })
 
 /**

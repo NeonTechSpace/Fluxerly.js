@@ -4137,6 +4137,74 @@
                 "/docs/webhooks-and-oauth/#validate-the-callback-before-exchanging-its-code"
             ],
             "source": "synthetic"
+        },
+        {
+            "q": "fluxerly verify",
+            "kind": "newcomer",
+            "set": "tune",
+            "expect": [
+                "/docs/cli/",
+                "/docs/troubleshooting/",
+                "/docs/quick-start/"
+            ],
+            "source": "synthetic"
+        },
+        {
+            "q": "fluxerly simulate",
+            "kind": "newcomer",
+            "set": "tune",
+            "expect": [
+                "/docs/cli/",
+                "/docs/testing/"
+            ],
+            "source": "synthetic"
+        },
+        {
+            "q": "fluxerly doctor",
+            "kind": "newcomer",
+            "set": "tune",
+            "expect": [
+                "/docs/cli/",
+                "/docs/troubleshooting/"
+            ],
+            "source": "synthetic"
+        },
+        {
+            "q": "fluxerly init --example",
+            "kind": "newcomer",
+            "set": "tune",
+            "expect": [
+                "/docs/cli/",
+                "/docs/examples/",
+                "/docs/quick-start/"
+            ],
+            "source": "synthetic"
+        },
+        {
+            "q": "stage channels",
+            "kind": "synonym",
+            "set": "tune",
+            "expect": [
+                "/docs/guilds-and-permissions/",
+                "/docs/api/js-ts/channels/",
+                "/docs/api/effect/channels/",
+                "/docs/api/tasks/",
+                "/docs/api/endpoints/"
+            ],
+            "source": "synthetic"
+        },
+        {
+            "q": "rate limit coordinator",
+            "kind": "synonym",
+            "set": "tune",
+            "expect": [
+                "/docs/reliability/",
+                "/docs/sharding/",
+                "/docs/configuration/",
+                "/docs/api/js-ts/options/",
+                "/docs/api/effect/options/"
+            ],
+            "source": "synthetic"
         }
     ]
 }

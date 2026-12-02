@@ -1,7 +1,13 @@
 import type { ResultAsync } from "neverthrow"
 import type { OperationOptions } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { GatewayBotInfo, GatewayOperationFailure, GatewaySendFailure } from "#sdk/gateway"
+import type {
+    ForumUnreadsRequest,
+    GatewayBotInfo,
+    GatewayOperationFailure,
+    GatewaySendFailure,
+    GuildSubscriptionsInput,
+} from "#sdk/gateway"
 import type { RequestOptions } from "./options.js"
 
 /**
@@ -103,6 +109,48 @@ export interface GatewayCommands {
         shardId: number,
         op: number,
         d: unknown,
+        options?: OperationOptions,
+    ): ResultAsync<void, GatewaySendFailure | CancelledError | ConfigurationError>
+
+    /**
+     * Request unread message counts for 1 through 40 unique posts in a forum or media channel by sending opcode 28
+     * Request Forum Unreads on the community's owning shard.
+     * Subscribe to `forumUnreads` before calling so Fluxer's FORUM_UNREADS reply cannot be missed. Automatic
+     * `gateway.ignoredEvents: "auto"` keeps `FORUM_UNREADS` enabled so post-connect requests work without a
+     * pre-connect listener.
+     * Fluxer silently rate-limits this opcode to 5 requests per 5,000 ms and caps returned counts at 25.
+     * Validates IDs, post uniqueness, count bounds and the 16,384-byte client payload ceiling locally before sending.
+     * Fails with `GatewaySendError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when
+     * closed
+     *
+     * @remarks
+     * Cancellation through `options.signal` withdraws an unsent command and returns `CancelledError`. A malformed
+     * signal returns `ConfigurationError` before anything is queued. Unexpected failures reject with `SdkDefect`
+     */
+    requestForumUnreads(
+        input: ForumUnreadsRequest,
+        options?: OperationOptions,
+    ): ResultAsync<void, GatewaySendFailure | CancelledError | ConfigurationError>
+
+    /**
+     * Update per-community gateway subscriptions by sending opcode 14 Lazy Request across all ten Fluxer subscription
+     * fields (`active`, `sync`, `typing`, `memberListChannels`, `members`, `focusedChannelId`, `threads`,
+     * `threadMemberLists`, `stageAudience` and `stageWatch`).
+     * Validates all upstream Fluxer bounds locally before routing each community to its owning shard.
+     * Member lists allow up to 50 channels and 10 ranges per channel, and stage audience lists allow 1 stage channel
+     * and up to 3 ranges, with each range satisfying `0 <= start <= end <= 100,000` and `end - start <= 99`.
+     * Communities also cap explicit members at 1,000, thread member lists at 10, watched stages at 2 and the encoded
+     * frame at 16,384 bytes.
+     * Verifies ownership and readiness of every referenced shard before handing any frame to a socket.
+     * Fails with `GatewaySendError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when
+     * closed
+     *
+     * @remarks
+     * Cancellation through `options.signal` withdraws an unsent command and returns `CancelledError`. A malformed
+     * signal returns `ConfigurationError` before anything is queued. Unexpected failures reject with `SdkDefect`
+     */
+    updateSubscriptions(
+        subscriptions: GuildSubscriptionsInput,
         options?: OperationOptions,
     ): ResultAsync<void, GatewaySendFailure | CancelledError | ConfigurationError>
 }

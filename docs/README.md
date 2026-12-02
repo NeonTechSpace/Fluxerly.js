@@ -57,24 +57,25 @@ await runBot({
   <img src="/docs/assets/demo.webp" width="720" alt="Terminal running npx @neontechspace/fluxerly init with the interactive starter menu and npm start alongside a #general Fluxer channel where !ping gets the reply Pong!">
 </p>
 
-Try real `@neontechspace/fluxerly` JavaScript, TypeScript and Effect bots live in the browser [Playground](https://fluxerly.neontechspace.com/playground/) with zero backend setup. The same SDK powers production bots such as [NeonFlux](https://github.com/NeonTechSpace/NeonFlux)
+Try real `@neontechspace/fluxerly` JavaScript, TypeScript and Effect 4 bots directly in the browser [Playground](https://fluxerly.neontechspace.com/playground/) across 7 presets, complete with fault injection, zero backend setup and instant ZIP starter downloads. The same SDK powers production bots such as [NeonFlux](https://github.com/NeonTechSpace/NeonFlux)
 
 ## What Fluxerly includes
 
-Built for developers at every level, from a first bot in one file to large production bots that need full control
+Built for developers at every level, from a first bot in one file to large multi-host bots that need full control
 
 | Capability | What ships out of the box |
 | --- | --- |
-| **One-file start and scaffolding** | Interactive `fluxerly init` starters for JavaScript, TypeScript and Effect with a working test, plus `runBot` lifecycle handling and graceful Ctrl+C shutdown |
-| **Structured, actionable errors** | Network calls return a Result with stable codes, actionable fixes, typo hints and `describeError` metadata, while logs mask tokens automatically |
-| **Commands, builders and collectors** | Typed prefix commands with guards, cooldowns, middleware and generated help, alongside `EmbedBuilder`, `MessageBuilder` and message or reaction collectors |
-| **Complete Fluxer coverage** | Messages, embeds, attachments, voice notes, reactions, threads, forum posts, communities, roles, permissions, emoji, stickers, webhooks, OAuth2 and opt-in caches |
-| **Typed raw escape hatches** | Compile-time checked bot routes via `client.rest.call`, raw `client.rest.request` for brand-new routes and typed raw gateway events |
-| **Zero-network testing and playground** | In-memory Fluxer gateway, HTTP server and virtual clock via `createTestBot`, plus the browser [Playground](https://fluxerly.neontechspace.com/playground/) with fault injection and wire inspection |
-| **Two APIs, one engine** | Async/await with Results in `@neontechspace/fluxerly` and native Effect 4 in `@neontechspace/fluxerly/effect`, backed by one implementation |
-| **Production resilience** | Automatic sharding, session resume across restarts, process supervision, deadline-aware rate limiting and `observe` metrics and traces |
-| **Built-in CLI and shipped source** | Full TypeScript `src/` inside the package, `fluxerly doctor`, `fluxerly triage`, `fluxerly agents`, `fluxerly invite`, [SKILL.md](https://fluxerly.neontechspace.com/SKILL.md) and [llms.txt](https://fluxerly.neontechspace.com/llms.txt) |
-| **Tracked against Fluxer's server** | Automated drift checks across Fluxer's API docs and server source trees, verified by offline contract tests, live Fluxer checks and multi-model reviews |
+| **One-file start and 6 examples** | Scaffold JavaScript, TypeScript or Effect bots with tests via `fluxerly init`, paired with `runBot` graceful Ctrl+C draining and `teardown` cleanup |
+| **Structured, actionable errors** | Network calls return typed Results with stable codes, suggested fixes and automatic token masking, backed by the interactive [error and log code matcher](https://fluxerly.neontechspace.com/docs/codes/) |
+| **Commands, guards and collectors** | Typed prefix commands with guard combinators, shared command-group guards and cooldowns, middleware and generated help, alongside message builders and collectors |
+| **Complete Fluxer coverage** | Messages, embeds, auto-refreshing attachments, voice notes, reactions, threads, forums, search past page 400, webhooks, OAuth2 and self-hosted Fluxer instances |
+| **Stage channels and voice signaling** | Manage live stages with `client.stages` and handle engine-agnostic voice joins, refusals, voice-state caching and speaker controls with `client.voice` |
+| **Zero-network testing, simulator and Playground** | Run offline tests with `createTestWorld` and `createTestBot`, rehearse bots interactively in `fluxerly simulate` with `:export` to `node:test`, or try 7 presets in the browser [Playground](https://fluxerly.neontechspace.com/playground/) |
+| **Two APIs, one engine** | Write async/await with Results in `@neontechspace/fluxerly` or native Effect 4 in `@neontechspace/fluxerly/effect`, backed by one shared runtime |
+| **Multi-host production scale** | Automatic sharding, `zstd-stream` gateway compression, HTTP REST rate-limit coordination, L2 cache snapshots, singleflight reads, process supervision with rolling restarts and observability hooks |
+| **Typed raw escape hatches** | Reach any bot or OAuth2 route with compile-time field checking via `rest.call` and `OAuthClient.call`, call brand-new endpoints via `rest.request` and read typed raw gateway events |
+| **Built-in 7-command CLI and AI-ready docs** | Full TypeScript `src/` in the package, 7 built-in CLI commands (`init`, `doctor`, `verify`, `simulate`, `triage`, `agents`, `invite`), plus [SKILL.md](https://fluxerly.neontechspace.com/SKILL.md), [llms.txt](https://fluxerly.neontechspace.com/llms.txt), [codes.md](https://fluxerly.neontechspace.com/docs/codes.md) and [endpoints.md](https://fluxerly.neontechspace.com/docs/api/endpoints.md) |
+| **Tracked against Fluxer's server** | Automated drift checks against Fluxer's API docs and server source, verified by offline contract tests, live Fluxer checks and multi-model reviews |
 
 ## Install
 
@@ -98,11 +99,11 @@ Fluxerly targets Node.js 26.13 or newer. JavaScript needs no compiler, and TypeS
 A bot needs a Fluxer application, its bot token and an invite to a community. [Create a bot](https://fluxerly.neontechspace.com/docs/create-a-bot/) walks through setup and permissions
 
 ```sh
-npx @neontechspace/fluxerly init
+npx @neontechspace/fluxerly init my-bot --example moderation
 ```
 
-- **Interactive setup:** Pick JavaScript, TypeScript or Effect from the menu (also works with `pnpm dlx` or `bunx`), or follow the [quick start](https://fluxerly.neontechspace.com/docs/quick-start/) by hand
-- **Flags for scripts:** Pass `--template js|ts|effect`, `--dir <folder>`, `--pm npm|pnpm|bun` or `--no-install` to skip prompts or installs
+- **Interactive setup:** Run `npx @neontechspace/fluxerly init` to pick JavaScript, TypeScript or Effect from the menu (also works with `pnpm dlx` or `bunx`), or follow the [quick start](https://fluxerly.neontechspace.com/docs/quick-start/) by hand
+- **Flags for scripts:** Pass `[dir]`, `--template js|ts|effect`, `--example starter|small-bot|moderation|reaction-roles|tickets|welcome`, `--dir <folder>`, `--pm npm|pnpm|bun` or `--no-install` to skip prompts or installs
 - **Safe on existing folders:** Keeps existing `.env` files intact and appends missing `node_modules` and `.env` lines to `.gitignore`
 
 The generated `bot.js` replies **Pong!** to **!ping**:
@@ -126,19 +127,21 @@ export const bot = defineBot({
 if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot })
 ```
 
-Set `FLUXER_BOT_TOKEN` in `.env`, verify with `npm test` and `npx --no fluxerly doctor`, then run `npm start` (or `npm run dev` to auto-restart on save). Send **!ping** in a channel the bot can read to see **Pong!**
+Add `FLUXER_BOT_TOKEN` to `.env`, then verify the setup offline with `npm test`, `npx --no fluxerly doctor` and `npx --no fluxerly simulate`. Confirm the live token on demand with `npx --no fluxerly verify`, and start the bot with `npm start` (or `npm run dev` to restart on save). Send **!ping** in a channel the bot can read to see **Pong!**
 
-## Built-in CLI: Scaffold, verify and triage
+## Built-in CLI: Scaffold, verify, simulate and triage
 
-Every `@neontechspace/fluxerly` install ships the `fluxerly` CLI with zero extra global tools
+Every `@neontechspace/fluxerly` install ships the 7-command `fluxerly` CLI with zero extra global tools
 
 | Command | What it does | Key flags |
 | --- | --- | --- |
-| `fluxerly init` | Creates a JavaScript, TypeScript or Effect starter bot with a working `createTestBot` test and `AGENTS.md`, then installs dependencies | `--template js\|ts\|effect`, `--dir <folder>`, `--pm npm\|pnpm\|bun`, `--no-install` |
-| `fluxerly doctor` | Verifies runtime, ESM, TypeScript, Effect, installed dependencies, source imports and secret hygiene offline | `--json` |
-| `fluxerly triage` | Bundles redacted project facts, doctor checks, optional logs or debug traces and the triage playbook for a coding agent | `[problem]`, `--agent antigravity\|claude\|codex\|opencode\|t3code\|other`, `--model <id>`, `--dir <folder>`, `--log <file>`, `--run <command>`, `--print` |
-| `fluxerly agents` | Writes, refreshes or checks Fluxerly rules for coding agents across `AGENTS.md`, skills and IDE rule files | `--target agents\|skill\|cursor\|claude\|gemini\|all`, `--check`, `--print` |
-| `fluxerly invite` | Generates a Fluxer bot installation URL offline from an application ID and permission names or bitfield | `<applicationId>`, `--permissions <value>` |
+| `fluxerly init` | Creates a JavaScript, TypeScript or Effect starter or bundled example bot with a working test and `AGENTS.md`, then installs dependencies | `[dir]`, `--template js\|ts\|effect`, `--example starter\|small-bot\|moderation\|reaction-roles\|tickets\|welcome`, `--dir <folder>`, `--pm npm\|pnpm\|bun`, `--no-install` |
+| `fluxerly doctor` | Verifies runtime, ESM, TypeScript, Effect, local or monorepo-hoisted dependencies, source imports and secret hygiene offline | `--dir <folder>`, `--strict`, `--json` |
+| `fluxerly verify` | Runs one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) to verify the token and shard guidance without retrying 429s | `--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json` |
+| `fluxerly simulate` | Boots a bot offline against a seeded `TestWorld` REPL with personas, reactions, fault injection and `:export` to a `node:test` file | `[entry]`, `--dir <folder>`, `--mode auto\|default\|effect`, `--persona owner\|moderator\|member\|dm`, `--script <file>`, `--export <file>`, `--debug` |
+| `fluxerly triage` | Bundles redacted project facts, doctor checks, detected SDK codes, optional logs or debug traces and the triage playbook for a coding agent | `[problem]`, `--agent antigravity\|claude\|codex\|opencode\|t3code\|other`, `--model <id>`, `--dir <folder>`, `--log <file\|->`, `--run <command>`, `--timeout <duration>`, `--debug <categories>`, `--print`, `--out <file>`, `--json` |
+| `fluxerly agents` | Writes, refreshes or checks Fluxerly rules for coding agents across `AGENTS.md`, skills and IDE rule files | `--target agents\|skill\|cursor\|claude\|gemini\|all`, `--dir <folder>`, `--check`, `--print` |
+| `fluxerly invite` | Generates a Fluxer bot installation URL offline from an application ID and permission names or bitfield | `<applicationId>`, `--permissions <value>`, `--instance <url>` |
 
 ### Diagnose project setup offline with `fluxerly doctor`
 
@@ -149,13 +152,25 @@ npx --no fluxerly doctor
 ```
 
 - **Runtime and modules:** Checks Node.js `>=26.13.0`, ESM `"type": "module"`, `tsconfig.json`, TypeScript 7, `@types/node` and Effect 4 peer alignment
-- **Code and agent hygiene:** Flags installed `node_modules` drift, blocked `require()` or deep `/dist/` and `/src/` imports, and outdated `AGENTS.md` rules
-- **Secret safety:** Runs completely offline without contacting Fluxer or printing token values, while catching `.gitignore` gaps and extra `Bot` or `Bearer` prefixes in `.env`
-- **Works everywhere:** Run with `pnpm exec fluxerly doctor` or `bunx --no-install fluxerly doctor`, and pass `--json` for CI scripts
+- **Code and agent hygiene:** Flags local or monorepo-hoisted `node_modules` drift, blocked `require()` or deep `/dist/` and `/src/` imports, and outdated `AGENTS.md` rules
+- **Secret safety:** Runs completely offline without contacting Fluxer or printing token values, while catching `.gitignore` gaps, POSIX `.env` permissions and extra `Bot` or `Bearer` prefixes in `.env`
+- **Works everywhere:** Run with `pnpm exec fluxerly doctor` or `bunx --no-install fluxerly doctor`, and pass `--strict` or `--json` for CI scripts
 
 <p align="center">
   <img src="/docs/assets/doctor.webp" width="720" alt="Terminal running npx --no fluxerly doctor, catching an outdated AGENTS.md warning and a Bot token prefix failure with exact fixes, then re-running after the fixes to show all 7 checks passing">
 </p>
+
+### Verify tokens on demand and simulate locally
+
+Check credentials before a deploy with `fluxerly verify`, or rehearse commands, permissions, reactions and faults completely offline with `fluxerly simulate`:
+
+```sh
+npx --no fluxerly verify
+npx --no fluxerly simulate
+```
+
+- **Opt-in live check:** The `fluxerly verify` command reads `GET /users/@me` and `GET /gateway/bot` once (including `--instance <url>` for self-hosted Fluxer), stops immediately on HTTP 429 and never prints token values
+- **Interactive offline REPL:** The `fluxerly simulate` command boots a bot against a seeded `TestWorld`, switches personas (`:persona moderator`), emits reactions (`:react last ✅`), injects faults (`:fault 429`) and exports the session straight to a `node:test` file with `:export`
 
 ### Root-cause bot and SDK issues with `fluxerly triage`
 
@@ -200,11 +215,11 @@ Fluxerly is tested against the lowest version in that range and against its Effe
 
 </details>
 
-## Voice
+## Stage channels and voice
 
-Gateway voice signaling works out of the box through `client.voice` (`join`, `leave`, `updateState`) alongside typed `voiceServerUpdate` grants, `voiceSignal` relays, `voiceStateUpdate` and `voiceStateSnapshot` events, and opcode 12 `gatewayError` refusals, while keeping `gateway.ignoredEvents: "auto"` active. Member voice controls (move, mute, deafen and disconnect), voice notes, and audio or video attachments also work today
+Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work out of the box. Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen and disconnect), voice notes and audio or video attachments also work today
 
-Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer. Bots that need live media today can pass the typed `voiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing and refusal reporting
+Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer. Bots that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
 
 ## Repository activity
 

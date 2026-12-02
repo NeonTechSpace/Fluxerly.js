@@ -45,7 +45,7 @@ async function setup(mode: Mode) {
     const native = mode === "native" ? await nativeApi(options) : undefined
     return {
         iterate: (
-            filters: Omit<MessageSearchQuery, "limit" | "page">,
+            filters: Omit<MessageSearchQuery, "cursor" | "limit" | "page">,
             limits: MessageSearchIterationLimits,
             options?: { readonly timeoutMs?: number },
         ) =>
@@ -54,7 +54,7 @@ async function setup(mode: Mode) {
                 : native!.messages.iterateSearch({ channelId: "20" }, filters, limits, options),
         iterateIn: (
             context: Parameters<NonNullable<typeof defaultClient>["messages"]["iterateSearch"]>[0],
-            filters: Omit<MessageSearchQuery, "limit" | "page">,
+            filters: Omit<MessageSearchQuery, "cursor" | "limit" | "page">,
             limits: MessageSearchIterationLimits,
             options?: { readonly timeoutMs?: number },
         ) =>

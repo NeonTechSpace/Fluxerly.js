@@ -125,8 +125,6 @@ let nextImmediateId = 1
 const immediateQueue = new Map<number, () => void>()
 const channel = typeof MessageChannel === "function" ? new MessageChannel() : undefined
 if (channel) {
-    ;(channel.port1 as unknown as { unref?: () => void }).unref?.()
-    ;(channel.port2 as unknown as { unref?: () => void }).unref?.()
     channel.port1.onmessage = (event: MessageEvent<number>) => {
         const id = event.data
         const callback = immediateQueue.get(id)
@@ -134,6 +132,9 @@ if (channel) {
         immediateQueue.delete(id)
         callback()
     }
+    // Setting onmessage implicitly refs the port in Node.js, so unref must run afterward
+    ;(channel.port1 as unknown as { unref?: () => void }).unref?.()
+    ;(channel.port2 as unknown as { unref?: () => void }).unref?.()
 }
 
 export function scheduleImmediate(callback: (...args: unknown[]) => void, ...args: unknown[]): number {

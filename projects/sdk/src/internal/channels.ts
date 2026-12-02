@@ -191,7 +191,7 @@ const editRules: FieldRules = {
             "Channel bitrate must be null or an integer from 8,000 through 384,000 bits per second",
         ),
     ),
-    userLimit: nullable(integerField(0, 99, "Channel userLimit must be null or an integer from 0 through 99")),
+    userLimit: nullable(integerField(0, 10_000, "Channel userLimit must be null or an integer from 0 through 10,000")),
     voiceConnectionLimit: nullable(
         integerField(1, 100, "Channel voiceConnectionLimit must be null or an integer from 1 through 100"),
     ),
@@ -211,6 +211,7 @@ const editRules: FieldRules = {
             "Channel rtcRegion must be null, empty or contain 1 through 64 UTF-16 code units after Fluxer's normalization",
         ),
     ),
+    rtcP2p: booleanField("Channel rtcP2p must be boolean"),
     defaultAutoArchiveMinutes: nullable(
         choiceField(
             threadAutoArchiveValues,
@@ -248,12 +249,46 @@ const mediaCreateRules: FieldRules = {
     ...editRules,
     name: createName,
     url: optionalLinkUrl,
+    userLimit: nullable(integerField(0, 99, "Channel userLimit must be null or an integer from 0 through 99")),
     nsfw: booleanField(nsfwExplanation),
 }
 /** Other created channels have the shorter text topic */
 const createRules: FieldRules = { ...mediaCreateRules, topic: topic(textTopicMaxLength) }
 /** A created link channel requires a non-null, non-empty URL (ChannelCreateLinkRequest at 66cede64) */
 const linkCreateRules: FieldRules = { ...createRules, url: requiredLinkUrl }
+/** A created stage channel allows a bitrate from 8,000 through 64,000 bits per second and up to 10,000 users */
+const stageCreateRules: FieldRules = {
+    ...createRules,
+    bitrate: nullable(
+        integerField(
+            8_000,
+            64_000,
+            "Stage channel bitrate must be null or an integer from 8,000 through 64,000 bits per second",
+        ),
+    ),
+    userLimit: nullable(
+        integerField(0, 10_000, "Stage channel userLimit must be null or an integer from 0 through 10,000"),
+    ),
+}
+
+const creatableChannelTypes: ReadonlySet<unknown> = new Set([
+    ChannelType.Text,
+    ChannelType.Voice,
+    ChannelType.Category,
+    ChannelType.Announcement,
+    ChannelType.Stage,
+    ChannelType.Forum,
+    ChannelType.Media,
+    ChannelType.Link,
+])
+
+function createRulesFor(type: unknown): FieldRules {
+    if (type === ChannelType.Forum) return forumCreateRules
+    if (type === ChannelType.Media) return mediaCreateRules
+    if (type === ChannelType.Link) return linkCreateRules
+    if (type === ChannelType.Stage) return stageCreateRules
+    return createRules
+}
 /** A created forum channel can set only the flag bits of its own type */
 const forumCreateRules: FieldRules = {
     ...mediaCreateRules,
@@ -312,6 +347,7 @@ function validateOptionalFields(
               "rateLimitPerUser",
               "permissionOverwrites",
               "rtcRegion",
+              "rtcP2p",
               ...threadDefaultKeys,
               ...forumSettingKeys,
               "defaultForumLayout",
@@ -323,20 +359,11 @@ function validateOptionalFields(
         create ? "the channel create input" : "the channel edit input",
     )
     if (unsupported) return unsupported
-    if (
-        create &&
-        type !== 0 &&
-        type !== 2 &&
-        type !== 4 &&
-        type !== 5 &&
-        type !== ChannelType.Forum &&
-        type !== ChannelType.Media &&
-        type !== 998
-    )
+    if (create && !creatableChannelTypes.has(type))
         return inputValidationFailure(
             "type",
             "allowedValue",
-            "Channel type must be 0 (Text), 2 (Voice), 4 (Category), 5 (Announcement), 15 (Forum), 16 (Media), or 998 (Link)",
+            "Channel type must be 0 (Text), 2 (Voice), 4 (Category), 5 (Announcement), 13 (Stage), 15 (Forum), 16 (Media), or 998 (Link)",
         )
     if (
         !create &&
@@ -353,16 +380,7 @@ function validateOptionalFields(
         return inputValidationFailure("name", "required", "Channel name is required")
     if (create && type === ChannelType.Link && input.url === undefined)
         return inputValidationFailure("url", "required", "Link channel URL is required")
-    const rules = create
-        ? type === ChannelType.Forum
-            ? forumCreateRules
-            : forumParent
-              ? mediaCreateRules
-              : type === ChannelType.Link
-                ? linkCreateRules
-                : createRules
-        : editRules
-    const checked = checkFields(input, rules, "")
+    const checked = checkFields(input, create ? createRulesFor(type) : editRules, "")
     return checked
 }
 
@@ -593,6 +611,7 @@ function channelBody(input: ChannelCreate | ChannelEdit, create: boolean): strin
         ...(input.contentWarningText === undefined ? {} : { content_warning_text: input.contentWarningText }),
         ...(input.rateLimitPerUser === undefined ? {} : { rate_limit_per_user: input.rateLimitPerUser }),
         ...(!create && input.rtcRegion !== undefined ? { rtc_region: input.rtcRegion } : {}),
+        ...(!create && input.rtcP2p !== undefined ? { rtc_p2p: input.rtcP2p } : {}),
         ...(input.defaultAutoArchiveMinutes === undefined
             ? {}
             : { default_auto_archive_duration: input.defaultAutoArchiveMinutes }),

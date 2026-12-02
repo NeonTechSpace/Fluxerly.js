@@ -1,0 +1,8 @@
+import type { OAuthClient } from "@neontechspace/fluxerly"
+
+export async function listUserGuildNames(client: OAuthClient, accessToken: string) {
+    const result = await client.call(accessToken, "GET /users/@me/guilds", {
+        query: { limit: 50, with_counts: true },
+    })
+    return result.map((response) => response.body.map((guild) => guild.name))
+}

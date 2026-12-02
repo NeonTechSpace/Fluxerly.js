@@ -7,17 +7,17 @@ Use [the repository guide](/docs/REPOSITORY.md) for setup and file locations
 
 | Area | Selected choice |
 | --- | --- |
-| Package | `@neontechspace/fluxerly`, initially one published package with internal module boundaries |
+| Package | One published package (`@neontechspace/fluxerly`) with internal module boundaries |
 | Language | TypeScript 7 |
 | Module format | ECMAScript modules (ESM) |
 | Runtime | Minimum Node.js 26.13.0 (`>=26.13.0`), with repository checks also running on the development pin in [projects/.node-version](/projects/.node-version) |
 | Internal implementation | Effect 4 |
-| WebSocket transport | `ws`, kept behind internal SDK boundaries |
+| WebSocket transport | The `ws` library, kept behind internal SDK boundaries |
 | Public entry points | Default JavaScript/TypeScript and Effect, sharing one implementation |
-| Public error results | neverthrow `Result` for default synchronous operations and `ResultAsync` for default async operations, typed Effect failures for the native API |
+| Public error results | Typed `neverthrow` `Result` for default synchronous operations and `ResultAsync` for default async operations, and typed Effect failures for the native API |
 | Initial build | TypeScript 7 compiler-only ESM output, public declarations and source maps |
 | Tests | Vitest runtime tests and separate TypeScript 7 consumer checks |
-| Distribution | npm from a separately staged package |
+| Distribution | Published to npm from a separately staged package |
 
 ### Consumer support
 
@@ -95,7 +95,7 @@ The [SDK contracts](/docs/SDK-CONTRACTS.md) define shared ownership, failure and
 ### Optional consumer Effect integration
 
 The SDK development dependency pins an exact stable Effect 4 version within the required peer range.
-Packed consumers separately test the range's minimum, such as `4.1.2` for `^4.1.2`, including a native Effect consumer type-checked with Node.js types and no DOM library.
+Packed consumers separately test the range's minimum, such as `4.1.2` for `^4.1.2`: The core native consumer compiles with `ES2024`, `ESNext.Disposable`, `DOM` and `types: []`, while the strict example and guide tsconfigs compile with `ES2024`, `types: ["node"]`, `erasableSyntaxOnly: true` and no DOM library.
 Updating the development dependency does not raise that minimum. Other releases within the range are accepted, and only the newest one is checked daily, as described under [shared development tooling](/docs/TECHNOLOGY.md#shared-development-tooling). Effect 3 and Effect 4 prereleases are unsupported
 
 Modern npm, pnpm and Bun install required peers automatically by default.
@@ -108,8 +108,8 @@ Keep deliberate public exports and clean package contents.
 Validate the packed artifacts through default JavaScript, TypeScript 7 and native Effect consumers rather than relying only on source imports
 
 The SDK source manifest stays private and records the version used for local package checks and release preparation.
-Its tarball includes readable compiled output, public declarations, JavaScript and declaration maps, and sources for navigation.
-The staged npm package includes the package README, consumer agent guidance and Apache-2.0 license, plus the Changesets changelog when present
+Its tarball includes readable compiled output (including `dist/cli.js` for the `fluxerly` binary), public declarations, JavaScript and declaration maps, and sources for navigation.
+The staged npm package also includes all 6 bundled example folders (`examples/*/*.{js,ts}`), `esm-only.cjs`, the package README, `agents/AGENTS.md`, `agents/TRIAGE.md` and the Apache-2.0 license, plus `CHANGELOG.md` when present
 
 The staged npm manifest takes its public package name and release version from the private SDK source manifest.
 TypeScript 7 remains authoritative for SDK compilation and consumer checks.
@@ -135,8 +135,8 @@ The [SDK validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements
 
 The current Effect and test-tool declarations require DOM and explicit-resource-management library types during SDK compilation.
 The SDK build includes `DOM` and `ESNext.Disposable` alongside `ES2024` without disabling dependency declaration checking.
-The default packed TypeScript consumer checks with `ES2024` and Node.js types, because handler signals are `AbortSignal` values and clients support `await using`. It does not import Effect types.
-The native packed TypeScript consumer includes the additional libraries required by Effect's declarations.
+The default packed TypeScript consumer checks with `ES2024` and Node.js types (`types: ["node"]`), because handler signals are `AbortSignal` values and clients support `await using`. It does not import Effect types.
+The core native packed TypeScript consumer checks with `ES2024`, `ESNext.Disposable`, `DOM` and `types: []` for Effect's declarations, while the strict example and guide tsconfigs compile with `ES2024`, `types: ["node"]`, `erasableSyntaxOnly: true` and no DOM library.
 These compiler libraries do not add browser runtime support
 
 ### Transport choice
@@ -148,14 +148,15 @@ Use the selected ws transport rather than abandoning a socket after a timeout
 #### Selected ws dependency
 
 Keep ws and its types behind internal boundaries, with Effect owning cancellation and cleanup.
-Only the [socket transport](/projects/sdk/src/internal/transport/socket.ts) imports ws. The [gateway implementation](/projects/sdk/src/internal/gateway.ts) owns protocol behavior through that transport seam
+Only [socket.ts](/projects/sdk/src/internal/transport/socket.ts) imports ws, alongside [http.ts](/projects/sdk/src/internal/transport/http.ts) (the single `globalThis.fetch` seam) and [coordinator-server.ts](/projects/sdk/src/internal/transport/coordinator-server.ts) (the `node:http` seam for the optional multi-host REST rate-limit coordinator sidecar). The [gateway implementation](/projects/sdk/src/internal/gateway.ts) owns protocol behavior through that transport seam
 
 ## Documentation website
 
 | Area | Selected choice |
 | --- | --- |
-| Framework | Astro |
-| Interactive parts | React islands, with three for the homepage's live scene |
+| Framework | Astro 7 with Tailwind CSS 4 |
+| Interactive parts | React 19 islands, with Three.js for the homepage's live scene |
+| Browser Playground | CodeMirror 6 editor, esbuild and Sucrase for the bundled offline sandbox runtime, and a static TypeScript 6 Language Service Web Worker |
 | Search | Pagefind, one index per served version |
 | Hosting | Cloudflare Pages |
 | Tooling compiler | TypeScript 6 until the website toolchain supports TypeScript 7 and migration is approved |
@@ -186,7 +187,7 @@ Documentation placement and the public API documentation completion gate are in 
 
 | Area | Selected choice |
 | --- | --- |
-| Package manager | pnpm 12 |
+| Package manager | Workspace-managed pnpm 12 |
 | Workspace | One pnpm workspace and lockfile under [projects/](/projects/) |
 | Development Node version | One shared version source in [projects/.node-version](/projects/.node-version) |
 | Git line endings | [Git attributes](/.gitattributes) |
@@ -211,23 +212,29 @@ A fresh consumer install resolves the newest Effect release in the peer range, s
 It installs that release within pnpm's default one-day release-age policy. When it differs from the development pin, the workflow builds, type-checks and tests the SDK with it and fails on any error, naming the release in its job summary.
 It changes nothing in the repository
 
+### GitHub Actions allowlist
+
 The repository's Actions settings allow only selected actions, each pinned to a full commit SHA (`allowed_actions: selected` and `sha_pinning_required: true`).
 A Dependabot GitHub Actions pull request therefore fails Check with a startup failure until its new SHAs are on the allowlist:
 
 1. Collect the new SHAs, including those of actions used inside an updated composite action, such as the `github/codeql-action/upload-sarif` step in `zizmor-action`. Those do not appear in the pull request diff
 2. Verify that each new SHA is the commit of its release tag, for example with `gh api repos/OWNER/REPO/git/ref/tags/TAG`, where `OWNER/REPO` is the repository part of the action path, such as `github/codeql-action` for `github/codeql-action/upload-sarif`. For an annotated tag, dereference the returned tag object to its commit
-3. Add the new entries to the allowlist under Settings, Actions, General, or through the API. Each entry is the full action path from the `uses:` line, `OWNER/REPO[/PATH]@SHA`, such as `github/codeql-action/upload-sarif@SHA`. The API replaces the whole setting, so save the output of `gh api repos/NeonTechSpace/Fluxerly.js/actions/permissions/selected-actions`, edit `patterns_allowed` to keep the existing entries and add the new ones, and send the complete payload with `github_owned_allowed` and `verified_allowed` as they currently are. Use `gh api -X PUT` on the same path with `--input payload.json`, so booleans and arrays keep their JSON types. Read the setting again to verify it
+3. Add the new entries to the allowlist under Settings, Actions, General, or through the API. Each entry is the full action path from the `uses:` line, `OWNER/REPO[/PATH]@SHA`, such as `github/codeql-action/upload-sarif@SHA`. Because the API replaces the whole setting, fetch `gh api repos/NeonTechSpace/Fluxerly.js/actions/permissions/selected-actions`, append to `patterns_allowed` while keeping existing entries plus `github_owned_allowed` and `verified_allowed`, send it back with `gh api -X PUT --input payload.json`, and read it again to verify
 4. Ask Dependabot to rebase the pull request, then merge it once Check passes
 5. Remove the old SHAs the same way once no workflow on main uses them
+
+### Formatting, linting and workflows
 
 Prettier is an SDK development dependency, with its version recorded in the manifest and lockfile.
 Its [configuration](/projects/sdk/.prettierrc.json) selects a 120-column target, 4-space indentation, LF endings and no optional semicolons.
 Other formatting options use Prettier's stable defaults, without plugins or experimental formatting
 
-The [development checks](/docs/REPOSITORY.md#development-checks) include SDK formatting validation and linting.
-Oxlint lints SDK source, scripts, examples and tests, release tooling and website scripts with type-aware rules through oxlint-tsgolint.
-Knip reports unused SDK files and exports, and CSpell checks SDK source comments, website guides and repository documents against the [project word list](/projects/cspell-words.txt).
-Source scans complete the lint. The [em-dash check](/projects/scripts/em-dashes.mjs) fails on any em dash in a tracked or new SDK or website file, except fixtures that copy Fluxer's text exactly. The [failure-mapping check](/projects/sdk/scripts/failure-mapping.js) fails when SDK source maps failures with `Effect.mapError` or `Cause.map` instead of the helpers that also map failures Effect turned into defects.
+The [development checks](/docs/REPOSITORY.md#development-checks) include SDK, release and script formatting validation and workspace linting:
+
+- Oxlint lints SDK source, scripts, examples and tests, release tooling, workspace scripts under `projects/scripts/` and website `scripts`, `src`, `tests` and `functions` with type-aware rules through `oxlint-tsgolint`
+- Knip reports unused files and exports across the workspace (SDK, website, release tooling and root scripts), and CSpell checks SDK source comments, website guides and repository documents against the [project word list](/projects/cspell-words.txt)
+- Source and repository scans enforce project invariants: The [em-dashes.mjs](/projects/scripts/em-dashes.mjs) script checks `.github`, `docs`, `skills`, `scripts`, `release`, `.changeset`, `AGENTS.md`, `REVIEW.md`, SDK and website files (excluding exact upstream fixtures), [docs-links.mjs](/projects/scripts/docs-links.mjs) checks root-relative Markdown links and heading anchors, [network-isolation.mjs](/projects/scripts/network-isolation.mjs) enforces the SDK transport seam, [failure-mapping.js](/projects/sdk/scripts/failure-mapping.js) rejects `Effect.mapError` and `Cause.map`, [silent-discards.js](/projects/sdk/scripts/silent-discards.js) requires `allow-silent:` comments on intentional discards, [lint-tests.js](/projects/sdk/scripts/lint-tests.js) requires `fixtureHost()` instead of hardcoded loopback server binds, and [sync-agent-docs.mjs](/projects/scripts/sync-agent-docs.mjs) (`--check`) keeps [skills/fluxerly/SKILL.md](/skills/fluxerly/SKILL.md) synced with [projects/sdk/agents/SKILL.md](/projects/sdk/agents/SKILL.md)
+
 These tools are exact workspace development dependencies configured in [projects/](/projects/).
 In CI, actionlint lints the workflow files and zizmor audits them.
 Website formatting has not been selected
@@ -245,7 +252,7 @@ The SDK build and test tools are installed and configured.
 The workspace's `allowBuilds` policy enables the `esbuild`, `sharp` and `workerd` install scripts and explicitly disables the optional transitive `msgpackr-extract` script.
 Unreviewed dependency builds still fail installation rather than being enabled globally
 
-Check, version PR, candidate preparation, publication, Website, upstream drift three times a week and daily Effect drift workflows are configured under [.github/workflows](/.github/workflows/).
+Twelve workflows are configured under [.github/workflows](/.github/workflows/): Check, Contribution permissions, Dependency release note, Release version PR, Version PR closed, Release prepare, Release publish, Website, Screens, Upstream drift (three times a week), Effect drift (daily) and Deep verify (weekly).
 Check on `main` dispatches candidate preparation after a passing run that changed the SDK to an unpublished version, and a schedule twice a day prepares a nightly build and publishes it when the SDK changed since the most recent nightly or release of that source.
 [Releasing](/docs/RELEASING.md) describes each trigger and when a nightly is skipped.
 Nightlies are published to npm.

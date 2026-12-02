@@ -11,7 +11,9 @@ import * as Exit from "effect/Exit"
 import type { ClientClosedError } from "#sdk/errors"
 import type { LinkHelpers } from "#sdk/helpers"
 import type { User, UserOperationError } from "#sdk/users"
+import type { RtcRegion } from "#sdk/voice"
 import { identifier, record } from "../decode/primitives.js"
+import { decodeRtcRegions } from "../decode/voice.js"
 import type { ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
 import type { ShardPlan } from "../sharding.js"
@@ -39,6 +41,8 @@ export class BotIdentity {
     #readyName: string | undefined
     /** Each shard's community count from its latest READY, for the connected record */
     readonly #readyCommunities = new Map<number, number>()
+    /** Voice regions advertised by the latest READY that carried a valid rtc_regions list */
+    #rtcRegions: readonly RtcRegion[] = Object.freeze([])
     /** Links for the discovered instance, so the connected record can offer an installation link */
     #instanceLinks: LinkHelpers | undefined
 
@@ -80,6 +84,10 @@ export class BotIdentity {
         if (typeof user?.username === "string" && user.username.length > 0) this.#readyName = user.username
         if (record(body) && Array.isArray(body.guilds)) this.#readyCommunities.set(shardId, body.guilds.length)
         else this.#readyCommunities.delete(shardId)
+        if (record(body) && body.rtc_regions !== undefined) {
+            const regions = decodeRtcRegions(body.rtc_regions)
+            if (regions !== undefined) this.#rtcRegions = regions
+        }
     }
 
     /**
@@ -133,6 +141,11 @@ export class BotIdentity {
     /** The bot's own public account from the latest READY, kept for the client lifetime. It never fails */
     getSelf(): Effect.Effect<User | undefined> {
         return Effect.sync(() => this.#selfUser)
+    }
+
+    /** Voice regions advertised by the latest READY that supplied a valid list, kept for the client lifetime */
+    getRtcRegions(): Effect.Effect<readonly RtcRegion[]> {
+        return Effect.sync(() => this.#rtcRegions)
     }
 
     /**

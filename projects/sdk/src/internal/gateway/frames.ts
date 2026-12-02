@@ -40,27 +40,38 @@ export interface Frame {
 
 const rejection = (value: Omit<FrameRejection, "rejected">): FrameRejection => ({ rejected: true, ...value })
 
-/** Decode one received message into a frame, or reject it before any opcode handling */
-export function decodeFrame(data: SocketData, binary: boolean): Frame | FrameRejection {
-    if (binary) return rejection({ detail: "received a binary frame" })
-    const buffer =
-        typeof data === "string"
-            ? Buffer.from(data, "utf8")
-            : Buffer.isBuffer(data)
-              ? data
-              : Array.isArray(data)
-                ? Buffer.concat(data)
-                : data instanceof ArrayBuffer
-                  ? Buffer.from(data)
-                  : Buffer.from(
-                        (data as Uint8Array).buffer,
-                        (data as Uint8Array).byteOffset,
-                        (data as Uint8Array).byteLength,
-                    )
+/** Normalize WebSocket message payload data into a single Buffer */
+export function socketDataToBuffer(data: SocketData): Buffer {
+    return typeof data === "string"
+        ? Buffer.from(data, "utf8")
+        : Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : data instanceof ArrayBuffer
+              ? Buffer.from(data)
+              : Buffer.from(
+                    (data as Uint8Array).buffer,
+                    (data as Uint8Array).byteOffset,
+                    (data as Uint8Array).byteLength,
+                )
+}
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true })
+
+/** Decode one UTF-8 JSON gateway message buffer into a frame, or reject it before any opcode handling */
+export function decodeJsonBuffer(buffer: Buffer): Frame | FrameRejection {
     const bytes = buffer.byteLength
+    let text: string
+    try {
+        text = utf8Decoder.decode(buffer)
+    } catch {
+        // allow-silent: Invalid UTF-8 in a received frame becomes a recorded protocol failure
+        return rejection({ detail: "received a frame that is not valid UTF-8" })
+    }
     let payload: unknown
     try {
-        payload = JSON.parse(buffer.toString("utf8"))
+        payload = JSON.parse(text)
     } catch {
         // allow-silent: The returned rejection becomes a recorded protocol failure for the invalid JSON frame
         return rejection({ detail: "received a frame that is not valid JSON" })
@@ -74,6 +85,12 @@ export function decodeFrame(data: SocketData, binary: boolean): Frame | FrameRej
         payload: payload as Readonly<Record<string, unknown>>,
         bytes,
     }
+}
+
+/** Decode one received message into a frame, or reject it before any opcode handling */
+export function decodeFrame(data: SocketData, binary: boolean): Frame | FrameRejection {
+    if (binary) return rejection({ detail: "received a binary frame" })
+    return decodeJsonBuffer(socketDataToBuffer(data))
 }
 
 /** Validate HELLO and return its heartbeat interval in milliseconds */

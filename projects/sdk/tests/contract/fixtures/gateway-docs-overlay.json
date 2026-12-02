@@ -26,6 +26,13 @@
         ]
     },
     "PRESENCE_UPDATE": { "object": "presence-object" },
+    "STAGE_COUNTS_UPDATE": {
+        "object": "stage-count-object",
+        "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }]
+    },
+    "STAGE_INSTANCE_CREATE": { "fields": [] },
+    "STAGE_INSTANCE_DELETE": { "fields": [] },
+    "STAGE_INSTANCE_UPDATE": { "fields": [] },
     "THREAD_MEMBER_UPDATE": {
         "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }]
     },

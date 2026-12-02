@@ -31,7 +31,7 @@ import { createClient } from "./client.js"
  * holds the other children's REST requests until the same time. Member requests from all children share one count of 12 in
  * any 11 seconds, and a members.iterateChunks request past it fails at once with reason rateLimit and retryAfterMs.
  * A child that gets no answer from the parent within one second counts only its own member requests and logs
- * supervisor.memberRequestsLocal once. Per-route REST rate limits stay per child, and other processes using the same
+ * supervisor.memberRequestsLocal once. Per-route REST rate limits stay per child unless a shared rest.rateLimitCoordinator is configured, and other processes using the same
  * token are not counted
  *
  * @example

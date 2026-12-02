@@ -13,7 +13,7 @@ Before starting, [create a Fluxer bot](/docs/create-a-bot/), copy its token when
 
 ## Generate the project
 
-The generator writes into the terminal's current folder. Start in a new folder for the bot:
+The generator writes into the terminal's current folder, or into a folder named on the command line. Start in a new folder for the bot:
 
 ```sh
 mkdir my-bot
@@ -22,11 +22,15 @@ cd my-bot
 
 {{init}}
 
-Adding `--template js`, `--template ts` or `--template effect` skips the question. The JavaScript and TypeScript templates write the bot shown below. The Effect template writes the [Effect starter bot](/docs/effect-first-bot/) instead. Each template includes a test and an `AGENTS.md` file, and creates a `.env` file with an empty token value unless that file already exists. The command then installs the dependencies and prints the remaining steps, or prints installation instructions when installation is skipped or fails
+Pass a directory or pick a bundled example directly (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets` or `welcome`), such as `npx @neontechspace/fluxerly init my-bot --example moderation`. Adding `--template js`, `--template ts` or `--template effect` skips the language prompt
+
+The JavaScript and TypeScript starter templates write the bot shown below, and the Effect template writes the [Effect starter bot](/docs/effect-first-bot/). Each template adds a test, an `AGENTS.md` file and an empty `.env` file when one does not already exist, then installs dependencies and prints the remaining steps
 
 The folder may already hold the `.env` and `.gitignore` that the [manual setup](/docs/quick-start/#2-save-the-token) describes. The command keeps the `.env` and its token, adds `node_modules` and `.env` to the `.gitignore` when they are missing and leaves the rest of that file as it is. When any other file that the command writes already exists, such as `package.json` or `bot.js`, it stops without writing anything
 
-Then set `FLUXER_BOT_TOKEN` in `.env` to the token. Check the bot with `npm test`, `pnpm test` or `bun run test`, which runs it against an in-memory Fluxer without the token or a network. Start it with `npm start`, `pnpm start` or `bun run start` and continue with [Try it](/docs/quick-start/#try-it). While changing the bot, start it with `npm run dev`, `pnpm dev` or `bun run dev` instead, which restarts it after each saved change
+Set `FLUXER_BOT_TOKEN` in `.env` to the bot token. Check the bot offline with `npm test`, `pnpm test` or `bun run test`, or chat with it locally in a terminal with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) without a token or network. To experiment in the browser first, open the [Playground](/playground/) and download a runnable ZIP starter
+
+Start the live bot with `npm start`, `pnpm start` or `bun run start` and continue with [Try it](/docs/quick-start/#try-it). While editing, run `npm run dev`, `pnpm dev` or `bun run dev` so Node.js restarts the bot after each saved change
 
 ## Set up the project by hand
 
@@ -116,6 +120,7 @@ Press Ctrl+C to stop the bot. The SDK then stops the commands, closes the connec
 Change `ping` or `Pong!` to customize the command or reply. Then choose a task:
 
 - [Build a small bot](/docs/small-bot/): Combine commands, arguments, an embed, a welcome message, a permission check and a cooldown in one file
+- [Structure a multi-file bot](/docs/multi-file-bot/): Split commands, groups, events, teardown and tests across modules
 - [Learn the core concepts](/docs/core-concepts/): Clients, events, Results, caches and the gateway in plain terms
 - [Copy an example bot](/docs/examples/): Complete bots for moderation, reaction roles, welcomes and tickets
 - [Send messages, embeds and files](/docs/messages/): Check reply results, edit messages and attach a file

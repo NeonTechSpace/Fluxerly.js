@@ -5,6 +5,7 @@ import { runAgentsCommand } from "../../src/internal/agents-section.js"
 import { stripAnsi } from "../../src/internal/cli-theme.js"
 import {
     collectProjectFacts,
+    findWorkspaceRoot,
     inspectProject,
     redactHomePath,
     runDoctor,
@@ -648,10 +649,11 @@ describe("fluxerly doctor monorepo, src/, tsconfig, agents, drift and import sca
         writeFileSync(join(project, ".agents/skills/fluxerly/SKILL.md"), "stale skill\n")
 
         const staleReport = inspectProject(project, sdkRoot, "26.13.1")
-        expect(staleReport.checks.find((item) => item.id === "agents-claude")?.status).toBe("warn")
-        expect(staleReport.checks.find((item) => item.id === "agents-gemini")?.status).toBe("warn")
-        expect(staleReport.checks.find((item) => item.id === "agents-cursor")?.status).toBe("warn")
-        expect(staleReport.checks.find((item) => item.id === "agents-skill")?.status).toBe("warn")
+        for (const id of ["agents-claude", "agents-gemini", "agents-cursor", "agents-skill"] as const) {
+            const check = staleReport.checks.find((item) => item.id === id)
+            expect(check?.status, id).toBe("warn")
+            expect(check?.fix, id).not.toContain("--dir")
+        }
     })
 
     test("ignores comments/strings in source import scan and flags require, deep internal imports and missing effect peer", () => {
@@ -918,5 +920,292 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
                 expect(check.fix, `${check.id} fix`).not.toContain("\u2014")
             }
         }
+    })
+})
+
+describe("fluxerly doctor monorepo workspace awareness", () => {
+    test("findWorkspaceRoot detects pnpm-workspace.yaml, package.json workspaces and .git, and stops on standalone dirs", () => {
+        const standalone = temporaryDir()
+        expect(findWorkspaceRoot(standalone)).toBeUndefined()
+
+        const pnpmRoot = temporaryDir()
+        writeFileSync(join(pnpmRoot, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
+        const pnpmBot = join(pnpmRoot, "apps/bot")
+        mkdirSync(pnpmBot, { recursive: true })
+        expect(findWorkspaceRoot(pnpmBot)).toBe(pnpmRoot)
+
+        const npmRoot = temporaryDir()
+        writeFileSync(join(npmRoot, "package.json"), JSON.stringify({ private: true, workspaces: ["packages/*"] }))
+        const npmBot = join(npmRoot, "packages/bot")
+        mkdirSync(npmBot, { recursive: true })
+        expect(findWorkspaceRoot(npmBot)).toBe(npmRoot)
+
+        const gitRoot = temporaryDir()
+        mkdirSync(join(gitRoot, ".git"))
+        const gitBot = join(gitRoot, "bots/alpha")
+        mkdirSync(gitBot, { recursive: true })
+        expect(findWorkspaceRoot(gitBot)).toBe(gitRoot)
+        // A git root itself does not walk above its own repository boundary
+        expect(findWorkspaceRoot(gitRoot)).toBeUndefined()
+    })
+
+    test("checkTypeScript honors workspace root package.json and hoisted node_modules while still catching bad versions", () => {
+        const workspace = temporaryDir()
+        writeFileSync(join(workspace, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+        writeFileSync(
+            join(workspace, "package.json"),
+            JSON.stringify({
+                private: true,
+                devDependencies: { typescript: "^7.0.2", "@types/node": "^26.6.7" },
+            }),
+        )
+        const botPkg = join(workspace, "packages/bot")
+        mkdirSync(botPkg, { recursive: true })
+        writeFileSync(
+            join(botPkg, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` } }),
+        )
+        writeFileSync(join(botPkg, "bot.ts"), "export const ready = true\n")
+
+        const fromRootManifest = inspectProject(botPkg, sdkRoot, "26.13.1")
+        expect(fromRootManifest.checks.find((item) => item.id === "typescript")?.status).toBe("pass")
+        expect(fromRootManifest.checks.find((item) => item.id === "types-node")?.status).toBe("pass")
+
+        // Outdated TypeScript in workspace root still fails
+        writeFileSync(
+            join(workspace, "package.json"),
+            JSON.stringify({
+                private: true,
+                devDependencies: { typescript: "^5.8.0", "@types/node": "^26.6.7" },
+            }),
+        )
+        expect(inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "typescript")?.status).toBe(
+            "fail",
+        )
+
+        // Hoisted node_modules packages pass when absent from both package.json files
+        writeFileSync(join(workspace, "package.json"), JSON.stringify({ private: true }))
+        mkdirSync(join(workspace, "node_modules/typescript"), { recursive: true })
+        mkdirSync(join(workspace, "node_modules/@types/node"), { recursive: true })
+        writeFileSync(
+            join(workspace, "node_modules/typescript/package.json"),
+            JSON.stringify({ name: "typescript", version: "7.0.2" }),
+        )
+        writeFileSync(
+            join(workspace, "node_modules/@types/node/package.json"),
+            JSON.stringify({ name: "@types/node", version: "26.6.7" }),
+        )
+        const fromHoisted = inspectProject(botPkg, sdkRoot, "26.13.1")
+        expect(fromHoisted.checks.find((item) => item.id === "typescript")?.status).toBe("pass")
+        expect(fromHoisted.checks.find((item) => item.id === "types-node")?.status).toBe("pass")
+
+        // Hoisted TypeScript below 7 fails
+        writeFileSync(
+            join(workspace, "node_modules/typescript/package.json"),
+            JSON.stringify({ name: "typescript", version: "5.9.0" }),
+        )
+        expect(inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "typescript")?.status).toBe(
+            "fail",
+        )
+    })
+
+    test("checkTsConfig follows workspace extends chains, respects overrides, allows diamonds and guards cycles", () => {
+        const workspace = temporaryDir()
+        writeFileSync(
+            join(workspace, "tsconfig.base.json"),
+            JSON.stringify({
+                compilerOptions: {
+                    target: "ES2024",
+                    module: "NodeNext",
+                    types: ["node"],
+                    strict: true,
+                    noEmit: true,
+                    erasableSyntaxOnly: true,
+                    verbatimModuleSyntax: true,
+                },
+            }),
+        )
+        const botPkg = join(workspace, "packages/bot")
+        mkdirSync(botPkg, { recursive: true })
+        writeFileSync(
+            join(botPkg, "package.json"),
+            JSON.stringify({
+                type: "module",
+                devDependencies: { typescript: "7.0.2", "@types/node": "26.6.7" },
+            }),
+        )
+        writeFileSync(join(botPkg, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base" }))
+
+        const inherited = inspectProject(botPkg, sdkRoot, "26.13.1")
+        expect(inherited.checks.find((item) => item.id === "tsconfig")?.status).toBe("pass")
+        expect(inherited.checks.find((item) => item.id === "tsconfig-strict")).toBeUndefined()
+        expect(inherited.checks.find((item) => item.id === "tsconfig-erasable")).toBeUndefined()
+        expect(inherited.checks.find((item) => item.id === "tsconfig-verbatim-module-syntax")).toBeUndefined()
+
+        // Base CommonJS failure is caught, and child override clears it
+        writeFileSync(
+            join(workspace, "tsconfig.base.json"),
+            JSON.stringify({ compilerOptions: { module: "CommonJS", strict: true } }),
+        )
+        expect(
+            inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "tsconfig-module")?.status,
+        ).toBe("fail")
+
+        writeFileSync(
+            join(botPkg, "tsconfig.json"),
+            JSON.stringify({ extends: "../../tsconfig.base.json", compilerOptions: { module: "NodeNext" } }),
+        )
+        expect(inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "tsconfig")?.status).toBe(
+            "pass",
+        )
+
+        // Diamond extends via array merges in order without triggering cycle failure
+        writeFileSync(join(workspace, "tsconfig.shared.json"), JSON.stringify({ compilerOptions: { strict: true } }))
+        writeFileSync(
+            join(workspace, "tsconfig.left.json"),
+            JSON.stringify({ extends: "./tsconfig.shared.json", compilerOptions: { module: "CommonJS" } }),
+        )
+        writeFileSync(
+            join(workspace, "tsconfig.right.json"),
+            JSON.stringify({ extends: "./tsconfig.shared.json", compilerOptions: { module: "NodeNext" } }),
+        )
+        writeFileSync(
+            join(botPkg, "tsconfig.json"),
+            JSON.stringify({ extends: ["../../tsconfig.left.json", "../../tsconfig.right.json"] }),
+        )
+        expect(inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "tsconfig")?.status).toBe(
+            "pass",
+        )
+
+        // Circular extends chain terminates cleanly and fails tsconfig
+        writeFileSync(join(workspace, "tsconfig.a.json"), JSON.stringify({ extends: "./tsconfig.b.json" }))
+        writeFileSync(join(workspace, "tsconfig.b.json"), JSON.stringify({ extends: "./tsconfig.a.json" }))
+        writeFileSync(join(botPkg, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.a.json" }))
+        const cycleCheck = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "tsconfig")
+        expect(cycleCheck?.status).toBe("fail")
+        expect(cycleCheck?.message).toContain("circular")
+    })
+
+    test("checkGitignore inherits ancestor .gitignore rules up to workspace or git root and respects anchoring and negations", () => {
+        const workspace = temporaryDir()
+        mkdirSync(join(workspace, ".git"))
+        writeFileSync(join(workspace, ".gitignore"), "node_modules\n.env\n")
+        const botPkg = join(workspace, "packages/bot")
+        mkdirSync(botPkg, { recursive: true })
+        writeFileSync(join(botPkg, "package.json"), JSON.stringify({ type: "module" }))
+
+        const inheritedPass = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+        expect(inheritedPass?.status).toBe("pass")
+
+        // Child .gitignore negating .env overrides ancestor rule and warns
+        writeFileSync(join(botPkg, ".gitignore"), "!.env\n")
+        const negatedWarn = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+        expect(negatedWarn?.status).toBe("warn")
+
+        // Split coverage: ancestor ignores node_modules, child ignores .env
+        writeFileSync(join(workspace, ".gitignore"), "node_modules/\n")
+        writeFileSync(join(botPkg, ".gitignore"), ".env\n")
+        const splitPass = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+        expect(splitPass?.status).toBe("pass")
+
+        // Root-anchored /.env in ancestor does not cover nested package .env
+        rmSync(join(botPkg, ".gitignore"))
+        writeFileSync(join(workspace, ".gitignore"), "/node_modules\n/.env\n")
+        const anchoredWarn = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "gitignore")
+        expect(anchoredWarn?.status).toBe("warn")
+    })
+
+    test("checkAgents falls back to workspace root agent files when absent in package dir", () => {
+        const workspace = temporaryDir()
+        writeFileSync(join(workspace, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+        writeFileSync(join(workspace, "pnpm-lock.yaml"), "")
+        createFakeInstalledSdk(workspace, sdkVersion)
+
+        const botPkg = join(workspace, "packages/bot")
+        mkdirSync(botPkg, { recursive: true })
+        writeFileSync(
+            join(botPkg, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` } }),
+        )
+
+        expect(
+            runAgentsCommand(["--target", "all"], {
+                project: workspace,
+                packageRoot: sdkRoot,
+                ...captureCliStreams(),
+            }),
+        ).toBe(0)
+
+        const inheritedReport = inspectProject(botPkg, sdkRoot, "26.13.1")
+        const agentsCheck = inheritedReport.checks.find((item) => item.id === "agents")
+        expect(agentsCheck?.status).toBe("pass")
+        expect(agentsCheck?.message).toContain("workspace root")
+        expect(inheritedReport.checks.find((item) => item.id === "agents-claude")).toBeUndefined()
+        expect(inheritedReport.checks.find((item) => item.id === "agents-skill")).toBeUndefined()
+        expect(inheritedReport.checks.find((item) => item.id === "agents-cursor")).toBeUndefined()
+
+        // Stale workspace skill/cursor and unlinked workspace CLAUDE.md/GEMINI.md include --dir <workspace-root> in fix hints
+        writeFileSync(join(workspace, "CLAUDE.md"), "# Workspace Claude rules\n")
+        writeFileSync(join(workspace, "GEMINI.md"), "# Workspace Gemini rules\n")
+        writeFileSync(join(workspace, ".agents/skills/fluxerly/SKILL.md"), "stale\n")
+        writeFileSync(join(workspace, ".cursor/rules/fluxerly.mdc"), "stale\n")
+        const staleReport = inspectProject(botPkg, sdkRoot, "26.13.1")
+        for (const id of ["agents-claude", "agents-gemini", "agents-skill", "agents-cursor"] as const) {
+            const check = staleReport.checks.find((item) => item.id === id)
+            expect(check?.status, id).toBe("warn")
+            expect(check?.fix, id).toContain("--dir <workspace-root>")
+        }
+
+        // Malformed workspace AGENTS.md also includes --dir <workspace-root> in its fix hint
+        writeFileSync(join(workspace, "AGENTS.md"), "# Workspace\n<!-- fluxerly:start -->\n")
+        const brokenWorkspaceAgents = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find(
+            (item) => item.id === "agents",
+        )
+        expect(brokenWorkspaceAgents?.status).toBe("fail")
+        expect(brokenWorkspaceAgents?.fix).toContain("--dir <workspace-root>")
+    })
+
+    test("hasWorkspaceNodeModules stops at .git so nested standalone repos do not inherit outer workspace node_modules", () => {
+        const outerWorkspace = temporaryDir()
+        writeFileSync(join(outerWorkspace, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+        mkdirSync(join(outerWorkspace, "node_modules"))
+
+        // Case 1: Standalone git repo nested inside an outer workspace with node_modules -> warns instead of failing
+        const nestedGitRepo = join(outerWorkspace, "standalone-repo")
+        mkdirSync(join(nestedGitRepo, ".git"), { recursive: true })
+        writeFileSync(
+            join(nestedGitRepo, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` } }),
+        )
+        const standaloneCheck = inspectProject(nestedGitRepo, sdkRoot, "26.13.1").checks.find(
+            (item) => item.id === "installed-sdk",
+        )
+        expect(standaloneCheck?.status).toBe("warn")
+
+        // Case 2: Subfolder inside a non-workspace git repo nested inside an outer workspace -> also stops at .git
+        const nestedSubdir = join(nestedGitRepo, "apps/bot")
+        mkdirSync(nestedSubdir, { recursive: true })
+        writeFileSync(
+            join(nestedSubdir, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` } }),
+        )
+        const subdirCheck = inspectProject(nestedSubdir, sdkRoot, "26.13.1").checks.find(
+            (item) => item.id === "installed-sdk",
+        )
+        expect(subdirCheck?.status).toBe("warn")
+
+        // Case 3: Package inside a monorepo whose git root IS the workspace root still reports missing installed SDK
+        const monoRoot = temporaryDir()
+        mkdirSync(join(monoRoot, ".git"))
+        writeFileSync(join(monoRoot, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+        mkdirSync(join(monoRoot, "node_modules"))
+        const monoPkg = join(monoRoot, "packages/bot")
+        mkdirSync(monoPkg, { recursive: true })
+        writeFileSync(
+            join(monoPkg, "package.json"),
+            JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": `^${sdkVersion}` } }),
+        )
+        const monoCheck = inspectProject(monoPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "installed-sdk")
+        expect(monoCheck?.status).toBe("fail")
     })
 })

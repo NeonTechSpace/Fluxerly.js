@@ -162,6 +162,18 @@ export type BotCommandCallbackServices<O> =
                             : never
                         : never
                 : never)
+          | (O[keyof O & "cooldownStore"] extends infer Store
+                ? Store extends {
+                      /** Reservation method, whose returned Effect may require services */
+                      readonly claim: (...args: never[]) => infer Claim
+                  }
+                    ? Claim extends Effect.Effect<unknown, unknown, infer R>
+                        ? unknown extends R
+                            ? never
+                            : R
+                        : never
+                    : never
+                : never)
         : never
 
 /**
@@ -169,7 +181,7 @@ export type BotCommandCallbackServices<O> =
  * failure hook and the delivery settings of the router's attach. The services that router-level callbacks, such as a
  * prefix resolver, onUnmatched and middleware, require and those of each command are added to the bot's requirements,
  * so they must be provided when the bot runs. The router is attached before the gateway starts and closed when the bot stops.
- * The delivery settings concurrency, partition, partitionReady, overflow, maxPendingMessages and maxPendingBytes are passed to attach
+ * The delivery settings concurrency, partition, partitionReady, overflow, maxPendingMessages, maxPendingBytes and hungHandlerMs are passed to attach
  * unchanged and checked before any client exists. Omitted settings keep the attach defaults: Eight commands at a time
  * and overflow dropOldest, so a burst drops the oldest waiting message with a Warn record. With a partition, the overflow
  * option's rule decides which message is dropped. With overflow "stop", a full queue fails the bot with
@@ -245,7 +257,7 @@ export interface BotCommandsOptions<
 }
 
 /**
- * Configure one Effect bot with client settings, optional stop signals, event handlers, prefix commands and startup work.
+ * Configure one Effect bot with client settings, optional stop signals, event handlers, prefix commands, startup work and teardown work.
  * The token accepts an unvalidated environment value. A missing or blank value is not misuse: Once the other options
  * are valid, the bot fails with ConfigurationError. Client settings, including messageFields and cache callbacks, retain their native semantics.
  * Handlers and commands are registered when the Effect runs, before the gateway starts.
@@ -261,7 +273,17 @@ export type BotOptions<
     OptionsError = never,
     OptionsServices = never,
     F extends MessageFields | undefined = undefined,
-> = ClientOptions<OptionsError, OptionsServices, F> &
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
+> = ClientOptions<
+    OptionsError,
+    OptionsServices,
+    F,
+    ShardingIdentifyServices,
+    ShardingLoadServices,
+    ShardingSaveServices
+> &
     RunBotOptions & {
         /** Event handlers registered before the gateway starts and closed when the bot stops.
          * Pass a function, or an object with a handler and its own delivery settings.
@@ -295,6 +317,15 @@ export type BotOptions<
          * that aborts when the bot begins stopping
          */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, Scope.Scope>
+        /**
+         * Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created, even if setup or
+         * client.run failed, was interrupted or stopped on a signal.
+         * Use it to close databases, flush metrics or release external handles after every handler has finished or stopped.
+         * The Effect runs in its own Scope, which closes before runBot exits, so its finalizers run during teardown.
+         * A failure becomes ApplicationError with source `"runBot teardown"`, without hiding an earlier fatal failure or
+         * defect. A defect remains a defect. Passed inline to runBot, the Effect's other services are added to the bot's requirements
+         */
+        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, Scope.Scope>
     }
 
 /**
@@ -440,11 +471,49 @@ function nativeBotSetup(
     ) as Effect.Effect<void, ApplicationError, Scope.Scope>
 }
 
+/** Run a native bot's teardown once after client.shutdown finishes. A failure becomes ApplicationError with source "runBot teardown", and defects stay defects */
+function nativeBotTeardown(
+    client: Client,
+    teardown: ((client: Client) => Effect.Effect<unknown, unknown, unknown>) | undefined,
+): Effect.Effect<void, ApplicationError, Scope.Scope> {
+    if (teardown === undefined) return Effect.void
+    return Effect.suspend(() => {
+        const result: unknown = teardown(client)
+        return Effect.isEffect(result)
+            ? result
+            : Effect.die(new ConfigurationError("teardown", 'The option "teardown" must return an Effect'))
+    }).pipe(
+        mapFailureCause(keepConvertedFailures, (error) => new ApplicationError("runBot teardown", error)),
+        Effect.asVoid,
+    ) as Effect.Effect<void, ApplicationError, Scope.Scope>
+}
+
 /** Split runBot options once into runner settings and client settings. A throwing getter throws its value */
 function readNativeBotOptions(options: BotOptions<unknown, unknown, unknown, unknown>) {
-    const { events, ignoreBots, commands, setup, signal, processSignals, reportFailure, drainMs, ...clientOptions } =
-        options
-    return { events, ignoreBots, commands, setup, signal, processSignals, reportFailure, drainMs, clientOptions }
+    const {
+        events,
+        ignoreBots,
+        commands,
+        setup,
+        teardown,
+        signal,
+        processSignals,
+        reportFailure,
+        drainMs,
+        ...clientOptions
+    } = options
+    return {
+        events,
+        ignoreBots,
+        commands,
+        setup,
+        teardown,
+        signal,
+        processSignals,
+        reportFailure,
+        drainMs,
+        clientOptions,
+    }
 }
 
 /** Recover each reporting setting independently after an option getter throws, without replacing that original defect */
@@ -506,7 +575,7 @@ export function installNativeTestBot(
 /**
  * Define a bot's runBot options without its token, so a module can export them for both runBot and createTestBot from
  * the Effect testing entry point.
- * Returns the same object unchanged, without copying, reading or validating it. runBot and createTestBot check the
+ * Returns the same object unchanged, without copying, reading or validating it. The runBot and createTestBot functions check the
  * options when their Effects run, as they do for an inline object.
  * The function exists for type inference: Command arguments keep their declared types, such as a text argument's value
  * as a string, and handlers, router callbacks and prefix resolvers keep their own error and service types, which runBot
@@ -550,10 +619,23 @@ export function defineBot<
     ReadyServices = never,
     Callbacks = unknown,
     const G extends Readonly<Record<string, unknown>> = {},
+    TeardownServices = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
 >(
     options: Omit<
-        BotOptions<unknown, unknown, OptionsError, OptionsServices, F>,
-        "token" | "events" | "commands" | "setup"
+        BotOptions<
+            unknown,
+            unknown,
+            OptionsError,
+            OptionsServices,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >,
+        "token" | "events" | "commands" | "setup" | "teardown"
     > & {
         /** Event handlers, as in runBot */
         readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
@@ -569,6 +651,8 @@ export function defineBot<
         >
         /** Startup work before the gateway connects, as in runBot */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
+        /** Cleanup work run after client.shutdown finishes, as in runBot */
+        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
     } & {
         /**
          * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
@@ -789,8 +873,24 @@ export function runBot<
     ReadyServices = never,
     Callbacks = unknown,
     const G extends Readonly<Record<string, unknown>> = {},
+    TeardownServices = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
 >(
-    options: Omit<BotOptions<unknown, unknown, OptionsError, OptionsServices, F>, "events" | "commands" | "setup"> & {
+    options: Omit<
+        BotOptions<
+            unknown,
+            unknown,
+            OptionsError,
+            OptionsServices,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >,
+        "events" | "commands" | "setup" | "teardown"
+    > & {
         /** Event handlers, as in BotOptions */
         readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
         /** Prefix commands, as in BotOptions */
@@ -805,6 +905,8 @@ export function runBot<
         >
         /** Startup work before the gateway connects, as in BotOptions */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
+        /** Cleanup work run after client.shutdown finishes, as in BotOptions */
+        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
     } & {
         /**
          * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
@@ -943,9 +1045,13 @@ export function runBot<
         | BatchRequirements<C>
         | RouterServices
         | OptionsServices
+        | ShardingIdentifyServices
+        | ShardingLoadServices
+        | ShardingSaveServices
         | SetupServices
         | ReadyServices
-        | BotCommandCallbackServices<Callbacks>,
+        | BotCommandCallbackServices<Callbacks>
+        | TeardownServices,
         Scope.Scope
     >
 > {
@@ -964,12 +1070,22 @@ export function runBot<
             const { clientOptions, reportFailure } = readNativeBotReportingOptions(botOptions)
             return misuse(error, clientOptions, reportFailure)
         }
-        const { events, ignoreBots, commands, setup, signal, processSignals, reportFailure, drainMs, clientOptions } =
-            read
+        const {
+            events,
+            ignoreBots,
+            commands,
+            setup,
+            teardown,
+            signal,
+            processSignals,
+            reportFailure,
+            drainMs,
+            clientOptions,
+        } = read
         let prepared: PreparedNativeBot
         let missingToken: ConfigurationError | undefined
         try {
-            validateRunOptions({ signal, processSignals, reportFailure, drainMs })
+            validateRunOptions({ signal, processSignals, reportFailure, drainMs, teardown })
             prepared = prepareNativeBot(events, ignoreBots, commands, setup)
             // Checked before the runner adds signal listeners or creates the client, so misuse has no side effects
             missingToken = validateBotClientOptions(clientOptions, true)
@@ -1013,6 +1129,13 @@ export function runBot<
                 }),
             runOptions,
             () => standaloneBotLogger(clientOptions, true),
+            teardown === undefined
+                ? undefined
+                : (client) =>
+                      nativeBotTeardown(
+                          client,
+                          teardown as (client: Client) => Effect.Effect<unknown, unknown, unknown>,
+                      ),
         )
         return run
     }) as never

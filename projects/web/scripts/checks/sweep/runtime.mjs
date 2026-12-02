@@ -160,6 +160,7 @@ function disableWebgl() {
 
 export const routes = [
     "/",
+    "/cli/",
     "/commands/",
     "/effect/",
     "/first-reply/",

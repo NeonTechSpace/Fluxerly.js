@@ -63,6 +63,8 @@ export const allowedTransportSeams = new Map([
     ["internal/transport/http.ts", new Set(["global:fetch"])],
     // Single WebSocket transport seam wrapping ws for gateway sessions (never Node's built-in WebSocket)
     ["internal/transport/socket.ts", new Set(["module:ws"])],
+    // Local HTTP server seam wrapping node:http for the multi-host REST rate-limit coordinator sidecar
+    ["internal/transport/coordinator-server.ts", new Set(["module:http"])],
 ])
 
 /** @param {unknown} value */

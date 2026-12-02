@@ -5,7 +5,6 @@ import {
     ConfigurationError,
     type Client,
     type FailureReport,
-    type PrefixCommandGroupDefinition,
     type PrefixCommandMetadata,
     type PrefixCommandRegistrationOptions,
 } from "../../../src/index.js"
@@ -136,7 +135,7 @@ export interface EitherRouter {
     readonly commands: readonly PrefixCommandMetadata[]
     register(command: object, options?: PrefixCommandRegistrationOptions): EitherRouter
     registerMany(commands: object, options?: PrefixCommandRegistrationOptions): EitherRouter
-    registerGroup(group: PrefixCommandGroupDefinition, options?: PrefixCommandRegistrationOptions): EitherRouter
+    registerGroup(group: object, options?: PrefixCommandRegistrationOptions): EitherRouter
 }
 
 /** Create a router of one API style from options written for that style */

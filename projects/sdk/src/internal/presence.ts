@@ -53,7 +53,26 @@ export interface GatewayPresenceUpdate {
     } | null
 }
 
-export interface GatewayPresenceMemberSubscriptions {
+/** Wire shape of one community's entry inside an opcode 14 LAZY_REQUEST payload */
+export interface GatewayGuildSubscription {
+    readonly active?: boolean
+    readonly sync?: boolean
+    readonly typing?: boolean
+    readonly member_list_channels?: Readonly<Record<string, readonly (readonly [number, number])[]>>
+    readonly members?: readonly string[]
+    readonly focused_channel_id?: string | null
+    readonly threads?: boolean
+    readonly thread_member_lists?: readonly string[]
+    readonly stage_audience?: Readonly<Record<string, readonly (readonly [number, number])[]>>
+    readonly stage_watch?: readonly string[]
+}
+
+/** Full wire payload for opcode 14 LAZY_REQUEST */
+export interface GatewayGuildSubscriptions {
+    readonly subscriptions: Readonly<Record<string, GatewayGuildSubscription>>
+}
+
+export interface GatewayPresenceMemberSubscriptions extends GatewayGuildSubscriptions {
     readonly subscriptions: Readonly<Record<string, Readonly<{ readonly members: readonly string[] }>>>
 }
 
@@ -606,15 +625,17 @@ export class PresenceOwner implements PresenceGatewayOwner {
         const version = this.#version
         const update = presenceUpdate(activePresence(intent))
         let completed = false
+        let handle: QueuedCommand | undefined
         const settled = (sent: boolean) => {
             completed = true
-            session.pending = undefined
+            if (handle !== undefined && session.pending === handle) session.pending = undefined
             if (!sent || this.#sessions.get(session.shardId) !== session) return
             session.sentVersion = version
             session.nextSendAt = this.timer.now() + presenceIntervalMs
             this.#schedule(session)
         }
         if (session.pending) {
+            handle = session.pending
             session.pending.replace(update, settled)
             return
         }
@@ -624,7 +645,10 @@ export class PresenceOwner implements PresenceGatewayOwner {
             session.nextSendAt = this.timer.now() + presenceIntervalMs
             this.#schedule(session)
         } else if (!submission) settled(true)
-        else if (!completed) session.pending = submission
+        else if (!completed) {
+            handle = submission
+            session.pending = submission
+        }
     }
 
     #cancel(session: PresenceSession) {
@@ -708,10 +732,13 @@ export class PresenceOwner implements PresenceGatewayOwner {
         const members = this.#memberSelections.get(guildId)?.members ?? []
         const clearing = members.length === 0
         let completed = false
+        let handle: QueuedCommand | undefined
         const settled = (sent: boolean) => {
             completed = true
-            session.memberPending = undefined
-            session.memberPendingGuild = undefined
+            if (handle !== undefined && session.memberPending === handle) {
+                session.memberPending = undefined
+                session.memberPendingGuild = undefined
+            }
             if (!sent || this.#sessions.get(session.shardId) !== session) return
             if (clearing) {
                 if (!this.#memberSelections.has(guildId)) this.#recordCleared(guildId, session.shardId, true)
@@ -731,6 +758,7 @@ export class PresenceOwner implements PresenceGatewayOwner {
             this.#scheduleMembers(session)
         } else if (!submission) settled(true)
         else if (!completed) {
+            handle = submission
             session.memberPending = submission
             session.memberPendingGuild = guildId
         }

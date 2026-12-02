@@ -619,6 +619,18 @@ function botRoutes(operations, corrections) {
 }
 
 /**
+ * The routes an OAuth2 user access token reaches: Those whose document lists oauth2Token
+ * @param {ReturnType<typeof specOperations>} operations
+ */
+function oauthTokenRoutes(operations) {
+    return operations
+        .filter((operation) => operation.tokens.includes("oauth2Token"))
+        .sort((a, b) =>
+            a.path < b.path ? -1 : a.path > b.path ? 1 : methodOrder.indexOf(a.method) - methodOrder.indexOf(b.method),
+        )
+}
+
+/**
  * The route types file for one OpenAPI document and its docs sections, before formatting
  * @param {{ spec: any, docs: Docs, corrections: Corrections, source: { repository: string, commit: string }, stamp: string }} input
  */
@@ -650,8 +662,21 @@ export function restRoutesSource({ spec, docs, corrections, source, stamp }) {
         if (correction.nonNull !== true) throw new Error(`The response correction ${key} must set nonNull`)
         responseCorrections.set(key, correction)
     }
-    const routes = botRoutes(specOperations(spec), corrections.routes)
-    const members = routes.map((route) => routeMember(context, spec, docs, route))
+    const operations = specOperations(spec)
+    const routes = botRoutes(operations, corrections.routes)
+    const oauthRoutes = oauthTokenRoutes(operations)
+    /** @type {Map<string, string>} */
+    const rendered = new Map()
+    /** @param {{ method: string, path: string, key: string, summary: string }} route */
+    const renderRoute = (route) => {
+        const cached = rendered.get(route.key)
+        if (cached !== undefined) return cached
+        const text = routeMember(context, spec, docs, route)
+        rendered.set(route.key, text)
+        return text
+    }
+    const members = routes.map(renderRoute)
+    const oauthMembers = oauthRoutes.map(renderRoute)
     const unused = [...queryCorrections.keys()].filter((key) => !usedQueryCorrections.has(key))
     if (unused.length) throw new Error(`Query corrections name parameters the typed routes lack: ${unused.join(", ")}`)
     const unusedResponses = [...responseCorrections.keys()].filter((key) => !usedResponseCorrections.has(key))
@@ -676,7 +701,7 @@ export function restRoutesSource({ spec, docs, corrections, source, stamp }) {
         .filter(([name]) => context.shapes.has(/** @type {keyof typeof sharedShapes} */ (name)))
         .map(([, lines]) => lines.join("\n"))
     const names = new Set([...declared, ...context.hoisted.keys()])
-    for (const reserved of ["AttachmentInput", "RestRoutes", ...Object.keys(sharedShapes)])
+    for (const reserved of ["AttachmentInput", "RestRoutes", "OAuthRestRoutes", ...Object.keys(sharedShapes)])
         if (names.has(reserved)) throw new Error(`A generated type would shadow ${reserved}`)
 
     const header = [
@@ -696,6 +721,16 @@ export function restRoutesSource({ spec, docs, corrections, source, stamp }) {
         "",
         "@category REST routes",
     ])
+    const oauthRoutesComment = comment([
+        "Every Fluxer API route that OAuthClient.call checks at compile time, keyed by its method and path template as",
+        "Fluxer's documentation writes them, such as `GET /users/@me`. Generated from the routes that accept an OAuth2",
+        `user access token in Fluxer's API description at commit ${source.commit.slice(0, 12)} of ${source.repository}.`,
+        "Each input lists the route's path parameters, query and JSON body. Each response is the parsed JSON body of a",
+        "successful answer, which the SDK does not check at runtime. Routes Fluxer adds after the pin need",
+        "OAuthClient.request",
+        "",
+        "@category REST routes",
+    ])
     return {
         text: [
             ...header,
@@ -703,12 +738,15 @@ export function restRoutesSource({ spec, docs, corrections, source, stamp }) {
             "",
             `${routesComment}\nexport interface RestRoutes {\n${members.join("\n")}\n}`,
             "",
+            `${oauthRoutesComment}\nexport interface OAuthRestRoutes {\n${oauthMembers.join("\n")}\n}`,
+            "",
             ...shapes,
             ...hoisted,
             ...declarations,
             "",
         ].join("\n"),
         routes: routes.length,
+        oauthRoutes: oauthRoutes.length,
         schemas: declarations.length + hoisted.length,
     }
 }

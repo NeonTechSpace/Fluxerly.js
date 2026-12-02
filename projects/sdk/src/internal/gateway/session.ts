@@ -1,6 +1,6 @@
 /**
- * One uncompressed protocol-v1 gateway session: Socket lifetime, HELLO and heartbeat, authentication, sequence
- * tracking and the attempt outcome the client's recovery loop classifies.
+ * One protocol-v1 gateway session with optional bidirectional zstd-stream compression: Socket lifetime, HELLO and
+ * heartbeat, authentication, sequence tracking and the attempt outcome the client's recovery loop classifies.
  * Invariant: Readiness requires authentication and READY or RESUMED, not an open socket. The session owns its socket
  * for the calling scope and always awaits its closure, with bounded graceful closure, then forced termination, and
  * immediate termination for a pending handshake. Implements
@@ -41,12 +41,16 @@ import { commandPacer, commandSender, gatewayCommands, type IdentifyFields, type
 import { dispatchEvent, routeDispatch, type DispatchContext, type DispatchSinks } from "./dispatch-table.js"
 import {
     decodeFrame,
+    decodeJsonBuffer,
     maxGatewayMessageBytes,
     readDispatchEnvelope,
     readHello,
     readReady,
+    socketDataToBuffer,
+    type Frame,
     type FrameRejection,
 } from "./frames.js"
+import { createZstdCodec, ZstdCodecError } from "./zstd.js"
 
 /** Graceful WebSocket closure budget before the socket is terminated */
 const gracefulCloseMs = 5_000
@@ -222,6 +226,10 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     readonly sockets?: SocketFactory | undefined
     /** Whether an interrupted attempt will save its session for a later client */
     readonly preserveSessionOnInterrupt?: (() => boolean) | undefined
+    /** Bidirectional transport compression mode for this attempt */
+    readonly compress?: "zstd-stream" | false | undefined
+    /** Override for maximum decompressed frame size on zstd-stream attempts, defaulting to maxGatewayMessageBytes */
+    readonly maxDecompressedBytes?: number | undefined
 }
 
 function closeSocket(socket: GatewaySocket, preserveSession: boolean) {
@@ -292,6 +300,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 inviteBase = "https://fluxer.gg",
                 observer,
                 sockets = defaultSocketFactory,
+                compress = false,
+                maxDecompressedBytes = maxGatewayMessageBytes,
             } = options
             const clock = yield* Clock.Clock
             const now = () => nowMs(clock)
@@ -300,15 +310,23 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const ended = Deferred.makeUnsafe<never, AttemptFailure>()
             let phase: SessionPhase = { kind: "awaitingHello" }
             let pendingHeartbeat: number | undefined
+            let activeZstd: ReturnType<typeof createZstdCodec> | undefined
             const mode: "identify" | "resume" = resumableSession(session) !== undefined ? "resume" : "identify"
             const resuming = mode === "resume"
             const fail = (error: AttemptFailure) => {
-                // Capture readiness before settling ended, because settling can run the scope release synchronously
+                // Capture readiness before flipping phase and settling ended, because settling can run the scope release synchronously
                 const wasReady = phase.kind === "ready"
+                phase = { kind: "stopping" }
+                activeZstd?.destroy()
                 if (Deferred.doneUnsafe(ended, Effect.fail(error))) {
                     onLatency(null)
                     if (wasReady && error.retry) onRecovering()
                 }
+            }
+            const die = (defect: unknown) => {
+                phase = { kind: "stopping" }
+                activeZstd?.destroy()
+                Deferred.doneUnsafe(ended, Effect.die(defect))
             }
             const logger = observer?.logger
             const shardId = observer?.shardId
@@ -318,7 +336,11 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
              * End the attempt for invalid data. A server anomaly retries with a new session, which the shard loop bounds.
              * A local policy, such as binary frames or onMalformedDispatch terminate, ends the shard instead
              */
-            const protocolFailure = (rejection: Omit<FrameRejection, "rejected">, retry = true) => {
+            const protocolFailure = (
+                rejection: Omit<FrameRejection, "rejected">,
+                retry = true,
+                status: number | null = null,
+            ) => {
                 logger?.count("protocolFailures")
                 const details: Record<string, string | number> = { detail: rejection.detail }
                 if (rejection.opcode !== undefined) details.opcode = rejection.opcode
@@ -326,7 +348,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 if (rejection.field !== undefined) details.field = rejection.field
                 fail(
                     new AttemptFailure(
-                        new ConnectionError("gateway", "protocol", null, { details }),
+                        new ConnectionError("gateway", "protocol", status, { details }),
                         retry,
                         retry,
                         "protocol",
@@ -336,7 +358,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const dispatchContext: DispatchContext = { messageDecoder, inviteBase }
             let frameBytes = 0
             const sinks: DispatchSinks = {
-                emit: (event, value) => onDispatch(event, value as EventMap<M>[typeof event], frameBytes),
+                emit: (event, value, bytes = frameBytes) =>
+                    onDispatch(event, value as EventMap<M>[typeof event], bytes),
                 guildCache: onGuild,
                 presence,
                 counts,
@@ -347,18 +370,29 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             }
             const socket = yield* Effect.acquireRelease(
                 Effect.sync(() => {
-                    const socket = sockets(url, {
-                        perMessageDeflate: false,
-                        followRedirects: false,
-                        maxPayload: maxGatewayMessageBytes,
-                    })
+                    const zstd = compress === "zstd-stream" ? createZstdCodec({ maxDecompressedBytes }) : undefined
+                    activeZstd = zstd
+                    let socket: GatewaySocket
+                    try {
+                        socket = sockets(url, {
+                            perMessageDeflate: false,
+                            followRedirects: false,
+                            maxPayload: maxGatewayMessageBytes,
+                        })
+                    } catch (error) {
+                        zstd?.destroy()
+                        activeZstd = undefined
+                        throw error
+                    }
                     const send = commandSender({
                         socket,
                         logger,
                         context,
                         shardId,
                         stopping: () => phase.kind === "stopping",
-                        failed: ({ error }) => fail(new AttemptFailure(error, true, false, "sendFailed")),
+                        failed: ({ error, retry = true, end = "sendFailed" }) =>
+                            fail(new AttemptFailure(error, retry, false, end)),
+                        zstd,
                     })
                     const sentAt = (session.commandSentAt ??= [])
                     if (!resuming) sentAt.length = 0
@@ -479,11 +513,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 context,
                             )
                     }
-                    const processMessage = (data: SocketData, binary: boolean) => {
+                    const processFrame = (frame: Frame) => {
                         if (phase.kind === "stopping") return
-                        const frame = decodeFrame(data, binary)
-                        // A binary frame is refused by local policy, so reconnecting would receive it again
-                        if (frame.rejected) return protocolFailure(frame, !binary)
                         const { op, body, bytes, payload } = frame
                         if (logger?.enabled("trace", "gateway"))
                             logger.log(
@@ -597,12 +628,74 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 )
                         }
                     }
+                    let inbound: Promise<void> = Promise.resolve()
+                    const isStopping = () => phase.kind === "stopping"
                     const onMessage = (data: SocketData, binary: boolean) => {
-                        try {
-                            processMessage(data, binary)
-                        } catch (defect) {
-                            Deferred.doneUnsafe(ended, Effect.die(defect))
+                        if (isStopping()) return
+                        if (!zstd) {
+                            try {
+                                const frame = decodeFrame(data, binary)
+                                // A binary frame or invalid UTF-8 is refused by local policy, so reconnecting would receive it again
+                                if (frame.rejected) {
+                                    const invalidUtf8 = frame.detail === "received a frame that is not valid UTF-8"
+                                    return protocolFailure(
+                                        frame,
+                                        !binary && !invalidUtf8,
+                                        invalidUtf8 ? CloseCode.invalidPayload : null,
+                                    )
+                                }
+                                processFrame(frame)
+                            } catch (defect) {
+                                die(defect)
+                            }
+                            return
                         }
+                        if (!binary) {
+                            protocolFailure(
+                                { detail: "received a text frame on a zstd-stream gateway connection" },
+                                false,
+                            )
+                            return
+                        }
+                        const wire = socketDataToBuffer(data)
+                        // Serialize inbound decompression strictly FIFO so persistent zstd stream chunks never interleave
+                        inbound = inbound.then(async () => {
+                            if (isStopping()) return
+                            try {
+                                const decompressed = await zstd.decompress(wire)
+                                if (isStopping()) return
+                                const frame = decodeJsonBuffer(decompressed)
+                                if (frame.rejected) {
+                                    protocolFailure(frame, false)
+                                    return
+                                }
+                                processFrame(frame)
+                            } catch (error) {
+                                if (isStopping()) return
+                                if (error instanceof ZstdCodecError) {
+                                    if (error.reason === "destroyed") return
+                                    if (error.reason === "tooLarge") {
+                                        logger?.count("protocolFailures")
+                                        fail(
+                                            new AttemptFailure(
+                                                new ConnectionError("gateway", "protocol", CloseCode.messageTooBig, {
+                                                    details: {
+                                                        detail: "a decompressed gateway frame exceeded the maximum allowed size",
+                                                    },
+                                                }),
+                                                false,
+                                                false,
+                                                "protocol",
+                                            ),
+                                        )
+                                        return
+                                    }
+                                    protocolFailure({ detail: "received a corrupt zstd-stream frame" }, false)
+                                    return
+                                }
+                                die(error)
+                            }
+                        })
                     }
                     const onError = (error: Error & { code?: string }) => {
                         if (phase.kind === "stopping") return
@@ -658,6 +751,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     socket.on("close", onClose)
                     return {
                         socket,
+                        zstd,
                         heartbeat,
                         commands,
                         pacer,
@@ -671,6 +765,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 (transport, exit) =>
                     Effect.gen(function* () {
                         phase = { kind: "stopping" }
+                        transport.zstd?.destroy()
                         transport.pacer.close()
                         onLatency(null)
                         const retrying =

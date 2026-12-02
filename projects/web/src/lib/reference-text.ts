@@ -1,6 +1,8 @@
-// The condensed reference and the task list as plain text, built from the reference model, and the checks that keep that
-// text faithful to the model. The pages that serve them refuse to build while a check fails
-import type { Declaration, Doc, Entry, Item, Member, Reexport, Signature, Type, TypeParameter } from "./reference"
+// The condensed reference, task list, error/log codes and endpoint map as plain text, built from the reference model,
+// and the checks that keep that text faithful to the model. The pages that serve them refuse to build while a check fails
+import type { Codes, Declaration, Doc, Entry, Item, Member, Reexport, Signature, Type, TypeParameter } from "./reference"
+import type { EndpointRoute, Endpoints } from "./endpoints"
+import { coverageParts, endpointView } from "./endpoint-view.ts"
 import { typeHtml } from "./reference-format.ts"
 
 // The same test as reference.ts, which loads the model through the site's bundler and so cannot be imported by tests
@@ -38,6 +40,8 @@ export const firstSentence = (text = "") => {
  */
 export const shownSentence = (text = "") => firstSentence(text).replace(/(?<!\.)\.$/, "")
 
+const stripTrailingPeriod = (text = "") => text.trim().replace(/(?<!\.)\.$/, "")
+
 export function tasksMarkdown(entries: Entry[], { about, absolute }: TextContext): string {
     const sections = entries
         .filter((entry) => entry.tasks?.length)
@@ -46,6 +50,103 @@ export function tasksMarkdown(entries: Entry[], { about, absolute }: TextContext
             return `## ${entry.title}\n\n${groups.join("\n\n")}`
         })
     return `# Every client method by task\n\n> ${about}\n\n${sections.join("\n\n")}\n`
+}
+
+export function codesMarkdown(codes: Codes, { about, absolute }: TextContext): string {
+    const reasonNames = codes.reasons.map((reason) => reason.reason)
+    const isAllReasons = (values?: string[]) =>
+        values?.length === reasonNames.length && values.every((value, index) => value === reasonNames[index])
+
+    const errorClasses = [...new Set(codes.errors.map((entry) => entry.error))].sort()
+    const errorSections = errorClasses.map((errorClass) => {
+        const entries = codes.errors.filter((entry) => entry.error === errorClass)
+        const url = entries[0]?.url
+        const items = entries.map((entry) => {
+            const lines = [`- \`${entry.code}\`: ${stripTrailingPeriod(entry.meaning)}`]
+            if (entry.values?.length) {
+                lines.push(
+                    isAllReasons(entry.values)
+                        ? "  - Values: Any of the operation reasons"
+                        : `  - Values: ${entry.values.map((value) => `\`${value}\``).join(", ")}`,
+                )
+            }
+            if (entry.action) lines.push(`  - What to do: ${stripTrailingPeriod(entry.action)}`)
+            return lines.join("\n")
+        })
+        return [`### ${errorClass}`, ...(url ? [`Page: ${absolute(url)}`] : []), items.join("\n")].join("\n\n")
+    })
+
+    const reasonLines = codes.reasons.map((reason) => `- \`${reason.reason}\`: ${stripTrailingPeriod(reason.meaning)}`)
+
+    const areas = [...new Set(codes.logs.map((entry) => entry.code.split(".")[0]!))]
+    const logSections = areas.map((area) => {
+        const entries = codes.logs.filter((entry) => entry.code.split(".")[0] === area)
+        const items = entries.map((entry) => {
+            const lines = [`- \`${entry.code}\` (${entry.levels.join(", ")}): ${stripTrailingPeriod(entry.meaning)}`]
+            if (entry.action) lines.push(`  - What to do: ${stripTrailingPeriod(entry.action)}`)
+            return lines.join("\n")
+        })
+        return `### ${area}\n\n${items.join("\n")}`
+    })
+
+    return [
+        "# Error and log codes",
+        `> ${about}`,
+        "Every SDK error and log record carries a stable code. A code with a placeholder such as `guild.<reason>` stands for a family whose placeholder is supplied by the matching field",
+        `## Error codes\n\n${errorSections.join("\n\n")}`,
+        `## Operation reasons\n\n${reasonLines.join("\n")}`,
+        `## Log record codes\n\n${logSections.join("\n\n")}`,
+    ].join("\n\n") + "\n"
+}
+
+export function endpointsMarkdown(data: Endpoints, { about, absolute }: TextContext): string {
+    const { rest, restCall } = data
+    const { areas, counts } = endpointView(data.areas)
+    const extraParts = coverageParts(counts, Boolean(restCall))
+    const restLink = `[\`${rest.name}\`](${absolute(rest.url)})`
+    const restCallLink = restCall ? `[\`${restCall.name}\`](${absolute(restCall.url)})` : undefined
+
+    const coverageTail = extraParts
+        .map((part, index) => {
+            const prefix = index === 0 ? (part.count === 1 ? "more works through " : "more work through ") : "through "
+            if (part.kind === "typedCall" && restCallLink) return `${part.count} ${prefix}${restCallLink}`
+            if (part.kind === "rest") return `${part.count} ${prefix}${restLink}`
+            return `${part.count} ${part.count === 1 ? "requires community ownership" : "require community ownership"}`
+        })
+        .reduce((text, item, index, list) => {
+            if (index === 0) return item
+            return `${text}${index === list.length - 1 ? ", and " : ", "}${item}`
+        }, "")
+
+    const coverageLine = `${counts.withMethod} of ${counts.routes} routes have a Fluxerly method${coverageTail ? `. ${coverageTail}` : ""}`
+    const pinLine = data.source?.fluxer?.commit
+        ? `Checked against Fluxer commit \`${data.source.fluxer.commit.slice(0, 12)}\`. The Effect API uses the same method names`
+        : "The Effect API uses the same method names"
+
+    const linkFallbacks = (text: string) => {
+        let linked = stripTrailingPeriod(text)
+        if (restCall && restCallLink) linked = linked.replaceAll(restCall.name, restCallLink)
+        return linked.replaceAll(rest.name, restLink)
+    }
+
+    const formatRoute = (route: EndpointRoute) => {
+        const target = route.methods.length
+            ? route.methods.map((method) => `[\`${method.name}\`](${absolute(method.url)})`).join(", ")
+            : linkFallbacks(
+                  route.note ??
+                      (route.fallback === "typedCall" && restCall ? `Use ${restCall.name}` : `Use ${rest.name}`),
+              )
+        const summary = stripTrailingPeriod(route.summary)
+        const docsLink = route.docs ? ` ([Fluxer docs](${route.docs}))` : ""
+        return `- \`${route.method} ${route.path}\`: ${target}${summary ? `. ${summary}` : ""}${docsLink}`
+    }
+
+    const sections = areas.map((area) => {
+        const head = [`## ${area.title}`, ...(area.url ? [`Fluxer docs: ${area.url}`] : [])].join("\n\n")
+        return `${head}\n\n${area.routes.map(formatRoute).join("\n")}`
+    })
+
+    return ["# Fluxer endpoints", `> ${about}`, coverageLine, pinLine, ...sections].join("\n\n") + "\n"
 }
 
 /** A type as plain text on one line, in full */

@@ -43,10 +43,6 @@
         "category": "unhandled user-account event",
         "reason": "Saved memes of the signed-in user's account"
     },
-    "FORUM_UNREADS": {
-        "category": "unhandled user-session event",
-        "reason": "Answers the forum unread request, which the SDK never sends"
-    },
     "GUILD_COUNTS_UPDATE": {
         "category": "answers a request, checked through the request",
         "reason": "Delivered to the owner of a pending guild count request, not to event handlers"
@@ -174,6 +170,18 @@
     "SESSIONS_REPLACE": {
         "category": "unhandled user-account event",
         "reason": "Live session list of the signed-in user's account"
+    },
+    "STAGE_AUDIENCE_LIST_UPDATE": {
+        "category": "unhandled user-session event",
+        "reason": "Stage audience list subscription of a Lazy Request, which the SDK never sends"
+    },
+    "STAGE_VOICE_STATES_SYNC voice_states[].channel_id": {
+        "category": "paired with another field",
+        "reason": "The sync decoder requires every voice state to belong to the synced channel, so a replacement alone is rejected"
+    },
+    "STAGE_VOICE_STATES_SYNC voice_states[].guild_id": {
+        "category": "paired with another field",
+        "reason": "The sync decoder requires every voice state to belong to the synced guild, so a replacement alone is rejected"
     },
     "THREAD_MEMBERS_UPDATE added_members[].presence": {
         "category": "intentionally dropped",

@@ -1,0 +1,388 @@
+/**
+ * Optional voice-state cache: Keyed by `${guildId}:${connectionId}` so up to 100 simultaneous voice connections per
+ * user per community remain distinct without overwriting each other.
+ * Invariant: Connection IDs are 1..32 well-formed Unicode code points rather than decimal snowflakes. Disconnected
+ * voice states (channelId === null) remove the corresponding connection entry rather than keeping tombstones. Every
+ * applied store, removal and whole-cache clear is recorded to the client's change hub when active.
+ * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
+ */
+import type { ResourceCacheSettings } from "#sdk/cache"
+import type { CacheSnapshotEntry } from "#sdk/cache-snapshot"
+import type { CacheDiagnostic, CacheKind } from "#sdk/client"
+import { ConfigurationError } from "#sdk/errors"
+import type { VoiceState } from "#sdk/events"
+import { BoundedExpiryStore, jsonByteLength, markBoundedKey, resolveHydratedExpiry } from "./bounded-expiry-store.js"
+import type { CacheChangeHub } from "./cache-changes.js"
+import { identifier } from "./decode/primitives.js"
+import { isValidVoiceCacheConnectionId } from "./decode/voice.js"
+import type { LogicalScheduler } from "./logical-scheduler.js"
+import { retentionAge } from "./retention-age.js"
+
+/** Canonical composite key for one voice connection inside a community */
+export function voiceStateCacheKey(guildId: string, connectionId: string): string {
+    return `${guildId}:${connectionId}`
+}
+
+/**
+ * Parse and validate one `guildId:connectionId` voice-state cache key.
+ * The guild ID must be a canonical decimal snowflake and the connection ID must contain 1 through 32 well-formed
+ * Unicode code points
+ */
+export function parseVoiceStateCacheKey(
+    key: unknown,
+): { readonly guildId: string; readonly connectionId: string } | undefined {
+    if (typeof key !== "string") return undefined
+    const separator = key.indexOf(":")
+    if (separator <= 0) return undefined
+    const guildId = key.slice(0, separator)
+    const connectionId = key.slice(separator + 1)
+    if (!identifier(guildId) || !isValidVoiceCacheConnectionId(connectionId)) return undefined
+    return { guildId, connectionId }
+}
+
+/** One client's bounded, opt-in voice-state observations keyed by `${guildId}:${connectionId}` */
+export class VoiceStateCache {
+    readonly #store: BoundedExpiryStore<string, VoiceState>
+    readonly #byGuild = new Map<string, Set<string>>()
+    readonly #now: () => number
+    readonly #liveTouched = new Set<string>()
+    readonly #liveTouchedGuilds = new Set<string>()
+    readonly #liveTouchedChannels = new Set<string>()
+    #liveTouchedAll = false
+    #closed = false
+
+    constructor(
+        private readonly settings: Required<ResourceCacheSettings>,
+        now: () => number,
+        logical?: LogicalScheduler,
+        readonly changes?: CacheChangeHub,
+        private readonly report: (error: unknown) => void = () => undefined,
+    ) {
+        this.#now = now
+        const indexAdd = (key: string, state: VoiceState) => {
+            let keys = this.#byGuild.get(state.guildId)
+            if (!keys) this.#byGuild.set(state.guildId, (keys = new Set()))
+            keys.add(key)
+        }
+        const indexRemove = (key: string, state: VoiceState) => {
+            const keys = this.#byGuild.get(state.guildId)
+            if (!keys) return
+            keys.delete(key)
+            if (keys.size === 0) this.#byGuild.delete(state.guildId)
+        }
+        const onRemoved = (key: string, state: VoiceState) => {
+            indexRemove(key, state)
+            if (this.changes?.active) this.changes.record("voiceStates" as CacheKind, "delete", key)
+        }
+        this.#store = new BoundedExpiryStore<string, VoiceState>({
+            owner: "voiceStates cache",
+            maxSize: settings.maxEntries,
+            maxBytes: settings.maxBytes,
+            now,
+            logical,
+            sizeOf: jsonByteLength,
+            onSet: (key, state) => {
+                indexAdd(key, state)
+                if (this.changes?.active) this.changes.record("voiceStates" as CacheKind, "set", key)
+            },
+            onDelete: onRemoved,
+            onEvict: onRemoved,
+            onExpire: onRemoved,
+            onClear: (hadEntries) => {
+                this.#byGuild.clear()
+                if (hadEntries && this.changes?.active) this.changes.record("voiceStates" as CacheKind, "clear", null)
+            },
+        })
+    }
+
+    /** Replace every retained voice connection for one community from a GUILD_CREATE voiceStateSnapshot */
+    replaceGuild(guildId: string, states: readonly VoiceState[], _now?: number): void {
+        if (this.#closed) return
+        markBoundedKey(this.#liveTouchedGuilds, guildId)
+        this.#deleteGuildEntries(guildId)
+        for (const state of states) {
+            if (state.guildId !== guildId || state.channelId === null) continue
+            this.#storeState(state)
+        }
+    }
+
+    /**
+     * Replace retained voice connections in one stage channel from a STAGE_VOICE_STATES_SYNC dispatch.
+     * Connections owned by selfUserId in that channel are preserved, and connections in other channels are untouched
+     */
+    // oxlint-disable-next-line max-params -- matches replaceGuild's optional clock parameter alongside channel and self filters
+    replaceChannel(
+        guildId: string,
+        channelId: string,
+        states: readonly VoiceState[],
+        selfUserId?: string,
+        _now?: number,
+    ): void {
+        if (this.#closed) return
+        const keys = this.#byGuild.get(guildId)
+        if (keys && keys.size > 0) {
+            for (const key of Array.from(keys)) {
+                const existing = this.#store.peek(key)
+                if (existing === undefined || existing.channelId !== channelId) continue
+                if (selfUserId !== undefined && existing.userId === selfUserId) continue
+                markBoundedKey(this.#liveTouched, key)
+                this.#store.delete(key)
+            }
+        }
+        for (const state of states) {
+            if (state.guildId !== guildId || state.channelId !== channelId) continue
+            markBoundedKey(this.#liveTouched, voiceStateCacheKey(state.guildId, state.connectionId))
+            this.#storeState(state)
+        }
+    }
+
+    /** Apply one VOICE_STATE_UPDATE observation, removing the connection when channelId is null */
+    upsert(state: VoiceState, _now?: number): void {
+        if (this.#closed) return
+        const key = voiceStateCacheKey(state.guildId, state.connectionId)
+        markBoundedKey(this.#liveTouched, key)
+        if (state.channelId === null) {
+            this.#store.delete(key)
+            return
+        }
+        this.#storeState(state)
+    }
+
+    /** Remove one cached voice connection by community ID and connection ID */
+    delete(guildId: string, connectionId: string, _now?: number): boolean {
+        if (this.#closed) return false
+        const key = voiceStateCacheKey(guildId, connectionId)
+        markBoundedKey(this.#liveTouched, key)
+        return this.#store.delete(key)
+    }
+
+    /** Validate a `guildId:connectionId` cache key and remove its retained entry */
+    deleteKey(key: string): boolean {
+        const parsed = parseVoiceStateCacheKey(key)
+        if (parsed === undefined)
+            throw new ConfigurationError(
+                "key",
+                "A voiceStates cache key must be guildId:connectionId with a decimal guild ID and a 1 to 32 code-point connection ID",
+            )
+        return this.delete(parsed.guildId, parsed.connectionId)
+    }
+
+    /** Remove every cached voice connection for one community, such as on GUILD_DELETE */
+    clearGuild(guildId: string, _now?: number): void {
+        if (this.#closed) return
+        markBoundedKey(this.#liveTouchedGuilds, guildId)
+        this.#deleteGuildEntries(guildId)
+    }
+
+    /** Remove every cached voice connection in one deleted community channel, such as on CHANNEL_DELETE */
+    clearChannel(guildId: string, channelId: string): void {
+        if (this.#closed) return
+        markBoundedKey(this.#liveTouchedChannels, `${guildId}:${channelId}`)
+        const keys = this.#byGuild.get(guildId)
+        if (!keys || keys.size === 0) return
+        for (const key of Array.from(keys)) {
+            const existing = this.#store.peek(key)
+            if (existing === undefined || existing.channelId !== channelId) continue
+            markBoundedKey(this.#liveTouched, key)
+            this.#store.delete(key)
+        }
+    }
+
+    /** Remove every cached voice connection in a channel whose community ID is unknown, such as a malformed CHANNEL_DELETE */
+    deleteChannel(channelId: string): void {
+        if (this.#closed) return
+        markBoundedKey(this.#liveTouchedChannels, channelId)
+        for (const keys of Array.from(this.#byGuild.values())) {
+            for (const key of Array.from(keys)) {
+                const existing = this.#store.peek(key)
+                if (existing === undefined || existing.channelId !== channelId) continue
+                markBoundedKey(this.#liveTouched, key)
+                this.#store.delete(key)
+            }
+        }
+    }
+
+    /** Remove every cached voice connection belonging to guilds owned by a shard that lost its session */
+    clearShardGuilds(affects: (guildId: string | null | undefined) => boolean): void {
+        if (this.#closed) return
+        const guildIds: string[] = []
+        for (const guildId of this.#byGuild.keys()) if (affects(guildId)) guildIds.push(guildId)
+        for (const guildId of guildIds) this.clearGuild(guildId)
+    }
+
+    /** Look up one cached voice connection by community ID and connection ID */
+    get(guildId: string, connectionId: string): VoiceState | undefined {
+        if (this.#closed) return undefined
+        return this.#store.get(voiceStateCacheKey(guildId, connectionId))
+    }
+
+    /** Read one cached voice connection without counting a lookup or changing LRU order */
+    peek(guildId: string, connectionId: string): VoiceState | undefined {
+        if (this.#closed) return undefined
+        return this.#store.peek(voiceStateCacheKey(guildId, connectionId))
+    }
+
+    /** Return every unexpired cached voice connection in one community as a frozen array */
+    getGuild(guildId: string): readonly VoiceState[] {
+        if (this.#closed) return Object.freeze([])
+        const keys = this.#byGuild.get(guildId)
+        if (!keys || keys.size === 0) return Object.freeze([])
+        const states: VoiceState[] = []
+        for (const key of Array.from(keys)) {
+            const state = this.#store.peek(key)
+            if (state !== undefined) states.push(state)
+        }
+        return Object.freeze(states)
+    }
+
+    /** Return every unexpired cached voice connection currently in one voice channel as a frozen array */
+    getChannel(guildId: string, channelId: string): readonly VoiceState[] {
+        if (this.#closed) return Object.freeze([])
+        const keys = this.#byGuild.get(guildId)
+        if (!keys || keys.size === 0) return Object.freeze([])
+        const states: VoiceState[] = []
+        for (const key of Array.from(keys)) {
+            const state = this.#store.peek(key)
+            if (state !== undefined && state.channelId === channelId) states.push(state)
+        }
+        return Object.freeze(states)
+    }
+
+    /** Return every unexpired cached voice connection held by one user in one community as a frozen array */
+    getUser(guildId: string, userId: string): readonly VoiceState[] {
+        if (this.#closed) return Object.freeze([])
+        const keys = this.#byGuild.get(guildId)
+        if (!keys || keys.size === 0) return Object.freeze([])
+        const states: VoiceState[] = []
+        for (const key of Array.from(keys)) {
+            const state = this.#store.peek(key)
+            if (state !== undefined && state.userId === userId) states.push(state)
+        }
+        return Object.freeze(states)
+    }
+
+    /** Return up to limit unexpired cached voice states in LRU order */
+    entries(limit: number): readonly VoiceState[] {
+        if (this.#closed) return Object.freeze([])
+        return this.#store.entries(limit)
+    }
+
+    /** Drop every retained voice state after a malformed or unscoped dispatch while preserving live-touch fences */
+    gap(): void {
+        if (this.#closed) return
+        this.#liveTouchedAll = true
+        this.#store.clear()
+    }
+
+    /** Remove every retained voice state and reset live-touch fences so later snapshot imports can hydrate */
+    clear(): void {
+        if (this.#closed) return
+        this.#liveTouched.clear()
+        this.#liveTouchedGuilds.clear()
+        this.#liveTouchedChannels.clear()
+        this.#liveTouchedAll = false
+        this.#store.clear()
+    }
+
+    /** Stop expiry timers and release retained voice states on client shutdown */
+    close(): void {
+        if (this.#closed) return
+        this.#closed = true
+        this.#liveTouched.clear()
+        this.#liveTouchedGuilds.clear()
+        this.#liveTouchedChannels.clear()
+        this.#liveTouchedAll = false
+        this.#store.dispose()
+        this.#byGuild.clear()
+    }
+
+    /** Point-in-time capacity, hit, miss and eviction diagnostics */
+    diagnostics(): CacheDiagnostic {
+        return this.#store.diagnostics()
+    }
+
+    /** Export unexpired voice states with wall-clock expiry timestamps without changing LRU order */
+    exportEntries(wallNow = Date.now()): readonly CacheSnapshotEntry<VoiceState>[] {
+        if (this.#closed) return Object.freeze([])
+        const logicalNow = this.#now()
+        return Object.freeze(
+            this.#store.snapshotEntries().map((entry) =>
+                Object.freeze({
+                    key: entry.key,
+                    value: entry.value,
+                    expiresAt:
+                        entry.expiresAt === null
+                            ? null
+                            : wallNow + Math.max(0, Math.round(entry.expiresAt - logicalNow)),
+                }),
+            ),
+        )
+    }
+
+    /** Hydrate voice states from a snapshot, letting live dispatches win unless overwriteExisting is true */
+    importEntries(
+        entries: readonly CacheSnapshotEntry<VoiceState>[],
+        options: { readonly overwriteExisting?: boolean; readonly wallNow?: number } = {},
+    ): { readonly imported: number; readonly skipped: number; readonly hydratedGuildIds: ReadonlySet<string> } {
+        const hydratedGuildIds = new Set<string>()
+        if (this.#closed) return { imported: 0, skipped: entries.length, hydratedGuildIds }
+        const overwriteExisting = options.overwriteExisting === true
+        const wallNow = options.wallNow ?? Date.now()
+        const logicalNow = this.#now()
+        let imported = 0
+        let skipped = 0
+        for (const entry of entries) {
+            const state = entry.value
+            const key = voiceStateCacheKey(state.guildId, state.connectionId)
+            if (entry.key !== key || state.channelId === null || parseVoiceStateCacheKey(key) === undefined) {
+                skipped++
+                continue
+            }
+            if (!overwriteExisting) {
+                if (
+                    this.#liveTouchedAll ||
+                    this.#liveTouched.has(key) ||
+                    this.#liveTouchedGuilds.has(state.guildId) ||
+                    this.#liveTouchedChannels.has(`${state.guildId}:${state.channelId}`) ||
+                    this.#liveTouchedChannels.has(state.channelId)
+                ) {
+                    skipped++
+                    continue
+                }
+            }
+            const resolved = retentionAge(this.settings.maxAgeMs, state, "voiceStates cache", "snapshot")
+            if ("error" in resolved) {
+                skipped++
+                continue
+            }
+            const logicalExpiresAt = resolveHydratedExpiry(entry.expiresAt, wallNow, logicalNow, resolved.age)
+            if (logicalExpiresAt === "expired") {
+                skipped++
+                continue
+            }
+            if (this.#store.hydrateEntry(key, state, logicalExpiresAt, overwriteExisting)) {
+                imported++
+                hydratedGuildIds.add(state.guildId)
+            } else {
+                skipped++
+            }
+        }
+        return { imported, skipped, hydratedGuildIds }
+    }
+
+    #deleteGuildEntries(guildId: string): void {
+        const keys = this.#byGuild.get(guildId)
+        if (!keys || keys.size === 0) return
+        for (const key of Array.from(keys)) this.#store.delete(key)
+    }
+
+    #storeState(state: VoiceState): void {
+        const key = voiceStateCacheKey(state.guildId, state.connectionId)
+        const resolved = retentionAge(this.settings.maxAgeMs, state, "voiceStates cache", "gateway")
+        if ("error" in resolved) {
+            this.report(resolved.error)
+            return
+        }
+        this.#store.set(key, state, { maxAgeMs: resolved.age })
+    }
+}

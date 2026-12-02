@@ -1,10 +1,13 @@
-import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Redacted } from "effect"
+import { EventEmitter } from "node:events"
+import { Cause, Config, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Redacted } from "effect"
 import { afterEach, expect, test, vi } from "vitest"
 import { ConfigurationError, type LogRecord } from "../../src/index.js"
 import type { Client } from "../../src/effect.js"
 import * as nativeClientModule from "../../src/api/effect/client.js"
 import { FluxerClient } from "../../src/api/effect/service.js"
-import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
+import { Opcode } from "../../src/internal/protocol/gateway.js"
+import type { WebSocketLike } from "../../src/rest.js"
+import { hostedDiscoveryDocument, stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
 
 afterEach(() => {
     vi.unstubAllGlobals()
@@ -120,4 +123,147 @@ test("a blank token or invalid setting is misuse, and both layers die with Confi
         expect(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined).toBeInstanceOf(ConfigurationError)
     }
     expect(program).not.toHaveBeenCalled()
+})
+
+test("FluxerClient.layer and layerConfig apply shutdownDrainMs when paired with client.run()", async () => {
+    const fakeGatewaySocket = (): WebSocketLike => {
+        const emitter = new EventEmitter()
+        const socket: WebSocketLike & { readyState: number } = {
+            readyState: 0,
+            send(data, callback) {
+                callback()
+                const text = typeof data === "string" ? data : new TextDecoder().decode(data)
+                const frame = JSON.parse(text) as { op: number }
+                if (frame.op === Opcode.identify) {
+                    queueMicrotask(() => {
+                        emitter.emit(
+                            "message",
+                            JSON.stringify({
+                                op: Opcode.dispatch,
+                                s: 1,
+                                t: "READY",
+                                d: {
+                                    session_id: "layer-drain-session",
+                                    user: { id: "1", username: "bot", discriminator: "0001" },
+                                    guilds: [],
+                                },
+                            }),
+                            false,
+                        )
+                        queueMicrotask(() => {
+                            emitter.emit(
+                                "message",
+                                JSON.stringify({
+                                    op: Opcode.dispatch,
+                                    s: 2,
+                                    t: "MESSAGE_CREATE",
+                                    d: {
+                                        id: "500",
+                                        channel_id: "20",
+                                        guild_id: "40",
+                                        type: 0,
+                                        content: "drain-me",
+                                        timestamp: "2026-09-08T12:00:00.000Z",
+                                        author: { id: "30", username: "user", discriminator: "0001" },
+                                    },
+                                }),
+                                false,
+                            )
+                        })
+                    })
+                }
+            },
+            close(code) {
+                socket.readyState = 3
+                queueMicrotask(() => emitter.emit("close", code))
+            },
+            terminate() {
+                socket.readyState = 3
+                queueMicrotask(() => emitter.emit("close", 1006))
+            },
+            on: ((event: string, listener: (...args: unknown[]) => void) => {
+                emitter.on(event, listener)
+                return socket
+            }) as WebSocketLike["on"],
+            once: ((event: string, listener: (...args: unknown[]) => void) => {
+                emitter.once(event, listener)
+                return socket
+            }) as WebSocketLike["once"],
+            off: ((event: string, listener: (...args: unknown[]) => void) => {
+                emitter.off(event, listener)
+                return socket
+            }) as WebSocketLike["off"],
+        }
+        queueMicrotask(() => {
+            socket.readyState = 1
+            emitter.emit("message", JSON.stringify({ op: Opcode.hello, d: { heartbeat_interval: 45_000 } }), false)
+        })
+        return socket
+    }
+
+    for (const mode of ["layer", "layerConfig"] as const) {
+        const entered = Deferred.makeUnsafe<void>()
+        const release = Deferred.makeUnsafe<void>()
+        let handlerFinished = false
+        let handlerInterrupted = false
+        let observedClient: Client | undefined
+
+        const transport = {
+            fetch: async () => Response.json(hostedDiscoveryDocument),
+            webSocket: () => fakeGatewaySocket(),
+        }
+        const layer =
+            mode === "layer"
+                ? FluxerClient.layer({
+                      token,
+                      logging: { sink: () => {} },
+                      shutdownDrainMs: 2_000,
+                      transport,
+                  })
+                : FluxerClient.layerConfig({
+                      token: Config.succeed(token),
+                      logging: { sink: () => {} },
+                      shutdownDrainMs: Config.succeed(2_000),
+                      transport,
+                  })
+
+        const program = Effect.gen(function* () {
+            const client = yield* FluxerClient
+            observedClient = client
+            yield* client.on("messageCreate", () =>
+                Effect.gen(function* () {
+                    yield* Deferred.succeed(entered, undefined)
+                    yield* Deferred.await(release)
+                    handlerFinished = true
+                }).pipe(
+                    Effect.onInterrupt(() =>
+                        Effect.sync(() => {
+                            handlerInterrupted = true
+                        }),
+                    ),
+                ),
+            )
+            yield* client.run()
+        })
+
+        await Effect.runPromise(
+            Effect.gen(function* () {
+                const mainFiber = yield* Effect.forkChild(program.pipe(Effect.scoped, Effect.provide(layer)))
+                yield* Deferred.await(entered)
+
+                // Interrupt the program running client.run(): shutdownDrainMs must let the in-flight handler finish
+                const interrupting = yield* Effect.forkChild(Fiber.interrupt(mainFiber))
+                yield* Effect.sleep(30)
+                expect(handlerInterrupted).toBe(false)
+                expect(handlerFinished).toBe(false)
+
+                yield* Deferred.succeed(release, undefined)
+                yield* Fiber.join(interrupting)
+            }),
+        )
+
+        expect(handlerFinished).toBe(true)
+        expect(handlerInterrupted).toBe(false)
+        expect(observedClient?.state).toBe("Closed")
+    }
 })

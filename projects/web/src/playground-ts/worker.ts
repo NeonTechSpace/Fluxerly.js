@@ -23,18 +23,30 @@ const defaultFileName = `${rootDir}/bot.ts`
 
 const supportedModules: readonly { readonly name: string; readonly detail: string }[] = [
     { name: "@neontechspace/fluxerly", detail: "Fluxerly default Promise/Result SDK" },
-    { name: "@neontechspace/fluxerly/testing", detail: "In-memory createTestBot and fixtures" },
+    { name: "@neontechspace/fluxerly/testing", detail: "In-memory createTestBot, createTestWorld and fixtures" },
     { name: "@neontechspace/fluxerly/effect", detail: "Native Effect 4 Fluxerly SDK" },
-    { name: "@neontechspace/fluxerly/effect/testing", detail: "Effect createTestBot and test layer" },
-    { name: "effect", detail: "Effect 4 core modules (Effect, Cause, Context, Duration, Exit, Layer, Schedule, Scope)" },
+    { name: "@neontechspace/fluxerly/effect/testing", detail: "Effect createTestBot, createTestWorld and test layer" },
+    {
+        name: "effect",
+        detail: "Effect 4 core modules (Cause, Console, Context, Data, DateTime, Duration, Effect, Exit, Fiber, Layer, Match, Option, Queue, Ref, Schedule, Scope, Stream)",
+    },
     { name: "effect/Effect", detail: "Effect 4 Effect module" },
     { name: "effect/Cause", detail: "Effect 4 Cause module" },
+    { name: "effect/Console", detail: "Effect 4 Console module" },
     { name: "effect/Context", detail: "Effect 4 Context module" },
+    { name: "effect/Data", detail: "Effect 4 Data module" },
+    { name: "effect/DateTime", detail: "Effect 4 DateTime module" },
     { name: "effect/Duration", detail: "Effect 4 Duration module" },
     { name: "effect/Exit", detail: "Effect 4 Exit module" },
+    { name: "effect/Fiber", detail: "Effect 4 Fiber module" },
     { name: "effect/Layer", detail: "Effect 4 Layer module" },
+    { name: "effect/Match", detail: "Effect 4 Match module" },
+    { name: "effect/Option", detail: "Effect 4 Option module" },
+    { name: "effect/Queue", detail: "Effect 4 Queue module" },
+    { name: "effect/Ref", detail: "Effect 4 Ref module" },
     { name: "effect/Schedule", detail: "Effect 4 Schedule module" },
     { name: "effect/Scope", detail: "Effect 4 Scope module" },
+    { name: "effect/Stream", detail: "Effect 4 Stream module" },
 ]
 
 // Use TypeScript's own fast scanner so comments between `from` and `"effect"` work while string literals never trigger Tier 2

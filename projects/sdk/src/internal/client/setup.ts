@@ -6,10 +6,12 @@
  * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
  */
 import type * as Clock from "effect/Clock"
+import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import type * as Fiber from "effect/Fiber"
-import type * as Scope from "effect/Scope"
+import * as Redacted from "effect/Redacted"
+import * as Scope from "effect/Scope"
 import type { ChannelOperation, ChannelOperationError } from "#sdk/channels"
 import type { RequestOptions } from "#sdk/client"
 import type { ClientClosedError, ConfigurationError, ConnectionError } from "#sdk/errors"
@@ -20,6 +22,7 @@ import type { MessageOperationFailure } from "#sdk/message-errors"
 import type { MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
 import { MessageCache } from "../cache.js"
 import type { CacheChangeHub } from "../cache-changes.js"
+import { canonicalSnapshotInstanceKey, computeClientSnapshotFingerprint } from "../cache-snapshot.js"
 import { ChannelCache } from "../channel-cache.js"
 import type { ChannelRequest } from "../channels.js"
 import type { MessageCollector } from "../collector.js"
@@ -46,8 +49,10 @@ import type { ReactionCollector } from "../reaction-collector.js"
 import { omitRejectionScope, withoutRejectionScope } from "../rejection-scope.js"
 import { RestOwner } from "../rest.js"
 import { ScheduledTasks } from "../scheduled-tasks.js"
+import { Singleflight } from "../singleflight.js"
 import type { Transport } from "../transport/index.js"
 import { UserCache } from "../user-cache.js"
+import { VoiceStateCache } from "../voice-cache.js"
 import type { BotIdentity } from "./identity.js"
 import type { ClientCaches } from "./intake.js"
 import type { LifecycleHost } from "./lifecycle.js"
@@ -180,7 +185,9 @@ export function prepareClientCreation<F extends MessageFields | undefined = unde
         const configuration = yield* validateConfiguration<F>(raw, native)
         return yield* configuration.logging.provide(
             Effect.gen(function* () {
-                const context = omitRejectionScope(omitOwnedWorker(yield* Effect.context<never>()))
+                const context = omitRejectionScope(
+                    omitOwnedWorker(Context.omit(Scope.Scope)(yield* Effect.context<never>())),
+                )
                 if (native) configuration.logging.context = context
                 else if (clock !== undefined) configuration.logging.clock = clock
                 const hook = createErrorHook(
@@ -258,10 +265,20 @@ function createClientCaches<M extends MessageCore>(options: {
           )
         : undefined
     const channelCache = configuration.channelCache
-        ? new ChannelCache(configuration.channelCache, () => logical.now(), logical, cacheChanges, reportCache)
+        ? new ChannelCache(
+              configuration.channelCache,
+              () => logical.now(),
+              logical,
+              cacheChanges,
+              reportCache,
+              isGuildConnected,
+          )
         : undefined
     const userCache = new UserCache(configuration.userCache, () => logical.now(), logical, cacheChanges, reportCache)
-    return { cache, resources, channelCache, userCache }
+    const voiceStates = configuration.voiceStateCache
+        ? new VoiceStateCache(configuration.voiceStateCache, () => logical.now(), logical, cacheChanges, reportCache)
+        : undefined
+    return { cache, resources, channelCache, userCache, voiceStates }
 }
 
 /** Wire all client-owned subsystems, state, shard coordinator and host adapters for one ClientOwner */
@@ -284,6 +301,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     readonly cachesView: ClientCaches<M>
     readonly shardIdForGuild: (guildId: string) => number | undefined
     readonly isGuildConnected: (guildId: string) => boolean
+    readonly defaultShutdownDrainMs?: () => number
     readonly guild: <A>(
         operation: GuildOperation,
         build: () => GuildRequest<A> | InputValidationFailure,
@@ -314,10 +332,15 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         cachesView,
         shardIdForGuild,
         isGuildConnected,
+        defaultShutdownDrainMs,
         guild,
         channel,
     } = options
     const logging = configuration.logging
+    const clientFingerprint = computeClientSnapshotFingerprint(
+        canonicalSnapshotInstanceKey(configuration.instance.bootstrap),
+        Redacted.value(configuration.token),
+    )
     const tasks = new ScheduledTasks(logical, failures, logging)
     const presence = new PresenceOwner(
         {
@@ -329,13 +352,15 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     )
     const counts = new CountOwner(gatewayRequests, shardIdForGuild)
     const memberChunks = new MemberChunkOwner(gatewayRequests, logical, shardIdForGuild, limits?.members, logging)
-    const { cache, resources, channelCache, userCache } = createClientCaches({
+    const { cache, resources, channelCache, userCache, voiceStates } = createClientCaches({
         configuration,
         logical,
         cacheChanges,
         failures,
         isGuildConnected,
     })
+    const singleflight = new Singleflight(scope)
+    const caches = { cache, resources, channelCache, userCache, voiceStates }
     const instance = createInstanceResolver({
         configuration,
         scope,
@@ -362,8 +387,9 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     limits?.onGlobalPause((waitMs) => rest.pauseGlobal(waitMs))
     const state = new ClientState({
         configuration,
-        resources: { cache, resources, channelCache, userCache, counts, memberChunks, presence },
+        resources: { cache, resources, channelCache, userCache, voiceStates, counts, memberChunks, presence },
         scaleRest: (shardCount) => rest.scaleConcurrency(shardCount),
+        clientFingerprint,
     })
     // The configured initial presence is the first presence intent: Identify carries it and READY publishes it
     if (configuration.gateway.presence !== undefined) presence.set(configuration.gateway.presence)
@@ -377,6 +403,10 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         presence,
         resources,
         channelCache,
+        caches,
+        snapshotSync: configuration.cacheSnapshot,
+        messageFields: configuration.messageFields,
+        clientFingerprint,
         identifyGate,
         shardHost: () => shardHost,
         guild,
@@ -426,6 +456,12 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         reactionCollectors,
         typingClosed,
         typing,
+        caches,
+        snapshotSync: configuration.cacheSnapshot,
+        messageFields: configuration.messageFields,
+        clientFingerprint,
+        ...(defaultShutdownDrainMs === undefined ? {} : { defaultShutdownDrainMs }),
+        singleflight,
         finish: () =>
             state.finish(() => {
                 Deferred.doneUnsafe(typingClosed, Effect.void)
@@ -442,6 +478,9 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         resources,
         channelCache,
         userCache,
+        voiceStates,
+        singleflight,
+        clientFingerprint,
         instance,
         rest,
         state,

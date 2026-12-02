@@ -15,15 +15,25 @@ const { log, label } = Astro.props
 type Field = { key: string; value: string }
 type Nested =
     | { kind: "error"; name: string; code?: string; text: string }
-    | { kind: "hint"; text: string }
+    | { kind: "hint"; label: string; text: string }
     | { kind: "details"; fields: Field[] }
     | { kind: "frame"; text: string }
     | { kind: "note"; text: string }
     | { kind: "plain"; text: string }
-type Entry = { level?: string; category?: string; code?: string; message: string; fields: Field[]; nested: Nested[] }
+type Entry = {
+    level?: string
+    levelTone?: string
+    category?: string
+    code?: string
+    codeWrap?: "brackets" | "parens"
+    message: string
+    fields: Field[]
+    nested: Nested[]
+}
 
-// A record code may break only before a dot, never inside a word part. Codes are word characters and dots only
-const seams = (code: string) => code.replace(/[^\w.]/g, "").split(".").join("<wbr>.")
+// A record code may break only before a dot or after a hyphen, never inside a word part
+const seams = (code: string) =>
+    code.replace(/[^\w.-]/g, "").split(".").join("<wbr>.").split("-").join("-<wbr>")
 
 const fieldToken = /^([\w.]+)=(\S*)$/
 
@@ -43,8 +53,8 @@ function split(text: string): { message: string; fields: Field[] } {
 function nested(text: string): Nested {
     let match = /^(\w*Error)\s*(?:\[([\w.]+)\])?:\s*(.*)$/.exec(text)
     if (match) return { kind: "error", name: match[1], code: match[2], text: match[3] }
-    match = /^Hint:\s*(.*)$/.exec(text)
-    if (match) return { kind: "hint", text: match[1] }
+    match = /^(Hint|Fix):\s*(.*)$/.exec(text)
+    if (match) return { kind: "hint", label: match[1], text: match[2] }
     match = /^Details:\s*(.*)$/.exec(text)
     if (match) return { kind: "details", fields: split(match[1]).fields }
     if (/^at\s/.test(text)) return { kind: "frame", text }
@@ -53,6 +63,7 @@ function nested(text: string): Nested {
 }
 
 const head = /^(INFO|WARN|ERROR|DEBUG)\s+(\w+)\s+\[([\w.]+)\]\s*(.*)$/
+const checkHead = /^\[(OK|WARN|FAIL)\s*\]\s+\(([\w.-]+)\)\s*(.*)$/
 const entries: Entry[] = []
 for (const raw of log.replace(/\n$/, "").split("\n")) {
     const text = raw.trimStart()
@@ -63,8 +74,33 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
         continue
     }
     const match = head.exec(text)
-    if (match) entries.push({ level: match[1], category: match[2], code: match[3], ...split(match[4]), nested: [] })
-    else entries.push({ message: text, fields: [], nested: [] })
+    if (match) {
+        entries.push({
+            level: match[1],
+            levelTone: match[1].toLowerCase(),
+            category: match[2],
+            code: match[3],
+            codeWrap: "brackets",
+            ...split(match[4]),
+            nested: [],
+        })
+        continue
+    }
+    const check = checkHead.exec(text)
+    if (check) {
+        const level = check[1]
+        entries.push({
+            level,
+            levelTone: level === "OK" ? "info" : level === "WARN" ? "warn" : "error",
+            code: check[2],
+            codeWrap: "parens",
+            message: check[3],
+            fields: [],
+            nested: [],
+        })
+    } else {
+        entries.push({ message: text, fields: [], nested: [] })
+    }
 }
 ---
 
@@ -75,13 +111,17 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
             entries.map((entry) => (
                 <div class="rec">
                     {entry.level && (
-                        <p class="rec-head">
-                            <span class={`lvl lvl-${entry.level.toLowerCase()}`}>{entry.level}</span>
-                            <span class="cat">{entry.category}</span>
-                            <span class="rec-code">[<Fragment set:html={seams(entry.code ?? "")} />]</span>
+                        <p class:list={["rec-head", !entry.category && "rec-head-check"]}>
+                            <span class={`lvl lvl-${entry.levelTone ?? entry.level.toLowerCase()}`}>{entry.level}</span>
+                            {entry.category && <span class="cat">{entry.category}</span>}
+                            <span class="rec-code">
+                                {entry.codeWrap === "parens" ? "(" : "["}
+                                <Fragment set:html={seams(entry.code ?? "")} />
+                                {entry.codeWrap === "parens" ? ")" : "]"}
+                            </span>
                         </p>
                     )}
-                    <div class="rec-body">
+                    <div class:list={["rec-body", !entry.level && "rec-body-plain"]}>
                         {entry.message && <p class="msg">{entry.message}</p>}
                         {entry.fields.length > 0 && (
                             <p class="fields">
@@ -104,7 +144,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
                                         </p>
                                     ) : line.kind === "hint" ? (
                                         <p class="n-hint">
-                                            <span class="n-label">Hint</span>
+                                            <span class="n-label">{line.label}</span>
                                             {line.text}
                                         </p>
                                     ) : line.kind === "details" ? (
@@ -165,7 +205,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     }
 
     .records:focus-visible {
-        outline: 2px solid var(--color-cyan);
+        outline: 2px solid var(--accent, var(--color-cyan));
         outline-offset: -4px;
     }
 
@@ -174,7 +214,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     }
 
     .rec + .rec {
-        border-top: 1px solid rgb(160 190 255 / 0.08);
+        border-top: 1px solid rgb(160 190 255 / 0.16);
     }
 
     .rec p {
@@ -187,8 +227,16 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
         align-items: baseline;
     }
 
+    .rec-head-check {
+        grid-template-columns: var(--level) minmax(0, 1fr);
+    }
+
     .rec-body {
         padding-left: var(--level);
+    }
+
+    .rec-body-plain {
+        padding-left: 0;
     }
 
     .lvl {
@@ -212,7 +260,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     }
 
     .cat {
-        color: rgb(195 200 230 / 0.6);
+        color: var(--color-faint);
     }
 
     /* Not the site's .code block style: a record code in cyan, which breaks only before its dots */
@@ -284,7 +332,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     .n-frame,
     .n-note,
     .n-plain {
-        color: rgb(195 200 230 / 0.6);
+        color: var(--color-faint);
         overflow-wrap: anywhere;
     }
 
@@ -305,7 +353,12 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
             column-gap: 1ch;
         }
 
-        .rec-code {
+        .rec-head-check {
+            grid-template-columns: auto minmax(0, 1fr);
+            column-gap: 10px;
+        }
+
+        .rec-head:not(.rec-head-check) .rec-code {
             grid-column: 1 / -1;
         }
 

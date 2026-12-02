@@ -4,7 +4,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Effect from "effect/Effect"
-import { ChannelOperationError, isThreadChannel } from "#sdk/channels"
+import { ChannelOperationError, ChannelType, isThreadChannel } from "#sdk/channels"
 import type { ChannelOperationFailure, GuildChannel, PermissionOverwrite } from "#sdk/channels"
 import type { GuildOperationFailure, GuildRole, MemberReference } from "#sdk/guilds"
 import { ClientClosedError } from "#sdk/errors"
@@ -24,6 +24,9 @@ import type { RequestOptions } from "#sdk/client"
 
 const allPermissions = (1n << 64n) - 1n
 const administrator = 1n << 3n
+/** Bits cleared on stage channels for non-administrators (perm_core/src/views.rs:106-112 at 99c155e3) */
+const stageInapplicable =
+    Permissions.Speak | Permissions.UseVad | Permissions.PrioritySpeaker | Permissions.DeafenMembers
 
 const unsigned64 = (value: unknown): value is bigint =>
     typeof value === "bigint" && value >= 0n && value <= allPermissions
@@ -65,6 +68,7 @@ interface PermissionRole {
 interface PermissionChannel {
     readonly id: string
     readonly guildId: string
+    readonly type?: number | "unknown"
     readonly permissionOverwrites: readonly PermissionOverwrite[]
 }
 
@@ -137,7 +141,13 @@ function validateChannel(value: unknown, guildId: string): PermissionChannel | u
         if (!valid) return undefined
         decoded.push(valid)
     }
-    return { id, guildId, permissionOverwrites: decoded }
+    const type = value.type
+    return {
+        id,
+        guildId,
+        ...(typeof type === "number" || type === "unknown" ? { type } : {}),
+        permissionOverwrites: decoded,
+    }
 }
 
 /** The parent channel ID of a thread in the guild, or undefined when the thread's guild or IDs are invalid */
@@ -275,7 +285,16 @@ function calculate(input: ValidatedInput): bigint {
         if (overwrite.type === "member" && overwrite.id === member.userId)
             permissions = applyOverwrite(permissions, overwrite)
 
-    return inThread ? threadPermissions(permissions) : permissions
+    if (inThread) permissions = threadPermissions(permissions)
+
+    // Channel applicability mask (perm_core/src/views.rs:106-112 and channels.rs:63-69 at 99c155e3):
+    // Stage channels strip Speak, UseVad, PrioritySpeaker and DeafenMembers, Category keeps all bits, and every other
+    // typed channel (including threads) strips RequestToSpeak. Minimal fixtures that omit type stay unmasked
+    if (channel.type === ChannelType.Stage) permissions &= ~stageInapplicable
+    else if (inThread || (channel.type !== undefined && channel.type !== ChannelType.Category))
+        permissions &= ~Permissions.RequestToSpeak
+
+    return permissions
 }
 
 /**

@@ -1,0 +1,28 @@
+import {
+    createClient,
+    createHttpRateLimitCoordinator,
+    createRateLimitCoordinatorServer,
+} from "@neontechspace/fluxerly"
+
+const authToken = process.env.COORDINATOR_TOKEN
+
+// Run one lightweight HTTP/JSON sidecar for processes sharing a bot token
+const sidecar = createRateLimitCoordinatorServer({
+    host: "127.0.0.1",
+    port: 4123,
+    ...(authToken ? { authToken } : {}),
+})
+const url = await sidecar.start()
+
+// Each worker checks the sidecar and falls back to local pacing on timeout
+const client = createClient({
+    token: process.env.FLUXER_BOT_TOKEN,
+    rest: {
+        rateLimitCoordinator: createHttpRateLimitCoordinator({
+            url,
+            ...(authToken ? { authToken } : {}),
+            timeoutMs: 250,
+        }),
+        coordinatorTimeoutMs: 250,
+    },
+})

@@ -12,6 +12,8 @@ test("event registration accounting follows actual owners and idempotent cleanup
         messageCollectors: 12,
         reactionCollectors: 7,
         activeHandlers: 0,
+        queuedEvents: 0,
+        queuedBytes: 0,
     })
     for (const source of sources) source.stop()
     for (const stop of [...messages, ...reactions]) {
@@ -23,6 +25,8 @@ test("event registration accounting follows actual owners and idempotent cleanup
         messageCollectors: 0,
         reactionCollectors: 0,
         activeHandlers: 0,
+        queuedEvents: 0,
+        queuedBytes: 0,
     })
     bus.stop()
     // A registration after shutdown gets an already-stopped source that the bus never counts or feeds
@@ -69,6 +73,8 @@ test("executing handler accounting releases after interruption and failure", asy
             messageCollectors: 0,
             reactionCollectors: 0,
             activeHandlers: 0,
+            queuedEvents: 0,
+            queuedBytes: 0,
         })
     }
 })

@@ -137,9 +137,15 @@ test("an opening without a channel ID replaces only the returned channel and kee
     expect(cache.get("directMessages", opened.id)).toBeUndefined()
     expect(cache.get("directMessages", other.id)).toBe(other)
 
-    // A failed opening has no channel to name, so it clears the kind
+    // A rejected opening (4xx) leaves other cached conversations intact, while an ambiguous failure clears the kind
+    const rejectedOpening = cache.begin("directMessages", { mutation: true, opensConversation: true })
+    cache.failed(rejectedOpening, { rejected: true })
+    expect(cache.get("directMessages", other.id)).toBe(other)
+    expect(cache.diagnostics("directMessages").retainedEntries).toBe(1)
+
     const failing = cache.begin("directMessages", { mutation: true, opensConversation: true })
     cache.failed(failing)
+    expect(cache.get("directMessages", other.id)).toBeUndefined()
     expect(cache.diagnostics("directMessages").retainedEntries).toBe(0)
     cache.close()
 })

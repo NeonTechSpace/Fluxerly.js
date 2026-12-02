@@ -1,10 +1,11 @@
 // Light syntax coloring for the short samples on the homepage and the feature pages. JavaScript and TypeScript get
 // comments, strings, numbers, keywords and calls, which is all those samples need. The small files beside them have
 // their own few shapes: a .env file is keys, equals signs and values, an ignore file is paths with glob marks, a
-// shell line is assignments then a command, and a unit file is sections, keys and values
+// shell line is assignments then a command, a unit file is sections, keys and values, and a transcript is prompts,
+// simulator commands, bot prefixes and values
 
 export type TokenKind = "plain" | "keyword" | "string" | "call" | "comment" | "number" | "key" | "op" | "section"
-export type Language = "js" | "dotenv" | "gitignore" | "sh" | "ini" | "text"
+export type Language = "js" | "dotenv" | "gitignore" | "sh" | "ini" | "transcript" | "text"
 
 export interface Token {
     kind: TokenKind
@@ -162,6 +163,55 @@ function tokenizeIni(line: string): Token[] {
     return tokens
 }
 
+const transcriptBodyPattern =
+    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|((?:^|(?<=\s)):[A-Za-z][\w-]*)|((?:^|(?<=\s))(?:--[\w-]+|-[A-Za-z])(?=\s|=|$))|(\b\d+(?:\.\d+)?(?:ms|s)?\b)/g
+
+function pushTranscriptBody(push: (kind: TokenKind, text: string) => void, text: string, commandLine: boolean) {
+    let last = 0
+    for (const match of text.matchAll(transcriptBodyPattern)) {
+        const index = match.index ?? 0
+        push("plain", text.slice(last, index))
+        const [raw, string, command, flag, number] = match
+        if (string) push("string", raw)
+        else if (command && commandLine) push("keyword", raw)
+        else if (flag && commandLine) push("key", raw)
+        else if (number) push("number", raw)
+        else push("plain", raw)
+        last = index + raw.length
+    }
+    push("plain", text.slice(last))
+}
+
+function tokenizeTranscript(line: string): Token[] {
+    const { tokens, push } = collector()
+    const comment = /^(\s*)(#.*)$/.exec(line)
+    if (comment) {
+        push("plain", comment[1]!)
+        push("comment", comment[2]!)
+        return tokens
+    }
+    const prompt = /^(\s*)(fluxerly)(\s+)(\[[^\]]+\]>)(\s*)(.*)$/.exec(line)
+    if (prompt) {
+        push("plain", prompt[1]!)
+        push("call", prompt[2]!)
+        push("plain", prompt[3]!)
+        push("key", prompt[4]!)
+        push("plain", prompt[5]!)
+        pushTranscriptBody(push, prompt[6]!, true)
+        return tokens
+    }
+    const bot = /^(\s*)(bot\s+\[[^\]]+\]:)(\s*)(.*)$/.exec(line)
+    if (bot) {
+        push("plain", bot[1]!)
+        push("op", bot[2]!)
+        push("plain", bot[3]!)
+        pushTranscriptBody(push, bot[4]!, false)
+        return tokens
+    }
+    pushTranscriptBody(push, line, false)
+    return tokens
+}
+
 export function tokenizeLine(line: string, language: Language = "js"): Token[] {
     switch (language) {
         case "dotenv":
@@ -172,6 +222,8 @@ export function tokenizeLine(line: string, language: Language = "js"): Token[] {
             return tokenizeShell(line)
         case "ini":
             return tokenizeIni(line)
+        case "transcript":
+            return tokenizeTranscript(line)
         case "text":
             return [{ kind: "plain", text: line }]
         case "js":

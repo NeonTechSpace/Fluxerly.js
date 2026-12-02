@@ -21,6 +21,7 @@
  */
 import { isDeepStrictEqual } from "node:util"
 import type { ResourceCacheSettings } from "#sdk/cache"
+import type { CacheSnapshotEntry } from "#sdk/cache-snapshot"
 import type { CacheDiagnostic } from "#sdk/client"
 import { ChannelType, isThreadChannel, type GuildChannel, type GuildThreadChannel } from "#sdk/channels"
 import type { EventMap, EventName } from "#sdk/events"
@@ -30,7 +31,12 @@ import { retentionAge } from "./retention-age.js"
 import { decodeGuildChannels } from "./channel-decode.js"
 import { identifier, record } from "./decode/primitives.js"
 import { decodeSnapshotThreads, threadParentTypes } from "./thread-events.js"
-import { bigIntJsonByteLength, BoundedExpiryStore } from "./bounded-expiry-store.js"
+import {
+    bigIntJsonByteLength,
+    BoundedExpiryStore,
+    markBoundedKey,
+    resolveHydratedExpiry,
+} from "./bounded-expiry-store.js"
 
 export type ChannelCacheRequest = {
     readonly channelId?: string
@@ -110,10 +116,80 @@ const tagIds = (channel: GuildChannel | undefined) =>
         ? new Set(channel.availableTags.map((tag) => tag.id))
         : undefined
 
+interface SimulatedChannelEntry {
+    readonly guildId: string
+    readonly isNonThread: boolean
+    readonly bytes: number
+}
+
+function simulateChannelLru(
+    prepared: readonly {
+        readonly channel: GuildChannel
+        readonly isNonThread: boolean
+        readonly bytes: number
+    }[],
+    overflowGuilds: ReadonlySet<string>,
+    limits: { readonly maxEntries: number; readonly maxBytes: number },
+): ReadonlyMap<string, SimulatedChannelEntry> {
+    const retained = new Map<string, SimulatedChannelEntry>()
+    let totalBytes = 0
+    for (const item of prepared) {
+        if (item.isNonThread && overflowGuilds.has(item.channel.guildId)) continue
+        const key = item.channel.id
+        const existing = retained.get(key)
+        if (existing !== undefined) {
+            retained.delete(key)
+            totalBytes -= existing.bytes
+        }
+        while (retained.size >= limits.maxEntries || totalBytes > limits.maxBytes - item.bytes) {
+            const oldest = retained.entries().next().value
+            if (oldest === undefined) break
+            retained.delete(oldest[0])
+            totalBytes -= oldest[1].bytes
+        }
+        retained.set(key, { guildId: item.channel.guildId, isNonThread: item.isNonThread, bytes: item.bytes })
+        totalBytes += item.bytes
+    }
+    return retained
+}
+
+function findEvictedChannelGuild(
+    activeGuilds: ReadonlySet<string>,
+    retained: ReadonlyMap<string, SimulatedChannelEntry>,
+    keysByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>,
+    lastSeenIndex: ReadonlyMap<string, number>,
+): string | undefined {
+    let victimGuild: string | undefined
+    let earliestEvictedIndex = Number.POSITIVE_INFINITY
+    for (const guildId of activeGuilds) {
+        const guildKeys = keysByGuild.get(guildId)
+        if (guildKeys === undefined) continue
+        let guildEarliest = Number.POSITIVE_INFINITY
+        for (const entryKey of guildKeys.keys()) {
+            const kept = retained.get(entryKey)
+            if (kept !== undefined && kept.guildId === guildId && kept.isNonThread) continue
+            const index = lastSeenIndex.get(entryKey) ?? Number.POSITIVE_INFINITY
+            if (index < guildEarliest) guildEarliest = index
+        }
+        if (guildEarliest < earliestEvictedIndex) {
+            earliestEvictedIndex = guildEarliest
+            victimGuild = guildId
+        }
+    }
+    return victimGuild
+}
+
 /** One client's bounded guild-channel observations and in-flight guards, never a guild inventory or permission authority */
 export class ChannelCache {
     readonly #store: BoundedExpiryStore<string, GuildChannel>
+    readonly #now: () => number
     #requests = new Set<ChannelCacheGuard>()
+    /** Guilds whose complete non-thread channel list is currently retained */
+    readonly #completeGuildIds = new Set<string>()
+    readonly #liveTouched = new Set<string>()
+    readonly #liveTouchedGuilds = new Set<string>()
+    readonly #liveTouchedCompleteGuilds = new Set<string>()
+    #liveTouchedAll = false
     #generation = 0
     #closed = false
 
@@ -123,8 +199,15 @@ export class ChannelCache {
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
         private readonly report: (error: unknown) => void = () => undefined,
+        /** Whether a guild's shard is connected, so that its channel events keep a channel list read now current */
+        private readonly live: (guildId: string) => boolean = () => true,
     ) {
-        const onRemoved = (id: string) => {
+        this.#now = now
+        const onDeleted = (id: string) => {
+            if (this.changes?.active) this.changes.record("channels", "delete", id)
+        }
+        const onLost = (id: string, channel: GuildChannel) => {
+            if (!isThreadChannel(channel)) this.#completeGuildIds.delete(channel.guildId)
             if (this.changes?.active) this.changes.record("channels", "delete", id)
         }
         this.#store = new BoundedExpiryStore<string, GuildChannel>({
@@ -137,10 +220,11 @@ export class ChannelCache {
             onSet: (id) => {
                 if (this.changes?.active) this.changes.record("channels", "set", id)
             },
-            onDelete: onRemoved,
-            onEvict: onRemoved,
-            onExpire: onRemoved,
+            onDelete: onDeleted,
+            onEvict: onLost,
+            onExpire: onLost,
             onClear: (hadEntries) => {
+                this.#completeGuildIds.clear()
                 if (hadEntries && this.changes?.active) this.changes.record("channels", "clear", null)
             },
         })
@@ -160,6 +244,20 @@ export class ChannelCache {
         return this.#store.peek(channelId)
     }
 
+    /** Whether a guild's non-thread channel list is currently known complete, without counting a lookup or promoting LRU */
+    hasCompleteGuild(guildId: string): boolean {
+        if (this.#closed) return false
+        this.#store.purge()
+        return this.#completeGuildIds.has(guildId)
+    }
+
+    /** Community IDs whose complete non-thread channel lists are currently retained */
+    completeGuildIds(): readonly string[] {
+        if (this.#closed) return Object.freeze([])
+        this.#store.purge()
+        return Object.freeze([...this.#completeGuildIds])
+    }
+
     diagnostics(): CacheDiagnostic {
         return this.#store.diagnostics()
     }
@@ -168,9 +266,327 @@ export class ChannelCache {
         return this.#store.entries(limit)
     }
 
+    /** Export unexpired channels with wall-clock expiry timestamps without changing LRU order */
+    exportEntries(wallNow = Date.now()): readonly CacheSnapshotEntry<GuildChannel>[] {
+        if (this.#closed) return Object.freeze([])
+        const logicalNow = this.#now()
+        return Object.freeze(
+            this.#store.snapshotEntries().map((entry) =>
+                Object.freeze({
+                    key: entry.key,
+                    value: entry.value,
+                    expiresAt:
+                        entry.expiresAt === null
+                            ? null
+                            : wallNow + Math.max(0, Math.round(entry.expiresAt - logicalNow)),
+                }),
+            ),
+        )
+    }
+
+    /**
+     * Hydrate channels from a snapshot, letting live dispatches and REST writes win unless overwriteExisting is true.
+     * Restores completeGuildIds for a guild only when every exported non-thread channel for that guild was retained
+     * without eviction or conflict
+     */
+    importEntries(
+        entries: readonly CacheSnapshotEntry<GuildChannel>[],
+        completeGuildIds: readonly string[] = [],
+        options: { readonly overwriteExisting?: boolean; readonly wallNow?: number } = {},
+    ): { readonly imported: number; readonly skipped: number; readonly hydratedGuildIds: ReadonlySet<string> } {
+        const hydratedGuildIds = new Set<string>()
+        if (this.#closed || this.settings.maxAgeMs === 0 || this.settings.maxEntries === 0)
+            return { imported: 0, skipped: entries.length, hydratedGuildIds }
+        const overwriteExisting = options.overwriteExisting === true
+        const wallNow = options.wallNow ?? Date.now()
+        const completeGuildSet = new Set(completeGuildIds)
+        const guildConflict = new Set<string>()
+        const stage = this.#prepareImportEntries(entries, guildConflict, { overwriteExisting, wallNow })
+        if (stage.closed) return { imported: 0, skipped: entries.length, hydratedGuildIds }
+
+        let imported = 0
+        let skipped = stage.skipped
+        const { prepared, validNonThreadBytesByGuild, commitNow } = stage
+        const overflowCompleteGuilds = new Set<string>()
+        if (overwriteExisting && completeGuildSet.size > 0) {
+            const { guildsToReplace, overflowGuilds } = this.#partitionCompleteGuilds({
+                completeGuildSet,
+                guildConflict,
+                prepared,
+                validNonThreadBytesByGuild,
+            })
+            for (const guildId of overflowGuilds) overflowCompleteGuilds.add(guildId)
+            if (guildsToReplace.size > 0) {
+                this.#store.deleteWhere((channel) => !isThreadChannel(channel) && guildsToReplace.has(channel.guildId))
+                for (const guildId of guildsToReplace) this.#completeGuildIds.delete(guildId)
+            }
+        }
+
+        const importedNonThreadsByGuild = new Map<string, Map<string, GuildChannel>>()
+        for (const { channel, isNonThread, logicalExpiresAt } of prepared) {
+            if (isNonThread && overflowCompleteGuilds.has(channel.guildId)) {
+                skipped++
+                continue
+            }
+            const previous = this.#store.peekRaw(channel.id)
+            if (this.#store.hydrateEntry(channel.id, channel, logicalExpiresAt, overwriteExisting, commitNow)) {
+                imported++
+                hydratedGuildIds.add(channel.guildId)
+                if (previous !== undefined && !isThreadChannel(previous))
+                    this.#completeGuildIds.delete(previous.guildId)
+                if (isNonThread) {
+                    this.#completeGuildIds.delete(channel.guildId)
+                    let bucket = importedNonThreadsByGuild.get(channel.guildId)
+                    if (!bucket) importedNonThreadsByGuild.set(channel.guildId, (bucket = new Map()))
+                    bucket.set(channel.id, channel)
+                }
+            } else {
+                skipped++
+                if (isNonThread) guildConflict.add(channel.guildId)
+            }
+        }
+
+        if (completeGuildSet.size > 0) {
+            this.#restoreCompleteGuilds(completeGuildSet, guildConflict, importedNonThreadsByGuild, {
+                overwriteExisting,
+                commitNow,
+            })
+        }
+
+        return { imported, skipped, hydratedGuildIds }
+    }
+
+    #prepareImportEntries(
+        entries: readonly CacheSnapshotEntry<GuildChannel>[],
+        guildConflict: Set<string>,
+        options: { readonly overwriteExisting: boolean; readonly wallNow: number },
+    ): {
+        readonly closed: boolean
+        readonly skipped: number
+        readonly commitNow: number
+        readonly prepared: readonly {
+            readonly channel: GuildChannel
+            readonly isNonThread: boolean
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[]
+        readonly validNonThreadBytesByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>
+    } {
+        const logicalNow = this.#now()
+        this.#store.purge(logicalNow)
+        let skipped = 0
+        const seenById = new Map<string, { readonly guildId: string; readonly isNonThread: boolean }>()
+        const conflictingIds = new Set<string>()
+        for (const entry of entries) {
+            const channel = entry.value
+            const isNonThread = !isThreadChannel(channel)
+            if (conflictingIds.has(channel.id)) {
+                guildConflict.add(channel.guildId)
+                continue
+            }
+            const previous = seenById.get(channel.id)
+            if (previous === undefined) {
+                seenById.set(channel.id, { guildId: channel.guildId, isNonThread })
+            } else if (previous.guildId !== channel.guildId || previous.isNonThread !== isNonThread) {
+                conflictingIds.add(channel.id)
+                guildConflict.add(previous.guildId)
+                guildConflict.add(channel.guildId)
+            }
+        }
+        const isLiveChannelCollision = (channel: GuildChannel): boolean => {
+            const liveExisting = this.#store.peekRaw(channel.id)
+            return (
+                liveExisting !== undefined &&
+                (liveExisting.guildId !== channel.guildId || isThreadChannel(liveExisting) !== isThreadChannel(channel))
+            )
+        }
+        const prevalidated: {
+            readonly channel: GuildChannel
+            readonly isNonThread: boolean
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[] = []
+        for (const entry of entries) {
+            const channel = entry.value
+            const isNonThread = !isThreadChannel(channel)
+            const liveCollision = isLiveChannelCollision(channel)
+            if (
+                entry.key !== channel.id ||
+                conflictingIds.has(channel.id) ||
+                liveCollision ||
+                (!options.overwriteExisting && this.#isLiveBlocked(channel))
+            ) {
+                skipped++
+                if (isNonThread || conflictingIds.has(channel.id) || liveCollision) guildConflict.add(channel.guildId)
+                continue
+            }
+            const resolved = retentionAge(this.settings.maxAgeMs, channel, "channels cache", "snapshot")
+            if (this.#closed)
+                return {
+                    closed: true,
+                    skipped: entries.length,
+                    commitNow: logicalNow,
+                    prepared: [],
+                    validNonThreadBytesByGuild: new Map(),
+                }
+            const logicalExpiresAt =
+                "error" in resolved
+                    ? "expired"
+                    : resolveHydratedExpiry(entry.expiresAt, options.wallNow, logicalNow, resolved.age)
+            const bytes =
+                logicalExpiresAt === "expired" || (logicalExpiresAt !== null && logicalExpiresAt <= logicalNow)
+                    ? Number.POSITIVE_INFINITY
+                    : bigIntJsonByteLength(channel)
+            if (logicalExpiresAt === "expired" || bytes > this.settings.maxBytes) {
+                skipped++
+                if (isNonThread) guildConflict.add(channel.guildId)
+                continue
+            }
+            prevalidated.push({ channel, isNonThread, bytes, logicalExpiresAt })
+        }
+
+        // Re-check expiry and live collisions after any maxAgeMs callbacks ran, then pin hydration and completeness
+        // checks to commitNow so clock advancement cannot expire an entry after deleteWhere
+        const commitNow = this.#now()
+        this.#store.purge(commitNow)
+        const prepared: {
+            readonly channel: GuildChannel
+            readonly isNonThread: boolean
+            readonly bytes: number
+            readonly logicalExpiresAt: number | null
+        }[] = []
+        const validNonThreadBytesByGuild = new Map<string, Map<string, number>>()
+        for (const item of prevalidated) {
+            if (item.logicalExpiresAt !== null && item.logicalExpiresAt <= commitNow) {
+                skipped++
+                if (item.isNonThread) guildConflict.add(item.channel.guildId)
+                continue
+            }
+            if (isLiveChannelCollision(item.channel)) {
+                skipped++
+                guildConflict.add(item.channel.guildId)
+                continue
+            }
+            prepared.push(item)
+            if (item.isNonThread) {
+                let guildBytes = validNonThreadBytesByGuild.get(item.channel.guildId)
+                if (!guildBytes) validNonThreadBytesByGuild.set(item.channel.guildId, (guildBytes = new Map()))
+                guildBytes.set(item.channel.id, Math.max(guildBytes.get(item.channel.id) ?? 0, item.bytes))
+            }
+        }
+        return { closed: false, skipped, commitNow, prepared, validNonThreadBytesByGuild }
+    }
+
+    #isLiveBlocked(channel: GuildChannel): boolean {
+        if (this.#liveTouchedAll || this.#liveTouched.has(channel.id) || this.#liveTouchedGuilds.has(channel.guildId))
+            return true
+        for (const guard of this.#requests) {
+            if (guard.mutation && overlaps({ channelId: channel.id, guildId: channel.guildId }, guard)) return true
+        }
+        return false
+    }
+
+    #partitionCompleteGuilds(options: {
+        readonly completeGuildSet: ReadonlySet<string>
+        readonly guildConflict: Set<string>
+        readonly prepared: readonly {
+            readonly channel: GuildChannel
+            readonly isNonThread: boolean
+            readonly bytes: number
+        }[]
+        readonly validNonThreadBytesByGuild: ReadonlyMap<string, ReadonlyMap<string, number>>
+    }): { readonly guildsToReplace: ReadonlySet<string>; readonly overflowGuilds: ReadonlySet<string> } {
+        const { completeGuildSet, guildConflict, prepared, validNonThreadBytesByGuild } = options
+        const activeGuilds = new Set<string>()
+        const overflowGuilds = new Set<string>()
+        for (const guildId of completeGuildSet) {
+            if (guildConflict.has(guildId)) continue
+            const guildBytes = validNonThreadBytesByGuild.get(guildId)
+            if (guildBytes === undefined || guildBytes.size === 0) continue
+            let totalBytes = 0
+            for (const entryBytes of guildBytes.values()) totalBytes += entryBytes
+            if (guildBytes.size > this.settings.maxEntries || totalBytes > this.settings.maxBytes) {
+                overflowGuilds.add(guildId)
+                guildConflict.add(guildId)
+                continue
+            }
+            activeGuilds.add(guildId)
+        }
+        const lastSeenIndex = new Map<string, number>()
+        for (let index = 0; index < prepared.length; index += 1) {
+            const item = prepared[index]!
+            if (item.isNonThread) lastSeenIndex.set(item.channel.id, index)
+        }
+        const limits = { maxEntries: this.settings.maxEntries, maxBytes: this.settings.maxBytes }
+        // Simulate exact forward LRU insertion until every remaining replacement guild survives without eviction
+        while (activeGuilds.size > 0) {
+            const retained = simulateChannelLru(prepared, overflowGuilds, limits)
+            const victimGuild = findEvictedChannelGuild(
+                activeGuilds,
+                retained,
+                validNonThreadBytesByGuild,
+                lastSeenIndex,
+            )
+            if (victimGuild === undefined) break
+            activeGuilds.delete(victimGuild)
+            overflowGuilds.add(victimGuild)
+            guildConflict.add(victimGuild)
+        }
+        return { guildsToReplace: activeGuilds, overflowGuilds }
+    }
+
+    #restoreCompleteGuilds(
+        completeGuildSet: ReadonlySet<string>,
+        guildConflict: ReadonlySet<string>,
+        importedNonThreadsByGuild: ReadonlyMap<string, ReadonlyMap<string, GuildChannel>>,
+        options: { readonly overwriteExisting: boolean; readonly commitNow: number },
+    ): void {
+        this.#store.purge(options.commitNow)
+        const retainedNonThreadCountByGuild = new Map<string, number>()
+        for (const channel of this.#store.values()) {
+            if (isThreadChannel(channel)) continue
+            retainedNonThreadCountByGuild.set(
+                channel.guildId,
+                (retainedNonThreadCountByGuild.get(channel.guildId) ?? 0) + 1,
+            )
+        }
+        for (const guildId of completeGuildSet) {
+            if (guildConflict.has(guildId)) continue
+            if (!options.overwriteExisting && this.#isCompleteGuildLiveBlocked(guildId)) continue
+            const exportedChannels = importedNonThreadsByGuild.get(guildId)
+            // Require at least one retained non-thread channel, confirm none was evicted by later entries in the
+            // same import, and verify no extra pre-existing non-thread channels remain cached for this guild
+            if (
+                exportedChannels !== undefined &&
+                exportedChannels.size > 0 &&
+                [...exportedChannels.values()].every((channel) => this.#store.peekRaw(channel.id) === channel) &&
+                retainedNonThreadCountByGuild.get(guildId) === exportedChannels.size
+            ) {
+                this.#completeGuildIds.add(guildId)
+            }
+        }
+    }
+
+    #isCompleteGuildLiveBlocked(guildId: string): boolean {
+        if (
+            this.#liveTouchedAll ||
+            this.#liveTouchedGuilds.has(guildId) ||
+            this.#liveTouchedCompleteGuilds.has(guildId)
+        )
+            return true
+        for (const guard of this.#requests) {
+            if (guard.mutation && !guard.thread && overlaps({ guildId }, guard)) return true
+        }
+        return false
+    }
+
     /** Release all retained channels and invalidate requests that could otherwise reintroduce an earlier observation */
     clear() {
         if (this.#closed) return
+        this.#liveTouched.clear()
+        this.#liveTouchedGuilds.clear()
+        this.#liveTouchedCompleteGuilds.clear()
+        this.#liveTouchedAll = false
         this.gap()
     }
 
@@ -228,6 +644,24 @@ export class ChannelCache {
                     this.#evict({ channelId: value.id, guildId: value.guildId }, guard)
             } else this.#observe(value, guard)
         }
+        // An uncontested full channel read proves the guild's non-thread list complete once every channel is retained
+        if (
+            guard.replace &&
+            !guard.invalid &&
+            guard.guildId !== undefined &&
+            guard.channelId === undefined &&
+            !guard.thread &&
+            Array.isArray(result) &&
+            this.live(guard.guildId)
+        )
+            this.#markGuildComplete(guard.guildId, values)
+    }
+
+    #markGuildComplete(guildId: string, channels: readonly GuildChannel[]) {
+        if (this.settings.maxEntries === 0 || this.settings.maxAgeMs === 0) return
+        const nonThreads = channels.filter(notThread)
+        if (nonThreads.every((channel) => this.#store.peekRaw(channel.id) === channel))
+            this.#completeGuildIds.add(guildId)
     }
 
     missing(guard: ChannelCacheGuard) {
@@ -249,6 +683,7 @@ export class ChannelCache {
             this.#evict({ guildId: (value as EventMap["guildChannelUpdateBulk"]).guildId })
         } else if (event === "guildChannelCreate" || event === "guildChannelUpdate" || event === "guildChannelDelete") {
             const channel = value as GuildChannel
+            if (!isThreadChannel(channel)) markBoundedKey(this.#liveTouchedCompleteGuilds, channel.guildId)
             const held = event === "guildChannelDelete" ? this.#store.peekRaw(channel.id) : undefined
             // A category can change its children's parentage and order. Its own observation is insufficient to retain
             // the rest of the guild, so evict every affected channel rather than caching a partial reconciliation. A
@@ -261,6 +696,8 @@ export class ChannelCache {
                     channel.guildId,
                     threadParentTypes.has(channel.type) ||
                         (channel.type === "unknown" && (held === undefined || threadParentTypes.has(held.type))),
+                    undefined,
+                    true,
                 )
             else {
                 if (event === "guildChannelUpdate") this.#updated(channel)
@@ -321,9 +758,13 @@ export class ChannelCache {
             // The snapshot lists every channel and active thread the bot can view, so it replaces this guild's channels
             // and threads. An unavailable guild or a malformed channel list leaves no channels
             this.#evict({ guildId: value.id })
-            for (const channel of decodeGuildChannels(value.channels, value.id) ?? []) this.#observe(channel)
+            const channels = decodeGuildChannels(value.channels, value.id)
+            if (channels !== undefined) {
+                for (const channel of channels) this.#observe(channel)
+            }
             const snapshot = decodeSnapshotThreads(value, value.id)
             for (const thread of snapshot.threads) this.#observe(thread)
+            if (channels !== undefined) this.#markGuildComplete(value.id, channels)
             skipped = snapshot.skipped
         }
         return skipped
@@ -333,9 +774,11 @@ export class ChannelCache {
         if (!affects) {
             this.#generation++
             for (const guard of this.#requests) guard.invalid = true
+            this.#completeGuildIds.clear()
             this.#store.clear()
         } else {
             this.pause(affects)
+            for (const guildId of this.#completeGuildIds) if (affects(guildId)) this.#completeGuildIds.delete(guildId)
             this.#store.deleteWhere((channel) => affects(channel.guildId))
         }
     }
@@ -356,6 +799,11 @@ export class ChannelCache {
         this.#closed = true
         this.#generation++
         for (const guard of this.#requests) guard.invalid = true
+        this.#completeGuildIds.clear()
+        this.#liveTouched.clear()
+        this.#liveTouchedGuilds.clear()
+        this.#liveTouchedCompleteGuilds.clear()
+        this.#liveTouchedAll = false
         this.#store.dispose()
         this.#requests.clear()
     }
@@ -382,6 +830,7 @@ export class ChannelCache {
             if (place === undefined) return this.gap()
             if (place.type === categoryType) this.#evict({ guildId: place.guildId }, guard)
             else {
+                if (!isThreadChannel(place as GuildChannel)) this.#completeGuildIds.delete(place.guildId)
                 this.#removeChannel(
                     guard.channelId,
                     place.guildId,
@@ -455,8 +904,14 @@ export class ChannelCache {
      * parent takes its threads, and Fluxer sends no THREAD_DELETE for them. The guild-wide request also stops ID-only
      * reads in flight, which can name one of those threads
      */
-    #removeChannel(channelId: string, guildId: string, threads: boolean, except?: ChannelCacheGuard) {
-        this.#evict({ channelId, guildId }, except)
+    #removeChannel(
+        channelId: string,
+        guildId: string,
+        threads: boolean,
+        except?: ChannelCacheGuard,
+        preserveCompleteness = false,
+    ) {
+        this.#evict({ channelId, guildId }, except, undefined, preserveCompleteness)
         if (threads)
             this.#evict(
                 { guildId },
@@ -466,8 +921,36 @@ export class ChannelCache {
     }
 
     /** Remove the retained channels the request selects, narrowed to those that only accepts when it is given */
-    #evict(request: ChannelCacheRequest, except?: ChannelCacheGuard, only?: (channel: GuildChannel) => boolean) {
+    #evict(
+        request: ChannelCacheRequest,
+        except?: ChannelCacheGuard,
+        only?: (channel: GuildChannel) => boolean,
+        preserveCompleteness = false,
+    ) {
+        if (request.channelId !== undefined) markBoundedKey(this.#liveTouched, request.channelId)
+        else if (request.guildId !== undefined && only === undefined)
+            markBoundedKey(this.#liveTouchedGuilds, request.guildId)
+        else if (request.channelId === undefined && request.guildId === undefined && only === undefined)
+            this.#liveTouchedAll = true
         this.#invalidate(request, except)
+        if (!preserveCompleteness) {
+            if (request.channelId === undefined) {
+                if (only === undefined || only === notThread) {
+                    if (request.guildId !== undefined) this.#completeGuildIds.delete(request.guildId)
+                    else this.#completeGuildIds.clear()
+                }
+            } else {
+                const held = this.#store.peekRaw(request.channelId)
+                if (
+                    held !== undefined &&
+                    !isThreadChannel(held) &&
+                    matches(request, held) &&
+                    (only === undefined || only(held))
+                ) {
+                    this.#completeGuildIds.delete(held.guildId)
+                }
+            }
+        }
         const selected = (channel: GuildChannel) => matches(request, channel) && (only === undefined || only(channel))
         if (request.channelId !== undefined) {
             this.#store.delete(request.channelId, selected)
@@ -478,14 +961,17 @@ export class ChannelCache {
 
     #observe(channel: GuildChannel, except?: ChannelCacheGuard) {
         if (this.#closed) return
+        markBoundedKey(this.#liveTouched, channel.id)
         this.#invalidate({ channelId: channel.id, guildId: channel.guildId }, except)
         const resolved = retentionAge(this.settings.maxAgeMs, channel, "channels cache", "snapshot")
         if (this.#closed) return
         if ("error" in resolved) {
+            if (!isThreadChannel(channel)) this.#completeGuildIds.delete(channel.guildId)
             this.#store.delete(channel.id)
             this.report(resolved.error)
             return
         }
-        this.#store.set(channel.id, channel, { maxAgeMs: resolved.age })
+        if (!this.#store.set(channel.id, channel, { maxAgeMs: resolved.age }) && !isThreadChannel(channel))
+            this.#completeGuildIds.delete(channel.guildId)
     }
 }

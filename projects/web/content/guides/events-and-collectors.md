@@ -48,6 +48,8 @@ Compare receipts to tell which of two events came first, as [`EventContext.recei
 
 Pass the signal to SDK operations inside the handler so they stop with it. To run code around every handler, such as timing or tracing, register event [middleware](/docs/glossary/#middleware) with `client.use`
 
+Pass `hungHandlerMs` in handler options to log `events.handlerHung` at Warn whenever a callback runs past that threshold without interrupting it. Pull-based subscriptions can also pass `client.subscribe(event, { includeContext: true })` so each `next()` call returns `{ payload, context }` with the same `shardId`, `sessionEpoch`, `receipt`, `receivedBytes` and `previous` fields
+
 A handler runs one event at a time by default, except a `messageCreate` handler, which runs up to eight at a time so that one slow message does not stall the next ones. Those messages can finish out of order, and `{ concurrency: 1 }` or a `partition` keeps related messages in order
 
 Later events wait in a queue of up to 256 events. When the queue is full, the oldest waiting event is dropped and a Warn record is logged, while the handler keeps running. Pass `{ overflow: "stop" }` as the third argument of `client.on` to close the subscription instead
@@ -233,6 +235,28 @@ With several pages, the returned Result settles when listening ends, after `idle
 Adding or removing an arrow turns the page, so the bot needs only Add Reactions and Read Message History. With `removeClicks: true`, only additions count and the bot removes each click, which needs Manage Messages. Several pages need a connected gateway, while a single page is sent without a collector
 
 In a command, the context's `paginate(pages)` lets the command's author flip by default, and `sendHelp()` sends the help pages this way. See [help in Commands](/docs/commands/#add-help-from-the-registered-commands)
+
+## Request forum unreads and guild subscriptions
+
+Fluxerly also exposes typed gateway commands for forum unread counts (opcode 28) and per-community lazy subscriptions (opcode 14):
+
+- **Forum unreads (opcode 28):** Subscribe to `forumUnreads` (`FORUM_UNREADS`), then call `client.gateway.requestForumUnreads({ guildId, channelId, threads })` with 1 through 40 unique `{ threadId, ackMessageId? }` entries. Automatic `gateway.ignoredEvents: "auto"` keeps `FORUM_UNREADS` enabled, and Fluxer silently rate-limits this opcode to 5 requests per 5 seconds while capping returned counts at 25
+- **Guild subscriptions (opcode 14):** Call `client.gateway.updateSubscriptions(subscriptions)` to update Fluxer's community subscription fields (`active`, `sync`, `typing`, `memberListChannels`, `members`, `focusedChannelId`, `threads`, `threadMemberLists`, `stageAudience` and `stageWatch`). The SDK validates Fluxer's payload limits locally (at most 50 member-list channels per community with up to 10 ranges per channel, 1,000 members, 10 thread member lists, 1 `stageAudience` stage channel with up to 3 ranges, 2 `stageWatch` stage channels, range bounds `0 <= start <= end <= 100,000` with span `<= 99` and 16,384 encoded bytes) and routes each community to its owning shard
+
+```ts
+import type { Client } from "@neontechspace/fluxerly"
+
+export async function inspectForumUnreads(client: Client, guildId: string, channelId: string, postIds: readonly string[]) {
+    await using subscription = client.subscribe("forumUnreads", { includeContext: true })
+    const sent = await client.gateway.requestForumUnreads({
+        guildId,
+        channelId,
+        threads: postIds.map((threadId) => ({ threadId })),
+    })
+    if (sent.isErr()) return sent
+    return await subscription.next()
+}
+```
 
 ## Read events in Fluxer's own form
 

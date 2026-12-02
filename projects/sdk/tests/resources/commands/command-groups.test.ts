@@ -61,7 +61,7 @@ test("group configuration rejects policy fields and malformed targets without re
     const invalid = [
         () => root.registerGroup({ name: "bad name" }),
         () => root.registerGroup({ name: "private", execute() {} } as never),
-        () => root.registerGroup({ name: "private", guard: () => true } as never),
+        () => root.registerGroup({ name: "private", guard: "private" } as never),
         () => root.registerGroup({ name: "private", arguments: {} } as never),
         () => root.registerGroup({ name: "private", cooldown: {} } as never),
         () => grouped.registerGroup({ name: "child" }, { group: ["missing-private"] }),

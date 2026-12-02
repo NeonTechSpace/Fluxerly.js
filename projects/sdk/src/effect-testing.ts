@@ -52,11 +52,14 @@
 import "./internal/node-version.js"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
-import type * as Scope from "effect/Scope"
+import type * as Redacted from "effect/Redacted"
+import * as Scope from "effect/Scope"
 import { FluxerClient } from "./api/effect/service.js"
 import type { ClientCounters, LogRecord } from "./logging.js"
-import { ConfigurationError, type ApplicationError, type ConnectError } from "./errors.js"
+import { ApplicationError, ConfigurationError, type ConnectError } from "./errors.js"
+import { keepConvertedFailures, mapFailureCause } from "./internal/effect-failures.js"
 import type { EventName } from "./events.js"
 import type { GatewayErrorData } from "./gateway-payloads.js"
 import type { CommandArgumentSchema } from "./command-arguments.js"
@@ -79,6 +82,10 @@ import type {
     TestDisconnectOptions,
     TestEmitOptions,
     TestGatewayCommand,
+    TestGatewayCommandHandler,
+    TestGatewayCommandMatcher,
+    TestReactOptions,
+    TestReactionTarget,
     TestRequest,
     TestRequestMatcher,
     TestResponder,
@@ -86,9 +93,12 @@ import type {
     TestSayOptions,
     TestSettings,
     TestWaitOptions,
+    TestWorld,
 } from "./internal/testing/types.js"
 import type { Fixtures, WireMessage } from "./internal/testing/fixtures.js"
+import type { InternalTestRoute } from "./internal/testing/http.js"
 
+export { createTestWorld } from "./internal/testing/world.js"
 export {
     createFixtures,
     fixtures,
@@ -110,16 +120,31 @@ export {
     type WireVoiceSignal,
 } from "./internal/testing/fixtures.js"
 export type {
+    TestGatewayCommand,
+    TestGatewayCommandControls,
+    TestGatewayCommandHandler,
+    TestGatewayCommandMatcher,
+    TestPersona,
+    TestPersonaName,
+    TestReactOptions,
+    TestReactionTarget,
     TestRequest,
     TestRequestFile,
     TestRequestMatcher,
     TestResponder,
     TestResponse,
+    TestWorld,
+    TestWorldApplication,
+    TestWorldDmChannel,
+    TestWorldHandledEvent,
+    TestWorldInstallOptions,
+    TestWorldOptions,
+    TestWorldReactionState,
+    TestWorldRestTarget,
 } from "./internal/testing/types.js"
 export type {
     TestDisconnectOptions,
     TestEmitOptions,
-    TestGatewayCommand,
     TestSayOptions,
     TestSettings,
     TestWaitOptions,
@@ -180,6 +205,51 @@ export interface TestRest {
      * ```
      */
     respond(matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute
+    /**
+     * Answer the next single matching request with a fixed response or a handler's response, then disarm synchronously
+     * before invoking any response handler so concurrent matching requests cannot double-match.
+     * The newest matching registration wins, including over earlier routes and automatic message replies.
+     * Invalid matchers or responses throw ConfigurationError
+     */
+    respondOnce(matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute
+}
+
+/**
+ * One registered gateway command route of a native test client. Registrations are searched newest first, so a later
+ * registration overrides an earlier one for commands both match
+ *
+ * @category Testing
+ */
+export interface TestGatewayRoute {
+    /** Commands this registration matched so far, in order */
+    commands(): readonly TestGatewayCommand[]
+    /**
+     * Succeed with the next command this registration matches. Each run returns a different command, in order, so a
+     * command that arrived before the run is returned at once.
+     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test.
+     * With timeoutMs it fails with TestTimeoutError when no matching command arrives in time.
+     * It dies with ClientClosedError when the test client shuts down first, and interruption ends the wait.
+     * Invalid options are a defect carrying ConfigurationError
+     */
+    next(options?: TestWaitOptions): Effect.Effect<TestGatewayCommand, TestTimeoutError>
+    /** Stop matching commands. Earlier matching registrations apply again */
+    remove(): void
+}
+
+/**
+ * Intercept and observe client gateway commands on a native test client, such as Request Guild Members (opcode 8),
+ * Request Guild Counts (opcode 15) or Voice State Update (opcode 4)
+ *
+ * @category Testing
+ */
+export interface TestGateway {
+    /**
+     * Register a route matching client gateway commands by opcode or predicate, with an optional handler to emit
+     * response dispatches or Gateway Error frames. The newest active matching registration wins for each command.
+     * Passing no handler records matched commands for commands() and next() without replying.
+     * Invalid matchers or handlers throw ConfigurationError
+     */
+    onCommand(matcher: TestGatewayCommandMatcher, handler?: TestGatewayCommandHandler): TestGatewayRoute
 }
 
 /** Run a test wait as an Effect. A timeout is the typed failure, and misuse or shutdown is a defect */
@@ -197,11 +267,21 @@ function testWait<A>(start: (signal: AbortSignal) => Promise<A>): Effect.Effect<
  *
  * @category Testing
  */
-export type TestClientOptions<E = never, R = never, F extends MessageFields | undefined = undefined> = Omit<
-    ClientOptions<E, R, F>,
+export type TestClientOptions<
+    E = never,
+    R = never,
+    F extends MessageFields | undefined = undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+> = Omit<
+    ClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
     "token" | "transport" | "instance"
 > &
-    TestSettings
+    Omit<TestSettings, "token"> & {
+        /** Token passed to the client, default the fixture token. Accepts a plain string or an Effect Redacted string. The fake transport never sends it anywhere */
+        readonly token?: string | Redacted.Redacted<string> | undefined
+    }
 
 /**
  * A real native client connected to an in-memory Fluxer, with controls for driving and inspecting it.
@@ -217,6 +297,10 @@ export interface TestClient<M extends MessageCore = Message> {
     readonly fixtures: Fixtures
     /** Register the HTTP responses the fake Fluxer API returns */
     readonly rest: TestRest
+    /** Intercept and answer client gateway commands sent to the test gateway */
+    readonly gateway: TestGateway
+    /** Attached seeded test world when created with the world option, otherwise undefined */
+    readonly world: TestWorld | undefined
     /**
      * Connect the client to the test gateway and succeed once every shard it owns is READY, like client.connect.
      * Running it again while connected succeeds without opening another socket. With gateway.ignoredEvents set to "auto",
@@ -331,19 +415,44 @@ export interface TestClient<M extends MessageCore = Message> {
  *
  * @category Testing
  */
-export function createTestClient<E = never, R = never, const F extends MessageFields | undefined = undefined>(
-    options: TestClientOptions<E, R, F> = {} as TestClientOptions<E, R, F>,
-): Effect.Effect<TestClient<SelectedMessage<F>>, never, Scope.Scope | R> {
+export function createTestClient<
+    E = never,
+    R = never,
+    const F extends MessageFields | undefined = undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+>(
+    options: TestClientOptions<
+        E,
+        R,
+        F,
+        ShardingIdentifyServices,
+        ShardingLoadServices,
+        ShardingSaveServices
+    > = {} as TestClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+): Effect.Effect<
+    TestClient<SelectedMessage<F>>,
+    never,
+    Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
+> {
     return openTestClient(options).pipe(Effect.map(({ test }) => test))
 }
 
 /** Create a native test client together with the harness that createTestBot also drives */
-function openTestClient<E, R, F extends MessageFields | undefined>(
-    options: TestClientOptions<E, R, F>,
+function openTestClient<
+    E,
+    R,
+    F extends MessageFields | undefined,
+    ShardingIdentifyServices = R,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+>(
+    options: TestClientOptions<E, R, F, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
 ): Effect.Effect<
     { readonly test: TestClient<SelectedMessage<F>>; readonly harness: TestHarness },
     never,
-    Scope.Scope | R
+    Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
 > {
     return Effect.gen(function* () {
         const harness = yield* Effect.sync(() => new TestHarness(options))
@@ -355,21 +464,53 @@ function openTestClient<E, R, F extends MessageFields | undefined>(
                 harness.checkFailures()
             }),
         )
-        const client = yield* createClient<E, R, F>(harness.clientOptions(options) as ClientOptions<E, R, F>)
+        const client = yield* createClient<
+            E,
+            R,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >(
+            harness.clientOptions(options) as ClientOptions<
+                E,
+                R,
+                F,
+                ShardingIdentifyServices,
+                ShardingLoadServices,
+                ShardingSaveServices
+            >,
+        )
         harness.attachLogger(clientServices(client)!.logging)
+        const wrapRoute = (route: InternalTestRoute): TestRoute =>
+            Object.freeze({
+                requests: () => route.requests(),
+                next: (waitOptions?: TestWaitOptions) => testWait((signal) => route.next(waitOptions, signal)),
+                remove: () => route.remove(),
+            })
         const test: TestClient<SelectedMessage<F>> = Object.freeze({
             client,
             fixtures: harness.fixtures,
             rest: Object.freeze({
-                respond: (matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute => {
-                    const route = harness.http.respond(matcher, response)
+                respond: (matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute =>
+                    wrapRoute(harness.http.respond(matcher, response)),
+                respondOnce: (matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute =>
+                    wrapRoute(harness.http.respondOnce(matcher, response)),
+            }),
+            gateway: Object.freeze({
+                onCommand: (
+                    matcher: TestGatewayCommandMatcher,
+                    handler?: TestGatewayCommandHandler,
+                ): TestGatewayRoute => {
+                    const route = harness.gateway.onCommand(matcher, handler)
                     return Object.freeze({
-                        requests: () => route.requests(),
-                        next: (options?: TestWaitOptions) => testWait((signal) => route.next(options, signal)),
+                        commands: () => route.commands(),
+                        next: (waitOptions?: TestWaitOptions) => testWait((signal) => route.next(waitOptions, signal)),
                         remove: () => route.remove(),
                     })
                 },
             }),
+            world: harness.world,
             ready: () => client.connect(),
             emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
                 Effect.sync(() => harness.gateway.emit(type, payload, options)),
@@ -442,11 +583,33 @@ export class FluxerTestClient extends Context.Service<FluxerTestClient, TestClie
      * the test did not read that failure from failures(). Invalid options are a defect carrying ConfigurationError, as
      * with createTestClient. Each build of the layer creates its own test client
      */
-    static layer<E = never, R = never>(
-        options?: Omit<TestClientOptions<E, R>, "messageFields">,
-    ): Layer.Layer<FluxerTestClient | FluxerClient, never, R> {
+    static layer<
+        E = never,
+        R = never,
+        ShardingIdentifyServices = R,
+        ShardingLoadServices = ShardingIdentifyServices,
+        ShardingSaveServices = ShardingLoadServices,
+    >(
+        options?: Omit<
+            TestClientOptions<E, R, undefined, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>,
+            "messageFields"
+        >,
+    ): Layer.Layer<
+        FluxerTestClient | FluxerClient,
+        never,
+        Exclude<R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices, Scope.Scope>
+    > {
         return Layer.effectContext(
-            createTestClient<E, R>(options as TestClientOptions<E, R>).pipe(
+            createTestClient<E, R, undefined, ShardingIdentifyServices, ShardingLoadServices, ShardingSaveServices>(
+                options as TestClientOptions<
+                    E,
+                    R,
+                    undefined,
+                    ShardingIdentifyServices,
+                    ShardingLoadServices,
+                    ShardingSaveServices
+                >,
+            ).pipe(
                 Effect.map((test) => Context.make(FluxerTestClient, test).pipe(Context.add(FluxerClient, test.client))),
             ),
         )
@@ -454,12 +617,67 @@ export class FluxerTestClient extends Context.Service<FluxerTestClient, TestClie
 }
 
 /**
- * A native test client running a bot written for runBot. It is a TestClient whose ready first runs the bot's setup,
- * with say to talk to the bot as a user would
+ * Options for createTestBot: Every native runBot option except token, transport and instance, plus test settings.
+ * The signal, processSignals, reportFailure and drainMs settings are accepted and ignored, so a bot's own options
+ * object can be passed unchanged
  *
  * @category Testing
  */
-export interface TestBot<M extends MessageCore = Message> extends Omit<TestClient<M>, "ready"> {
+export type TestBotOptions<
+    EventError = never,
+    EventServices = never,
+    OptionsError = never,
+    OptionsServices = never,
+    F extends MessageFields | undefined = undefined,
+    SetupServices = never,
+    TeardownServices = never,
+    ShardingIdentifyServices = OptionsServices,
+    ShardingLoadServices = ShardingIdentifyServices,
+    ShardingSaveServices = ShardingLoadServices,
+> = Omit<
+    TestClientOptions<
+        OptionsError,
+        OptionsServices,
+        F,
+        ShardingIdentifyServices,
+        ShardingLoadServices,
+        ShardingSaveServices
+    >,
+    "token"
+> & {
+    /** Event handlers, as in runBot */
+    readonly events?: BotEvents<EventError, EventServices, SelectedMessage<F>>
+    /** Skip bot-authored messageCreate and messageUpdate events in the handlers, as in runBot. Defaults to true */
+    readonly ignoreBots?: boolean
+    /** Prefix commands, as in runBot */
+    readonly commands?: BotCommandsOptions<SelectedMessage<F>>
+    /** Startup work that ready runs before connecting, as in runBot */
+    readonly setup?: (
+        client: Client<SelectedMessage<F>>,
+    ) => Effect.Effect<unknown, unknown, SetupServices | Scope.Scope>
+    /** Cleanup work run once after client shutdown finishes, as in runBot */
+    readonly teardown?: (
+        client: Client<SelectedMessage<F>>,
+    ) => Effect.Effect<unknown, unknown, TeardownServices | Scope.Scope>
+    /** Token passed to the client, never sent anywhere. Accepts a plain string or an Effect Redacted string. Omit it or pass undefined to use the fixture token */
+    readonly token?: string | Redacted.Redacted<string> | undefined
+    /** Ignored in tests. The creating Scope owns the client's lifetime */
+    readonly signal?: unknown
+    /** Ignored in tests, which never handle process signals */
+    readonly processSignals?: boolean
+    /** Ignored in tests, which never set the process exit code */
+    readonly reportFailure?: boolean
+    /** Ignored in tests. Use client.shutdown({ drainMs }) to test a drain */
+    readonly drainMs?: number
+}
+
+/**
+ * A native test client running a bot written for runBot. It is a TestClient whose ready first runs the bot's setup,
+ * with say and react to send user messages and reactions to the bot
+ *
+ * @category Testing
+ */
+export interface TestBot<M extends MessageCore = Message> extends Omit<TestClient<M>, "ready" | "shutdown"> {
     /**
      * Run the bot's setup Effect once, then connect to the test gateway and succeed once every shard it owns is READY.
      * Running it again runs setup no more and succeeds without opening another socket while connected.
@@ -474,8 +692,9 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      * fields the automatic reply echoes, so it shows what the bot sent even when a rest.respond handler answered,
      * including a send that handler rejected.
      * Edits, reactions and other requests are not included, and remain visible through requests().
-     * The message comes from the fixture set's default human author in its default channel and community, and
-     * options.message replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
+     * The message comes from the fixture set's default human author in its default channel and community, or from the
+     * selected world persona when options.persona is passed (which requires an attached world). The options.message
+     * field replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
      * without form feed (U+000C) or U+202E and with surrounding whitespace trimmed, so "!ping " arrives as "!ping".
      * Use emit with fixtures.message to deliver content unchanged. Like idle, say has no deadline unless
      * options.timeoutMs is set, then fails with TestTimeoutError when the bot is still busy after it, and dies with
@@ -502,19 +721,43 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      * ```
      */
     say(content: string, options?: TestSayOptions): Effect.Effect<readonly WireMessage[], TestTimeoutError>
+    /**
+     * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
+     * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
+     * does, and succeed with the messages the bot sent meanwhile in send order. Run ready first.
+     * Accepts a Unicode emoji such as "👍", "name:id", "<:name:id>" or "<a:name:id>".
+     * Passing options.persona requires an attached world and uses that persona's account, membership and default
+     * channel. Like idle and say, react has no deadline unless options.timeoutMs is set, then fails with
+     * TestTimeoutError when the bot is still busy after it, and dies with ClientClosedError after shutdown.
+     * Invalid targets, emojis or options are a defect carrying ConfigurationError
+     */
+    react(
+        target: TestReactionTarget,
+        emoji: string,
+        options?: TestReactOptions,
+    ): Effect.Effect<readonly WireMessage[], TestTimeoutError>
+    /**
+     * Shut the client down, close the test transport, and run any bot teardown Effect once. Fails with
+     * UnhandledTestFailuresError when application code failed without a handler and failures() did not return that
+     * failure, or with ApplicationError whose source is "runBot teardown" when teardown fails. Each failure is
+     * reported once, so running it again succeeds. Closing the creating scope does the same, dying with any
+     * unreported failure
+     */
+    shutdown(): Effect.Effect<void, UnhandledTestFailuresError | ApplicationError>
 }
 
 /**
- * Create a test client that runs a bot written for the native runBot: Its events, ignoreBots setting, commands and setup Effect, with the
- * same handler contexts, delivery defaults and command router as runBot. Pass the bot's own options object: Its
- * signal, processSignals, reportFailure and drainMs settings are ignored, an undefined token uses the fixture token, and
- * transport and instance belong to the test client. Handlers and commands are registered when the Effect runs, and ready runs setup before connecting, as runBot
- * does. The creating Scope cleans the client up, as with createTestClient. Automatic gateway filtering sees the bot's
- * handlers, commands and setup registrations, and emit dies for dispatches that list suppresses
+ * Create a test client that runs a bot written for the native runBot: Its events, ignoreBots setting, commands, setup
+ * Effect and teardown Effect, with the same handler contexts, delivery defaults and command router as runBot. Pass the
+ * bot's own options object: Its signal, processSignals, reportFailure and drainMs settings are ignored, an undefined
+ * token uses the fixture token, and transport and instance belong to the test client. Handlers and commands are
+ * registered when the Effect runs, ready runs setup before connecting, and shutdown or closing the creating Scope runs
+ * teardown once after client shutdown finishes, as runBot does. Automatic gateway filtering sees the bot's handlers,
+ * commands and setup registrations, and emit dies for dispatches that list suppresses
  *
  * @remarks
  * Invalid options die with ConfigurationError, as in runBot, and a commands register callback that throws fails with
- * its ApplicationError. The services that handlers, commands and setup need are required by this Effect.
+ * its ApplicationError. The services that handlers, commands, setup and teardown need are required by this Effect.
  * The runBot supervision of a stopped subscription does not apply in tests
  *
  * @example
@@ -548,8 +791,22 @@ export function createTestBot<
     ReadyServices = never,
     Callbacks = unknown,
     const G extends Readonly<Record<string, unknown>> = {},
+    TeardownServices = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
 >(
-    options: Omit<TestClientOptions<OptionsError, OptionsServices, F>, "token"> & {
+    options: Omit<
+        TestClientOptions<
+            OptionsError,
+            OptionsServices,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >,
+        "token"
+    > & {
         /** Event handlers, as in runBot */
         readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
         /** Skip bot-authored messageCreate and messageUpdate events in the handlers, as in runBot. Defaults to true */
@@ -566,8 +823,10 @@ export function createTestBot<
         >
         /** Startup work that ready runs before connecting, as in runBot */
         readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
-        /** Token passed to the client, never sent anywhere. Omit it or pass undefined to use the fixture token */
-        readonly token?: string | undefined
+        /** Cleanup work run once after client shutdown finishes, as in runBot */
+        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
+        /** Token passed to the client, never sent anywhere. Accepts a plain string or an Effect Redacted string. Omit it or pass undefined to use the fixture token */
+        readonly token?: string | Redacted.Redacted<string> | undefined
         /** Ignored in tests. The creating Scope owns the client's lifetime */
         readonly signal?: unknown
         /** Ignored in tests, which never handle process signals */
@@ -715,9 +974,13 @@ export function createTestBot<
           | BatchRequirements<C>
           | RouterServices
           | OptionsServices
+          | ShardingIdentifyServices
+          | ShardingLoadServices
+          | ShardingSaveServices
           | SetupServices
           | ReadyServices
-          | BotCommandCallbackServices<Callbacks>,
+          | BotCommandCallbackServices<Callbacks>
+          | TeardownServices,
           Scope.Scope
       >
 > {
@@ -730,6 +993,7 @@ export function createTestBot<
             ignoreBots,
             commands,
             setup,
+            teardown,
             token,
             signal: _signal,
             processSignals: _processSignals,
@@ -737,24 +1001,99 @@ export function createTestBot<
             drainMs: _drainMs,
             ...clientOptions
         } = options
+        if (teardown !== undefined && typeof teardown !== "function")
+            return yield* Effect.die(new ConfigurationError("teardown", 'The option "teardown" must be a function'))
+        // Capture services and Scope up front for setup, and omit the outer Scope for teardown so teardown runs in its own Scope
+        const context = yield* Effect.context<Scope.Scope>()
+        const teardownContext = Context.omit(Scope.Scope)(context)
+        let installed = false
+        let createdClient: Client<SelectedMessage<F>> | undefined
+        let teardownReported = false
+        const runTeardownOnce =
+            teardown === undefined
+                ? undefined
+                : yield* Effect.cached(
+                      Effect.scoped(
+                          Effect.suspend(() => {
+                              const result: unknown = (teardown as (client: Client<SelectedMessage<F>>) => unknown)(
+                                  createdClient!,
+                              )
+                              return Effect.isEffect(result)
+                                  ? result
+                                  : Effect.die(
+                                        new ConfigurationError(
+                                            "teardown",
+                                            'The option "teardown" must return an Effect',
+                                        ),
+                                    )
+                          }).pipe(
+                              mapFailureCause(
+                                  keepConvertedFailures,
+                                  (error) => new ApplicationError("runBot teardown", error),
+                              ),
+                              Effect.asVoid,
+                          ) as Effect.Effect<void, ApplicationError, Scope.Scope>,
+                      ).pipe(Effect.provideContext(teardownContext)) as Effect.Effect<void, ApplicationError>,
+                  )
+        const finishTeardown = (): Effect.Effect<void, ApplicationError> =>
+            Effect.suspend(() => {
+                if (!installed || runTeardownOnce === undefined || teardownReported) return Effect.void
+                return Effect.exit(runTeardownOnce).pipe(
+                    Effect.flatMap((exit) => {
+                        if (teardownReported) return Effect.void
+                        teardownReported = true
+                        return Exit.isSuccess(exit) ? Effect.void : Effect.failCause(exit.cause)
+                    }),
+                )
+            })
+        if (runTeardownOnce !== undefined) {
+            // Added before openTestClient so Scope finalization runs teardown after client.shutdown() and harness.close()
+            yield* Effect.addFinalizer(() => Effect.orDie(finishTeardown()))
+        }
         const { test, harness } = yield* openTestClient({
             ...clientOptions,
             ...(token === undefined ? {} : { token }),
-        } as TestClientOptions<OptionsError, OptionsServices, F>)
+        } as TestClientOptions<
+            OptionsError,
+            OptionsServices,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >)
+        createdClient = test.client
         const runSetup = yield* installNativeTestBot(test.client as unknown as Client, {
             events,
             ignoreBots,
             commands,
             setup,
         })
-        // Setup runs with the services and Scope of this Effect, as runBot runs it inside its own run
-        const context = yield* Effect.context<Scope.Scope>()
+        installed = true
         const setupOnce = yield* Effect.cached(runSetup.pipe(Effect.provideContext(context)))
+        const shutdown =
+            runTeardownOnce === undefined
+                ? () => test.shutdown()
+                : (): Effect.Effect<void, UnhandledTestFailuresError | ApplicationError> =>
+                      Effect.exit(test.shutdown()).pipe(
+                          Effect.flatMap((shutdownExit) =>
+                              Effect.exit(finishTeardown()).pipe(
+                                  Effect.flatMap((teardownExit) => {
+                                      const combined = Exit.asVoidAll([shutdownExit, teardownExit])
+                                      return Exit.isFailure(combined) ? Effect.failCause(combined.cause) : Effect.void
+                                  }),
+                              ),
+                          ),
+                      )
         return Object.freeze({
             ...test,
             ready: () => setupOnce.pipe(Effect.andThen(test.ready())),
             say: (content: string, sayOptions?: TestSayOptions) =>
                 testWait((signal) => harness.say(clientWork(test.client), content, sayOptions, signal)),
+            react: (target: TestReactionTarget, emoji: string, reactOptions?: TestReactOptions) =>
+                testWait((signal) =>
+                    harness.react(clientWork(test.client), { target, emoji, options: reactOptions, signal }),
+                ),
+            shutdown,
         })
     }) as never
 }

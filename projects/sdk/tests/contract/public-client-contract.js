@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Effect } from "effect"
-import { API, NodeBuilderFlags } from "typescript/unstable/sync"
+import { API, NodeBuilderFlags, SignatureKind } from "typescript/unstable/sync"
 import { clientNamespaces } from "./client-namespaces.js"
 
 // TypeScript 7 exposes its installed compiler AST through unstable entry points. This build-time check adds no runtime SDK dependency
@@ -84,14 +84,12 @@ function interfacesFromExportGraph(
                     )
                 continue
             }
+            const memberType = checker.getTypeOfSymbol(member)
             members.set(member.name, {
                 documented: checker.getDocumentationCommentOfSymbol(member).length > 0,
                 documentation: normalizeDocumentation(checker.getDocumentationCommentOfSymbol(member)),
-                typeName: checker.typeToString(
-                    checker.getTypeOfSymbol(member),
-                    undefined,
-                    NodeBuilderFlags.NoTruncation,
-                ),
+                typeName: checker.typeToString(memberType, undefined, NodeBuilderFlags.NoTruncation),
+                callable: checker.getSignaturesOfType(memberType, SignatureKind.Call).length > 0,
             })
         }
         interfaces.set(name, members)
@@ -168,9 +166,7 @@ export function assertPublicClientContract({ defaultApi, native, defaultRuntime,
         [...client]
             .filter(
                 ([name, member]) =>
-                    !inheritedClientMembers.includes(name) &&
-                    member.typeName !== undefined &&
-                    !member.typeName.includes("=>"),
+                    !inheritedClientMembers.includes(name) && member.typeName !== undefined && !member.callable,
             )
             .map(([, member]) => member.typeName)
             .sort()
@@ -297,7 +293,7 @@ function fixtureInterfaces() {
             { documented: true, readonly: true, typeName: signature },
         ]),
     )
-    client.set("shutdown", { documented: true, typeName: "() => ResultAsync<void, never>" })
+    client.set("shutdown", { documented: true, callable: true, typeName: "() => ResultAsync<void, never>" })
     return new Map([
         ["Client", client],
         ["WebhookClient", new Map([["shutdown", { documented: true, typeName: "() => ResultAsync<void, never>" }]])],
