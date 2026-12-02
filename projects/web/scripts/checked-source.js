@@ -25,7 +25,7 @@ export function readGitHub(path, timeout, run = spawnSync, log = (text) => proce
 }
 
 const waitMs = 20 * 60_000
-const pollMs = 20_000
+const pollMs = 10_000
 // One read at the start and one after each pause, so the reads alone can't end the wait early
 const attempts = waitMs / pollMs + 1
 

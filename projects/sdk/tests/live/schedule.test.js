@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, expect, test } from "vitest"
-import { liveChecks, runLanes, waitingChecks } from "./run-all.js"
+import { estimatedCheckDurationMs, liveChecks, runLanes, waitingChecks } from "./run-all.js"
 import { createPacer, defaultIntervalMs } from "./support/live-pacing.js"
 import { discoveryRedirects, pacedWatchdogMs, reservationsPerProcess, watchdogEntry } from "./support/watchdogs.js"
 
@@ -39,6 +39,13 @@ test("the first lane takes the waiting checks first and the other lane the rest,
     // while it still has other checks
     expect(lanes[0].slice(0, waitingChecks.length)).toEqual([...waitingChecks])
     expect(lanes[1].slice(0, 5).some((name) => waitingChecks.includes(name))).toBe(false)
+    // Non-waiting checks on lane 1 start in non-increasing order of estimated duration from their watchdog entries
+    const restPrefix = lanes[1].filter((name) => !waitingChecks.includes(name))
+    for (let index = 1; index < restPrefix.length; index++) {
+        expect(estimatedCheckDurationMs(checks.get(restPrefix[index - 1]))).toBeGreaterThanOrEqual(
+            estimatedCheckDurationMs(checks.get(restPrefix[index])),
+        )
+    }
 })
 
 test("a stopped run skips every check that has not started", async () => {

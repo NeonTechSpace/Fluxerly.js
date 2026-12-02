@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { mkdirSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -9,8 +10,17 @@ const require = createRequire(import.meta.url)
 const effectPackage = require("@effect/tsgo/package.json")
 const binEntry = typeof effectPackage.bin === "string" ? effectPackage.bin : effectPackage.bin["effect-tsgo"]
 const effectTsgo = join(dirname(require.resolve("@effect/tsgo/package.json")), binEntry)
+const cacheDir = join(sdk, "node_modules/.cache/effect-tsgo")
+const clean = process.env.FLUXERLY_CLEAN_BUILD === "1" || process.argv.includes("--clean")
 
-const projects = ["tsconfig.test.json", "tsconfig.examples.json"]
+const projects = [
+    { name: "tsconfig.test.json", buildInfo: join(cacheDir, "test.tsbuildinfo") },
+    { name: "tsconfig.examples.json", buildInfo: join(cacheDir, "examples.tsbuildinfo") },
+]
+
+if (clean) for (const { buildInfo } of projects) rmSync(buildInfo, { force: true })
+mkdirSync(cacheDir, { recursive: true })
+
 const lanes = parallelLanes({ envVar: "FLUXERLY_EFFECT_LINT_CONCURRENCY", perLaneCores: 4, max: projects.length })
 const incomingGoMaxProcs = parsePositiveInt(process.env.GOMAXPROCS)
 const goMaxProcs =
@@ -21,28 +31,20 @@ const goMaxProcs =
         : undefined
 const env = goMaxProcs !== undefined ? { ...process.env, GOMAXPROCS: String(goMaxProcs) } : process.env
 
-function runProject(project) {
+function runProject({ name, buildInfo }) {
     return new Promise((resolve, reject) => {
         const child = spawn(
             process.execPath,
-            [
-                effectTsgo,
-                "diagnostics",
-                "--project",
-                project,
-                "--strict",
-                "--severity",
-                "error,warning",
-                "--format",
-                "text",
-            ],
+            [effectTsgo, "tsc", "--project", name, "--noEmit", "--incremental", "--tsBuildInfoFile", buildInfo],
             { cwd: sdk, env, windowsHide: true },
         )
         const output = []
         child.stdout.on("data", (chunk) => output.push(chunk))
         child.stderr.on("data", (chunk) => output.push(chunk))
         child.on("error", reject)
-        child.on("close", (code) => resolve({ project, code: code ?? 1, output: Buffer.concat(output).toString() }))
+        child.on("close", (code) =>
+            resolve({ project: name, code: code ?? 1, output: Buffer.concat(output).toString() }),
+        )
     })
 }
 

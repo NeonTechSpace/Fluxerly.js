@@ -19,7 +19,19 @@ import {
 import { RestAdmission, type AdmissionRelease } from "../../src/internal/rest/admission.js"
 import type { RestConfiguration } from "../../src/internal/rest/options.js"
 
-const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? 1) >>> 0
+const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? process.env.FLUXERLY_FUZZ_SEED ?? 1) >>> 0
+
+function fuzzIterations(fallback: number, cap: number): number {
+    const raw = process.env.FLUXERLY_FUZZ_ITERATIONS
+    if (raw === undefined || raw === "") return fallback
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < 1)
+        throw new Error("FLUXERLY_FUZZ_ITERATIONS must be a positive integer")
+    return Math.min(parsed, cap)
+}
+
+const rateLimitTrials = fuzzIterations(20, 200)
+const admissionTrials = fuzzIterations(15, 300)
 
 /** Deterministic Mulberry32 PRNG */
 function prng(seed: number) {
@@ -133,7 +145,7 @@ test("RateLimits preserves capacity, overflow monotonicity, probe exclusivity an
         "unknown:future:template",
     ] as const
 
-    for (let trial = 0; trial < 20; trial++) {
+    for (let trial = 0; trial < rateLimitTrials; trial++) {
         const seed = (baseSeed + trial * 101) >>> 0
         const rng = prng(seed)
         const limits = new RateLimits()
@@ -314,7 +326,7 @@ test("RestAdmission preserves slot, byte, probe-exclusivity and close invariants
         outcome?: Exit.Exit<AdmissionRelease, unknown>
     }
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < admissionTrials; trial++) {
         const seed = (baseSeed + 5_000 + trial * 313) >>> 0
         const rng = prng(seed)
         const scheduler = new ManualLogicalScheduler()

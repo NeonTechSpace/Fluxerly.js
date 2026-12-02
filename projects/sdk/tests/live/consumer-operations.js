@@ -11,13 +11,7 @@ import WebSocket from "ws"
 import { createGuildChannelFixture, cleanupGuildChannelFixtures } from "./channel-fixture.mjs"
 import { cleanupGuildTestRole, createGuildTestRole } from "./guild-fixture.mjs"
 import { restoreConsumerBotRoles } from "./consumer-role-fixture.js"
-import {
-    acquireLock,
-    finalizeOwned,
-    loadSandboxEnvironment,
-    openJournal,
-    verifySandboxIdentity,
-} from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, openJournal, sandboxBotId } from "./support/harness.js"
 import { createFailureClassifier, createOutcomeReporter, recoveredOnly } from "./support/reporting.js"
 import { createRetryingSandboxApi } from "./support/sandbox-api.js"
 import { harnessWatchdogMs } from "./support/watchdogs.js"
@@ -617,12 +611,11 @@ try {
     guildId = sandbox.guildId
 
     stage = "sandbox_identity"
-    const identity = await verifySandboxIdentity(async (path) => (await api("GET", path)).data, {
+    botId = await sandboxBotId(async (path) => (await api("GET", path)).data, {
         ...sandbox,
         applicationPath: "/oauth2/applications/@me",
         concurrent: true,
     })
-    botId = identity.botId
     verified = true
     report(stage, true, { clientSecretUsed: false })
 

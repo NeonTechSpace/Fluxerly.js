@@ -17,13 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { format, resolveConfig } from "prettier"
 import WebSocket from "ws"
 import { cleanupGuildChannelFixtures, createGuildChannelFixture } from "./channel-fixture.mjs"
-import {
-    acquireLock,
-    finalizeOwned,
-    loadSandboxEnvironment,
-    openJournal,
-    verifySandboxIdentity,
-} from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, openJournal, sandboxBotId } from "./support/harness.js"
 import { captureEmoji, retainFrame } from "./support/capture-filter.js"
 import { assertScrubbed, createScrubber } from "./support/gateway-scrub.js"
 import { createOutcomeReporter, recoveredOnly } from "./support/reporting.js"
@@ -72,6 +66,7 @@ const wanted = new Set([
     "TYPING_START",
 ])
 const frames = []
+const gatewaySecrets = new Set()
 
 // The channel's identity outlives the journal, which cleanup clears before the channel delete dispatch arrives
 let ownership
@@ -91,12 +86,18 @@ function observeFrames() {
         if (event === "message") {
             try {
                 const frame = JSON.parse(args[0].toString())
-                if (
-                    frame?.op === 0 &&
-                    wanted.has(frame.t) &&
-                    retainFrame(frame.t, frame.d, { channel: channelIdentity(), botId })
-                )
-                    frames.push({ type: frame.t, body: frame.d })
+                if (frame?.op === 0) {
+                    if (frame.t === "READY") {
+                        if (typeof frame.d?.user?.username === "string") gatewaySecrets.add(frame.d.user.username)
+                        if (typeof frame.d?.user?.global_name === "string") gatewaySecrets.add(frame.d.user.global_name)
+                    } else if (frame.t === "GUILD_CREATE" && frame.d?.id === guildId) {
+                        if (typeof frame.d?.name === "string") gatewaySecrets.add(frame.d.name)
+                    } else if (
+                        wanted.has(frame.t) &&
+                        retainFrame(frame.t, frame.d, { channel: channelIdentity(), botId })
+                    )
+                        frames.push({ type: frame.t, body: frame.d })
+                }
             } catch {
                 // allow-silent: The SDK owns protocol validation, and an unreadable frame is simply not captured
             }
@@ -239,7 +240,7 @@ async function triggerAndCollect(channelId) {
     return { found, ids: [channelId, first.id, second.id], names: [channelEntry.name], texts: [edited, topic] }
 }
 
-function scrubAndCheck(collected, identity, sandbox) {
+function scrubAndCheck(collected, sandbox) {
     stage = "scrub"
     const scrubber = createScrubber({ botId })
     const captures = collected.found.map(({ label, type, body }) => ({
@@ -252,9 +253,7 @@ function scrubAndCheck(collected, identity, sandbox) {
         guildId,
         botId,
         sandbox.applicationId,
-        identity.user.username,
-        identity.user.global_name,
-        identity.guild.name,
+        ...gatewaySecrets,
         ...collected.ids,
         ...collected.names,
         ...collected.texts,
@@ -281,11 +280,10 @@ try {
     guildId = sandbox.guildId
 
     stage = "sandbox_identity"
-    const identity = await verifySandboxIdentity(async (path) => (await api("GET", path)).data, {
+    botId = await sandboxBotId(async (path) => (await api("GET", path)).data, {
         ...sandbox,
         applicationPath: "/oauth2/applications/@me",
     })
-    botId = identity.botId
     verified = true
     report(stage, true, { clientSecretUsed: false })
 
@@ -333,7 +331,7 @@ try {
         restoreGateway = undefined
         report(stage)
 
-        const captures = scrubAndCheck(collected, identity, { ...sandbox })
+        const captures = scrubAndCheck(collected, { ...sandbox })
         if (write) {
             stage = "write_fixture"
             const path = fileURLToPath(fixtureUrl)

@@ -46,7 +46,7 @@ import type {
     SandboxValidationError,
 } from "./protocol"
 
-const effectModules = Object.freeze({
+const effectModules: Readonly<Record<string, unknown>> = Object.freeze<Record<string, unknown>>({
     Cause,
     Console,
     Context,
@@ -1166,8 +1166,7 @@ function collectTurnDelta(
             isMessageSendPath(req.method, req.path)
         ) {
             const [, , channelId] = req.path.split("/")
-            const body =
-                typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
+            const body = typeof req.body === "object" && req.body !== null ? (req.body as Record<string, unknown>) : {}
             replies.push(
                 serializeReply(
                     {
@@ -1436,7 +1435,9 @@ function createBotHandle(adapter: {
             const storedMessage = state.world.messages.get(messageId)
             const resolvedChannelId = channelId ?? storedMessage?.channel_id ?? target.channelId
             const inDm = state.world.dmChannels.has(resolvedChannelId)
-            const resolvedGuildId = inDm ? undefined : (storedMessage?.guild_id ?? target.guildId ?? state.world.guild.id)
+            const resolvedGuildId = inDm
+                ? undefined
+                : (storedMessage?.guild_id ?? target.guildId ?? state.world.guild.id)
             const resolvedMember =
                 resolvedGuildId === undefined ? undefined : (target.member ?? state.world.members.get(target.user.id))
             const eventType = action === "add" ? "MESSAGE_REACTION_ADD" : "MESSAGE_REACTION_REMOVE"
@@ -1649,27 +1650,34 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     let capturedRunBotOptions: Record<string, unknown> | undefined
     let capturedEffectRunBotOptions: Record<string, unknown> | undefined
 
-    const sandboxFluxerly = Object.freeze({
-        ...fluxerly,
-        runBot: ((options: Record<string, unknown>) => {
+    const sandboxFluxerly: Readonly<Record<string, unknown>> = Object.freeze<Record<string, unknown>>({
+        ...(fluxerly as Record<string, unknown>),
+        runBot: (options: Record<string, unknown>) => {
             capturedRunBotOptions = sanitizeRunBotOptions(options)
             return Promise.resolve({
                 isOk: () => true,
                 isErr: () => false,
                 value: undefined,
             })
-        }) as unknown as typeof fluxerly.runBot,
+        },
     })
 
-    const sandboxFluxerlyEffect = Object.freeze({
-        ...fluxerlyEffect,
-        runBot: ((options: Record<string, unknown>) => {
+    const sandboxFluxerlyEffect: Readonly<Record<string, unknown>> = Object.freeze<Record<string, unknown>>({
+        ...(fluxerlyEffect as Record<string, unknown>),
+        runBot: (options: Record<string, unknown>) => {
             capturedEffectRunBotOptions = sanitizeRunBotOptions(options)
             return Effect.void
-        }) as unknown as typeof fluxerlyEffect.runBot,
+        },
     })
 
-    const wrapCreatedTestHarness = <T extends DefaultTestClient>(
+    const wrapCreatedTestHarness = <
+        T extends {
+            readonly fixtures: DefaultTestBot["fixtures"]
+            readonly rest: SandboxTestRest
+            readonly world?: fluxerlyTesting.TestWorld
+            logs(): readonly unknown[]
+        },
+    >(
         bot: T,
         prepared: PreparedHarnessWorld | undefined,
     ): T => {
@@ -1687,7 +1695,14 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
                     ...Object.getOwnPropertyDescriptors(bot),
                     rest: { value: state.rest, enumerable: true, configurable: false, writable: false },
                     ...(prepared
-                        ? { world: { value: prepared.realWorld, enumerable: true, configurable: false, writable: false } }
+                        ? {
+                              world: {
+                                  value: prepared.realWorld,
+                                  enumerable: true,
+                                  configurable: false,
+                                  writable: false,
+                              },
+                          }
                         : {}),
                 },
             ),
@@ -1698,22 +1713,22 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         return wrapped
     }
 
-    const sandboxTesting = Object.freeze({
-        ...fluxerlyTesting,
-        createTestBot: ((options: Record<string, unknown> | undefined) => {
+    const sandboxTesting: Readonly<Record<string, unknown>> = Object.freeze<Record<string, unknown>>({
+        ...(fluxerlyTesting as Record<string, unknown>),
+        createTestBot: (options: Record<string, unknown> | undefined) => {
             const prepared = prepareHarnessWorldOptions(options)
             const bot = fluxerlyTesting.createTestBot<undefined>(
                 withDebugLogging(prepared?.options ?? options ?? {}) as never,
             )
             return wrapCreatedTestHarness(bot, prepared)
-        }) as unknown as typeof fluxerlyTesting.createTestBot,
-        createTestClient: ((options: Record<string, unknown> | undefined) => {
+        },
+        createTestClient: (options: Record<string, unknown> | undefined) => {
             const prepared = prepareHarnessWorldOptions(options)
             const client = fluxerlyTesting.createTestClient<undefined>(
                 withDebugLogging(prepared?.options ?? options ?? {}) as never,
             )
             return wrapCreatedTestHarness(client, prepared)
-        }) as unknown as typeof fluxerlyTesting.createTestClient,
+        },
     })
 
     const nodeTestRunner = createNodeTestRunner((level, text) => emitConsole(level, [text], runId))

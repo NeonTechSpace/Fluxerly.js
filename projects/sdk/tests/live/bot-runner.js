@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { setTimeout as sleep } from "node:timers/promises"
 import WebSocket from "ws"
-import { acquireLock, loadSandboxEnvironment, verifySandboxIdentity } from "./support/harness.js"
+import { acquireLock, loadSandboxEnvironment, sandboxBotId } from "./support/harness.js"
 import { createReporter } from "./support/reporting.js"
 import { readSandbox } from "./support/sandbox-api.js"
 import { harnessWatchdogMs, pacedDeadlineMs } from "./support/watchdogs.js"
@@ -354,18 +354,18 @@ try {
     stage = "sandbox_lock"
     lock = acquireLock()
     stage = "configuration"
-    const { token, applicationId, guildId } = loadSandboxEnvironment()
+    const sandbox = loadSandboxEnvironment()
+    const { token, guildId } = sandbox
     stage = "sandbox_identity"
-    const { user } = await verifySandboxIdentity((path) => get(path, token), {
-        applicationId,
-        guildId,
+    const botId = await sandboxBotId((path) => get(path, token), {
+        ...sandbox,
         applicationPath: "/oauth2/applications/@me",
     })
     report(stage, { passed: true, remoteMutations: false })
     probe = observeSockets()
-    if (mode === "default") await checkDefault(token, user.id)
-    else await checkEffect(token, user.id)
-    await checkSimple(token, user.id, guildId)
+    if (mode === "default") await checkDefault(token, botId)
+    else await checkEffect(token, botId)
+    await checkSimple(token, botId, guildId)
     stage = "socket_cleanup"
     await probe.verifyClosed()
     report(stage, { passed: true })

@@ -65,7 +65,7 @@ export function loadIslandModule<T = Record<string, unknown>>(cjsSource: string,
     const mocks = options.mocks ?? {}
     const moduleRequire = (id: string) => {
         if (Object.hasOwn(mocks, id)) return mocks[id]
-        if (id === "@phosphor-icons/react") return phosphorStub
+        if (id === "@phosphor-icons/react" || id.startsWith("@phosphor-icons/react/")) return phosphorStub
         return localRequire(id)
     }
     const mod: { exports: Record<string, unknown> } = { exports: {} }

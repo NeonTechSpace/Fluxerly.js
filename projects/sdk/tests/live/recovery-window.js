@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Effect, Exit, Scope, Stream } from "effect"
 import WebSocket from "ws"
-import { acquireLock, loadSandboxEnvironment, verifySandboxIdentity } from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, sandboxBotId } from "./support/harness.js"
 import { createFailureClassifier, createReporter } from "./support/reporting.js"
 import { fromExit, settle as value } from "./support/results.js"
 import { createMemberRequestPacing } from "./support/member-request-pacing.js"
@@ -102,11 +102,11 @@ function observeGateway() {
     }
 
     WebSocket.prototype.send = function (data, ...args) {
+        const record = recordFor(this)
         try {
             const frame = JSON.parse(data.toString())
             if ((frame.op === 2 || frame.op === 6) && frame?.d?.token === token) {
                 verifySocket(this)
-                const record = recordFor(this)
                 if (frame.op === 2) record.identifies++
                 else record.resumes++
             }
@@ -117,7 +117,7 @@ function observeGateway() {
     }
 
     WebSocket.prototype.emit = function (event, ...args) {
-        if (event === "open") recordFor(this)
+        if (["open", "message", "error", "close"].includes(event)) recordFor(this)
         const record = sockets.get(this)
         if (record && event === "message") {
             let frame
@@ -208,8 +208,10 @@ function observeGateway() {
             }
             delayedFrames.clear()
         },
-        verifyClosed() {
+        assertValid() {
             assert.ok(!malformed)
+        },
+        verifySocketsClosed() {
             for (const socket of sockets.keys()) {
                 assert.equal(socket.readyState, WebSocket.CLOSED)
                 for (const event of ["open", "message", "error", "close"]) assert.equal(socket.listenerCount(event), 0)
@@ -328,14 +330,12 @@ try {
     guildId = sandbox.guildId
 
     stage = "sandbox_identity"
-    const { user: bot } = await verifySandboxIdentity(api, {
-        applicationId: sandbox.applicationId,
-        guildId,
+    botId = await sandboxBotId(api, {
+        ...sandbox,
         applicationPath: "/oauth2/applications/@me",
         concurrent: true,
     })
-    assert.match(bot.id, /^[1-9][0-9]*$/)
-    botId = bot.id
+    assert.match(botId, /^[1-9][0-9]*$/)
     const botMember = await api(`/guilds/${guildId}/members/${botId}`)
     assert.equal(botMember.user?.id, botId)
     report(stage, { clientSecretUsed: false, serverMutations: false })
@@ -358,7 +358,8 @@ try {
         stage = "session_saved_shutdown"
         await driver.close()
         assert.equal(client.state, "Closed")
-        probe.verifyClosed()
+        probe.assertValid()
+        probe.verifySocketsClosed()
         assert.equal(savedSessions.size, 1)
         const savedAt = savedSessions.get(0)?.savedAt
         assert.ok(Number.isSafeInteger(savedAt))
@@ -428,45 +429,56 @@ try {
         probe.verifyHealthy(cycleOffsetsMs.length + 1)
         report(stage, { cycles: cycleOffsetsMs.length, minimumElapsedMs: observationWindowMs })
     }
+    probe.assertValid()
 } catch (error) {
     console.log(JSON.stringify({ mode, check: stage, passed: false, ...safeFailure(error) }))
     process.exitCode = 1
 } finally {
-    let cleanupVerified = false
+    let lockFailed = false
     try {
         probe?.cancelDelays()
-        if (driver) await driver.close()
-        if (client) {
-            assert.equal(client.state, "Closed")
-            probe?.verifyClosed()
-            report("client_cleanup", { clientClosed: true, socketsClosed: true, listenersReleased: true })
+        const quiescent = await finalizeOwned({
+            writers: [driver && ["client_cleanup", () => driver.close()]],
+            checks: [
+                client && [
+                    "client_cleanup",
+                    () => {
+                        assert.equal(client.state, "Closed")
+                        probe?.verifySocketsClosed()
+                        report("client_cleanup", { clientClosed: true, socketsClosed: true, listenersReleased: true })
+                    },
+                ],
+                !client && probe && ["socket_verification", () => probe.verifySocketsClosed()],
+            ],
+            lock,
+            watchdog,
+            onFailure: (finalizer) => {
+                if (finalizer === "sandbox_lock") {
+                    lockFailed = true
+                    console.log(JSON.stringify({ mode, check: "sandbox_lock_cleanup", passed: false }))
+                } else {
+                    console.log(JSON.stringify({ mode, check: finalizer, passed: false, category: "cleanup" }))
+                }
+                process.exitCode = 1
+            },
+        })
+        if (lock !== undefined) {
+            if (quiescent && !lockFailed) report("sandbox_lock_released", { lockVerified: true })
+            else if (!quiescent)
+                console.log(
+                    JSON.stringify({
+                        mode,
+                        check: "sandbox_lock_retained",
+                        passed: false,
+                        reason: "cleanup_unverified",
+                    }),
+                )
         }
-        cleanupVerified = true
-    } catch {
-        console.log(JSON.stringify({ mode, check: "client_cleanup", passed: false, category: "cleanup" }))
-        process.exitCode = 1
     } finally {
         probe?.restore()
         if (connectionDiagnostics) {
             console.log(JSON.stringify({ mode, check: "gateway_diagnostics", ...connectionDiagnostics.snapshot() }))
             connectionDiagnostics.restore()
-        }
-        if (cleanupVerified) clearTimeout(watchdog)
-        if (lock !== undefined && cleanupVerified) {
-            if (lock.release()) report("sandbox_lock_released", { lockVerified: true })
-            else {
-                console.log(JSON.stringify({ mode, check: "sandbox_lock_cleanup", passed: false }))
-                process.exitCode = 1
-            }
-        } else if (lock !== undefined) {
-            console.log(
-                JSON.stringify({
-                    mode,
-                    check: "sandbox_lock_retained",
-                    passed: false,
-                    reason: "cleanup_unverified",
-                }),
-            )
         }
     }
 }

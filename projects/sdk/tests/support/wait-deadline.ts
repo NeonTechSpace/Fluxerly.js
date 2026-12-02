@@ -40,20 +40,25 @@ export function installWaitDeadline(): WaitDeadlineState {
     const { setTimeout, clearTimeout, setInterval, clearInterval } = globalThis
     const polls = new Set<Poll>()
 
-    // Vitest's poll logic, except for the deadline and the end with its test
+    // Vitest's poll logic, except for the deadline, progressive real-time backoff and the end with its test
     const wrappedWaitFor = (<T>(callback: () => T | Promise<T>, options: Parameters<typeof waitFor>[1] = {}) => {
         const resolved = typeof options === "number" ? { timeout: options } : options
         const test = TestRunner.getCurrentTest()
         if (resolved.timeout !== undefined || test === undefined) return waitFor(callback, resolved)
         const interval = resolved.interval ?? 50
+        const progressive = resolved.interval === undefined && !vi.isFakeTimers()
         return new Promise<T>((resolve, reject) => {
             let deadline: ReturnType<typeof setTimeout> | undefined
             let repeat: ReturnType<typeof setInterval> | undefined
+            let retry: ReturnType<typeof setTimeout> | undefined
             let failure: { readonly error: unknown } | undefined
             let checking = false
             let rejected = false
+            let stopped = false
             const stop = () => {
+                stopped = true
                 clearTimeout(deadline)
+                clearTimeout(retry)
                 clearInterval(repeat)
             }
             // A failed poll stays tracked until its test's finished hook has read the failure, because its deadline can
@@ -103,7 +108,21 @@ export function installWaitDeadline(): WaitDeadlineState {
             if (check()) return
             polls.add(poll)
             deadline = setTimeout(fail, test.timeout)
-            repeat = setInterval(check, interval)
+            if (progressive) {
+                let delay = 1
+                const schedule = () => {
+                    if (stopped) return
+                    retry = setTimeout(() => {
+                        retry = undefined
+                        if (stopped || check()) return
+                        delay = Math.min(delay * 2, 50)
+                        schedule()
+                    }, delay)
+                }
+                schedule()
+            } else {
+                repeat = setInterval(check, interval)
+            }
         })
     }) as typeof vi.waitFor
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react"
-import { MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react"
+import { MagnifyingGlassIcon, XIcon } from "../lib/icons"
 import { answer as answerQuery, pagefindOptions, searchable, warmIndex, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchWords } from "../lib/docs-search"
 import { composing, EnterIntent } from "../lib/search-enter"
 

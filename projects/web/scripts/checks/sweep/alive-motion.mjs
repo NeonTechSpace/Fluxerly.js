@@ -104,9 +104,8 @@ function pageInteractionTasks(ctx, screen) {
         // The header goes after one scroll down, on any kind of page, and comes back on the way up
         ...["/", "/commands/", "/docs/commands/"].map((route) => ({
             priority: 175,
-            webgl: route === "/",
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive", { webgl: route === "/" })
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.mouse.move(screen.width / 2, screen.height / 2)
@@ -135,9 +134,8 @@ function pageInteractionTasks(ctx, screen) {
         // The focus a click leaves on the motion switch lets the header go. Keyboard focus keeps it
         {
             priority: 180,
-            webgl: true,
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     const header = page.locator(".site-header")
@@ -322,9 +320,8 @@ function pageInteractionTasks(ctx, screen) {
         // With every picture still on its way the hero already has its words, its install row and the conductor's preview
         {
             priority: 170,
-            webgl: true,
             run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
+                const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await context.route(/\.(webp|png|jpg)(\?|$)/, () => {})
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "domcontentloaded" })

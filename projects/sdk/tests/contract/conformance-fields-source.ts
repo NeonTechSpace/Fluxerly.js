@@ -4,14 +4,19 @@ import {
     NodeBuilderFlags,
     SignatureKind,
     SymbolFlags,
+    type IndexInfo,
+    type NodeHandle,
     type Project,
+    type Signature,
     type Symbol as TypeScriptSymbol,
     type Type,
-    type NodeHandle,
+    type TypeParameter,
+    type TypeReference,
 } from "typescript/unstable/sync"
 import { isTypeReferenceNode, type ModifiersBase, type Node } from "typescript/unstable/ast"
 
 const displayFlags = NodeBuilderFlags.NoTruncation
+const batchChunkSize = 1024
 const compareText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0)
 
 /** Exported client types whose members, and whose namespace-object members, form the public operation surface */
@@ -95,55 +100,250 @@ function exportedSymbols(project: Project, entrypoint: "src/index.ts" | "src/eff
     return new Map(project.checker.getExportsOfModule(module).map((symbol) => [symbol.name, symbol]))
 }
 
-function resolvedSymbol(project: Project, symbol: TypeScriptSymbol): TypeScriptSymbol {
-    return symbol.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol
-}
-
 const isSdkSourcePath = (path: string): boolean => /\/projects\/sdk\/src\//i.test(path)
 
 // Well-known symbol members such as Symbol.asyncDispose are local lifetime hooks, not data fields, and their
 // compiler-assigned names are not stable between runs
 const isDataProperty = (property: TypeScriptSymbol): boolean => !property.name.startsWith("__@")
 
-// Private and protected class members are implementation state that callers cannot read, not public fields
-const isPublicDataProperty = (project: Project, property: TypeScriptSymbol): boolean =>
-    isDataProperty(property) &&
-    !property.declarations.some(
-        (declaration) =>
-            (((declaration.resolve(project) as Partial<ModifiersBase> | undefined)?.modifierFlags ??
-                ModifierFlags.None) &
-                (ModifierFlags.Private | ModifierFlags.Protected)) !==
-            0,
-    )
-
 const isSdkDeclared = (symbol: TypeScriptSymbol): boolean =>
     symbol.declarations.some((declaration) => isSdkSourcePath(String(declaration.path)))
 
+/** Per-project memoization and batching over TypeScript's sync IPC checker, shared across both entry points */
+class CheckerCache {
+    readonly #project: Project
+    readonly #aliasedSymbols = new Map<number, TypeScriptSymbol>()
+    readonly #declaredTypes = new Map<number, Type>()
+    readonly #symbolTypes = new Map<number, Type | undefined>()
+    readonly #typeStrings = new Map<number, string>()
+    readonly #propertiesOfType = new Map<number, readonly TypeScriptSymbol[]>()
+    readonly #publicDataProperty = new Map<number, boolean>()
+    readonly #indexInfos = new Map<number, readonly IndexInfo[]>()
+    readonly #callSignatures = new Map<number, readonly Signature[]>()
+    readonly #constructSignatures = new Map<number, readonly Signature[]>()
+    readonly #returnTypes = new Map<number, Type | undefined>()
+    readonly #typeParamConstraints = new Map<number, Type | undefined>()
+    readonly #typeArguments = new Map<number, readonly Type[]>()
+    readonly #annotationTypes = new Map<string, readonly Type[]>()
+
+    constructor(project: Project) {
+        this.#project = project
+    }
+
+    resolvedSymbol(symbol: TypeScriptSymbol): TypeScriptSymbol {
+        if (!(symbol.flags & SymbolFlags.Alias)) return symbol
+        let resolved = this.#aliasedSymbols.get(symbol.id)
+        if (resolved === undefined) {
+            resolved = this.#project.checker.getAliasedSymbol(symbol)
+            this.#aliasedSymbols.set(symbol.id, resolved)
+        }
+        return resolved
+    }
+
+    declaredType(exported: TypeScriptSymbol): Type {
+        const resolved = this.resolvedSymbol(exported)
+        let declared = this.#declaredTypes.get(resolved.id)
+        if (declared === undefined) {
+            declared = this.#project.checker.getDeclaredTypeOfSymbol(resolved)
+            this.#declaredTypes.set(resolved.id, declared)
+        }
+        return declared
+    }
+
+    declaredVariants(exported: TypeScriptSymbol): readonly Type[] {
+        const declared = this.declaredType(exported)
+        return declared.isUnionType() ? declared.getTypes() : [declared]
+    }
+
+    typeString(type: Type): string {
+        let displayed = this.#typeStrings.get(type.id)
+        if (displayed === undefined) {
+            displayed = this.#project.checker.typeToString(type, undefined, displayFlags)
+            this.#typeStrings.set(type.id, displayed)
+        }
+        return displayed
+    }
+
+    propertiesOfType(type: Type): readonly TypeScriptSymbol[] {
+        let properties = this.#propertiesOfType.get(type.id)
+        if (properties === undefined) {
+            properties = this.#project.checker.getPropertiesOfType(type)
+            this.#propertiesOfType.set(type.id, properties)
+        }
+        return properties
+    }
+
+    // Private and protected class members are implementation state that callers cannot read, not public fields
+    isPublicDataProperty(property: TypeScriptSymbol): boolean {
+        const cached = this.#publicDataProperty.get(property.id)
+        if (cached !== undefined) return cached
+        const result =
+            isDataProperty(property) &&
+            !property.declarations.some(
+                (declaration) =>
+                    (((declaration.resolve(this.#project) as Partial<ModifiersBase> | undefined)?.modifierFlags ??
+                        ModifierFlags.None) &
+                        (ModifierFlags.Private | ModifierFlags.Protected)) !==
+                    0,
+            )
+        this.#publicDataProperty.set(property.id, result)
+        return result
+    }
+
+    typesOfSymbols(symbols: readonly TypeScriptSymbol[]): (Type | undefined)[] {
+        if (symbols.length === 0) return []
+        const uncached: TypeScriptSymbol[] = []
+        const seen = new Set<number>()
+        for (const symbol of symbols) {
+            if (!this.#symbolTypes.has(symbol.id) && !seen.has(symbol.id)) {
+                seen.add(symbol.id)
+                uncached.push(symbol)
+            }
+        }
+        for (let offset = 0; offset < uncached.length; offset += batchChunkSize) {
+            const batch = uncached.slice(offset, offset + batchChunkSize)
+            const types = this.#project.checker.getTypeOfSymbol(batch)
+            for (let index = 0; index < batch.length; index += 1) {
+                this.#symbolTypes.set(batch[index]!.id, types[index])
+            }
+        }
+        return symbols.map((symbol) => this.#symbolTypes.get(symbol.id))
+    }
+
+    typeOfSymbol(symbol: TypeScriptSymbol): Type | undefined {
+        if (this.#symbolTypes.has(symbol.id)) return this.#symbolTypes.get(symbol.id)
+        const type = this.#project.checker.getTypeOfSymbol(symbol)
+        this.#symbolTypes.set(symbol.id, type)
+        return type
+    }
+
+    indexInfosOfType(type: Type): readonly IndexInfo[] {
+        let infos = this.#indexInfos.get(type.id)
+        if (infos === undefined) {
+            infos = this.#project.checker.getIndexInfosOfType(type)
+            this.#indexInfos.set(type.id, infos)
+        }
+        return infos
+    }
+
+    signaturesOfType(type: Type, kind: SignatureKind): readonly Signature[] {
+        const table = kind === SignatureKind.Call ? this.#callSignatures : this.#constructSignatures
+        let signatures = table.get(type.id)
+        if (signatures === undefined) {
+            signatures = this.#project.checker.getSignaturesOfType(type, kind)
+            table.set(type.id, signatures)
+        }
+        return signatures
+    }
+
+    returnTypeOfSignature(signature: Signature): Type | undefined {
+        if (this.#returnTypes.has(signature.id)) return this.#returnTypes.get(signature.id)
+        const returned = this.#project.checker.getReturnTypeOfSignature(signature)
+        this.#returnTypes.set(signature.id, returned)
+        return returned
+    }
+
+    constraintOfTypeParameter(parameter: TypeParameter): Type | undefined {
+        if (this.#typeParamConstraints.has(parameter.id)) return this.#typeParamConstraints.get(parameter.id)
+        const constraint = this.#project.checker.getConstraintOfTypeParameter(parameter)
+        this.#typeParamConstraints.set(parameter.id, constraint)
+        return constraint
+    }
+
+    typeArguments(type: TypeReference): readonly Type[] {
+        let args = this.#typeArguments.get(type.id)
+        if (args === undefined) {
+            args = this.#project.checker.getTypeArguments(type)
+            this.#typeArguments.set(type.id, args)
+        }
+        return args
+    }
+
+    // The checker flattens a union alias written inside another union, or widened by an optional marker, into its
+    // members, so the resolved type alone loses names such as AuditLogChangeValue in `newValue?: AuditLogChangeValue`.
+    // Each type reference in an SDK declaration's own annotation is resolved in a single batch per traversal step
+    annotationReferenceTypes(declarations: readonly (NodeHandle | undefined)[]): readonly Type[] {
+        const keys: string[] = []
+        const uncachedSlices: { readonly key: string; readonly start: number; readonly count: number }[] = []
+        const nodesToQuery: Node[] = []
+        const seenUncached = new Set<string>()
+        for (const declaration of declarations) {
+            if (declaration === undefined || !isSdkSourcePath(String(declaration.path))) continue
+            const key = `${declaration.path}:${declaration.index}`
+            keys.push(key)
+            if (this.#annotationTypes.has(key) || seenUncached.has(key)) continue
+            seenUncached.add(key)
+            const annotation = (declaration.resolve(this.#project) as { readonly type?: Node } | undefined)?.type
+            if (annotation === undefined) {
+                this.#annotationTypes.set(key, [])
+                continue
+            }
+            const start = nodesToQuery.length
+            const collect = (node: Node): void => {
+                if (isTypeReferenceNode(node)) nodesToQuery.push(node)
+                node.forEachChild(collect)
+            }
+            collect(annotation)
+            const count = nodesToQuery.length - start
+            if (count === 0) this.#annotationTypes.set(key, [])
+            else uncachedSlices.push({ key, start, count })
+        }
+        if (nodesToQuery.length > 0) {
+            const queried: (Type | undefined)[] = new Array(nodesToQuery.length)
+            for (let offset = 0; offset < nodesToQuery.length; offset += batchChunkSize) {
+                const batch = nodesToQuery.slice(offset, offset + batchChunkSize)
+                const batchTypes = this.#project.checker.getTypeAtLocation(batch)
+                for (let index = 0; index < batch.length; index += 1) queried[offset + index] = batchTypes[index]
+            }
+            for (const slice of uncachedSlices) {
+                const types: Type[] = []
+                for (let offset = 0; offset < slice.count; offset += 1) {
+                    const resolved = queried[slice.start + offset]
+                    if (resolved !== undefined) types.push(resolved)
+                }
+                this.#annotationTypes.set(slice.key, types)
+            }
+        }
+        const collected: Type[] = []
+        for (const key of keys) {
+            const types = this.#annotationTypes.get(key)
+            if (types !== undefined) for (const type of types) collected.push(type)
+        }
+        return collected
+    }
+}
+
 /** The SDK-declared data properties of an exported type's declared type, grouped by name across union variants */
-function sdkProperties(project: Project, variants: readonly Type[]) {
+function sdkProperties(cache: CheckerCache, variants: readonly Type[]) {
     const byName = new Map<string, TypeScriptSymbol[]>()
     for (const variant of variants)
-        for (const property of project.checker.getPropertiesOfType(variant))
-            if (isPublicDataProperty(project, property))
-                byName.set(property.name, [...(byName.get(property.name) ?? []), property])
+        for (const property of cache.propertiesOfType(variant))
+            if (cache.isPublicDataProperty(property)) {
+                let list = byName.get(property.name)
+                if (list === undefined) {
+                    list = []
+                    byName.set(property.name, list)
+                }
+                list.push(property)
+            }
     return [...byName]
         .filter(([, properties]) => properties.some(isSdkDeclared))
         .sort(([left], [right]) => compareText(left, right))
 }
 
-function declaredVariants(project: Project, exported: TypeScriptSymbol): readonly Type[] {
-    const type = project.checker.getDeclaredTypeOfSymbol(resolvedSymbol(project, exported))
-    return type.isUnionType() ? type.getTypes() : [type]
-}
-
-function objectSchema(project: Project, name: string, exported: TypeScriptSymbol): PublicObjectSchema | undefined {
-    const declared = project.checker.getDeclaredTypeOfSymbol(resolvedSymbol(project, exported))
-    const variants = declaredVariants(project, exported)
-    const fields = sdkProperties(project, variants).map(([propertyName, properties]) => {
+function objectSchema(
+    cache: CheckerCache,
+    name: string,
+    exported: TypeScriptSymbol,
+    groupedProperties: readonly [string, TypeScriptSymbol[]][],
+): PublicObjectSchema | undefined {
+    const declared = cache.declaredType(exported)
+    const variants = declared.isUnionType() ? declared.getTypes() : [declared]
+    const fields = groupedProperties.map(([propertyName, properties]) => {
         const displayedTypes = properties.flatMap((property) => {
-            const propertyType = project.checker.getTypeOfSymbol(property)
+            const propertyType = cache.typeOfSymbol(property)
             if (propertyType === undefined) throw new Error(`${name}.${propertyName} has no type`)
-            return splitTopLevel(project.checker.typeToString(propertyType, undefined, displayFlags), "|")
+            return splitTopLevel(cache.typeString(propertyType), "|")
         })
         if (properties.length < variants.length) displayedTypes.push("undefined")
         const fieldType = [...new Set(displayedTypes)].sort(compareText).join(" | ")
@@ -163,7 +363,7 @@ function objectSchema(project: Project, name: string, exported: TypeScriptSymbol
             declared.isUnionType()
                 ? declared
                       .getTypes()
-                      .map((variant) => project.checker.typeToString(variant, undefined, displayFlags))
+                      .map((variant) => cache.typeString(variant))
                       .sort(compareText)
                 : [],
         ),
@@ -178,10 +378,10 @@ function objectSchema(project: Project, name: string, exported: TypeScriptSymbol
  * SDK-declared properties. External library types such as Promise or Effect are walked only through their type
  * arguments. Visited type ids and collected names guard against cycles
  */
-function reachableExportedTypes(project: Project, exports: ReadonlyMap<string, TypeScriptSymbol>) {
+function reachableExportedTypes(cache: CheckerCache, exports: ReadonlyMap<string, TypeScriptSymbol>) {
     const exportNames = new Map<number, string>()
     for (const name of [...exports.keys()].sort(compareText)) {
-        const symbol = resolvedSymbol(project, exports.get(name)!)
+        const symbol = cache.resolvedSymbol(exports.get(name)!)
         if (!exportNames.has(symbol.id)) exportNames.set(symbol.id, name)
     }
     const exportName = (type: Type): string | undefined => {
@@ -197,51 +397,44 @@ function reachableExportedTypes(project: Project, exports: ReadonlyMap<string, T
     const visit = (type: Type | undefined): void => {
         if (type !== undefined) pending.push(type)
     }
-    // The checker flattens a union alias written inside another union, or widened by an optional marker, into its
-    // members, so the resolved type alone loses names such as AuditLogChangeValue in `newValue?: AuditLogChangeValue`.
-    // Each type reference in an SDK declaration's own annotation is resolved separately to keep those aliases
-    const visitAnnotation = (declaration: NodeHandle | undefined): void => {
-        if (declaration === undefined || !isSdkSourcePath(String(declaration.path))) return
-        const annotation = (declaration.resolve(project) as { readonly type?: Node } | undefined)?.type
-        if (annotation === undefined) return
-        const references: Node[] = []
-        const collect = (node: Node): void => {
-            if (isTypeReferenceNode(node)) references.push(node)
-            node.forEachChild(collect)
-        }
-        collect(annotation)
-        if (references.length > 0) for (const type of project.checker.getTypeAtLocation(references)) visit(type)
-    }
-    const visitSymbol = (symbol: TypeScriptSymbol): void => {
-        visit(project.checker.getTypeOfSymbol(symbol))
-        for (const declaration of symbol.declarations) visitAnnotation(declaration)
+    const visitSymbols = (symbols: readonly TypeScriptSymbol[]): void => {
+        if (symbols.length === 0) return
+        for (const type of cache.typesOfSymbols(symbols)) visit(type)
+        const declarations: NodeHandle[] = []
+        for (const symbol of symbols) for (const declaration of symbol.declarations) declarations.push(declaration)
+        for (const type of cache.annotationReferenceTypes(declarations)) visit(type)
     }
     const visitSignatures = (type: Type): void => {
+        const parameters: TypeScriptSymbol[] = []
+        const signatureDeclarations: (NodeHandle | undefined)[] = []
         for (const kind of [SignatureKind.Call, SignatureKind.Construct])
-            for (const signature of project.checker.getSignaturesOfType(type, kind)) {
-                for (const parameter of signature.getTypeParameters())
-                    visit(project.checker.getConstraintOfTypeParameter(parameter))
-                for (const parameter of signature.getParameters()) visitSymbol(parameter)
-                visit(project.checker.getReturnTypeOfSignature(signature))
-                visitAnnotation(signature.declaration)
+            for (const signature of cache.signaturesOfType(type, kind)) {
+                for (const parameter of signature.getTypeParameters()) visit(cache.constraintOfTypeParameter(parameter))
+                for (const parameter of signature.getParameters()) parameters.push(parameter)
+                visit(cache.returnTypeOfSignature(signature))
+                signatureDeclarations.push(signature.declaration)
             }
+        visitSymbols(parameters)
+        for (const type of cache.annotationReferenceTypes(signatureDeclarations)) visit(type)
     }
     const visitStructure = (type: Type, properties: readonly TypeScriptSymbol[]): void => {
-        for (const property of properties) visitSymbol(property)
-        for (const index of project.checker.getIndexInfosOfType(type)) visit(index.valueType)
+        visitSymbols(properties)
+        for (const index of cache.indexInfosOfType(type)) visit(index.valueType)
         visitSignatures(type)
     }
     const expand = (name: string): void => {
         if (names.has(name)) return
         names.add(name)
-        const variants = declaredVariants(project, exports.get(name)!)
+        const variants = cache.declaredVariants(exports.get(name)!)
         for (const variant of variants) {
             if (variants.length > 1) visit(variant)
-            for (const index of project.checker.getIndexInfosOfType(variant)) visit(index.valueType)
+            for (const index of cache.indexInfosOfType(variant)) visit(index.valueType)
             visitSignatures(variant)
         }
-        for (const [, properties] of sdkProperties(project, variants))
-            for (const property of properties) visitSymbol(property)
+        const allProperties: TypeScriptSymbol[] = []
+        for (const [, properties] of sdkProperties(cache, variants))
+            for (const property of properties) allProperties.push(property)
+        visitSymbols(allProperties)
     }
     const drain = (): void => {
         while (pending.length > 0) {
@@ -257,7 +450,7 @@ function reachableExportedTypes(project: Project, exports: ReadonlyMap<string, T
                 continue
             }
             if (type.isTypeParameter()) {
-                visit(project.checker.getConstraintOfTypeParameter(type))
+                visit(cache.constraintOfTypeParameter(type))
                 continue
             }
             if (type.isIndexedAccessType()) {
@@ -283,21 +476,19 @@ function reachableExportedTypes(project: Project, exports: ReadonlyMap<string, T
                 visit(type.getBaseType())
                 continue
             }
-            if (type.isTypeReference()) for (const argument of project.checker.getTypeArguments(type)) visit(argument)
+            if (type.isTypeReference()) for (const argument of cache.typeArguments(type)) visit(argument)
             if (name !== undefined || !type.isObjectType()) continue
             const symbol = type.getSymbol()
             if (symbol === undefined || symbol.name.startsWith("__") || isSdkDeclared(symbol))
                 visitStructure(
                     type,
-                    project.checker
-                        .getPropertiesOfType(type)
-                        .filter((property) => isPublicDataProperty(project, property)),
+                    cache.propertiesOfType(type).filter((property) => cache.isPublicDataProperty(property)),
                 )
         }
     }
     return {
-        visit: (symbol: TypeScriptSymbol): void => {
-            visitSymbol(symbol)
+        visitAll: (symbols: readonly TypeScriptSymbol[]): void => {
+            visitSymbols(symbols)
             drain()
         },
         names: (): readonly string[] => [...names].sort(compareText),
@@ -309,7 +500,7 @@ function reachableExportedTypes(project: Project, exports: ReadonlyMap<string, T
  * its owner type, such as Messages.fetch. Any other member is recorded with its displayed type, and a member typed by
  * an exported interface is walked as a namespace object
  */
-function publicClientMembers(project: Project, exports: ReadonlyMap<string, TypeScriptSymbol>) {
+function publicClientMembers(cache: CheckerCache, exports: ReadonlyMap<string, TypeScriptSymbol>) {
     const operations = new Map<string, { readonly signature: string; readonly symbol: TypeScriptSymbol }>()
     const members: {
         readonly key: string
@@ -325,14 +516,16 @@ function publicClientMembers(project: Project, exports: ReadonlyMap<string, Type
         visited.add(owner)
         const exported = exports.get(owner)
         if (exported === undefined) throw new Error(`${owner} is not exported`)
-        const ownerType = project.checker.getDeclaredTypeOfSymbol(resolvedSymbol(project, exported))
-        for (const member of project.checker.getPropertiesOfType(ownerType)) {
-            if (!isPublicDataProperty(project, member)) continue
+        const ownerType = cache.declaredType(exported)
+        const publicMembers = cache.propertiesOfType(ownerType).filter((member) => cache.isPublicDataProperty(member))
+        const memberTypes = cache.typesOfSymbols(publicMembers)
+        for (let index = 0; index < publicMembers.length; index += 1) {
+            const member = publicMembers[index]!
             const key = `${owner}.${member.name}`
-            const memberType = project.checker.getTypeOfSymbol(member)
+            const memberType = memberTypes[index]
             if (memberType === undefined) throw new Error(`${key} has no type`)
-            const display = project.checker.typeToString(memberType, undefined, displayFlags)
-            if (project.checker.getSignaturesOfType(memberType, SignatureKind.Call).length > 0) {
+            const display = cache.typeString(memberType)
+            if (cache.signaturesOfType(memberType, SignatureKind.Call).length > 0) {
                 operations.set(key, { signature: display, symbol: member })
                 continue
             }
@@ -359,9 +552,10 @@ export function publicFieldInventories(): PublicFieldInventories {
         const snapshot = api.updateSnapshot({ openProjects: ["tsconfig.json"] })
         const project = snapshot.getProjects().find((candidate) => candidate.configFileName.endsWith("/tsconfig.json"))
         if (project === undefined) throw new Error("TypeScript project was not loaded")
+        const cache = new CheckerCache(project)
         publicFieldInventoryCache = Object.freeze({
-            default: entrypointInventory(project, "src/index.ts"),
-            native: entrypointInventory(project, "src/effect.ts"),
+            default: entrypointInventory(project, cache, "src/index.ts"),
+            native: entrypointInventory(project, cache, "src/effect.ts"),
         })
         return publicFieldInventoryCache
     } finally {
@@ -369,21 +563,37 @@ export function publicFieldInventories(): PublicFieldInventories {
     }
 }
 
-function entrypointInventory(project: Project, entrypoint: "src/index.ts" | "src/effect.ts"): PublicFieldInventory {
+function entrypointInventory(
+    project: Project,
+    cache: CheckerCache,
+    entrypoint: "src/index.ts" | "src/effect.ts",
+): PublicFieldInventory {
     const exports = exportedSymbols(project, entrypoint)
-    const clientMembers = publicClientMembers(project, exports)
-    const walker = reachableExportedTypes(project, exports)
+    const clientMembers = publicClientMembers(cache, exports)
+    const walker = reachableExportedTypes(cache, exports)
     const operations: Record<string, PublicOperationSchema> = {}
+    const rootSymbols: TypeScriptSymbol[] = []
     for (const [key, { signature, symbol }] of clientMembers.operations) {
         operations[key] = Object.freeze({ key, signature })
-        walker.visit(symbol)
+        rootSymbols.push(symbol)
     }
     // Local state values such as Client.state are public shapes too. Namespace objects are covered by their operations
-    for (const member of clientMembers.members) if (member.namespace === undefined) walker.visit(member.symbol)
+    for (const member of clientMembers.members) if (member.namespace === undefined) rootSymbols.push(member.symbol)
+    walker.visitAll(rootSymbols)
+
+    const reachableNames = walker.names()
+    const groupedByName = new Map<string, [string, TypeScriptSymbol[]][]>()
+    const propertiesToWarm: TypeScriptSymbol[] = []
+    for (const name of reachableNames) {
+        const grouped = sdkProperties(cache, cache.declaredVariants(exports.get(name)!))
+        groupedByName.set(name, grouped)
+        for (const [, properties] of grouped) for (const property of properties) propertiesToWarm.push(property)
+    }
+    cache.typesOfSymbols(propertiesToWarm)
 
     const objects: Record<string, PublicObjectSchema> = {}
-    for (const name of walker.names()) {
-        const schema = objectSchema(project, name, exports.get(name)!)
+    for (const name of reachableNames) {
+        const schema = objectSchema(cache, name, exports.get(name)!, groupedByName.get(name)!)
         if (schema !== undefined) objects[name] = schema
     }
     return Object.freeze({

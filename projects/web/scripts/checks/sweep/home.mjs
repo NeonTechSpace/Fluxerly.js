@@ -439,13 +439,21 @@ export function registerHomeParts(ctx) {
     })
 
     part("scroll", ["/", "/commands/"], async (pages) => {
-        // Scrolling a whole page in motion is slow, and icons pass the words the same way on neighboring sizes, so a spread will do
+        // Scrolling a whole page in motion is slow, and icons pass the words the same way on neighboring sizes, so a spread will do.
+        // Group wide screens by (touch, dpr) into balanced chunks so one context serves each chunk per route instead of reopening 24+ contexts
         const wide = sizes.filter((screen) => screen.width >= 900).filter((screen, index) => quick || index % 3 === 0)
-        const jobs = wide
-            .flatMap((screen) => pages.filter(covers).map((route) => ({ screen, route })))
-            .sort((a, b) => screenPixelArea(b.screen) - screenPixelArea(a.screen))
-        await inParallel(jobs, async ({ screen, route }) => {
-            const { context, page } = await openPage(screen, "immersive", { webgl: false, blankImages: true })
+        const chunks = chunkScreens(wide, 5)
+        const jobs = chunks
+            .flatMap((chunk) =>
+                pages.filter(covers).map((route) => ({
+                    chunk,
+                    route,
+                    area: chunk.reduce((sum, screen) => sum + screenPixelArea(screen), 0),
+                })),
+            )
+            .sort((a, b) => b.area - a.area)
+        await inParallel(jobs, async ({ chunk, route }) => {
+            const { context, page } = await openPage(chunk[0], "immersive", { webgl: false, blankImages: true })
             try {
                 await page.addInitScript(watchLine)
                 await page.goto(ctx.site.url + route, { waitUntil: "load" })
@@ -458,35 +466,42 @@ export function registerHomeParts(ctx) {
                     null,
                     { timeout: 30000 },
                 )
-                await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
-                await frames(page)
-                const problems = await page.evaluate(async () => {
-                    const list = new Set()
-                    document.documentElement.style.scrollBehavior = "auto"
-                    const figures = [...document.querySelectorAll("section figure.companion")]
-                    for (let y = 0; y < document.documentElement.scrollHeight; y += Math.round(innerHeight / 2)) {
-                        window.scrollTo(0, y)
-                        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-                        for (const figure of figures) {
-                            const image = figure.querySelector("img").getBoundingClientRect()
-                            if (image.bottom < 0 || image.top > innerHeight || image.width === 0) continue
-                            for (const text of figure.closest("section").querySelectorAll("h1,h2,h3,p,li")) {
-                                if (figure.contains(text)) continue
-                                const range = document.createRange()
-                                range.selectNodeContents(text)
-                                const hit = [...range.getClientRects()].some(
-                                    (line) =>
-                                        line.width > 2 &&
-                                        Math.min(image.right, line.right) - Math.max(image.left, line.left) > 6 &&
-                                        Math.min(image.bottom, line.bottom) - Math.max(image.top, line.top) > 6,
-                                )
-                                if (hit) list.add(`icon over text while scrolling: ${figure.closest("section").id}`)
+                for (let screenIndex = 0; screenIndex < chunk.length; screenIndex++) {
+                    const screen = chunk[screenIndex]
+                    if (screenIndex > 0) {
+                        await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: "instant" }))
+                        await page.setViewportSize({ width: screen.width, height: screen.height })
+                    }
+                    await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
+                    await frames(page)
+                    const problems = await page.evaluate(async () => {
+                        const list = new Set()
+                        document.documentElement.style.scrollBehavior = "auto"
+                        const figures = [...document.querySelectorAll("section figure.companion")]
+                        for (let y = 0; y < document.documentElement.scrollHeight; y += Math.round(innerHeight / 2)) {
+                            window.scrollTo(0, y)
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                            for (const figure of figures) {
+                                const image = figure.querySelector("img").getBoundingClientRect()
+                                if (image.bottom < 0 || image.top > innerHeight || image.width === 0) continue
+                                for (const text of figure.closest("section").querySelectorAll("h1,h2,h3,p,li")) {
+                                    if (figure.contains(text)) continue
+                                    const range = document.createRange()
+                                    range.selectNodeContents(text)
+                                    const hit = [...range.getClientRects()].some(
+                                        (line) =>
+                                            line.width > 2 &&
+                                            Math.min(image.right, line.right) - Math.max(image.left, line.left) > 6 &&
+                                            Math.min(image.bottom, line.bottom) - Math.max(image.top, line.top) > 6,
+                                    )
+                                    if (hit) list.add(`icon over text while scrolling: ${figure.closest("section").id}`)
+                                }
                             }
                         }
-                    }
-                    return [...list]
-                })
-                for (const problem of problems) report(problem, `${screen.name} ${route}`)
+                        return [...list]
+                    })
+                    for (const problem of problems) report(problem, `${screen.name} ${route}`)
+                }
             } finally {
                 await context.close()
             }

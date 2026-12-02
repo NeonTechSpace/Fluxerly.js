@@ -15,7 +15,19 @@ import { ExpiryQueue } from "../../../src/internal/expiry-queue.js"
 import { GuildCache, type ResourceGuard, type ResourceKind } from "../../../src/internal/guild-cache.js"
 import { UserCache, type UserCacheGuard } from "../../../src/internal/user-cache.js"
 
-const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? 1) >>> 0
+const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? process.env.FLUXERLY_FUZZ_SEED ?? 1) >>> 0
+
+function fuzzIterations(fallback: number, cap: number): number {
+    const raw = process.env.FLUXERLY_FUZZ_ITERATIONS
+    if (raw === undefined || raw === "") return fallback
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < 1)
+        throw new Error("FLUXERLY_FUZZ_ITERATIONS must be a positive integer")
+    return Math.min(parsed, cap)
+}
+
+const cacheTrials = fuzzIterations(15, 250)
+const expiryTrials = fuzzIterations(10, 250)
 
 function prng(seed: number) {
     let state = seed >>> 0
@@ -131,7 +143,7 @@ test("MessageCache maintains linearizability, exact byte accounting and bounds u
     const maxEntries = 5
     const maxBytes = 1_500
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < cacheTrials; trial++) {
         const seed = (baseSeed + trial * 97) >>> 0
         const rng = prng(seed)
         let now = 1_000
@@ -254,7 +266,7 @@ test("GuildCache maintains linearizability, exact byte accounting and bounds und
     const maxEntries = 4
     const maxBytes = 1_200
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < cacheTrials; trial++) {
         const seed = (baseSeed + 1_000 + trial * 131) >>> 0
         const rng = prng(seed)
         let now = 500
@@ -386,7 +398,7 @@ test("ChannelCache maintains linearizability, exact byte accounting and bounds u
     const maxEntries = 4
     const maxBytes = 1_400
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < cacheTrials; trial++) {
         const seed = (baseSeed + 2_000 + trial * 173) >>> 0
         const rng = prng(seed)
         let now = 200
@@ -469,7 +481,7 @@ test("UserCache maintains linearizability, exact byte accounting and bounds unde
     const maxEntries = 4
     const maxBytes = 1_400
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < cacheTrials; trial++) {
         const seed = (baseSeed + 3_000 + trial * 199) >>> 0
         const rng = prng(seed)
         let now = 300
@@ -562,7 +574,7 @@ test("ExpiryQueue stays bounded under churn and purges live entries in exact dea
     type Item = { readonly id: string; readonly expires: number }
     const keys = Array.from({ length: 20 }, (_, index) => `k${index}`)
 
-    for (let trial = 0; trial < 10; trial++) {
+    for (let trial = 0; trial < expiryTrials; trial++) {
         const seed = (baseSeed + 4_000 + trial * 211) >>> 0
         const rng = prng(seed)
         const live = new Map<string, Item>()

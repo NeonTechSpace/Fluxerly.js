@@ -1,6 +1,6 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
 import { memo, type ReactNode } from "react"
-import { TerminalWindowIcon } from "@phosphor-icons/react"
+import { TerminalWindowIcon } from "../lib/icons"
 import type {
     SandboxEmbed,
     SandboxErrorPayload,

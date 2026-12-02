@@ -113,12 +113,12 @@ async function observeGateway(guildId) {
     const state = (socket) => {
         let entry = sockets.get(socket)
         if (!entry) {
-            assert.ok(sockets.size < 2)
+            entry = { ready: 0, resumed: 0, selected: 0, cleared: 0 }
+            sockets.set(socket, entry)
+            assert.ok(sockets.size <= 2)
             const url = new URL(socket.url)
             assert.equal(url.protocol, "wss:")
             assert.equal(url.host, "gateway.fluxer.com")
-            entry = { ready: 0, resumed: 0, selected: 0, cleared: 0 }
-            sockets.set(socket, entry)
         }
         return entry
     }
@@ -139,6 +139,7 @@ async function observeGateway(guildId) {
     }
     WebSocket.prototype.send = function (data, ...args) {
         try {
+            const entry = state(this)
             const packet = JSON.parse(data.toString())
             if (packet.op === 14) {
                 assert.ok(Buffer.byteLength(data.toString()) <= 16_384)
@@ -146,7 +147,6 @@ async function observeGateway(guildId) {
                 assert.deepEqual(Object.keys(selections), [guildId])
                 const ids = selections[guildId].members
                 assert.ok(Array.isArray(ids))
-                const entry = state(this)
                 if (ids.length === 0) entry.cleared++
                 else {
                     assert.deepEqual(ids, [targetId])
@@ -166,6 +166,9 @@ async function observeGateway(guildId) {
         get entries() {
             return [...sockets.values()]
         },
+        assertValid() {
+            assert.ok(!invalid)
+        },
         interrupt() {
             assert.equal(sockets.size, 1)
             const [socket, entry] = [...sockets][0]
@@ -175,12 +178,11 @@ async function observeGateway(guildId) {
             // Terminate only this process's observed SDK socket, not the host network or another client
             socket.terminate()
         },
-        verifyClosed() {
+        verifySocketsClosed() {
             for (const socket of sockets.keys()) {
                 assert.equal(socket.readyState, WebSocket.CLOSED)
                 for (const event of ["open", "message", "error", "close"]) assert.equal(socket.listenerCount(event), 0)
             }
-            assert.ok(!invalid)
         },
         restore() {
             if (emitDescriptor) Object.defineProperty(WebSocket.prototype, "emit", emitDescriptor)
@@ -278,6 +280,7 @@ try {
         await waitFor(() => latest === restoreStatus, 90_000)
         report("original_status_restored", { status: restoreStatus })
     }
+    probe.assertValid()
 } catch {
     // Do not print assertions, native causes, private payloads or credential-bearing errors
     console.error(JSON.stringify({ mode, check: stage, passed: false }))
@@ -304,10 +307,11 @@ try {
                     "sdk_cleanup",
                     () => {
                         assert.equal(driver.client.state, "Closed")
-                        probe.verifyClosed()
+                        probe.verifySocketsClosed()
                         report("sdk_and_sockets_closed")
                     },
                 ],
+                !driver && probe && ["socket_verification", () => probe.verifySocketsClosed()],
             ],
             lock,
             watchdog,

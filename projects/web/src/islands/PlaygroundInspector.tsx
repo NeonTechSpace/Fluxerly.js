@@ -1,6 +1,6 @@
 // Memoized Logs, REST and Gateway inspector panels for Playground
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { CaretDownIcon, CaretRightIcon, CheckIcon, CopyIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { CaretDownIcon, CaretRightIcon, CheckIcon, CopyIcon, WarningCircleIcon } from "../lib/icons"
 import type {
     SandboxConsoleEntry,
     SandboxLogEntry,

@@ -246,7 +246,7 @@ test("An older run's later attempt is not awaited, and two runs never wait for e
         waitMs: 30_000,
     })
     assert.equal(await newer.result, null)
-    assert.equal(newer.listed.length, 2)
+    assert.equal(newer.listed.length, 3)
 })
 
 test("An unfinished matching certificate is awaited and then reused instead of repeated", async () => {
@@ -405,4 +405,55 @@ test("The command line takes a closed scope and the outputs carry complete refer
         parent_run_url: "https://github.com/owner/repo/actions/runs/4",
     })
     assert.equal(outputs({ result: null, parent: null }).reused, "false")
+})
+
+test("Certificate reads use 4-way bounded concurrency and polling uses a 15-second cadence within the 40-minute deadline", async () => {
+    const runs = Array.from({ length: 12 }, (_, index) => run(index + 1))
+    let active = 0
+    let peak = 0
+    const started = performance.now()
+    const found = await findReusableCheck({
+        tree,
+        runId: 100,
+        runStartedAt: timestamp(100),
+        repository,
+        listRuns: async () => ({ workflow_runs: runs }),
+        readCertificate: async (entry) => {
+            active += 1
+            peak = Math.max(peak, active)
+            await new Promise((resolve) => setTimeout(resolve, 25))
+            active -= 1
+            return derive(entry)
+        },
+    })
+    const elapsedMs = performance.now() - started
+    assert.deepEqual(found, reference(12))
+    assert.equal(peak, 4)
+    assert.ok(
+        elapsedMs < 200,
+        `Expected 4-way concurrent certificate reads to finish well under serial 300ms, got ${elapsedMs}ms`,
+    )
+
+    const sleeps = []
+    let clock = 0
+    const timedOut = await findReusableCheck({
+        tree,
+        runId: 100,
+        runStartedAt: timestamp(100),
+        repository,
+        listRuns: async () => ({ workflow_runs: [run(8, { status: "in_progress", conclusion: null })] }),
+        readCertificate: async (entry) => derive(entry),
+        now: () => clock,
+        sleep: async (ms) => {
+            sleeps.push(ms)
+            clock += ms
+        },
+    })
+    assert.equal(timedOut, null)
+    assert.equal(sleeps[0], 15_000)
+    assert.ok(sleeps.every((ms) => ms === 15_000))
+    assert.equal(
+        sleeps.reduce((sum, value) => sum + value, 0),
+        40 * 60_000,
+    )
 })

@@ -1,15 +1,25 @@
 // Bundles the real @neontechspace/fluxerly SDK, createTestBot and Sucrase into one browser-ready runtime script
 // for the isolated playground iframe. Zero external CDNs, zero server functions and zero modifications to SDK source
+import { createHash } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
-import { buildPlaygroundTsAssets } from "./playground-ts-assets.mjs"
+import {
+    buildPlaygroundTsAssets,
+    hashFilesUnder,
+    readInstalledPackageVersion,
+    readPlaygroundDiskCache,
+    writePlaygroundDiskCache,
+} from "./playground-ts-assets.mjs"
 
 const webRoot = fileURLToPath(new URL("../", import.meta.url))
 const sdkRoot = resolve(webRoot, "../sdk")
-const shimsRoot = join(webRoot, "src/playground-runtime/shims")
-const entryFile = join(webRoot, "src/playground-runtime/entry.ts")
+const runtimeSrcDir = join(webRoot, "src/playground-runtime")
+const shimsRoot = join(runtimeSrcDir, "shims")
+const entryFile = join(runtimeSrcDir, "entry.ts")
+const runtimeScriptPath = fileURLToPath(import.meta.url)
+const webTsconfigPath = join(webRoot, "tsconfig.json")
 
 const shimMap = new Map([
     ["node:events", join(shimsRoot, "node-events.ts")],
@@ -61,8 +71,37 @@ function createShimPlugin(targetSdkRoot = sdkRoot) {
     }
 }
 
+async function runtimeCacheKey(minify, targetSdkRoot, manifestRaw) {
+    const [scriptBytes, tsconfigBytes, runtimeDirHash, sdkJsHash, esbuildVer, sucraseVer, effectVer, neverthrowVer] =
+        await Promise.all([
+            readFile(runtimeScriptPath),
+            readFile(webTsconfigPath),
+            hashFilesUnder(runtimeSrcDir),
+            hashFilesUnder(join(targetSdkRoot, "dist"), (relPath) => relPath.endsWith(".js")),
+            readInstalledPackageVersion("esbuild/package.json"),
+            readInstalledPackageVersion("sucrase/package.json"),
+            readInstalledPackageVersion("effect/package.json", [targetSdkRoot, sdkRoot, webRoot]),
+            readInstalledPackageVersion("neverthrow/package.json", [targetSdkRoot, sdkRoot, webRoot]),
+        ])
+    return createHash("sha256")
+        .update(`playground-runtime-v1\0minify=${Boolean(minify)}\0`)
+        .update(scriptBytes)
+        .update("\0")
+        .update(tsconfigBytes)
+        .update("\0")
+        .update(manifestRaw)
+        .update("\0")
+        .update(`${runtimeDirHash}\0${sdkJsHash}\0${esbuildVer}\0${sucraseVer}\0${effectVer}\0${neverthrowVer}`)
+        .digest("hex")
+}
+
 export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSdkRoot = sdkRoot } = {}) {
-    const manifest = JSON.parse(await readFile(join(targetSdkRoot, "package.json"), "utf8"))
+    const manifestRaw = await readFile(join(targetSdkRoot, "package.json"), "utf8")
+    const cacheKey = await runtimeCacheKey(minify, targetSdkRoot, manifestRaw)
+    const cached = await readPlaygroundDiskCache("runtime", cacheKey)
+    if (cached !== null) return cached
+
+    const manifest = JSON.parse(manifestRaw)
     const result = await build({
         entryPoints: [entryFile],
         bundle: true,
@@ -83,6 +122,7 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
     })
     const output = result.outputFiles?.[0]
     if (!output) throw new Error("Playground runtime build produced no JavaScript output")
+    await writePlaygroundDiskCache("runtime", cacheKey, output.text)
     return output.text
 }
 

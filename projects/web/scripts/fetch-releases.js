@@ -1,24 +1,33 @@
-import { execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { lstat, mkdir, readFile, rename, rm, writeFile, readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { runBounded } from "../../scripts/concurrency.mjs"
 import { parseVersion, retainedVersions, snapshotSchema, validateSnapshot } from "./versions.js"
 
 const repository = "NeonTechSpace/Fluxerly.js"
 const webRoot = fileURLToPath(new URL("../", import.meta.url))
-/** @param {string[]} args */
+const releaseConcurrency = 6
+/** @param {string[]} args @returns {Promise<Buffer>} */
 function authenticatedRead(args) {
-    try {
-        return execFileSync("gh", args, {
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "ignore"],
-            maxBuffer: 64 * 1024 * 1024,
-            timeout: 60_000,
-        })
-    } catch {
-        throw new Error("Authenticated GitHub release read failed. No automatic retry was attempted")
-    }
+    return new Promise((resolve_, reject) => {
+        const child = execFile(
+            "gh",
+            args,
+            {
+                encoding: "buffer",
+                windowsHide: true,
+                maxBuffer: 64 * 1024 * 1024,
+                timeout: 60_000,
+            },
+            (error, stdout) => {
+                if (error) reject(new Error("Authenticated GitHub release read failed. No automatic retry was attempted"))
+                else resolve_(stdout)
+            },
+        )
+        child.stdin?.end()
+    })
 }
 function parseJson(bytes) {
     try {
@@ -72,10 +81,8 @@ export async function fetchReleases({ root = webRoot, cacheDir = join(root, ".ca
         }
         published.set(version, release)
     }
-    const archives = new Map()
-    const kept = new Set()
     // Older prerelease snapshots stay on GitHub, but do not add downloads or pages to each build
-    for (const version of retainedVersions([...published.keys()])) {
+    const retained = retainedVersions([...published.keys()]).map((version) => {
         const release = published.get(version)
         const docs = release.assets.filter((asset) => asset?.name === "docs.json")
         if (docs.length !== 1) throw new Error("Published release has no unique docs snapshot")
@@ -90,40 +97,64 @@ export async function fetchReleases({ root = webRoot, cacheDir = join(root, ".ca
             !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "")
         )
             throw new Error("Invalid docs asset metadata")
-        const matches = (bytes) => Buffer.isBuffer(bytes) && `sha256:${sha256(bytes)}` === asset.digest && bytes.length === asset.size
-        const cached = join(cacheDir, `${asset.digest.slice("sha256:".length)}.json`)
-        kept.add(cached)
-        let bytes = await readFile(cached).catch(() => undefined)
-        if (!matches(bytes)) {
-            bytes = await read([
-                "api",
-                `repos/${repository}/releases/assets/${asset.id}`,
-                "-H",
-                "Accept: application/octet-stream",
-            ])
-            if (!matches(bytes)) throw new Error("Docs asset checksum mismatch")
-            // Written beside its place and renamed, so a stopped run leaves no partial copy under the digest's name
-            await mkdir(cacheDir, { recursive: true })
-            const partial = `${cached}.${process.pid}.partial`
-            await writeFile(partial, bytes)
-            await rename(partial, cached)
+        return {
+            release,
+            asset,
+            cached: join(cacheDir, `${asset.digest.slice("sha256:".length)}.json`),
         }
-        let snapshot
-        try {
-            const parsed = parseJson(bytes)
-            // Written for an earlier site, so it stays on GitHub and this site doesn't serve that version
-            if (Number.isSafeInteger(parsed?.schemaVersion) && parsed.schemaVersion < snapshotSchema) continue
-            snapshot = validateSnapshot(parsed)
-        } catch {
-            throw new Error("Invalid docs snapshot")
-        }
-        if (release.tag_name !== `v${snapshot.version}` || archives.has(snapshot.version))
-            throw new Error("Release tag does not identify a unique docs version")
-        const commit = parseJson(
-            await read(["api", `repos/${repository}/commits/${encodeURIComponent(release.tag_name)}`]),
-        ).sha
-        if (snapshot.sourceCommit !== commit) throw new Error("Docs snapshot does not match release source")
-        archives.set(snapshot.version, bytes)
+    })
+    /** @type {Promise<unknown>[]} */
+    const active = []
+    const processed = await runBounded(retained, releaseConcurrency, ({ release, asset, cached }) => {
+        const task = (async () => {
+            const matches = (bytes) =>
+                Buffer.isBuffer(bytes) && `sha256:${sha256(bytes)}` === asset.digest && bytes.length === asset.size
+            let bytes = await readFile(cached).catch(() => undefined)
+            if (!matches(bytes)) {
+                bytes = await read([
+                    "api",
+                    `repos/${repository}/releases/assets/${asset.id}`,
+                    "-H",
+                    "Accept: application/octet-stream",
+                ])
+                if (!matches(bytes)) throw new Error("Docs asset checksum mismatch")
+                // Written beside its place and renamed, so a stopped run leaves no partial copy under the digest's name
+                await mkdir(cacheDir, { recursive: true })
+                const partial = `${cached}.${process.pid}.${asset.id}.partial`
+                await writeFile(partial, bytes)
+                await rename(partial, cached)
+            }
+            let snapshot
+            try {
+                const parsed = parseJson(bytes)
+                // Written for an earlier site, so it stays on GitHub and this site doesn't serve that version
+                if (Number.isSafeInteger(parsed?.schemaVersion) && parsed.schemaVersion < snapshotSchema)
+                    return { cached, version: null, bytes: null }
+                snapshot = validateSnapshot(parsed)
+            } catch {
+                throw new Error("Invalid docs snapshot")
+            }
+            if (release.tag_name !== `v${snapshot.version}`)
+                throw new Error("Release tag does not identify a unique docs version")
+            const commit = parseJson(
+                await read(["api", `repos/${repository}/commits/${encodeURIComponent(release.tag_name)}`]),
+            ).sha
+            if (snapshot.sourceCommit !== commit) throw new Error("Docs snapshot does not match release source")
+            return { cached, version: snapshot.version, bytes }
+        })()
+        active.push(task)
+        return task
+    }).catch(async (error) => {
+        await Promise.allSettled(active)
+        throw error
+    })
+    const archives = new Map()
+    const kept = new Set()
+    for (const item of processed) {
+        kept.add(item.cached)
+        if (item.version === null || item.bytes === null) continue
+        if (archives.has(item.version)) throw new Error("Release tag does not identify a unique docs version")
+        archives.set(item.version, item.bytes)
     }
     // Only the retained releases' copies are kept
     for (const name of await readdir(cacheDir).catch(() => [])) {

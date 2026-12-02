@@ -4,12 +4,15 @@ import { execFileSync } from "node:child_process"
 import { appendFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { runBounded } from "../scripts/concurrency.mjs"
 import { certificateName, readRunCertificate } from "./check-evidence.js"
 import { createGithub } from "./github.js"
 import { describeVersionChange, detectVersionChange } from "./version-change.js"
 
 const shaPattern = /^[a-f0-9]{40}$/
 const workflowPath = ".github/workflows/ci.yml"
+const certificateConcurrency = 4
+const pollMs = 15_000
 // A pull_request run checks a merge commit but records the branch head, so the content it checked is unknown
 const evidenceEvents = new Set(["push", "workflow_dispatch"])
 // These conclusions say nothing about the content, so an older run can still decide
@@ -91,9 +94,10 @@ export async function findReusableCheck({
                 run.head_commit?.id === run.head_sha &&
                 run.head_commit?.tree_id === tree,
         )
-        /** @type {{ run: any, evidence: Evidence }[]} */
-        const read = []
-        for (const run of matching) read.push({ run, evidence: await evidenceOf(run) })
+        const read = await runBounded(matching, certificateConcurrency, async (run) => ({
+            run,
+            evidence: await evidenceOf(run),
+        }))
         // Run IDs survive reruns. Attempt start times, not IDs, prevent two runs from awaiting each other
         const unfinished = read.filter(({ run, evidence }) => {
             if (evidence.job?.status === "completed") return false
@@ -111,7 +115,7 @@ export async function findReusableCheck({
             progress(
                 `Waiting for the ${certificate} job of Check run ${unfinished[0].run.id}, which checks identical content`,
             )
-            await sleep(Math.min(30_000, Math.max(1, deadline - now())))
+            await sleep(Math.min(pollMs, Math.max(1, deadline - now())))
             continue
         }
         const completed = read
@@ -178,11 +182,13 @@ async function main() {
     // Any lookup failure runs the checks of the scope, so reuse can only ever save work
     try {
         const github = createGithub(repository)
-        const workflow = await github.api("actions/workflows/ci.yml")
+        const [workflow, current] = await Promise.all([
+            github.api("actions/workflows/ci.yml"),
+            github.api(`actions/runs/${runId}`),
+        ])
         if (!Number.isSafeInteger(workflow?.id) || workflow.path !== workflowPath || workflow.state !== "active")
             throw new Error("The Check workflow identity could not be verified")
-        const current = await github.api(`actions/runs/${runId}`)
-        if (current.id !== runId || current.run_attempt !== Number(process.env.GITHUB_RUN_ATTEMPT))
+        if (current?.id !== runId || current.run_attempt !== Number(process.env.GITHUB_RUN_ATTEMPT))
             throw new Error("The current Check attempt could not be verified")
         // Both lookups share one wait bound, so they fit in the job's timeout together
         const deadline = Date.now() + 40 * 60_000

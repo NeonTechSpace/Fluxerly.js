@@ -150,9 +150,13 @@ jobs:
         id: setup
         with:
           working-directory: projects
-          require-lockfile: true
+          install: false
           cache: true
           runtime: ${{ matrix.runtime }}
+      - name: Install the SDK workspace dependencies for the lockfile-pinned npm CLI
+        id: install
+        working-directory: projects
+        run: pnpm install --frozen-lockfile --filter @neontechspace/fluxerly
       - name: Install the published version from npm and import every public entry point
         id: smoke
         working-directory: projects

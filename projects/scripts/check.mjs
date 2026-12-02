@@ -152,7 +152,7 @@ const steps = [
         weight: 1,
         priority: 50,
     },
-    { name: "web tests", group: "web", folder: "web", script: "test", after: ["web build"], weight: 2, priority: 75 },
+    { name: "web tests", group: "web", folder: "web", script: "test", after: ["web build"], weight: 2, priority: 86 },
     {
         name: "web search",
         group: "web",
@@ -298,44 +298,73 @@ export function failureLine(output) {
 }
 
 /**
+ * @typedef {{
+ *   free?: number,
+ *   siblingDemand?: number,
+ *   hasHeavySibling?: boolean,
+ * }} StepAllocation
+ */
+
+const goCompilerScripts = new Set(["lint:effect", "lint:code", "test:types"])
+const scalableScripts = new Set(["lint:effect", "lint:code", "test:types", "test:package", "test:search"])
+
+/**
+ * Expands a step's slot share into unused slots when no sibling heavy steps remain
+ * @param {number} baseNeed
+ * @param {number} total
+ * @param {StepAllocation | undefined} allocation
+ * @param {number} [cap]
+ */
+function expandStepNeed(baseNeed, total, allocation, cap = total) {
+    if (!allocation || allocation.hasHeavySibling) return baseNeed
+    const free = Math.max(baseNeed, Math.min(total, allocation.free ?? total))
+    const siblingDemand = Math.max(0, allocation.siblingDemand ?? 0)
+    const spare = Math.max(0, free - siblingDemand)
+    return Math.min(free, Math.max(baseNeed, Math.min(spare, cap)))
+}
+
+/**
  * Computes the slot demand and child concurrency limits for one check step
+ * When dispatch-time allocation context is provided and no sibling heavy steps remain, scalable steps expand
+ * within the host CPU budget while preserving Vitest mutual exclusion and exclusive browser sweeps
  * @param {Step} step
  * @param {number} total
  * @param {NodeJS.ProcessEnv} [processEnv]
+ * @param {StepAllocation} [allocation]
  * @returns {{ need: number, exclusive: boolean, env: NodeJS.ProcessEnv }}
  */
-export function stepResources(step, total, processEnv = process.env) {
+export function stepResources(step, total, processEnv = process.env, allocation) {
     if (step.alone) {
         // Browser screen sweeps launch SwiftShader Chromium processes, so keep them strictly exclusive on every host
-        if (step.script === "test:browser") return { need: total, exclusive: true, env: {} }
-        if (total < 10) return { need: total, exclusive: true, env: {} }
+        if (step.script === "test:browser" || total < 10) return { need: total, exclusive: true, env: {} }
         // High-core local machine: Allocate strictly over half of the 65% CPU budget so unit and process suites never
         // overlap each other, while critical-path build and package work shares the remaining slots within the host ceiling
-        const need = Math.floor(total / 2) + 1
-        const env = processEnv.VITEST_MAX_WORKERS ? {} : { VITEST_MAX_WORKERS: String(need) }
+        const baseNeed = Math.floor(total / 2) + 1
+        const workerCap = step.script === "test:processes" ? 10 : 16
+        const need = expandStepNeed(baseNeed, total, allocation, workerCap)
+        const env = processEnv.VITEST_MAX_WORKERS
+            ? {}
+            : { VITEST_MAX_WORKERS: String(need), FLUXERLY_VITEST_SCOPED: "1" }
         return { need, exclusive: false, env }
     }
-    const need = Math.max(1, Math.min(total, step.weight ?? 1))
+    const baseNeed = Math.max(1, Math.min(total, step.weight ?? 1))
+    const isScalable = step.name === "sdk build" || (step.script !== undefined && scalableScripts.has(step.script))
+    const need = isScalable ? expandStepNeed(baseNeed, total, allocation) : baseNeed
     /** @type {NodeJS.ProcessEnv} */
     const env = {}
-    if (step.script === "test:package" && !processEnv.FLUXERLY_PACKAGE_CONCURRENCY && total >= 4) {
+    if (total < 4) return { need, exclusive: false, env }
+    if (step.script === "test:package" && !processEnv.FLUXERLY_PACKAGE_CONCURRENCY) {
         env.FLUXERLY_PACKAGE_CONCURRENCY = String(Math.min(4, Math.max(need, Math.floor(total / 2))))
     }
-    if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS && total >= 4) {
-        env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, need + 1)))
+    if (step.script === "test:search" && !processEnv.FLUXERLY_SEARCH_WORKERS) {
+        env.FLUXERLY_SEARCH_WORKERS = String(Math.max(1, Math.min(6, Math.max(baseNeed + 1, need))))
     }
-    if (
-        (step.name === "sdk build" ||
-            step.script === "lint:effect" ||
-            step.script === "lint:code" ||
-            step.script === "test:types") &&
-        !processEnv.GOMAXPROCS &&
-        total >= 4
-    ) {
-        env.GOMAXPROCS = String(Math.max(2, Math.min(total, need * 2)))
+    const isGoCompiler = step.name === "sdk build" || (step.script !== undefined && goCompilerScripts.has(step.script))
+    if (isGoCompiler && !processEnv.GOMAXPROCS) {
+        env.GOMAXPROCS = String(Math.max(2, Math.min(total, Math.max(baseNeed * 2, need))))
     }
-    if (step.script === "lint:code" && !processEnv.RAYON_NUM_THREADS && total >= 4) {
-        env.RAYON_NUM_THREADS = String(Math.max(2, Math.min(total, need * 2)))
+    if (step.script === "lint:code" && !processEnv.RAYON_NUM_THREADS) {
+        env.RAYON_NUM_THREADS = String(Math.max(2, Math.min(total, Math.max(baseNeed * 2, need))))
     }
     return { need, exclusive: false, env }
 }
@@ -394,8 +423,30 @@ export function planCheckDag(groups = [], options = {}) {
  * @param {{ all?: boolean }} [options]
  */
 async function check(groups, options = {}) {
-    const { steps: selected, names } = planCheckDag(groups, options)
+    const { steps: selected, names, nodes } = planCheckDag(groups, options)
     const started = Date.now()
+    // Precompute transitive dependents so dispatch-time scaling never reserves slots for steps blocked on the active step
+    /** @type {Map<string, string[]>} */
+    const directDependents = new Map(selected.map((step) => [step.name, []]))
+    for (const { step, after } of nodes) {
+        for (const dep of after) directDependents.get(dep)?.push(step.name)
+    }
+    /** @type {Map<string, Set<string>>} */
+    const descendantsByName = new Map()
+    /** @param {string} name @returns {Set<string>} */
+    const descendantsOf = (name) => {
+        const cached = descendantsByName.get(name)
+        if (cached) return cached
+        /** @type {Set<string>} */
+        const found = new Set()
+        for (const child of directDependents.get(name) ?? []) {
+            found.add(child)
+            for (const nested of descendantsOf(child)) found.add(nested)
+        }
+        descendantsByName.set(name, found)
+        return found
+    }
+    for (const step of selected) descendantsOf(step.name)
     // Every step's result exists before any step starts, so a step waits for the steps it needs wherever they are listed
     const results = new Map(selected.map((step) => [step.name, Promise.withResolvers()]))
     /** @type {{ name: string, output: string }[]} */
@@ -409,7 +460,27 @@ async function check(groups, options = {}) {
     // never stall behind an exclusive test suite, while exclusive steps still run in FIFO order once all slots are free
     const total = cpuBudget({ envVar: "FLUXERLY_CHECK_SLOTS" })
     let free = total
-    /** @type {{ need: number, exclusive: boolean, priority: number, go: () => void }[]} */
+    const unfinished = new Set(selected.map((step) => step.name))
+    const active = new Set()
+    /** @param {Step} step */
+    const siblingAllocationFor = (step) => {
+        const blockedOnSelf = descendantsOf(step.name)
+        let siblingDemand = 0
+        let hasHeavySibling = false
+        for (const other of selected) {
+            if (other.name === step.name || !unfinished.has(other.name) || active.has(other.name)) continue
+            if (blockedOnSelf.has(other.name)) continue
+            // Exclusive browser sweeps wait for full machine drain and never contend for sibling slots
+            if (other.script === "test:browser") continue
+            // Vitest alone steps never overlap each other, so exclude sibling alone steps when sizing a Vitest suite
+            if (step.alone && other.alone) continue
+            const otherNeed = stepResources(other, total).need
+            siblingDemand += otherNeed
+            if (other.alone || otherNeed >= 2) hasHeavySibling = true
+        }
+        return { free, siblingDemand, hasHeavySibling }
+    }
+    /** @type {{ step: Step, need: number, exclusive: boolean, priority: number, go: (allocated: { need: number, env: NodeJS.ProcessEnv }) => void }[]} */
     const queue = []
     const pump = () => {
         while (queue.length > 0) {
@@ -421,21 +492,29 @@ async function check(groups, options = {}) {
             }
             if (best === -1) break
             const [next] = queue.splice(best, 1)
-            free -= next.need
-            next.go()
+            const allocated = stepResources(next.step, total, process.env, siblingAllocationFor(next.step))
+            free -= allocated.need
+            active.add(next.step.name)
+            next.go({ need: allocated.need, env: allocated.env })
         }
     }
-    /** @param {number} need @param {boolean} exclusive @param {number} priority */
-    const slot = (need, exclusive, priority) =>
-        new Promise((go) => (queue.push({ need, exclusive, priority, go: () => go(undefined) }), pump()))
-    /** @param {number} need */
-    const release = (need) => ((free += need), pump())
+    /** @param {Step} step @param {number} need @param {boolean} exclusive @param {number} priority @returns {Promise<{ need: number, env: NodeJS.ProcessEnv }>} */
+    const slot = (step, need, exclusive, priority) =>
+        new Promise((go) => (queue.push({ step, need, exclusive, priority, go }), pump()))
+    /** @param {string} name @param {number} need */
+    const release = (name, need) => {
+        active.delete(name)
+        unfinished.delete(name)
+        free += need
+        pump()
+    }
 
     /** @param {Step} step @returns {Promise<boolean>} */
     const start = async (step) => {
         const before = (step.after ?? []).filter((name) => names.has(name))
         const passed = await Promise.all(before.map((name) => results.get(name)?.promise))
         if (passed.includes(false)) {
+            unfinished.delete(step.name)
             skipped.push(step.name)
             report.set(step.name, {
                 name: step.name,
@@ -444,12 +523,15 @@ async function check(groups, options = {}) {
                 command: commandOf(step),
                 blockedBy: before[passed.indexOf(false)],
             })
+            pump()
             return false
         }
-        const { need, exclusive, env } = stepResources(step, total)
-        await slot(need, exclusive, step.priority ?? 0)
+        const { need: baseNeed, exclusive } = stepResources(step, total)
+        const { need, env } = await slot(step, baseNeed, exclusive, step.priority ?? 0)
         const from = Date.now()
-        const { code, output } = await run(step, resolve(workspace, step.folder), env).finally(() => release(need))
+        const { code, output } = await run(step, resolve(workspace, step.folder), env).finally(() =>
+            release(step.name, need),
+        )
         const ms = Date.now() - from
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${step.name}  ${seconds(ms)}`)
         report.set(step.name, {

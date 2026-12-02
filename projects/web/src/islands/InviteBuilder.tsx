@@ -11,7 +11,7 @@ import {
     ShieldWarningIcon,
     TerminalWindowIcon,
     XIcon,
-} from "@phosphor-icons/react"
+} from "../lib/icons"
 import { reportCopyFailed } from "../lib/copy-failed"
 import {
     buildInstallationUrl,

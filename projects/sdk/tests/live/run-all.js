@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url"
 import { categories, categoriesForChanges, selectionUnits } from "./support/categories.js"
 import {
     categoryInputs,
-    inputHash,
+    hashCategoryInputs,
     loadPasses,
     reuseDecisions,
     savePasses,
@@ -48,12 +48,18 @@ import {
     runIdentityVariable,
     verifySandboxIdentity,
 } from "./support/harness.js"
-import { clearThrottle, paceIntervalMs, readState } from "./support/live-pacing.js"
+import { clearThrottle, defaultIntervalMs, paceIntervalMs, readState } from "./support/live-pacing.js"
 import { calibratedIntervalMs } from "./support/pace-calibration.js"
 import { recoveredOnlyExitCode } from "./support/reporting.js"
 import { readSandbox } from "./support/sandbox-api.js"
 import { stateRootVariable } from "./support/state-root.js"
-import { contentionFactor, pacedWatchdogMs, runnerMarginMs, watchdogEntry } from "./support/watchdogs.js"
+import {
+    contentionFactor,
+    discoveryRedirects,
+    pacedWatchdogMs,
+    runnerMarginMs,
+    watchdogEntry,
+} from "./support/watchdogs.js"
 
 const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
 export const usage = `Usage: node tests/live/run-all.js [options] <category or check>...
@@ -287,12 +293,7 @@ function categoryHashes(checks) {
         .split("\n")
         .filter(Boolean)
     const inputs = categoryInputs(paths, checks)
-    return Object.fromEntries(
-        Object.entries(inputs).map(([category, files]) => [
-            category,
-            inputHash(files, (path) => readFileSync(join(root, path))),
-        ]),
-    )
+    return hashCategoryInputs(inputs, (path) => readFileSync(join(root, path)))
 }
 
 /**
@@ -473,11 +474,25 @@ async function runCheck(check, out, timeoutMs, journals, concurrency = 1, runEnv
     }
 }
 
+/** Estimated single-lane duration of a check from its commands' watchdog entries, for longest-processing-time ordering */
+export function estimatedCheckDurationMs(check, intervalMs = defaultIntervalMs) {
+    let total = 0
+    for (const command of check.commands ?? []) {
+        const entry = watchdogEntry(command.harness, command.args)
+        total +=
+            entry === undefined
+                ? 60_000 + 10 * intervalMs
+                : entry.baseMs + (entry.requests + entry.clients * discoveryRedirects) * intervalMs
+    }
+    return total
+}
+
 /**
  * Runs the read-only and test-owned checks in `queue` on `concurrency` lanes and resolves when every lane is done.
- * The first lane takes the waiting checks first and the other lanes take the rest first, so a waiting check overlaps
- * paced work instead of another wait. A lane that runs out of its own list takes from the other. `run(check, lane)` runs
- * one check, and `skip(check)` records one instead once `stopped()` says no further check may start
+ * The first lane takes the waiting checks first and the other lanes take the rest first (ordered longest estimated
+ * duration first), so a waiting check overlaps paced work instead of another wait and long checks start early. A lane
+ * that runs out of its own list takes from the other. `run(check, lane)` runs one check, and `skip(check)` records one
+ * instead once `stopped()` says no further check may start
  */
 export async function runLanes(queue, concurrency, { run, skip, stopped }) {
     const baseName = (check) => check.name.split("@")[0]
@@ -485,7 +500,9 @@ export async function runLanes(queue, concurrency, { run, skip, stopped }) {
     const waiting = queue
         .filter((check) => waiting_(check))
         .sort((left, right) => waitingChecks.indexOf(baseName(left)) - waitingChecks.indexOf(baseName(right)))
-    const rest = queue.filter((check) => !waiting_(check))
+    const rest = queue
+        .filter((check) => !waiting_(check))
+        .sort((left, right) => estimatedCheckDurationMs(right) - estimatedCheckDurationMs(left))
     const lane = async (index) => {
         const [own, other] = index === 0 ? [waiting, rest] : [rest, waiting]
         for (let check = own.shift() ?? other.shift(); check; check = own.shift() ?? other.shift()) {
@@ -543,10 +560,12 @@ async function main() {
         console.error(usage)
         return 1
     }
-    // Hashes are taken before the compile, so a recorded pass describes the files the run compiled and checked
-    const hashes = categoryHashes(checks)
+    // Hashes are taken before the compile, so a recorded pass describes the files the run compiled and checked.
+    // Non---full --list skips hashing completely
+    let hashes
     let selected
     if (options.full) {
+        hashes = categoryHashes(checks)
         if (hashes === undefined) console.log("Not a Git checkout, so no earlier pass is reused")
         const decisions =
             hashes === undefined
@@ -571,6 +590,7 @@ async function main() {
         for (const check of selected) console.log(`${check.name}\t${check.lockClass}`)
         return 0
     }
+    hashes ??= categoryHashes(checks)
     const before = sandboxFiles()
     if (before.locks.length > 0) {
         console.error(`A live lock exists (${before.locks.join(", ")}). Confirm its run has stopped before retrying`)
@@ -626,11 +646,17 @@ async function main() {
 
     const timeoutMs = options.timeoutMinutes * 60_000
     const results = []
-    // A timed-out harness is killed before its finalizer runs, so its lock stays and every later check would fail
-    // only on that lock. The run stops scheduling after a timeout and records the remaining checks as skipped.
-    // A hosted 429 that any sender received stops scheduling the same way, so the run adds no further pressure
+    // A timed-out harness or one that left the exclusive lock behind prevents every later check from acquiring it.
+    // The run stops scheduling after a timeout, retained exclusive lock or hosted 429 and skips remaining checks
     let stopped = false
     let throttled
+    let exclusiveLockRetained = false
+    const checkpointPasses = () => {
+        if (hashes === undefined) return
+        const current = loadPasses()
+        const next = updatePasses(current, { hashes, results, throttled: Boolean(throttled) })
+        if (JSON.stringify(next) !== JSON.stringify(current)) savePasses(next)
+    }
     const record = (check, result) => {
         const status = result.timedOut
             ? "timeout"
@@ -642,7 +668,12 @@ async function main() {
         if (result.timedOut) stopped = true
         throttled ??= readState().throttled
         if (throttled) stopped = true
+        if (existsSync(join(sdkRoot, ".env.test.local.lock"))) {
+            exclusiveLockRetained = true
+            stopped = true
+        }
         results.push({ name: check.name, lockClass: check.lockClass, status, ...result })
+        if (status === "pass" || throttled) checkpointPasses()
         console.log(`${status.padEnd(9)} ${check.name} (${formatSeconds(result.seconds)})`)
     }
     const skip = (check) => {
@@ -701,6 +732,11 @@ async function main() {
         ...(throttled
             ? [
                   `Throttled: Fluxer answered ${throttled.route ?? "a request"} with HTTP 429 and asked for ${throttled.waitMs} ms, so no further check started. Wait before the next run`,
+              ]
+            : []),
+        ...(exclusiveLockRetained
+            ? [
+                  "Exclusive lock retained (exclusiveLockRetained): .env.test.local.lock remained on disk after a check, so no further check started",
               ]
             : []),
         ...(recovered.length > 0

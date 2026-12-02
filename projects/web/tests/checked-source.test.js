@@ -108,7 +108,7 @@ test("The newest matching run wins, even when an older run passed", async () => 
         inventory([{ ...run, id: 789 }, run]),
     ])
     assert.equal((await requireCheckedSource(source, waiting.io)).runId, 789)
-    assert.deepEqual(waiting.sleeps, [20_000])
+    assert.deepEqual(waiting.sleeps, [10_000])
     assert.match(waiting.progress[0], /789/)
 })
 
@@ -168,7 +168,7 @@ test("An unfinished run is awaited until its certificate completes, within the t
     } })
     const result = await requireCheckedSource(source, f.io, { scope: "npm" })
     assert.equal(result.runId, 456)
-    assert.deepEqual(f.sleeps, [20_000, 20_000, 20_000])
+    assert.deepEqual(f.sleeps, [10_000, 10_000, 10_000])
     assert.equal(f.progress.length, 3)
     assert.match(f.progress[0], /npm release checks job of Check run 456/)
     const stuck = fixture([inventory([running])], { jobs: (of) => page([certificate(of, names.npm, { status: "in_progress", conclusion: null })]) })
@@ -219,13 +219,13 @@ test("A latest attempt without the certificate is rejected with the run link and
 test("Pending CI may appear and complete, but missing evidence has a bounded wait", async () => {
     const f = fixture([inventory([]), inventory([{ ...run, status: "queued" }]), inventory([run])])
     await requireCheckedSource(source, f.io)
-    assert.deepEqual(f.sleeps, [20_000, 20_000])
+    assert.deepEqual(f.sleeps, [10_000, 10_000])
     assert.equal(f.progress.length, 2)
     const missing = fixture([inventory([])])
     await assert.rejects(requireCheckedSource(source, missing.io), /timed out/)
     // Twenty minutes, so a Check started just before still finishes in time
     assert.equal(missing.sleeps.reduce((sum, value) => sum + value, 0), 1_200_000)
-    assert.ok(missing.reads.length <= 62)
+    assert.ok(missing.reads.length <= 122)
 })
 
 test("Invalid or incomplete inventories and disabled workflows never authorize upload", async () => {
@@ -268,7 +268,7 @@ test("Preparation fallback requires a verified empty inventory, never failed, mi
         await assert.rejects(requireCheckedSource(source, unreadable.io, { allowMissing: true, scope }), /Jobs unavailable/)
         const queued = fixture([inventory([{ ...run, status: "queued", conclusion: null }]), inventory([run])])
         assert.equal((await requireCheckedSource(source, queued.io, { allowMissing: true, scope })).runId, run.id)
-        assert.deepEqual(queued.sleeps, [20_000])
+        assert.deepEqual(queued.sleeps, [10_000])
     }
 })
 

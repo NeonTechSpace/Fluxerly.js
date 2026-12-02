@@ -77,13 +77,24 @@ async function reviewedRelease(workspace, line) {
  */
 async function nightlyRelease(workspace, registries, date, number) {
     const name = "@neontechspace/fluxerly"
-    const plan = await readNightlyPlan(workspace, (await registries.inventory(name)).npmVersions, date, number)
+    const inventory = await registries.inventory(name)
+    const plan = await readNightlyPlan(workspace, inventory.npmVersions, date, number)
     const changes = await unreleasedNotes(workspace)
     const notes = shortEnoughForGitHub(
         "Automatic nightly build of `main`. It can include breaking changes at any time\n\n" +
             (changes || "No release notes are recorded for these changes yet\n"),
     )
-    return { name, version: plan.version, channel: plan.channel, line: plan.line, notes, source: plan.currentVersion }
+    return {
+        release: {
+            name,
+            version: plan.version,
+            channel: plan.channel,
+            line: plan.line,
+            notes,
+            source: plan.currentVersion,
+        },
+        inventory,
+    }
 }
 
 /**
@@ -140,10 +151,11 @@ export async function prepareCandidate({ workspace, output, line, docs, channel,
         throw new Error("A nightly candidate follows the source and takes no release line")
     if (channel !== "nightly" && (date !== undefined || number !== undefined))
         throw new Error("Only a nightly candidate takes a date and a number")
-    const release =
+    const planned =
         channel === "nightly"
             ? await nightlyRelease(workspace, registries, date, number)
-            : await reviewedRelease(workspace, line)
+            : { release: await reviewedRelease(workspace, line), inventory: undefined }
+    const { release } = planned
     let documentation
     let sourceCommit = null
     if (docs) {
@@ -158,7 +170,7 @@ export async function prepareCandidate({ workspace, output, line, docs, channel,
             throw new Error("Documentation snapshot does not match the reviewed SDK candidate")
         sourceCommit = snapshot.sourceCommit
     }
-    const inventory = await registries.inventory(release.name)
+    const inventory = planned.inventory ?? (await registries.inventory(release.name))
     if (inventory.npmVersions.includes(release.version))
         throw new Error("Candidate version already exists, recover using its original immutable candidate")
     const baselineVersion = selectBaseline({ ...inventory, version: release.version, channel: release.channel })

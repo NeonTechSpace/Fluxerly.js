@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import {
     copyFileSync,
     existsSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test, vi } from "vitest"
+import { expect, test, vi } from "vitest"
 import { copyHarnessSupport, lockFiles } from "./support/fixture-root.js"
 import { jsonLines } from "./support/json-lines.js"
 
@@ -21,22 +21,82 @@ const childTimeoutMs = 60_000
 vi.setConfig({ testTimeout: (1 + 1) * childTimeoutMs })
 
 const temporaryParent = realpathSync(tmpdir())
-const temporaryRoots: string[] = []
 const fixtureToken = "fixture-token-not-a-credential"
 
-afterEach(() => {
-    for (const root of temporaryRoots.splice(0)) {
-        const target = realpathSync(root)
-        expect(dirname(target)).toBe(temporaryParent)
-        expect(resolve(target)).toBe(resolve(root))
-        rmSync(target, { recursive: true })
-    }
-})
+function removeRoot(root: string): void {
+    const target = realpathSync(root)
+    expect(dirname(target)).toBe(temporaryParent)
+    expect(resolve(target)).toBe(resolve(root))
+    rmSync(target, { recursive: true })
+}
+
+interface ChildResult {
+    readonly status: number | null
+    readonly signal: NodeJS.Signals | null
+    readonly stdout: string
+    readonly stderr: string
+    readonly error?: Error
+}
+
+function runNodeChild(root: string, args: readonly string[]): Promise<ChildResult> {
+    return new Promise((resolvePromise) => {
+        const child = spawn(process.execPath, args, {
+            cwd: root,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        })
+        const stdoutChunks: Buffer[] = []
+        const stderrChunks: Buffer[] = []
+        let settled = false
+        let timedOut = false
+        const timer = setTimeout(() => {
+            if (settled) return
+            timedOut = true
+            child.kill()
+            setTimeout(() => {
+                if (!settled) child.kill("SIGKILL")
+            }, 5_000).unref()
+        }, childTimeoutMs)
+        const finish = (result: ChildResult) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolvePromise(result)
+        }
+        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk))
+        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk))
+        child.on("error", (error) => {
+            finish({
+                status: null,
+                signal: null,
+                stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+                stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                error,
+            })
+        })
+        child.on("close", (status, signal) => {
+            const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+            const stderr = Buffer.concat(stderrChunks).toString("utf8")
+            if (timedOut) {
+                finish({
+                    status,
+                    signal,
+                    stdout,
+                    stderr,
+                    error: Object.assign(new Error(`Child process timed out after ${childTimeoutMs} ms`), {
+                        code: "ETIMEDOUT",
+                    }),
+                })
+                return
+            }
+            finish({ status, signal, stdout, stderr })
+        })
+    })
+}
 
 /** A fixture root whose sandbox answers the test-channel create with a 429 that asks for a wait over ten seconds */
 function fixture(probeFailure = false) {
     const root = mkdtempSync(join(temporaryParent, "fluxerly-command-conveniences-"))
-    temporaryRoots.push(root)
     mkdirSync(join(root, "tests/live"), { recursive: true })
     mkdirSync(join(root, "node_modules"), { recursive: true })
     symlinkSync(
@@ -123,58 +183,70 @@ function fixture(probeFailure = false) {
     return root
 }
 
-test.each(["default", "effect"])(
+test.concurrent.each(["default", "effect"])(
     "%s command conveniences removes the journal of a test-channel create that Fluxer refused with 429",
-    (mode) => {
+    async (mode) => {
         const root = fixture()
-        const child = spawnSync(
-            process.execPath,
-            ["--import", "./trap.mjs", "tests/live/command-conveniences.mjs", mode, "help"],
-            { cwd: root, encoding: "utf8", timeout: childTimeoutMs, windowsHide: true },
-        )
-        expect(child.error).toBeUndefined()
-        expect(child.status).toBe(1)
-        const output = child.stdout + child.stderr
-        expect(output).not.toContain(fixtureToken)
-        const lines = jsonLines(output)
-        expect(lines).toContainEqual(
-            expect.objectContaining({ stage: "create_test_owned_channel", passed: false, journalRetained: true }),
-        )
-        // The refused create is not replayed, and cleanup confirms the channel is absent before removing the journal
-        expect(lines.filter((line) => line.fixture === "remote_request" && line.method === "POST")).toHaveLength(1)
-        expect(lines).toContainEqual(expect.objectContaining({ check: "planned_channel_creation_not_dispatched" }))
-        expect(existsSync(join(root, ".env.test.command-conveniences-help.local"))).toBe(false)
-        expect(lockFiles(root)).toEqual([])
+        try {
+            const child = await runNodeChild(root, [
+                "--import",
+                "./trap.mjs",
+                "tests/live/command-conveniences.mjs",
+                mode,
+                "help",
+            ])
+            expect(child.error).toBeUndefined()
+            expect(child.status).toBe(1)
+            const output = child.stdout + child.stderr
+            expect(output).not.toContain(fixtureToken)
+            const lines = jsonLines(output)
+            expect(lines).toContainEqual(
+                expect.objectContaining({ stage: "create_test_owned_channel", passed: false, journalRetained: true }),
+            )
+            // The refused create is not replayed, and cleanup confirms the channel is absent before removing the journal
+            expect(lines.filter((line) => line.fixture === "remote_request" && line.method === "POST")).toHaveLength(1)
+            expect(lines).toContainEqual(expect.objectContaining({ check: "planned_channel_creation_not_dispatched" }))
+            expect(existsSync(join(root, ".env.test.command-conveniences-help.local"))).toBe(false)
+            expect(lockFiles(root)).toEqual([])
+        } finally {
+            removeRoot(root)
+        }
     },
 )
 
-test.each(["default", "effect"])(
+test.concurrent.each(["default", "effect"])(
     "%s probe failure reports the provider status and still removes its channel",
-    (mode) => {
+    async (mode) => {
         const root = fixture(true)
-        const child = spawnSync(
-            process.execPath,
-            ["--import", "./trap.mjs", "tests/live/command-conveniences.mjs", mode, "fields"],
-            { cwd: root, encoding: "utf8", timeout: childTimeoutMs, windowsHide: true },
-        )
-        expect(child.error).toBeUndefined()
-        expect(child.status).toBe(1)
-        const output = child.stdout + child.stderr
-        expect(output).not.toContain(fixtureToken)
-        const lines = jsonLines(output)
-        expect(lines).toContainEqual(
-            expect.objectContaining({
-                stage: "selected_fields_observed_gateway_registration",
-                passed: false,
-                tag: "MessageError",
-                reason: "rejected",
-                status: 500,
-                outcome: "unknown",
-                providerFault: true,
-            }),
-        )
-        expect(lines).toContainEqual(expect.objectContaining({ check: "test_owned_channel_removed", passed: true }))
-        expect(existsSync(join(root, ".env.test.command-conveniences-fields.local"))).toBe(false)
-        expect(lockFiles(root)).toEqual([])
+        try {
+            const child = await runNodeChild(root, [
+                "--import",
+                "./trap.mjs",
+                "tests/live/command-conveniences.mjs",
+                mode,
+                "fields",
+            ])
+            expect(child.error).toBeUndefined()
+            expect(child.status).toBe(1)
+            const output = child.stdout + child.stderr
+            expect(output).not.toContain(fixtureToken)
+            const lines = jsonLines(output)
+            expect(lines).toContainEqual(
+                expect.objectContaining({
+                    stage: "selected_fields_observed_gateway_registration",
+                    passed: false,
+                    tag: "MessageError",
+                    reason: "rejected",
+                    status: 500,
+                    outcome: "unknown",
+                    providerFault: true,
+                }),
+            )
+            expect(lines).toContainEqual(expect.objectContaining({ check: "test_owned_channel_removed", passed: true }))
+            expect(existsSync(join(root, ".env.test.command-conveniences-fields.local"))).toBe(false)
+            expect(lockFiles(root)).toEqual([])
+        } finally {
+            removeRoot(root)
+        }
     },
 )

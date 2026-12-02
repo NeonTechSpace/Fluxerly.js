@@ -33,6 +33,54 @@ interface SnippetGroup {
     readonly blocks: readonly CodeBlock[]
 }
 
+interface NegativeSnippetGroup extends SnippetGroup {
+    readonly expectedError: RegExp
+}
+
+interface ParsedDiagnostics {
+    readonly byFile: ReadonlyMap<string, readonly string[]>
+    readonly unattributed: readonly string[]
+}
+
+const diagnosticHeaderPattern = /^(.+?)\(\d+,\d+\):\s+(?:error|warning|message)\s+TS\d+:/
+
+function normalizeDiagnosticPath(rawPath: string, workspace: string): string {
+    const normalizedWorkspace = workspace.replaceAll("\\", "/").replace(/\/+$/, "")
+    let normalized = rawPath.replaceAll("\\", "/")
+    if (normalized.startsWith(`${normalizedWorkspace}/`)) normalized = normalized.slice(normalizedWorkspace.length + 1)
+    if (normalized.startsWith("./")) normalized = normalized.slice(2)
+    return normalized
+}
+
+function parseTscDiagnostics(output: string, workspace: string): ParsedDiagnostics {
+    const byFile = new Map<string, string[]>()
+    const unattributed: string[] = []
+    let currentBucket: string[] | undefined
+    for (const line of output.replaceAll("\r\n", "\n").split("\n")) {
+        const match = diagnosticHeaderPattern.exec(line)
+        if (match !== null) {
+            const file = normalizeDiagnosticPath(match[1]!, workspace)
+            let bucket = byFile.get(file)
+            if (bucket === undefined) {
+                bucket = []
+                byFile.set(file, bucket)
+            }
+            bucket.push(line)
+            currentBucket = bucket
+            continue
+        }
+        if (currentBucket !== undefined && /^\s+\S/.test(line)) {
+            currentBucket[currentBucket.length - 1] = `${currentBucket[currentBucket.length - 1]}\n${line}`
+            continue
+        }
+        if (line.trim() !== "") {
+            unattributed.push(line)
+            currentBucket = undefined
+        }
+    }
+    return { byFile, unattributed }
+}
+
 const codeFencePattern = /^```([a-zA-Z0-9_-]*)[ \t]*$/
 const declarationPathPattern = /`(dist\/[\w/.-]+\.d\.ts)`/g
 
@@ -113,7 +161,7 @@ function runTsc(
     env: NodeJS.ProcessEnv,
 ): Promise<{ readonly ok: boolean; readonly output: string }> {
     return new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn(process.execPath, [tscPath, "-p", tsconfigPath, "--pretty", "false"], {
+        const child = spawn(process.execPath, [tscPath, "-p", tsconfigPath, "--noEmit", "--pretty", "false"], {
             cwd: workspace,
             env,
             windowsHide: true,
@@ -145,10 +193,33 @@ function runTsc(
     })
 }
 
-async function typecheckSnippets(
-    groups: readonly SnippetGroup[],
-    lanes = 2,
-): Promise<{ readonly ok: boolean; readonly output: string }> {
+function writeSnippetGroups(workspace: string, groups: readonly SnippetGroup[]): string[] {
+    const files: string[] = []
+    for (const group of groups) {
+        const groupDir = join(workspace, group.name)
+        mkdirSync(groupDir, { recursive: true })
+        let wroteBotModule = false
+        for (const [index, block] of group.blocks.entries()) {
+            const isBotExport = !wroteBotModule && /\bexport\s+const\s+bot\s*=\s*defineBot\b/.test(block.code)
+            const fileName = isBotExport ? `bot.${block.lang}` : `snippet-${index + 1}-line-${block.line}.${block.lang}`
+            if (isBotExport) wroteBotModule = true
+            const filePath = join(groupDir, fileName)
+            writeFileSync(filePath, block.code, "utf8")
+            files.push(`${group.name}/${fileName}`)
+        }
+    }
+    return files
+}
+
+async function typecheckSnippetBatch(
+    positiveGroups: readonly SnippetGroup[],
+    negativeGroups: readonly NegativeSnippetGroup[],
+): Promise<{
+    readonly ok: boolean
+    readonly output: string
+    readonly diagnostics: ParsedDiagnostics
+    readonly negativeExpectations: readonly { readonly file: string; readonly expectedError: RegExp }[]
+}> {
     const workspace = mkdtempSync(join(tmpdir(), "fluxerly-agent-snippets-"))
     try {
         writeFileSync(join(workspace, "package.json"), JSON.stringify({ private: true, type: "module" }, null, 2))
@@ -157,22 +228,11 @@ async function typecheckSnippets(
         linkDirectory(dirname(require.resolve("neverthrow/package.json")), join(workspace, "node_modules/neverthrow"))
         linkDirectory(dirname(require.resolve("@types/node/package.json")), join(workspace, "node_modules/@types/node"))
 
-        const files: string[] = []
-        for (const group of groups) {
-            const groupDir = join(workspace, group.name)
-            mkdirSync(groupDir, { recursive: true })
-            let wroteBotModule = false
-            for (const [index, block] of group.blocks.entries()) {
-                const isBotExport = !wroteBotModule && /\bexport\s+const\s+bot\s*=\s*defineBot\b/.test(block.code)
-                const fileName = isBotExport
-                    ? `bot.${block.lang}`
-                    : `snippet-${index + 1}-line-${block.line}.${block.lang}`
-                if (isBotExport) wroteBotModule = true
-                const filePath = join(groupDir, fileName)
-                writeFileSync(filePath, block.code, "utf8")
-                files.push(`${group.name}/${fileName}`)
-            }
-        }
+        const positiveFiles = writeSnippetGroups(workspace, positiveGroups)
+        const negativeExpectations = negativeGroups.flatMap((group) =>
+            writeSnippetGroups(workspace, [group]).map((file) => ({ file, expectedError: group.expectedError })),
+        )
+        const files = [...positiveFiles, ...negativeExpectations.map((item) => item.file)]
 
         const tsconfigPath = join(workspace, "tsconfig.json")
         writeFileSync(
@@ -180,7 +240,12 @@ async function typecheckSnippets(
             JSON.stringify({ compilerOptions: sourceCompilerOptions(), files }, null, 2),
             "utf8",
         )
-        return await runTsc(workspace, tsconfigPath, compilerEnv(lanes))
+        const result = await runTsc(workspace, tsconfigPath, compilerEnv(1))
+        return {
+            ...result,
+            diagnostics: parseTscDiagnostics(result.output, workspace),
+            negativeExpectations,
+        }
     } finally {
         rmSync(workspace, { recursive: true, force: true })
     }
@@ -283,10 +348,27 @@ test("snippet typechecker always targets source mode with bounded GOMAXPROCS", (
         "@neontechspace/fluxerly/testing": ["./node_modules/@neontechspace/fluxerly/src/testing.ts"],
         "@neontechspace/fluxerly/effect/testing": ["./node_modules/@neontechspace/fluxerly/src/effect-testing.ts"],
     })
-    const env = compilerEnv(2)
+    const env = compilerEnv(1)
     const maxProcs = Number.parseInt(env.GOMAXPROCS ?? "", 10)
     expect(maxProcs).toBeGreaterThanOrEqual(1)
     expect(maxProcs).toBeLessThanOrEqual(4)
+
+    const parsed = parseTscDiagnostics(
+        [
+            "agents-guide\\snippet-1-line-1.ts(2,5): error TS2322: Type 'number' is not assignable to type 'string'.",
+            "  Additional detail line.",
+            "/tmp/work/broken-download/snippet-1-line-1.ts(3,12): error TS2554: Expected 2 arguments, but got 1.",
+            "error TS5023: Unknown compiler option '--bogus'.",
+        ].join("\n"),
+        "/tmp/work",
+    )
+    expect(parsed.byFile.get("agents-guide/snippet-1-line-1.ts")).toEqual([
+        "agents-guide\\snippet-1-line-1.ts(2,5): error TS2322: Type 'number' is not assignable to type 'string'.\n  Additional detail line.",
+    ])
+    expect(parsed.byFile.get("broken-download/snippet-1-line-1.ts")).toEqual([
+        "/tmp/work/broken-download/snippet-1-line-1.ts(3,12): error TS2554: Expected 2 arguments, but got 1.",
+    ])
+    expect(parsed.unattributed).toEqual(["error TS5023: Unknown compiler option '--bogus'."])
 })
 
 test("every ts and js code snippet compiles cleanly and the checker rejects broken signatures", async () => {
@@ -313,9 +395,10 @@ test("every ts and js code snippet compiles cleanly and the checker rejects brok
         { name: "repo-skill", blocks: repoSkillBlocks },
         { name: "web-skill", blocks: webSkillBlocks },
     ]
-    const negativeGroups: readonly SnippetGroup[] = [
+    const negativeGroups: readonly NegativeSnippetGroup[] = [
         {
             name: "broken-download",
+            expectedError: /TS2554|Expected 2 arguments/,
             blocks: [
                 {
                     lang: "ts",
@@ -332,6 +415,7 @@ test("every ts and js code snippet compiles cleanly and the checker rejects brok
         },
         {
             name: "broken-raw",
+            expectedError: /TS2339|Property 'event' does not exist/,
             blocks: [
                 {
                     lang: "ts",
@@ -350,13 +434,26 @@ test("every ts and js code snippet compiles cleanly and the checker rejects brok
         },
     ]
 
-    const [positive, negative] = await Promise.all([
-        typecheckSnippets(positiveGroups, 2),
-        typecheckSnippets(negativeGroups, 2),
-    ])
+    const result = await typecheckSnippetBatch(positiveGroups, negativeGroups)
+    const expectedNegativeFiles = new Set(result.negativeExpectations.map((item) => item.file))
+    const unexpectedDiagnostics = [...result.diagnostics.byFile.entries()]
+        .filter(([file]) => !expectedNegativeFiles.has(file))
+        .flatMap(([, entries]) => entries)
 
-    expect(positive.ok, `TypeScript (source) snippet check failed:\n${positive.output}`).toBe(true)
-    expect(negative.ok).toBe(false)
-    expect(negative.output).toMatch(/broken-download[/\\]snippet-1-line-1\.ts.*(?:TS2554|Expected 2 arguments)/)
-    expect(negative.output).toMatch(/broken-raw[/\\]snippet-1-line-1\.ts.*(?:TS2339|Property 'event' does not exist)/)
+    expect(result.ok, "Expected negative snippets to fail TypeScript compilation").toBe(false)
+    expect(result.diagnostics.unattributed, `Unattributed TypeScript snippet diagnostics:\n${result.output}`).toEqual(
+        [],
+    )
+    expect(
+        unexpectedDiagnostics,
+        `TypeScript (source) positive snippet check failed:\n${unexpectedDiagnostics.join("\n")}`,
+    ).toEqual([])
+
+    for (const { file, expectedError } of result.negativeExpectations) {
+        const entries = result.diagnostics.byFile.get(file) ?? []
+        expect(entries.length, `Expected TypeScript diagnostic in ${file}, output:\n${result.output}`).toBeGreaterThan(
+            0,
+        )
+        expect(entries.join("\n"), file).toMatch(expectedError)
+    }
 })

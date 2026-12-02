@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { randomBytes } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
-import { acquireLock, finalizeOwned, loadSandboxEnvironment, verifySandboxIdentity } from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, sandboxBotId } from "./support/harness.js"
 import { createReporter } from "./support/reporting.js"
 import { readSandbox } from "./support/sandbox-api.js"
 import { harnessWatchdogMs, pacedDeadlineMs } from "./support/watchdogs.js"
@@ -117,14 +117,13 @@ function openProofServer(secret) {
 
 const api = (path, token) => readSandbox(path, token, { timeout: 10_000 })
 
-async function preflight(token, applicationId, guildId) {
-    const { botId } = await verifySandboxIdentity((path) => api(path, token), {
-        applicationId,
-        guildId,
+async function preflight(sandbox) {
+    const botId = await sandboxBotId((path) => api(path, sandbox.token), {
+        ...sandbox,
         applicationPath: "/oauth2/applications/@me",
         concurrent: true,
     })
-    const member = await api(`/guilds/${guildId}/members/${botId}`, token)
+    const member = await api(`/guilds/${sandbox.guildId}/members/${botId}`, sandbox.token)
     assert.equal(member.user?.id, botId)
     return botId
 }
@@ -274,10 +273,11 @@ try {
     stage = "sandbox_lock"
     lock = acquireLock()
     stage = "configuration"
-    const { token, applicationId, guildId } = loadSandboxEnvironment()
+    const sandbox = loadSandboxEnvironment()
+    const { token } = sandbox
 
     stage = "sandbox_identity"
-    const botId = await preflight(token, applicationId, guildId)
+    const botId = await preflight(sandbox)
     report(stage, { passed: true, clientSecretUsed: false, serverMutations: false })
 
     const proofSecret = randomBytes(32).toString("base64url")

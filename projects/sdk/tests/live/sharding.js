@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Cause, Effect, Exit, Scope, Stream } from "effect"
 import WebSocket from "ws"
-import { acquireLock, loadSandboxEnvironment, verifySandboxIdentity } from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, sandboxBotId } from "./support/harness.js"
 import { createFailureClassifier, createOutcomeReporter } from "./support/reporting.js"
 import { fromExit, settle as value } from "./support/results.js"
 import { createMemberRequestPacing } from "./support/member-request-pacing.js"
@@ -67,10 +67,21 @@ async function waitFor(predicate, timeoutMs, pollMs = 25) {
 }
 
 function observeGateway() {
-    const descriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, "send")
-    const original = WebSocket.prototype.send
+    const emitDescriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, "emit")
+    const sendDescriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, "send")
+    const originalEmit = WebSocket.prototype.emit
+    const originalSend = WebSocket.prototype.send
     const sockets = new Map()
     let invalid = false
+
+    const ensureTracked = (socket) => {
+        let entry = sockets.get(socket)
+        if (!entry) {
+            entry = { shardId: undefined, identifies: 0, resumes: 0 }
+            sockets.set(socket, entry)
+        }
+        return entry
+    }
 
     const track = (socket, data) => {
         let frame
@@ -95,25 +106,33 @@ function observeGateway() {
             const [shardId, shardTotal] = frame.d.shard
             assert.ok(Number.isSafeInteger(shardId) && shardId >= 0 && shardId < totalShards)
             assert.equal(shardTotal, totalShards)
-            assert.equal(sockets.has(socket), false)
-            sockets.set(socket, { shardId, identifies: 1, resumes: 0 })
+            const entry = ensureTracked(socket)
+            assert.equal(entry.identifies, 0)
+            assert.equal(entry.resumes, 0)
+            entry.shardId = shardId
+            entry.identifies = 1
         } else if (frame.op === 6) {
             assert.deepEqual(Object.keys(frame.d).sort(), ["seq", "session_id", "token"])
             assert.equal(typeof frame.d.session_id, "string")
             assert.ok(Number.isSafeInteger(frame.d.seq) && frame.d.seq >= 0)
-            const entry = sockets.get(socket) ?? { shardId: undefined, identifies: 0, resumes: 0 }
+            const entry = ensureTracked(socket)
             entry.resumes++
-            sockets.set(socket, entry)
         } else throw Error("Unexpected authenticated gateway command")
     }
 
+    WebSocket.prototype.emit = function (event, ...args) {
+        if (["open", "message", "error", "close"].includes(event)) ensureTracked(this)
+        return Reflect.apply(originalEmit, this, [event, ...args])
+    }
+
     WebSocket.prototype.send = function (data, ...args) {
+        ensureTracked(this)
         try {
             track(this, data)
         } catch {
             invalid = true
         }
-        return Reflect.apply(original, this, [data, ...args])
+        return Reflect.apply(originalSend, this, [data, ...args])
     }
 
     const identified = () =>
@@ -122,6 +141,9 @@ function observeGateway() {
             .map(([socket, entry]) => ({ socket, shardId: entry.shardId }))
 
     return {
+        assertValid() {
+            assert.ok(!invalid)
+        },
         initialShards() {
             assert.ok(!invalid)
             const entries = identified()
@@ -151,12 +173,13 @@ function observeGateway() {
             const resumes = [...sockets.values()].reduce((total, entry) => total + entry.resumes, 0)
             return { resumed: resumes > baseline.resumes, reidentified: identifies > baseline.identifies }
         },
-        verifyClosed() {
-            assert.ok(!invalid)
+        verifySocketsClosed() {
             assert.ok([...sockets.keys()].every((socket) => socket.readyState === WebSocket.CLOSED))
         },
         restore() {
-            if (descriptor) Object.defineProperty(WebSocket.prototype, "send", descriptor)
+            if (emitDescriptor) Object.defineProperty(WebSocket.prototype, "emit", emitDescriptor)
+            else delete WebSocket.prototype.emit
+            if (sendDescriptor) Object.defineProperty(WebSocket.prototype, "send", sendDescriptor)
             else delete WebSocket.prototype.send
             sockets.clear()
         },
@@ -245,14 +268,12 @@ try {
     guildId = sandbox.guildId
 
     stage = "sandbox_identity"
-    const { user: bot } = await verifySandboxIdentity(api, {
-        applicationId: sandbox.applicationId,
-        guildId,
+    botId = await sandboxBotId(api, {
+        ...sandbox,
         applicationPath: "/oauth2/applications/@me",
         concurrent: true,
     })
-    assert.match(bot.id, /^[1-9][0-9]*$/)
-    botId = bot.id
+    assert.match(botId, /^[1-9][0-9]*$/)
     const botMember = await api(`/guilds/${guildId}/members/${botId}`)
     assert.equal(botMember.user?.id, botId)
     report(stage, true, { clientSecretUsed: false, serverMutations: false })
@@ -332,7 +353,8 @@ try {
     stage = "first_client_cleanup"
     await driver.close()
     assert.equal(client.state, "Closed")
-    probe.verifyClosed()
+    probe.assertValid()
+    probe.verifySocketsClosed()
     report(stage, true, { clientClosed: true, socketsClosed: true })
     probe.restore()
     probe = undefined
@@ -392,7 +414,8 @@ try {
         assert.ok(client.shards.every((shard) => shard.state === "Disconnected"))
         const cachedAfterCancellation = await cachedGuild()
         assert.equal(cachedAfterCancellation, undefined)
-        probe.verifyClosed()
+        probe.assertValid()
+        probe.verifySocketsClosed()
         // The coordinator contract promises that cancellation aborts the permit the second shard still waits for
         assert.equal(heldPermit.aborted, true)
         report(stage, true, {
@@ -412,34 +435,49 @@ try {
     report(stage, false, safeFailure(error))
     process.exitCode = 1
 } finally {
-    let cleanupVerified = false
+    let lockFailed = false
     try {
-        if (driver) await driver.close()
-        else if (scope) {
-            const currentScope = scope
-            scope = undefined
-            await Effect.runPromise(Scope.close(currentScope, Exit.void))
+        const quiescent = await finalizeOwned({
+            writers: [
+                driver
+                    ? ["client_cleanup", () => driver.close()]
+                    : scope && [
+                          "client_cleanup",
+                          async () => {
+                              const currentScope = scope
+                              scope = undefined
+                              await Effect.runPromise(Scope.close(currentScope, Exit.void))
+                          },
+                      ],
+            ],
+            checks: [
+                client && [
+                    "client_cleanup",
+                    () => {
+                        assert.equal(client.state, "Closed")
+                        probe?.verifySocketsClosed()
+                        report("client_cleanup", true, { clientClosed: true, socketsClosed: true })
+                    },
+                ],
+                !client && probe && ["socket_verification", () => probe.verifySocketsClosed()],
+            ],
+            lock,
+            watchdog,
+            onFailure: (finalizer) => {
+                if (finalizer === "sandbox_lock") {
+                    lockFailed = true
+                    report("sandbox_lock_cleanup", false, { lockVerified: false })
+                } else {
+                    report(finalizer, false)
+                }
+                process.exitCode = 1
+            },
+        })
+        if (lock !== undefined) {
+            if (quiescent && !lockFailed) report("sandbox_lock_released", true, { lockVerified: true })
+            else if (!quiescent) report("sandbox_lock_retained", false, { reason: "cleanup_unverified" })
         }
-        if (client) {
-            assert.equal(client.state, "Closed")
-            probe?.verifyClosed()
-            report("client_cleanup", true, { clientClosed: true, socketsClosed: true })
-        }
-        cleanupVerified = true
-    } catch {
-        report("client_cleanup", false)
-        process.exitCode = 1
     } finally {
         probe?.restore()
-        if (cleanupVerified) clearTimeout(watchdog)
-        if (lock !== undefined && cleanupVerified) {
-            if (lock.release()) report("sandbox_lock_released", true, { lockVerified: true })
-            else {
-                report("sandbox_lock_cleanup", false, { lockVerified: false })
-                process.exitCode = 1
-            }
-        } else if (lock !== undefined) {
-            report("sandbox_lock_retained", false, { reason: "cleanup_unverified" })
-        }
     }
 }

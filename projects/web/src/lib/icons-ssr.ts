@@ -1,0 +1,12 @@
+// Direct SSR icon re-exports avoid loading the 3,000+ icon Phosphor barrel during typechecking and Astro builds
+export { ArrowRightIcon } from "@phosphor-icons/react/dist/ssr/ArrowRight"
+export { ArrowUpRightIcon } from "@phosphor-icons/react/dist/ssr/ArrowUpRight"
+export { BookOpenIcon } from "@phosphor-icons/react/dist/ssr/BookOpen"
+export { CaretDownIcon } from "@phosphor-icons/react/dist/ssr/CaretDown"
+export { CaretRightIcon } from "@phosphor-icons/react/dist/ssr/CaretRight"
+export { CheckIcon } from "@phosphor-icons/react/dist/ssr/Check"
+export { CompassIcon } from "@phosphor-icons/react/dist/ssr/Compass"
+export { CopyIcon } from "@phosphor-icons/react/dist/ssr/Copy"
+export { GithubLogoIcon } from "@phosphor-icons/react/dist/ssr/GithubLogo"
+export { TerminalWindowIcon } from "@phosphor-icons/react/dist/ssr/TerminalWindow"
+export { XIcon } from "@phosphor-icons/react/dist/ssr/X"

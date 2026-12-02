@@ -6,7 +6,7 @@
 import { typedResult } from "./support/results.js"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { acquireLock, loadSandboxEnvironment, openJournal, sandboxBotId } from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, openJournal, sandboxBotId } from "./support/harness.js"
 import { createOutcomeReporter, recoveredOnly } from "./support/reporting.js"
 import { createRetryingSandboxApi } from "./support/sandbox-api.js"
 import { harnessWatchdogMs } from "./support/watchdogs.js"
@@ -252,38 +252,31 @@ try {
     process.exitCode = 1
 } finally {
     globalThis.fetch = rawFetch
-    let quiescent = true
-    if (client && client.state !== "Closed")
-        try {
-            await value(client.shutdown())
-            assert.equal(client.state, "Closed")
-            report("client_cleanup")
-        } catch {
-            quiescent = false
-            report("client_cleanup", false, { journalRetained: journal !== undefined })
+    // Keep the journal, lock and deadline if a failed owned finalizer may have left a writer alive
+    await finalizeOwned({
+        writers: [
+            client &&
+                client.state !== "Closed" && [
+                    "client_cleanup",
+                    async () => {
+                        await value(client.shutdown())
+                        assert.equal(client.state, "Closed")
+                        report("client_cleanup")
+                    },
+                ],
+            scope && ["scope_cleanup", () => Effect.runPromise(Scope.close(scope, Exit.void))],
+        ],
+        checks: [client && ["client_cleanup", () => assert.equal(client.state, "Closed")]],
+        cleanup: async () => {
+            if (identityVerified && journal) await cleanup()
+        },
+        lock,
+        watchdog,
+        onFailure: (finalizer) => {
+            if (finalizer === "cleanup") report("resource_cleanup", false, { journalRetained: true })
+            else if (finalizer === "sandbox_lock") report("lock_cleanup", false, { lockRetained: true })
+            else report(finalizer, false, { journalRetained: journal !== undefined })
             process.exitCode = 1
-        }
-    if (scope)
-        try {
-            await Effect.runPromise(Scope.close(scope, Exit.void))
-        } catch {
-            quiescent = false
-            report("scope_cleanup", false, { journalRetained: journal !== undefined })
-            process.exitCode = 1
-        }
-    if (quiescent && identityVerified && journal)
-        try {
-            await cleanup()
-        } catch {
-            quiescent = false
-            report("resource_cleanup", false, { journalRetained: true })
-            process.exitCode = 1
-        }
-    // A failed remote cleanup above also retains the lock and deadline, unlike the shared owned finalizer
-    if (quiescent && lock !== undefined && !lock.release()) {
-        quiescent = false
-        report("lock_cleanup", false, { lockRetained: true })
-        process.exitCode = 1
-    }
-    if (quiescent) clearTimeout(watchdog)
+        },
+    })
 }

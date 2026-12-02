@@ -765,6 +765,39 @@ describe("Vitest project split and isolation policy", () => {
         await expect(vi.waitFor(() => "explicit-ok", { timeout: 100 })).resolves.toBe("explicit-ok")
     })
 
+    test("wait-deadline polls quickly under real timers and keeps 50 ms steps under fake timers", async () => {
+        let ready = false
+        let attempts = 0
+        const realStart = performance.now()
+        const settled = await vi.waitFor(() => {
+            attempts += 1
+            if (attempts === 1) setImmediate(() => (ready = true))
+            if (!ready) throw new Error("not ready yet")
+            return "fast-real-ok"
+        })
+        const realElapsed = performance.now() - realStart
+        expect(settled).toBe("fast-real-ok")
+        expect(attempts).toBe(2)
+        expect(realElapsed).toBeLessThan(20)
+
+        vi.useFakeTimers()
+        try {
+            let fakeAttempts = 0
+            const advancedMs: number[] = []
+            const fakeStart = Date.now()
+            const fakeSettled = await vi.waitFor(() => {
+                fakeAttempts += 1
+                advancedMs.push(Date.now() - fakeStart)
+                if (fakeAttempts < 2) throw new Error("waiting for next fake tick")
+                return "fake-step-ok"
+            })
+            expect(fakeSettled).toBe("fake-step-ok")
+            expect(advancedMs).toEqual([50, 100])
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     test("SDK Prettier scripts isolate their cache from Prettier's default .prettier-cache path", () => {
         const manifest = JSON.parse(readFileSync(resolve(sdkRoot, "package.json"), "utf8")) as {
             scripts: Record<string, string>

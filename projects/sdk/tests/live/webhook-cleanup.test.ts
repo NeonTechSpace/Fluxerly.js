@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import {
     copyFileSync,
     existsSync,
@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test, vi } from "vitest"
+import { expect, test, vi } from "vitest"
 import { copyHarnessSupport, lockFiles } from "./support/fixture-root.js"
 import { jsonLines, type JsonLine } from "./support/json-lines.js"
 import { recoveredOnlyExitCode } from "./support/reporting.js"
@@ -23,7 +23,6 @@ const childTimeoutMs = 60_000
 vi.setConfig({ testTimeout: (2 + 1) * childTimeoutMs })
 
 const temporaryParent = realpathSync(tmpdir())
-const temporaryRoots: string[] = []
 const fixtureToken = "fixture-token-not-a-credential"
 const privateFailure = "fixture-private-finalizer-detail"
 const marker = "fluxerly-wh-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -32,14 +31,77 @@ const journalPath = (root: string) => join(root, ".env.test.webhooks.local")
 // own within the child timeout: The driver fires it once the harness has finished, so no record races the deadline
 const watchdogMs = 179_999
 
-afterEach(() => {
-    for (const root of temporaryRoots.splice(0)) {
-        const target = realpathSync(root)
-        expect(dirname(target)).toBe(temporaryParent)
-        expect(resolve(target)).toBe(resolve(root))
-        rmSync(target, { recursive: true })
-    }
-})
+function removeRoot(root: string): void {
+    const target = realpathSync(root)
+    expect(dirname(target)).toBe(temporaryParent)
+    expect(resolve(target)).toBe(resolve(root))
+    rmSync(target, { recursive: true })
+}
+
+interface ChildResult {
+    readonly status: number | null
+    readonly signal: NodeJS.Signals | null
+    readonly stdout: string
+    readonly stderr: string
+    readonly error?: Error
+}
+
+function runNodeChild(root: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<ChildResult> {
+    return new Promise((resolvePromise) => {
+        const child = spawn(process.execPath, args, {
+            cwd: root,
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        })
+        const stdoutChunks: Buffer[] = []
+        const stderrChunks: Buffer[] = []
+        let settled = false
+        let timedOut = false
+        const timer = setTimeout(() => {
+            if (settled) return
+            timedOut = true
+            child.kill()
+            setTimeout(() => {
+                if (!settled) child.kill("SIGKILL")
+            }, 5_000).unref()
+        }, childTimeoutMs)
+        const finish = (result: ChildResult) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolvePromise(result)
+        }
+        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk))
+        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk))
+        child.on("error", (error) => {
+            finish({
+                status: null,
+                signal: null,
+                stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+                stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                error,
+            })
+        })
+        child.on("close", (status, signal) => {
+            const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+            const stderr = Buffer.concat(stderrChunks).toString("utf8")
+            if (timedOut) {
+                finish({
+                    status,
+                    signal,
+                    stdout,
+                    stderr,
+                    error: Object.assign(new Error(`Child process timed out after ${childTimeoutMs} ms`), {
+                        code: "ETIMEDOUT",
+                    }),
+                })
+                return
+            }
+            finish({ status, signal, stdout, stderr })
+        })
+    })
+}
 
 // A stand-in SDK: the bot client is created and then fails to connect, so the real harness reaches its finalizer
 // with owned writers. Shutdown and scope-finalizer failures are selected per run
@@ -83,7 +145,6 @@ const fakeSdk = {
 
 function fixture(journal?: object) {
     const root = mkdtempSync(join(temporaryParent, "fluxerly-webhook-cleanup-"))
-    temporaryRoots.push(root)
     mkdirSync(join(root, "tests/live"), { recursive: true })
     const sdk = join(root, "node_modules/@neontechspace/fluxerly")
     mkdirSync(sdk, { recursive: true })
@@ -192,7 +253,7 @@ function fixture(journal?: object) {
     return root
 }
 
-function run(
+async function run(
     root: string,
     mode: string,
     options: {
@@ -203,20 +264,14 @@ function run(
         expectedStatus?: number
     } = {},
 ) {
-    const child = spawnSync(process.execPath, ["--import", "./trap.mjs", "driver.mjs", mode], {
-        cwd: root,
-        env: {
-            ...process.env,
-            FLUXERLY_WEBHOOKS_CLEANUP_FAILURE: options.cleanupFailure ? "1" : "0",
-            FLUXERLY_WEBHOOKS_FINALIZER_FAILURES: options.failures?.join(",") ?? "",
-            FLUXERLY_WEBHOOKS_ACTIVE_WRITER: options.failures?.length ? "1" : "0",
-            FLUXERLY_WEBHOOKS_RECOVERY_FIXTURE: options.recovery ? "1" : "0",
-            FLUXERLY_WEBHOOKS_FOREIGN_COLLISION: options.foreignCollision ? "1" : "0",
-            FLUXERLY_LIVE_WATCHDOG_MS: String(watchdogMs),
-        },
-        encoding: "utf8",
-        timeout: childTimeoutMs,
-        windowsHide: true,
+    const child = await runNodeChild(root, ["--import", "./trap.mjs", "driver.mjs", mode], {
+        ...process.env,
+        FLUXERLY_WEBHOOKS_CLEANUP_FAILURE: options.cleanupFailure ? "1" : "0",
+        FLUXERLY_WEBHOOKS_FINALIZER_FAILURES: options.failures?.join(",") ?? "",
+        FLUXERLY_WEBHOOKS_ACTIVE_WRITER: options.failures?.length ? "1" : "0",
+        FLUXERLY_WEBHOOKS_RECOVERY_FIXTURE: options.recovery ? "1" : "0",
+        FLUXERLY_WEBHOOKS_FOREIGN_COLLISION: options.foreignCollision ? "1" : "0",
+        FLUXERLY_LIVE_WATCHDOG_MS: String(watchdogMs),
     })
     expect(child.error).toBeUndefined()
     expect(child.signal).toBeNull()
@@ -246,45 +301,60 @@ function recoveryState(lines: readonly JsonLine[]) {
 const remoteRequests = (lines: readonly JsonLine[], method: string) =>
     lines.filter((line) => line.fixture === "remote_request" && line.method === method)
 
-test.each([
+test.concurrent.each([
     ["default", "bot_client_shutdown"],
     ["effect", "bot_client_shutdown"],
     ["effect", "scope_close"],
-])("%s webhook live cleanup retains evidence and a deadline when %s fails", (mode, failure) => {
+])("%s webhook live cleanup retains evidence and a deadline when %s fails", async (mode, failure) => {
     const root = fixture()
-    const lines = run(root, mode, { failures: [failure] })
-    expect(lines).toContainEqual({ fixture: "bot_client_shutdown" })
-    if (mode === "effect") expect(lines).toContainEqual({ fixture: "scope_close" })
-    expect(lines).toContainEqual(
-        expect.objectContaining({ check: "local_cleanup", finalizer: failure, passed: false, journalRetained: true }),
-    )
-    expect(lines).toContainEqual(expect.objectContaining({ passed: false, reason: "deadline", journalRetained: true }))
-    // Owned channels were created, but no cleanup request follows an unproven shutdown
-    expect(remoteRequests(lines, "GET").filter((line) => line.path === "/api/v1/guilds/100/webhooks")).toEqual([])
-    expect(JSON.parse(readFileSync(journalPath(root), "utf8")).channels).toHaveLength(2)
-    expect(lockFiles(root)).toEqual([".env.test.local.lock.webhooks"])
+    try {
+        const lines = await run(root, mode, { failures: [failure] })
+        expect(lines).toContainEqual({ fixture: "bot_client_shutdown" })
+        if (mode === "effect") expect(lines).toContainEqual({ fixture: "scope_close" })
+        expect(lines).toContainEqual(
+            expect.objectContaining({
+                check: "local_cleanup",
+                finalizer: failure,
+                passed: false,
+                journalRetained: true,
+            }),
+        )
+        expect(lines).toContainEqual(
+            expect.objectContaining({ passed: false, reason: "deadline", journalRetained: true }),
+        )
+        // Owned channels were created, but no cleanup request follows an unproven shutdown
+        expect(remoteRequests(lines, "GET").filter((line) => line.path === "/api/v1/guilds/100/webhooks")).toEqual([])
+        expect(JSON.parse(readFileSync(journalPath(root), "utf8")).channels).toHaveLength(2)
+        expect(lockFiles(root)).toEqual([".env.test.local.lock.webhooks"])
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test.each(["default", "effect"])(
+test.concurrent.each(["default", "effect"])(
     "%s webhook live cleanup releases a quiescent lock and recovers a retained journal",
-    (mode) => {
+    async (mode) => {
         const root = fixture()
-        const failed = run(root, mode, { cleanupFailure: true })
-        expect(failed).toContainEqual({ fixture: "bot_client_shutdown" })
-        expect(failed).toContainEqual(
-            expect.objectContaining({ check: "cleanup", passed: false, journalRetained: true }),
-        )
-        expect(JSON.parse(readFileSync(journalPath(root), "utf8")).channels).toHaveLength(2)
-        expect(lockFiles(root)).toEqual([])
+        try {
+            const failed = await run(root, mode, { cleanupFailure: true })
+            expect(failed).toContainEqual({ fixture: "bot_client_shutdown" })
+            expect(failed).toContainEqual(
+                expect.objectContaining({ check: "cleanup", passed: false, journalRetained: true }),
+            )
+            expect(JSON.parse(readFileSync(journalPath(root), "utf8")).channels).toHaveLength(2)
+            expect(lockFiles(root)).toEqual([])
 
-        const recovered = run(root, mode, { expectedStatus: recoveredOnlyExitCode })
-        expect(recovered).toContainEqual(
-            expect.objectContaining({ check: "webhook_and_channels_cleanup_verified", passed: true }),
-        )
-        expect(recovered).toContainEqual(expect.objectContaining({ check: "recovery_only", passed: true }))
-        expect(remoteRequests(recovered, "POST")).toEqual([])
-        expect(existsSync(journalPath(root))).toBe(false)
-        expect(lockFiles(root)).toEqual([])
+            const recovered = await run(root, mode, { expectedStatus: recoveredOnlyExitCode })
+            expect(recovered).toContainEqual(
+                expect.objectContaining({ check: "webhook_and_channels_cleanup_verified", passed: true }),
+            )
+            expect(recovered).toContainEqual(expect.objectContaining({ check: "recovery_only", passed: true }))
+            expect(remoteRequests(recovered, "POST")).toEqual([])
+            expect(existsSync(journalPath(root))).toBe(false)
+            expect(lockFiles(root)).toEqual([])
+        } finally {
+            removeRoot(root)
+        }
     },
 )
 
@@ -296,35 +366,46 @@ const pendingJournal = {
     channels: [{ id: "300", name: `${marker}-a` }],
 }
 
-test.each(["default", "effect"])("%s webhook live recovery removes only the owned token-edited webhook", (mode) => {
-    const root = fixture(pendingJournal)
-    const lines = run(root, mode, { recovery: true, expectedStatus: recoveredOnlyExitCode })
-    expect(lines).toContainEqual(
-        expect.objectContaining({ check: "webhook_and_channels_cleanup_verified", passed: true }),
-    )
-    expect(lines).toContainEqual(expect.objectContaining({ check: "recovery_only", passed: true }))
-    expect(remoteRequests(lines, "POST")).toEqual([])
-    expect(lines).not.toContainEqual({ fixture: "bot_client_shutdown" })
-    const state = recoveryState(lines)
-    // Recovery deleted the owned webhook and channel, and kept the same-marker webhook in an unowned channel
-    expect(state.deletions).toEqual(expect.arrayContaining(["400", "300"]))
-    expect(state.deletions).not.toContain("401")
-    expect(state.hooks).toContainEqual(expect.objectContaining({ id: "401", name: `${marker}-unknown` }))
-    expect(existsSync(journalPath(root))).toBe(false)
-    expect(lockFiles(root)).toEqual([])
-})
-
-test.each(["default", "effect"])(
-    "%s webhook live recovery retains the journal and channel for a foreign token-name collision",
-    (mode) => {
+test.concurrent.each(["default", "effect"])(
+    "%s webhook live recovery removes only the owned token-edited webhook",
+    async (mode) => {
         const root = fixture(pendingJournal)
-        const lines = run(root, mode, { recovery: true, foreignCollision: true })
-        const state = recoveryState(lines)
-        expect(state.hooks).toContainEqual(expect.objectContaining({ id: "402", name: `${marker}-token` }))
-        expect(state.channels).toEqual([expect.objectContaining({ id: "300" })])
-        expect(state.deletions).toEqual([])
-        expect(remoteRequests(lines, "POST")).toEqual([])
-        expect(JSON.parse(readFileSync(journalPath(root), "utf8")).marker).toBe(marker)
-        expect(lockFiles(root)).toEqual([])
+        try {
+            const lines = await run(root, mode, { recovery: true, expectedStatus: recoveredOnlyExitCode })
+            expect(lines).toContainEqual(
+                expect.objectContaining({ check: "webhook_and_channels_cleanup_verified", passed: true }),
+            )
+            expect(lines).toContainEqual(expect.objectContaining({ check: "recovery_only", passed: true }))
+            expect(remoteRequests(lines, "POST")).toEqual([])
+            expect(lines).not.toContainEqual({ fixture: "bot_client_shutdown" })
+            const state = recoveryState(lines)
+            // Recovery deleted the owned webhook and channel, and kept the same-marker webhook in an unowned channel
+            expect(state.deletions).toEqual(expect.arrayContaining(["400", "300"]))
+            expect(state.deletions).not.toContain("401")
+            expect(state.hooks).toContainEqual(expect.objectContaining({ id: "401", name: `${marker}-unknown` }))
+            expect(existsSync(journalPath(root))).toBe(false)
+            expect(lockFiles(root)).toEqual([])
+        } finally {
+            removeRoot(root)
+        }
+    },
+)
+
+test.concurrent.each(["default", "effect"])(
+    "%s webhook live recovery retains the journal and channel for a foreign token-name collision",
+    async (mode) => {
+        const root = fixture(pendingJournal)
+        try {
+            const lines = await run(root, mode, { recovery: true, foreignCollision: true })
+            const state = recoveryState(lines)
+            expect(state.hooks).toContainEqual(expect.objectContaining({ id: "402", name: `${marker}-token` }))
+            expect(state.channels).toEqual([expect.objectContaining({ id: "300" })])
+            expect(state.deletions).toEqual([])
+            expect(remoteRequests(lines, "POST")).toEqual([])
+            expect(JSON.parse(readFileSync(journalPath(root), "utf8")).marker).toBe(marker)
+            expect(lockFiles(root)).toEqual([])
+        } finally {
+            removeRoot(root)
+        }
     },
 )

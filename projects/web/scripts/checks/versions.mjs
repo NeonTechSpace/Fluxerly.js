@@ -2,7 +2,8 @@ import { spawn } from "node:child_process"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parallelLanes, parsePositiveInt, runBounded } from "../../../scripts/concurrency.mjs"
+import { concurrencyOverride, parallelLanes, parsePositiveInt, runBounded } from "../../../scripts/concurrency.mjs"
+import { publicBuildConcurrency } from "../docs/build-public.mjs"
 import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "./lib.mjs"
 
 // The public site built from made-up published versions, with the two things a real one needs from a Pages host read from its own files:
@@ -54,6 +55,18 @@ function partitionByPixelArea(group, parts) {
         bins[lightest].area += pixelArea(screen)
     }
     return bins.map((bin) => bin.items).filter((items) => items.length > 0)
+}
+
+export function planVersionBuildConcurrency(env = process.env) {
+    const total = publicBuildConcurrency({ env })
+    if (total < 2) return { overlapWithPrimary: false, primary: 1, nightly: 1 }
+    const explicit = concurrencyOverride({ env, envVar: "FLUXERLY_PUBLIC_BUILD_CONCURRENCY" })
+    if (explicit !== undefined) {
+        return { overlapWithPrimary: true, primary: Math.max(1, total - 1), nightly: 1 }
+    }
+    // On multi-core hosts (>= 2 build lanes), keep Build 1's full lane count so its third version never spills into
+    // an extra wave before Playwright starts while nightlyBuild overlaps from the beginning
+    return { overlapWithPrimary: true, primary: total, nightly: 1 }
 }
 
 export function plannedBrowserCount(concurrency, env = process.env) {
@@ -273,25 +286,18 @@ async function main() {
         JSON.stringify({ versions: { [stable]: {}, [nightly]: {}, [older]: { deprecated: deprecation } } }),
     )
 
-    const problems = []
-    const expect = (ok, message) => ok || problems.push(message)
-    let nightlyBuild
-    try {
-        await runNode(["scripts/docs/build-public.mjs", "--released", released, "--out", out, "--registry", registry], {
-            ...process.env,
-            DOCS_SKIP_PLAYGROUND: "1",
-        })
-
-        // Before the first Stable there's only Nightly, and npm's plain install wouldn't be what the homepage describes.
-        // Launch this isolated build concurrently with Build 1's checks and Playwright phase
-        const nightlyOnly = join(temporary, "nightly-only")
-        const nightlyOut = join(temporary, "nightly-out")
-        await mkdir(nightlyOnly, { recursive: true })
-        await writeFile(
-            join(nightlyOnly, `${nightly}.json`),
-            JSON.stringify({ schemaVersion: 3, version: nightly, sourceCommit, files }),
-        )
-        nightlyBuild = runNode(
+    // Before the first Stable there's only Nightly, and npm's plain install wouldn't be what the homepage describes.
+    // Prepare the isolated nightly-only snapshot before Build 1 so hosts with >= 2 build lanes can run both builds concurrently
+    const nightlyOnly = join(temporary, "nightly-only")
+    const nightlyOut = join(temporary, "nightly-out")
+    await mkdir(nightlyOnly, { recursive: true })
+    await writeFile(
+        join(nightlyOnly, `${nightly}.json`),
+        JSON.stringify({ schemaVersion: 3, version: nightly, sourceCommit, files }),
+    )
+    const buildPlan = planVersionBuildConcurrency()
+    const startNightlyBuild = () => {
+        const build = runNode(
             [
                 "scripts/docs/build-public.mjs",
                 "--released",
@@ -302,9 +308,30 @@ async function main() {
                 registry,
                 "--skip-search",
             ],
-            { ...process.env, DOCS_SKIP_PLAYGROUND: "1" },
+            {
+                ...process.env,
+                DOCS_SKIP_PLAYGROUND: "1",
+                FLUXERLY_PUBLIC_BUILD_CONCURRENCY: String(buildPlan.nightly),
+            },
         )
-        nightlyBuild.catch(() => {})
+        build.catch(() => {})
+        return build
+    }
+
+    const problems = []
+    const expect = (ok, message) => ok || problems.push(message)
+    let nightlyBuild
+    try {
+        if (buildPlan.overlapWithPrimary) nightlyBuild = startNightlyBuild()
+
+        await runNode(["scripts/docs/build-public.mjs", "--released", released, "--out", out, "--registry", registry], {
+            ...process.env,
+            DOCS_SKIP_PLAYGROUND: "1",
+            FLUXERLY_PUBLIC_BUILD_CONCURRENCY: String(buildPlan.primary),
+        })
+
+        // On low-core and 4-core CI hosts, keep peak Astro builds at 1 during Build 1 and overlap nightlyBuild with Playwright instead
+        if (!nightlyBuild) nightlyBuild = startNightlyBuild()
 
         const read = (path) => readFile(join(out, path), "utf8")
         const newest = await read("docs/commands/index.html")

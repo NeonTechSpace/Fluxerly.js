@@ -16,8 +16,8 @@ import {
     finalizeOwned,
     loadSandboxEnvironment,
     openJournal,
+    sandboxBotId,
     snowflake,
-    verifySandboxIdentity,
 } from "./support/harness.js"
 import { createReporter, recoveredOnly } from "./support/reporting.js"
 import { settle as value } from "./support/results.js"
@@ -595,7 +595,7 @@ try {
     token = sandbox.token
     guildId = sandbox.guildId
     stage = "sandbox_identity"
-    botId = (await verifySandboxIdentity(async (path) => (await api("GET", path)).data, sandbox)).botId
+    botId = await sandboxBotId(async (path) => (await api("GET", path)).data, sandbox)
     verified = true
     report(stage)
     if (journalFile.exists()) {

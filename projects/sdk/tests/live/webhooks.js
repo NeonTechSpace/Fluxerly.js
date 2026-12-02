@@ -7,13 +7,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { inspect } from "node:util"
 import { Effect, Scope, Exit } from "effect"
-import {
-    acquireLock,
-    finalizeOwned,
-    loadSandboxEnvironment,
-    openJournal,
-    verifySandboxIdentity,
-} from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, openJournal, sandboxBotId } from "./support/harness.js"
 import { createReporter, recoveredOnly } from "./support/reporting.js"
 import { settle as value } from "./support/results.js"
 import { createSandboxApi, successOrNotFound } from "./support/sandbox-api.js"
@@ -123,8 +117,7 @@ try {
     token = sandbox.token
     guildId = sandbox.guildId
     stage = "sandbox_identity"
-    const identity = await verifySandboxIdentity(async (path) => (await api("GET", path)).data, sandbox)
-    botId = identity.botId
+    botId = await sandboxBotId(async (path) => (await api("GET", path)).data, sandbox)
     verified = true
     report(stage)
     if (journalFile.exists()) {

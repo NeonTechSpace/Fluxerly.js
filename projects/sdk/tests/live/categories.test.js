@@ -60,6 +60,28 @@ test("changed SDK source files select the categories of their area", () => {
     expect(select("projects/sdk/src/internal/binding/operations.ts")).toEqual(["smoke"])
 })
 
+test("1005.0.0 source modules map to their targeted live categories instead of falling back to smoke", () => {
+    expect(select("projects/sdk/src/voice.ts")).toEqual(["channels"])
+    expect(select("projects/sdk/src/internal/decode/voice.ts")).toEqual(["channels"])
+    expect(select("projects/sdk/src/internal/voice-cache.ts")).toEqual(["channels", "cache-collectors"])
+    expect(select("projects/sdk/src/internal/voice-workflow.ts")).toEqual(["channels"])
+    expect(select("projects/sdk/src/stages.ts")).toEqual(["channels"])
+    expect(select("projects/sdk/src/internal/stages.ts")).toEqual(["channels"])
+    expect(select("projects/sdk/src/cache-snapshot.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/internal/cache-snapshot.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/internal/bounded-expiry-store.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/internal/collector-engine.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/internal/client/caches.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/internal/client/snapshot-lifecycle.ts")).toEqual(["cache-collectors"])
+    expect(select("projects/sdk/src/reaction-confirm.ts")).toEqual(["reactions", "reactions-effect"])
+    expect(select("projects/sdk/src/internal/reaction-confirm.ts")).toEqual(["reactions", "reactions-effect"])
+    expect(select("projects/sdk/src/internal/gateway-workflow.ts")).toEqual(["connection", "recovery"])
+    expect(select("projects/sdk/src/rate-limit-coordinator.ts")).toEqual(["smoke", "rate-limits"])
+    expect(select("projects/sdk/src/internal/text-normalize.ts")).toEqual(["messages", "message-content"])
+    expect(select("projects/sdk/src/internal/client/shard-loop.ts")).toEqual(["connection", "recovery", "sharding"])
+    expect(select("projects/sdk/src/internal/client/sharding-hook.ts")).toEqual(["connection", "sharding"])
+})
+
 test("changed live harness files select their checks' categories, and shared support selects smoke", () => {
     expect(select("projects/sdk/tests/live/expressions.js")).toEqual(["expressions"])
     expect(select("projects/sdk/tests/live/typed-raw.js")).toEqual(["typed-raw"])

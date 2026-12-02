@@ -6,7 +6,7 @@
         "check": "node scripts/check.mjs",
         "check:all": "node scripts/check.mjs --all",
         "verify:changed": "node scripts/check.mjs --changed",
-        "verify:deep": "FLUXERLY_FUZZ_ITERATIONS=${FLUXERLY_FUZZ_ITERATIONS:-500} pnpm --filter @neontechspace/fluxerly exec vitest run tests/client/wire-fuzz.test.ts tests/client/rate-limits-model.test.ts tests/resources/cache/cache-linearizability.test.ts tests/events/event-source-property.test.ts tests/client/gateway-pacer-property.test.ts tests/client/chaos-simulation.test.ts",
+        "verify:deep": "FLUXERLY_FUZZ_ITERATIONS=${FLUXERLY_FUZZ_ITERATIONS:-500} pnpm --filter @neontechspace/fluxerly exec vitest run tests/client/wire-fuzz.test.ts tests/client/rate-limits-model.test.ts tests/resources/cache/cache-linearizability.test.ts tests/events/event-source-property.test.ts tests/client/gateway-pacer-property.test.ts tests/client/chaos-simulation.test.ts tests/unit/voice-workflow-property.test.ts tests/resources/cache/cache-snapshot-property.test.ts",
         "format:scripts": "pnpm --dir sdk exec prettier --config .prettierrc.json --cache --cache-location node_modules/.cache/prettier/.scripts-cache --write \"../scripts/*.{mjs,d.mts}\"",
         "format:check:scripts": "pnpm --dir sdk exec prettier --config .prettierrc.json --cache --cache-location node_modules/.cache/prettier/.scripts-cache --check \"../scripts/*.{mjs,d.mts}\"",
         "lint:scripts": "oxlint -c .oxlintrc.json scripts",

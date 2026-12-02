@@ -9,7 +9,7 @@ import { createHash } from "node:crypto"
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { categories, liveImporters } from "./categories.js"
+import { categories, liveImporters, readLiveSources } from "./categories.js"
 import { stateRoot } from "./state-root.js"
 
 export const passRecordsPath = join(fileURLToPath(stateRoot), ".env.test.passes.json")
@@ -34,16 +34,17 @@ export const candidateInputs =
  */
 export function categoryInputs(paths, checks) {
     const candidates = paths.filter((path) => candidateInputs.test(path) && !path.includes(".test."))
-    const common = candidates.filter((path) => commonInputs.some((pattern) => pattern.test(path)))
+    const common = new Set(candidates.filter((path) => commonInputs.some((pattern) => pattern.test(path))))
     const harnessFiles = new Set(
         [...checks.values()].flatMap((check) => check.commands.map((command) => command.harness)),
     )
     // Shared fixtures and helpers in tests/live run no check themselves, so they count for the harnesses importing them
+    const helperFiles = candidates
+        .map((path) => /^projects\/sdk\/tests\/live\/([a-z0-9-]+\.m?js)$/.exec(path)?.[1])
+        .filter((file) => file !== undefined && !harnessFiles.has(file) && file !== "run-all.js")
+    const liveSources = helperFiles.length > 0 ? readLiveSources() : undefined
     const helpers = new Map(
-        candidates
-            .map((path) => /^projects\/sdk\/tests\/live\/([a-z0-9-]+\.m?js)$/.exec(path)?.[1])
-            .filter((file) => file !== undefined && !harnessFiles.has(file) && file !== "run-all.js")
-            .map((file) => [`projects/sdk/tests/live/${file}`, liveImporters(file)]),
+        helperFiles.map((file) => [`projects/sdk/tests/live/${file}`, liveImporters(file, liveSources)]),
     )
     return Object.fromEntries(
         Object.entries(categories).map(([category, members]) => {
@@ -56,16 +57,18 @@ export function categoryInputs(paths, checks) {
             )
             const uses = (path) =>
                 [...(helpers.get(path) ?? [])].some((file) => harnesses.has(`projects/sdk/tests/live/${file}`))
-            const inputs = candidates.filter((path) => harnesses.has(path) || common.includes(path) || uses(path))
+            const inputs = candidates.filter((path) => harnesses.has(path) || common.has(path) || uses(path))
             return [category, inputs.sort()]
         }),
     )
 }
 
-/** A hash of each path and its content as `read(path)` returns it, or a marker for a path that no longer exists */
-export function inputHash(paths, read) {
-    const hash = createHash("sha256")
-    for (const path of paths) {
+/** Returns a memoized per-file SHA-256 hex digest reader, caching missing paths under the same marker as inputHash */
+export function fileDigester(read) {
+    const digests = new Map()
+    return (path) => {
+        const cached = digests.get(path)
+        if (cached !== undefined) return cached
         let content
         try {
             content = read(path)
@@ -73,9 +76,25 @@ export function inputHash(paths, read) {
             // allow-silent: A deleted path still changes the hash through its marker
             content = Buffer.from("\0missing")
         }
-        hash.update(path).update("\0").update(createHash("sha256").update(content).digest("hex")).update("\n")
+        const digest = createHash("sha256").update(content).digest("hex")
+        digests.set(path, digest)
+        return digest
     }
+}
+
+/** A hash of each path and its content as `read(path)` returns it, or a marker for a path that no longer exists */
+export function inputHash(paths, read, digest = fileDigester(read)) {
+    const hash = createHash("sha256")
+    for (const path of paths) hash.update(path).update("\0").update(digest(path)).update("\n")
     return hash.digest("hex")
+}
+
+/** Computes the input hash of every category in `inputs`, reading and hashing each file at most once */
+export function hashCategoryInputs(inputs, read) {
+    const digest = fileDigester(read)
+    return Object.fromEntries(
+        Object.entries(inputs).map(([category, files]) => [category, inputHash(files, read, digest)]),
+    )
 }
 
 /** The stored passes, or none when the file is missing or unreadable, so a damaged record only causes a rerun */

@@ -6,6 +6,7 @@ import { liveChecks } from "./run-all.js"
 import { categories, categoriesForChanges } from "./support/categories.js"
 import {
     categoryInputs,
+    hashCategoryInputs,
     inputHash,
     loadPasses,
     passMaxAgeMs,
@@ -183,6 +184,83 @@ test("the record survives a round trip, and a damaged record means every categor
         expect(loadPasses(path)).toEqual(passes)
         writeFileSync(path, "{not json")
         expect(loadPasses(path)).toEqual({})
+    } finally {
+        rmSync(root, { recursive: true })
+    }
+})
+
+test("hashCategoryInputs memoizes per-file digests with byte-identical results to uncached inputHash", () => {
+    const inputs = categoryInputs(paths, checks)
+    const contents = new Map(paths.map((path, index) => [path, Buffer.from(`content-${index}-${path}`)]))
+    // Leave one path missing to confirm the missing-file marker is also memoized identically
+    contents.delete("projects/sdk/tests/live/expressions.js")
+    const uniqueFiles = new Set(Object.values(inputs).flat())
+
+    let uncachedReads = 0
+    const readUncached = (path) => {
+        uncachedReads++
+        const value = contents.get(path)
+        if (!value) throw new Error("missing")
+        return value
+    }
+    const expected = Object.fromEntries(
+        Object.entries(inputs).map(([category, files]) => [category, inputHash(files, readUncached)]),
+    )
+
+    let memoizedReads = 0
+    const readMemoized = (path) => {
+        memoizedReads++
+        const value = contents.get(path)
+        if (!value) throw new Error("missing")
+        return value
+    }
+    const actual = hashCategoryInputs(inputs, readMemoized)
+
+    expect(actual).toEqual(expected)
+    expect(memoizedReads).toBe(uniqueFiles.size)
+    expect(uncachedReads).toBeGreaterThan(memoizedReads * 10)
+})
+
+test("incremental pass checkpointing persists completed categories immediately and invalidates touched categories on throttle", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fluxerly-live-checkpoints-")))
+    try {
+        const path = join(root, ".env.test.passes.json")
+        const prior = {
+            oauth: { hash: "hash-oauth", passedAt: new Date(now - day).toISOString() },
+            messages: { hash: "hash-messages", passedAt: new Date(now - day).toISOString() },
+        }
+        savePasses(prior, path)
+
+        const results = []
+        const checkpoint = (throttled = false) => {
+            const current = loadPasses(path)
+            const next = updatePasses(current, { hashes, results, throttled, now })
+            if (JSON.stringify(next) !== JSON.stringify(current)) savePasses(next, path)
+        }
+
+        // First passed check completes the expressions category and persists immediately
+        results.push({ name: "expressions", status: "pass" })
+        checkpoint(false)
+        expect(loadPasses(path)).toEqual({
+            ...prior,
+            expressions: { hash: "hash-expressions", passedAt: new Date(now).toISOString() },
+        })
+
+        // Passing one member of a multi-check category keeps prior state without prematurely updating or deleting it
+        results.push({ name: "nonce", status: "pass" })
+        checkpoint(false)
+        expect(loadPasses(path)).toEqual({
+            ...prior,
+            expressions: { hash: "hash-expressions", passedAt: new Date(now).toISOString() },
+        })
+
+        // A subsequent hosted 429 invalidates every category touched by this run (including already-checkpointed
+        // expressions and partially touched messages) while preserving untouched prior passes like oauth
+        results.push({ name: "rate-limits", status: "pass" })
+        checkpoint(true)
+        expect(loadPasses(path)).toEqual({
+            oauth: prior.oauth,
+        })
     } finally {
         rmSync(root, { recursive: true })
     }

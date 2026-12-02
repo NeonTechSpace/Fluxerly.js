@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { parseVersion } from "./planning.js"
 
 const name = "@neontechspace/fluxerly"
+const defaultDelays = [5_000, 10_000, 15_000, 30_000, 60_000]
 
 /**
  * Consumer program that imports each entry point and requires it to export at least one function
@@ -49,15 +50,15 @@ function runNode(args, cwd, env) {
 
 /**
  * @param {{ version: string, npm: string, run?: Runner, wait?: (milliseconds: number) => Promise<void>,
- *   attempts?: number, delay?: number, root?: string, progress?: (message: string) => void }} options
+ *   attempts?: number, delay?: number | readonly number[], root?: string, progress?: (message: string) => void }} options
  */
 export async function smokeRegistryInstall({
     version,
     npm,
     run = runNode,
     wait = (milliseconds) => new Promise((resolve_) => setTimeout(resolve_, milliseconds)),
-    attempts = 5,
-    delay = 30_000,
+    delay = defaultDelays,
+    attempts = Array.isArray(delay) ? delay.length + 1 : 5,
     root = realpathSync(tmpdir()),
     progress = (message) => console.error(message),
 }) {
@@ -97,8 +98,9 @@ export async function smokeRegistryInstall({
                     throw new Error(
                         `npm could not install ${name}@${version} from the registry after ${attempts} attempts`,
                     )
-                progress(`npm install attempt ${attempt} failed, retrying in ${Math.round(delay / 1000)} seconds`)
-                await wait(delay)
+                const pause = Array.isArray(delay) ? (delay[Math.min(attempt - 1, delay.length - 1)] ?? 0) : delay
+                progress(`npm install attempt ${attempt} failed, retrying in ${Math.round(pause / 1000)} seconds`)
+                await wait(pause)
             }
         }
         const installed = JSON.parse(readFileSync(join(consumer, "node_modules", name, "package.json"), "utf8"))

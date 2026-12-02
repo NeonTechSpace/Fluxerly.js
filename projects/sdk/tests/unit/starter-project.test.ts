@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { newAgentsFile, writeAgentsSection } from "../../src/internal/agents-section.js"
 import { StarterConflictError, writeStarterProject } from "../../src/internal/starter-project.js"
 
@@ -152,56 +152,80 @@ test.each([
     expect(readdirSync(project)).toContain("bot.js")
 })
 
-/** Ask Git itself, ignoring this machine's settings, whether a project's rules ignore a path */
-function gitIgnores(project: string, path: string) {
-    const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")))
-    const git = (...args: string[]) =>
-        spawnSync("git", ["-c", `core.excludesFile=${join(project, "no-global-ignores")}`, ...args], {
+function runGit(project: string, env: NodeJS.ProcessEnv, args: readonly string[]): Promise<number | null> {
+    return new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn("git", ["-c", `core.excludesFile=${join(project, "no-global-ignores")}`, ...args], {
             cwd: project,
-            env: { ...environment, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(project, "no-global-config") },
-            encoding: "utf8",
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
         })
-    expect(git("init", "--quiet", "--template=").status).toBe(0)
-    return git("check-ignore", "--no-index", path).status === 0
+        child.stdout.resume()
+        child.stderr.resume()
+        child.on("error", rejectPromise)
+        child.on("close", (status) => resolvePromise(status))
+    })
 }
 
-test.each([
-    ["negates the rule", ".env\nnode_modules\n!.env\n"],
-    ["negates the rule with a leading slash", ".env\nnode_modules\n!/.env\n"],
-    ["negates with a wildcard for .env files", ".env\nnode_modules\n!.env*\n"],
-    ["negates with a wildcard for everything", "node_modules\n.env\n!*\n"],
-    ["writes the rule with a leading space, which is another pattern for Git", " .env\nnode_modules\n"],
-    ["uses Windows line endings", "node_modules\r\n.env\r\n!.env\r\n"],
-    ["negates the rule with a backslash escape", ".env\nnode_modules\n!\\.env\n"],
-])("init ends with .env ignored when an existing .gitignore %s", (_, before) => {
-    const project = temporary()
-    writeFileSync(join(project, ".gitignore"), before)
-    const { ignored } = writeStarterProject(project, sdk)
-    expect(ignored).toContain(".env")
-    expect(read(project, ".gitignore").startsWith(before)).toBe(true)
-    expect(gitIgnores(project, ".env")).toBe(true)
-})
+/** Ask Git itself, ignoring this machine's settings, whether a project's rules ignore a path */
+async function gitIgnores(project: string, path: string): Promise<boolean> {
+    const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")))
+    const env = { ...environment, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(project, "no-global-config") }
+    expect(await runGit(project, env, ["init", "--quiet", "--template="])).toBe(0)
+    return (await runGit(project, env, ["check-ignore", "--no-index", path])) === 0
+}
 
-test.each([
-    ["as a folder", ".env\nnode_modules\n!node_modules/\n"],
-    ["with a backslash escape", ".env\nnode_modules\n!node\\_modules\n"],
-])("init ends with node_modules ignored when an existing .gitignore negates it %s", (_, before) => {
-    const project = temporary()
-    writeFileSync(join(project, ".gitignore"), before)
-    expect(writeStarterProject(project, sdk).ignored).toEqual(["node_modules"])
-    expect(gitIgnores(project, "node_modules/x")).toBe(true)
-})
+async function withTemporaryProject(run: (project: string) => Promise<void>): Promise<void> {
+    const project = mkdtempSync(join(tmpdir(), "fluxerly-init-"))
+    try {
+        await run(project)
+    } finally {
+        rmSync(project, { recursive: true, force: true })
+    }
+}
 
-test.each([
-    ["negates another path, as many projects do for the template", ".env\nnode_modules\n!.env.example\n"],
-    ["repeats the rule after its negation", "node_modules\n!.env\n.env\n"],
-    ["has trailing spaces, which Git ignores", ".env  \nnode_modules\t\n"],
-])("an existing .gitignore that %s already ignores .env and stays unchanged", (_, before) => {
-    const project = temporary()
-    writeFileSync(join(project, ".gitignore"), before)
-    expect(writeStarterProject(project, sdk).ignored).toEqual([])
-    expect(read(project, ".gitignore")).toBe(before)
-    expect(gitIgnores(project, ".env")).toBe(true)
+describe("existing .gitignore verification with git", () => {
+    test.concurrent.each([
+        ["negates the rule", ".env\nnode_modules\n!.env\n"],
+        ["negates the rule with a leading slash", ".env\nnode_modules\n!/.env\n"],
+        ["negates with a wildcard for .env files", ".env\nnode_modules\n!.env*\n"],
+        ["negates with a wildcard for everything", "node_modules\n.env\n!*\n"],
+        ["writes the rule with a leading space, which is another pattern for Git", " .env\nnode_modules\n"],
+        ["uses Windows line endings", "node_modules\r\n.env\r\n!.env\r\n"],
+        ["negates the rule with a backslash escape", ".env\nnode_modules\n!\\.env\n"],
+    ])("init ends with .env ignored when an existing .gitignore %s", async (_, before) => {
+        await withTemporaryProject(async (project) => {
+            writeFileSync(join(project, ".gitignore"), before)
+            const { ignored } = writeStarterProject(project, sdk)
+            expect(ignored).toContain(".env")
+            expect(read(project, ".gitignore").startsWith(before)).toBe(true)
+            expect(await gitIgnores(project, ".env")).toBe(true)
+        })
+    })
+
+    test.concurrent.each([
+        ["as a folder", ".env\nnode_modules\n!node_modules/\n"],
+        ["with a backslash escape", ".env\nnode_modules\n!node\\_modules\n"],
+    ])("init ends with node_modules ignored when an existing .gitignore negates it %s", async (_, before) => {
+        await withTemporaryProject(async (project) => {
+            writeFileSync(join(project, ".gitignore"), before)
+            expect(writeStarterProject(project, sdk).ignored).toEqual(["node_modules"])
+            expect(await gitIgnores(project, "node_modules/x")).toBe(true)
+        })
+    })
+
+    test.concurrent.each([
+        ["negates another path, as many projects do for the template", ".env\nnode_modules\n!.env.example\n"],
+        ["repeats the rule after its negation", "node_modules\n!.env\n.env\n"],
+        ["has trailing spaces, which Git ignores", ".env  \nnode_modules\t\n"],
+    ])("an existing .gitignore that %s already ignores .env and stays unchanged", async (_, before) => {
+        await withTemporaryProject(async (project) => {
+            writeFileSync(join(project, ".gitignore"), before)
+            expect(writeStarterProject(project, sdk).ignored).toEqual([])
+            expect(read(project, ".gitignore")).toBe(before)
+            expect(await gitIgnores(project, ".env")).toBe(true)
+        })
+    })
 })
 
 test("an existing .env is not listed when other files conflict", () => {

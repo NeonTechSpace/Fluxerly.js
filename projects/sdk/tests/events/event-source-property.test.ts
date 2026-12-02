@@ -8,7 +8,18 @@ import { expect, test } from "vitest"
 import { EventOverflowError } from "../../src/message-errors.js"
 import { EventSource } from "../../src/internal/events.js"
 
-const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? 1) >>> 0
+const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? process.env.FLUXERLY_FUZZ_SEED ?? 1) >>> 0
+
+function fuzzIterations(fallback: number, cap: number): number {
+    const raw = process.env.FLUXERLY_FUZZ_ITERATIONS
+    if (raw === undefined || raw === "") return fallback
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < 1)
+        throw new Error("FLUXERLY_FUZZ_ITERATIONS must be a positive integer")
+    return Math.min(parsed, cap)
+}
+
+const eventSourceTrials = fuzzIterations(15, 300)
 
 function prng(seed: number) {
     let state = seed >>> 0
@@ -112,7 +123,7 @@ test.each(["stop", "dropOldest", "dropNewest"] as const)(
         const keys = ["k0", "k1", "k2", "k3", "k4"] as const
 
         for (const partitioned of [false, true]) {
-            for (let trial = 0; trial < 15; trial++) {
+            for (let trial = 0; trial < eventSourceTrials; trial++) {
                 const seed = (baseSeed + trial * 149 + (partitioned ? 10_000 : 0) + overflow.length * 17) >>> 0
                 const rng = prng(seed)
                 const maxPendingMessages = 3 + rng.below(6)

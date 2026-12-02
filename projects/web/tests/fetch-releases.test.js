@@ -66,7 +66,7 @@ test("Published stable and prerelease assets are checksum/source verified and re
     assert.deepEqual(await readdir(f.directory), ["1000.0.0.json", "1000.1.0-nightly.1.json"])
     assert.ok((await readFile(join(f.directory, "1000.0.0.json"))).equals(stable.bytes))
     assert.ok((await readFile(join(f.directory, "1000.1.0-nightly.1.json"))).equals(nightly.bytes))
-    assert.deepEqual(f.calls.slice(1), [
+    const expectedCalls = [
         [
             "api",
             "--hostname",
@@ -85,7 +85,14 @@ test("Published stable and prerelease assets are checksum/source verified and re
             "Accept: application/octet-stream",
         ],
         ["api", "--hostname", "github.com", `repos/${repository}/commits/v1000.1.0-nightly.1`],
-    ])
+    ]
+    assert.deepEqual(
+        f.calls.slice(1).sort((a, b) => a.join(" ").localeCompare(b.join(" "))),
+        expectedCalls.toSorted((a, b) => a.join(" ").localeCompare(b.join(" "))),
+    )
+    const callIndex = (fragment) => f.calls.findIndex((args) => args.some((arg) => arg.includes(fragment)))
+    assert.ok(callIndex("/releases/assets/1") < callIndex("/commits/v1000.0.0"))
+    assert.ok(callIndex("/releases/assets/2") < callIndex("/commits/v1000.1.0-nightly.1"))
 })
 
 test("Drafts are skipped without reading assets or source tags", async (t) => {
@@ -325,4 +332,55 @@ test("Filling only the cache writes no archive, leaves other files alone and kee
         ["notes.txt", ...[stable, newer].map((item) => `${item.metadata.assets[0].digest.slice(7)}.json`)].sort(),
     )
     assert.deepEqual(await readdir(next.directory), ["user-owned.json"])
+})
+
+test("Retained releases are fetched with 6-way bounded concurrency while preserving deterministic order and fail-closed verification", async (t) => {
+    const count = 18
+    const items = Array.from({ length: count }, (_, index) => release(`1000.${index}.0`, index + 1))
+    const pageOrder = [...items].reverse()
+    const pages = [pageOrder.map((item) => item.metadata)]
+    let active = 0
+    let peak = 0
+    const completedAssets = []
+    const perCallMs = 25
+    const f = await fixture(t, items, {
+        read: async (args) => {
+            if (args.includes("--paginate")) return encode(pages)
+            active += 1
+            peak = Math.max(peak, active)
+            try {
+                const endpoint = args.find((arg) => arg.startsWith("repos/"))
+                if (endpoint.includes("/releases/assets/")) {
+                    const id = Number(endpoint.split("/").at(-1))
+                    // Stagger latencies so completions arrive out of order across the 6 concurrent lanes
+                    await new Promise((resolve) => setTimeout(resolve, perCallMs + (id % 6) * 4))
+                    completedAssets.push(id)
+                    return items.find((item) => item.metadata.assets[0].id === id)?.bytes
+                }
+                if (endpoint.includes("/commits/")) {
+                    await new Promise((resolve) => setTimeout(resolve, perCallMs))
+                    return encode({ sha: source })
+                }
+                throw new Error("Unexpected fixture request")
+            } finally {
+                active -= 1
+            }
+        },
+    })
+    const started = performance.now()
+    const result = await f.run()
+    const elapsedMs = performance.now() - started
+    const expectedOrder = pageOrder.map((item) => item.metadata.tag_name.slice(1))
+    assert.deepEqual(result.imported, expectedOrder)
+    assert.equal(peak, 6)
+    assert.notDeepEqual(
+        completedAssets,
+        pageOrder.map((item) => item.metadata.assets[0].id),
+    )
+    // Serial 18 releases x 50ms >= 900ms. 6-way concurrency finishes 3 waves in ~175ms
+    assert.ok(elapsedMs < 450, `Expected 6-way concurrency to beat serial 900ms cleanly, got ${elapsedMs.toFixed(1)}ms`)
+    for (const item of items) {
+        const version = item.metadata.tag_name.slice(1)
+        assert.ok((await readFile(join(f.directory, `${version}.json`))).equals(item.bytes))
+    }
 })

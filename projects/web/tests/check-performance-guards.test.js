@@ -196,6 +196,12 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
         )
     }
 
+    // scroll chunks wide screens by (touch, dpr) rather than opening a fresh context per screen and route
+    assert.ok(
+        (opened.get("scroll")?.length ?? 0) <= 8,
+        `scroll should chunk wide screens by device kind, opened ${opened.get("scroll")?.length ?? 0} contexts`,
+    )
+
     for (const name of ["alive", "choice", "sky"]) {
         const calls = opened.get(name) ?? []
         assert.ok(calls.length > 0, `${name} should open at least one page`)
@@ -215,6 +221,12 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
             )
         }
     }
+
+    const aliveWebglCount = (opened.get("alive") ?? []).filter((webgl) => webgl === true).length
+    assert.ok(
+        aliveWebglCount <= 9,
+        `alive should keep WebGL only on 3D shader and Still-guard tasks, got ${aliveWebglCount}`,
+    )
 })
 
 // Catches: Full check:ui regressing back to serial execution or launching sweep.mjs without a polite WORKERS cap

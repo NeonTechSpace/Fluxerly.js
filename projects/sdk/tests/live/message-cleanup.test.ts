@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn as spawnChildProcess } from "node:child_process"
 import {
     copyFileSync,
     existsSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test, vi } from "vitest"
+import { expect, test, vi } from "vitest"
 import { copyHarnessSupport, lockFiles } from "./support/fixture-root.js"
 import { jsonLines, type JsonLine } from "./support/json-lines.js"
 
@@ -21,18 +21,80 @@ const childTimeoutMs = 60_000
 vi.setConfig({ testTimeout: (1 + 1) * childTimeoutMs })
 
 const temporaryParent = realpathSync(tmpdir())
-const temporaryRoots: string[] = []
 const channelName = "fluxerly-sdk-test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const fixtureToken = "fixture-not-a-credential"
 
-afterEach(() => {
-    for (const root of temporaryRoots.splice(0)) {
-        const target = realpathSync(root)
-        expect(dirname(target)).toBe(temporaryParent)
-        expect(resolve(target)).toBe(resolve(root))
-        rmSync(target, { recursive: true })
-    }
-})
+function removeRoot(root: string): void {
+    const target = realpathSync(root)
+    expect(dirname(target)).toBe(temporaryParent)
+    expect(resolve(target)).toBe(resolve(root))
+    rmSync(target, { recursive: true })
+}
+
+interface ChildResult {
+    readonly status: number | null
+    readonly signal: NodeJS.Signals | null
+    readonly stdout: string
+    readonly stderr: string
+    readonly error?: Error
+}
+
+function runNodeChild(root: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<ChildResult> {
+    return new Promise((resolvePromise) => {
+        const child = spawnChildProcess(process.execPath, args, {
+            cwd: root,
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        })
+        const stdoutChunks: Buffer[] = []
+        const stderrChunks: Buffer[] = []
+        let settled = false
+        let timedOut = false
+        const timer = setTimeout(() => {
+            if (settled) return
+            timedOut = true
+            child.kill()
+            setTimeout(() => {
+                if (!settled) child.kill("SIGKILL")
+            }, 5_000).unref()
+        }, childTimeoutMs)
+        const finish = (result: ChildResult) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolvePromise(result)
+        }
+        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk))
+        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk))
+        child.on("error", (error) => {
+            finish({
+                status: null,
+                signal: null,
+                stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+                stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                error,
+            })
+        })
+        child.on("close", (status, signal) => {
+            const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+            const stderr = Buffer.concat(stderrChunks).toString("utf8")
+            if (timedOut) {
+                finish({
+                    status,
+                    signal,
+                    stdout,
+                    stderr,
+                    error: Object.assign(new Error(`Child process timed out after ${childTimeoutMs} ms`), {
+                        code: "ETIMEDOUT",
+                    }),
+                })
+                return
+            }
+            finish({ status, signal, stdout, stderr })
+        })
+    })
+}
 
 // A stand-in default SDK whose client fails right after acquisition, in the nonce send or the state observer.
 // Its shutdown can be made to fail so the harness must retain its recovery evidence
@@ -64,7 +126,6 @@ const fakeSdk = {
 // With `journal: null` the run starts fresh, creating its temporary channel before the stand-in SDK client
 function fixture(journal: { guildId?: string; channelId?: string | null } | null = {}, storedLines = "") {
     const root = mkdtempSync(join(temporaryParent, "fluxerly-message-cleanup-"))
-    temporaryRoots.push(root)
     mkdirSync(join(root, "tests/live"), { recursive: true })
     mkdirSync(join(root, "node_modules/@neontechspace"), { recursive: true })
     copyFileSync(new URL("./messages.js", import.meta.url), join(root, "tests/live/messages.mjs"))
@@ -156,19 +217,13 @@ function fixture(journal: { guildId?: string; channelId?: string | null } | null
 }
 
 // An `undefined` value removes that variable from the child's environment
-function spawn(root: string, args: readonly string[], environment: Record<string, string | undefined>) {
+async function spawn(root: string, args: readonly string[], environment: Record<string, string | undefined>) {
     const env = Object.fromEntries(
         Object.entries({ ...process.env, FLUXER_TEST_MODERATION_USER_ID: "400", ...environment }).filter(
             ([, value]) => value !== undefined,
         ),
     )
-    const child = spawnSync(process.execPath, ["--import", "./trap.mjs", "tests/live/messages.mjs", ...args], {
-        cwd: root,
-        env,
-        encoding: "utf8",
-        timeout: childTimeoutMs,
-        windowsHide: true,
-    })
+    const child = await runNodeChild(root, ["--import", "./trap.mjs", "tests/live/messages.mjs", ...args], env)
     expect(child.error).toBeUndefined()
     expect(child.signal).toBeNull()
     expect(child.status).toBe(1)
@@ -183,8 +238,8 @@ function spawn(root: string, args: readonly string[], environment: Record<string
 const fixtureEvents = (lines: readonly JsonLine[]) =>
     lines.flatMap((line) => (typeof line.fixture === "string" ? [line.fixture] : []))
 
-function run(root: string, environment: Record<string, string> = {}) {
-    const lines = spawn(root, ["default"], environment)
+async function run(root: string, environment: Record<string, string> = {}) {
+    const lines = await spawn(root, ["default"], environment)
     // Recovery fails, so the run never starts new work, keeps its journal and releases the lock
     expect(lines).toContainEqual(expect.objectContaining({ check: "recovery_only", passed: false }))
     expect(fixtureEvents(lines)).not.toContain("temporary_channel_created")
@@ -193,82 +248,126 @@ function run(root: string, environment: Record<string, string> = {}) {
     return lines
 }
 
-test.each([
+test.concurrent.each([
     ["nonce", "--nonce-only"],
     ["observer", "--recover"],
-])("default %s failure immediately after acquisition shuts down the client before cleanup", (_point, flag) => {
+])("default %s failure immediately after acquisition shuts down the client before cleanup", async (_point, flag) => {
     const root = fixture(null)
-    const lines = spawn(root, ["default", flag], {})
-    expect(
-        fixtureEvents(lines).filter((event) =>
-            ["temporary_channel_created", "client_shutdown", "temporary_channel_deleted"].includes(event),
-        ),
-    ).toEqual(["temporary_channel_created", "client_shutdown", "temporary_channel_deleted"])
-    expect(existsSync(join(root, `.env.test.messages-${flag.slice(2)}.local`))).toBe(false)
-    expect(lockFiles(root)).toEqual([])
+    try {
+        const lines = await spawn(root, ["default", flag], {})
+        expect(
+            fixtureEvents(lines).filter((event) =>
+                ["temporary_channel_created", "client_shutdown", "temporary_channel_deleted"].includes(event),
+            ),
+        ).toEqual(["temporary_channel_created", "client_shutdown", "temporary_channel_deleted"])
+        expect(existsSync(join(root, `.env.test.messages-${flag.slice(2)}.local`))).toBe(false)
+        expect(lockFiles(root)).toEqual([])
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test.each([
+test.concurrent.each([
     ["nonce", "--nonce-only"],
     ["observer", "--recover"],
-])("default %s failure with an unproven shutdown retains the journal, channel and lock", (_point, flag) => {
+])("default %s failure with an unproven shutdown retains the journal, channel and lock", async (_point, flag) => {
     const root = fixture(null)
-    const lines = spawn(root, ["default", flag], { FLUXERLY_MESSAGES_SHUTDOWN_FAILURE: "1" })
-    expect(fixtureEvents(lines)).toContain("client_shutdown")
-    expect(lines).toContainEqual(expect.objectContaining({ check: "sdk_not_quiescent_lock_retained", passed: false }))
-    expect(fixtureEvents(lines)).not.toContain("temporary_channel_deleted")
-    expect(existsSync(join(root, `.env.test.messages-${flag.slice(2)}.local`))).toBe(true)
-    expect(lockFiles(root)).toEqual([`.env.test.local.lock.messages-${flag.slice(2)}`])
+    try {
+        const lines = await spawn(root, ["default", flag], { FLUXERLY_MESSAGES_SHUTDOWN_FAILURE: "1" })
+        expect(fixtureEvents(lines)).toContain("client_shutdown")
+        expect(lines).toContainEqual(
+            expect.objectContaining({ check: "sdk_not_quiescent_lock_retained", passed: false }),
+        )
+        expect(fixtureEvents(lines)).not.toContain("temporary_channel_deleted")
+        expect(existsSync(join(root, `.env.test.messages-${flag.slice(2)}.local`))).toBe(true)
+        expect(lockFiles(root)).toEqual([`.env.test.local.lock.messages-${flag.slice(2)}`])
+    } finally {
+        removeRoot(root)
+    }
 })
 
 const channelRemoved = { check: "test_channel_and_messages_removed", passed: true }
 
-test("connection failure keeps the typed diagnostic and still shuts down and cleans up", () => {
+test.concurrent("connection failure keeps the typed diagnostic and still shuts down and cleans up", async () => {
     const root = fixture(null)
-    const lines = spawn(root, ["default", "--events"], {})
-    expect(lines).toContainEqual({
-        mode: "default",
-        check: "client_connect",
-        type: "ConnectionTimeoutError",
-        timeoutMs: 165000,
-    })
-    expect(JSON.stringify(lines)).not.toContain("fixture-private-connect-detail")
-    expect(
-        fixtureEvents(lines).filter((event) => ["client_shutdown", "temporary_channel_deleted"].includes(event)),
-    ).toEqual(["client_shutdown", "temporary_channel_deleted"])
-    expect(existsSync(join(root, ".env.test.messages-events.local"))).toBe(false)
-    expect(lockFiles(root)).toEqual([])
+    try {
+        const lines = await spawn(root, ["default", "--events"], {})
+        expect(lines).toContainEqual({
+            mode: "default",
+            check: "client_connect",
+            type: "ConnectionTimeoutError",
+            timeoutMs: 165000,
+        })
+        expect(JSON.stringify(lines)).not.toContain("fixture-private-connect-detail")
+        expect(
+            fixtureEvents(lines).filter((event) => ["client_shutdown", "temporary_channel_deleted"].includes(event)),
+        ).toEqual(["client_shutdown", "temporary_channel_deleted"])
+        expect(existsSync(join(root, ".env.test.messages-events.local"))).toBe(false)
+        expect(lockFiles(root)).toEqual([])
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("message live cleanup deletes the owned channel after moderation recovery fails", () => {
-    const lines = run(fixture())
-    expect(lines).toContainEqual(expect.objectContaining(channelRemoved))
-    expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: false })
+test.concurrent("message live cleanup deletes the owned channel after moderation recovery fails", async () => {
+    const root = fixture()
+    try {
+        const lines = await run(root)
+        expect(lines).toContainEqual(expect.objectContaining(channelRemoved))
+        expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: false })
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("message cleanup reconciles an unknown channel ID through its unique marker", () => {
-    const lines = run(fixture({ channelId: null }))
-    expect(lines).toContainEqual(expect.objectContaining(channelRemoved))
-    expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: false })
+test.concurrent("message cleanup reconciles an unknown channel ID through its unique marker", async () => {
+    const root = fixture({ channelId: null })
+    try {
+        const lines = await run(root)
+        expect(lines).toContainEqual(expect.objectContaining(channelRemoved))
+        expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: false })
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("message cleanup retains evidence when the recorded channel ID conflicts with a matching marker", () => {
-    const lines = run(fixture(), { FLUXERLY_MESSAGES_OWNERSHIP_CONFLICT_FIXTURE: "1" })
-    expect(lines).not.toContainEqual(expect.objectContaining(channelRemoved))
-    expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: true })
-})
+test.concurrent(
+    "message cleanup retains evidence when the recorded channel ID conflicts with a matching marker",
+    async () => {
+        const root = fixture()
+        try {
+            const lines = await run(root, { FLUXERLY_MESSAGES_OWNERSHIP_CONFLICT_FIXTURE: "1" })
+            expect(lines).not.toContainEqual(expect.objectContaining(channelRemoved))
+            expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: true })
+        } finally {
+            removeRoot(root)
+        }
+    },
+)
 
-test("message live cleanup retains the journal and channel when the journal guild identity is invalid", () => {
-    const lines = run(fixture({ guildId: "999" }))
-    expect(lines).not.toContainEqual(expect.objectContaining(channelRemoved))
-    expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: true })
-})
+test.concurrent(
+    "message live cleanup retains the journal and channel when the journal guild identity is invalid",
+    async () => {
+        const root = fixture({ guildId: "999" })
+        try {
+            const lines = await run(root)
+            expect(lines).not.toContainEqual(expect.objectContaining(channelRemoved))
+            expect(lines).toContainEqual({ fixture: "channel_present", channelPresent: true })
+        } finally {
+            removeRoot(root)
+        }
+    },
+)
 
-test("a moderation run refuses a target ID stored only in the env file before any request", () => {
+test.concurrent("a moderation run refuses a target ID stored only in the env file before any request", async () => {
     const root = fixture(null, "FLUXER_TEST_MODERATION_USER_ID=400\n")
-    const lines = spawn(root, ["default", "--moderation"], { FLUXER_TEST_MODERATION_USER_ID: undefined })
-    expect(lines).toContainEqual(expect.objectContaining({ check: "configuration", passed: false }))
-    expect(fixtureEvents(lines)).not.toContain("remote_request")
-    expect(existsSync(join(root, ".env.test.messages-moderation.local"))).toBe(false)
-    expect(lockFiles(root)).toEqual([])
+    try {
+        const lines = await spawn(root, ["default", "--moderation"], { FLUXER_TEST_MODERATION_USER_ID: undefined })
+        expect(lines).toContainEqual(expect.objectContaining({ check: "configuration", passed: false }))
+        expect(fixtureEvents(lines)).not.toContain("remote_request")
+        expect(existsSync(join(root, ".env.test.messages-moderation.local"))).toBe(false)
+        expect(lockFiles(root)).toEqual([])
+    } finally {
+        removeRoot(root)
+    }
 })

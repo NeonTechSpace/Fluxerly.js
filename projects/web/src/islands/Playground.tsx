@@ -29,7 +29,7 @@ import {
     TextAlignLeftIcon,
     WarningCircleIcon,
     XIcon,
-} from "@phosphor-icons/react"
+} from "../lib/icons"
 import { getExperience, subscribeExperience } from "../lib/experience"
 import {
     createStarterProjectFiles,

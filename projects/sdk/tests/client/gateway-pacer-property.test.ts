@@ -9,7 +9,18 @@ import { afterEach, expect, test, vi } from "vitest"
 import { commandPacer, type QueuedCommand } from "../../src/internal/gateway/commands.js"
 import { sdkClock } from "../support/client-clock.js"
 
-const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? 1) >>> 0
+const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? process.env.FLUXERLY_FUZZ_SEED ?? 1) >>> 0
+
+function fuzzIterations(fallback: number, cap: number): number {
+    const raw = process.env.FLUXERLY_FUZZ_ITERATIONS
+    if (raw === undefined || raw === "") return fallback
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < 1)
+        throw new Error("FLUXERLY_FUZZ_ITERATIONS must be a positive integer")
+    return Math.min(parsed, cap)
+}
+
+const pacerTrials = fuzzIterations(15, 200)
 
 function prng(seed: number) {
     let state = seed >>> 0
@@ -36,7 +47,7 @@ test("CommandPacer never exceeds its rolling-window budget and keeps cancel, rep
     const budget = 5
     const windowMs = 100
 
-    for (let trial = 0; trial < 15; trial++) {
+    for (let trial = 0; trial < pacerTrials; trial++) {
         const seed = (baseSeed + trial * 257) >>> 0
         const rng = prng(seed)
         const clock = sdkClock()

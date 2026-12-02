@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import {
     copyFileSync,
     mkdirSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, expect, test, vi } from "vitest"
+import { expect, test, vi } from "vitest"
 import { copyHarnessSupport } from "./support/fixture-root.js"
 import { jsonLines } from "./support/json-lines.js"
 import { recoveredOnlyExitCode } from "./support/reporting.js"
@@ -23,20 +23,81 @@ vi.setConfig({ testTimeout: (2 + 1) * childTimeoutMs })
 
 const parent = realpathSync(tmpdir())
 const sdkRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
-const roots: string[] = []
 
-afterEach(() => {
-    for (const root of roots.splice(0)) {
-        const target = realpathSync(root)
-        expect(dirname(target)).toBe(parent)
-        expect(resolve(target)).toBe(resolve(root))
-        rmSync(target, { recursive: true })
-    }
-})
+function removeRoot(root: string): void {
+    const target = realpathSync(root)
+    expect(dirname(target)).toBe(parent)
+    expect(resolve(target)).toBe(resolve(root))
+    rmSync(target, { recursive: true })
+}
+
+interface ChildResult {
+    readonly status: number | null
+    readonly signal: NodeJS.Signals | null
+    readonly stdout: string
+    readonly stderr: string
+    readonly error?: Error
+}
+
+function runNodeChild(root: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<ChildResult> {
+    return new Promise((resolvePromise) => {
+        const child = spawn(process.execPath, args, {
+            cwd: root,
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        })
+        const stdoutChunks: Buffer[] = []
+        const stderrChunks: Buffer[] = []
+        let settled = false
+        let timedOut = false
+        const timer = setTimeout(() => {
+            if (settled) return
+            timedOut = true
+            child.kill()
+            setTimeout(() => {
+                if (!settled) child.kill("SIGKILL")
+            }, 5_000).unref()
+        }, childTimeoutMs)
+        const finish = (result: ChildResult) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolvePromise(result)
+        }
+        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk))
+        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk))
+        child.on("error", (error) => {
+            finish({
+                status: null,
+                signal: null,
+                stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+                stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                error,
+            })
+        })
+        child.on("close", (status, signal) => {
+            const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+            const stderr = Buffer.concat(stderrChunks).toString("utf8")
+            if (timedOut) {
+                finish({
+                    status,
+                    signal,
+                    stdout,
+                    stderr,
+                    error: Object.assign(new Error(`Child process timed out after ${childTimeoutMs} ms`), {
+                        code: "ETIMEDOUT",
+                    }),
+                })
+                return
+            }
+            finish({ status, signal, stdout, stderr })
+        })
+    })
+}
 
 function fixture() {
     const root = mkdtempSync(join(parent, "fluxerly-users-live-"))
-    roots.push(root)
     mkdirSync(join(root, "tests/live"), { recursive: true })
     copyFileSync(join(sdkRoot, "tests/live/users.js"), join(root, "tests/live/users.mjs"))
     copyFileSync(join(sdkRoot, "tests/live/sdk.js"), join(root, "tests/live/sdk.mjs"))
@@ -71,16 +132,10 @@ function run(
     const env = { ...process.env, ...environment }
     for (const name of ["FLUXER_TEST_DM_USER_ID", "FLUXER_TEST_GROUP_DM_ID", "FLUXER_TEST_GROUP_EXTRA_USER_ID"])
         if (!(name in environment)) delete env[name]
-    return spawnSync(process.execPath, ["--import", "./trap.mjs", `tests/live/${script}`, ...args], {
-        cwd: root,
-        env,
-        encoding: "utf8",
-        timeout: childTimeoutMs,
-        windowsHide: true,
-    })
+    return runNodeChild(root, ["--import", "./trap.mjs", `tests/live/${script}`, ...args], env)
 }
 
-function expectNoHttp(result: ReturnType<typeof run>) {
+function expectNoHttp(result: ChildResult) {
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(1)
     const output = result.stdout + result.stderr
@@ -181,7 +236,7 @@ function readState(root: string) {
     return JSON.parse(readFileSync(join(root, "state.json"), "utf8"))
 }
 
-test.each<{ name: string; environment: Record<string, string>; variable: string }>([
+test.concurrent.each<{ name: string; environment: Record<string, string>; variable: string }>([
     { name: "missing recipient", environment: {}, variable: "FLUXER_TEST_DM_USER_ID" },
     {
         name: "invalid recipient",
@@ -200,163 +255,213 @@ test.each<{ name: string; environment: Record<string, string>; variable: string 
     },
 ])(
     "users live script rejects $name before HTTP",
-    ({ environment, variable }) => {
-        const output = expectNoHttp(run(fixture(), "users.mjs", ["default"], environment))
-        expect(jsonLines(output)).toContainEqual(
-            expect.objectContaining({ stage: "configuration", passed: false, variable }),
-        )
+    async ({ environment, variable }) => {
+        const root = fixture()
+        try {
+            const output = expectNoHttp(await run(root, "users.mjs", ["default"], environment))
+            expect(jsonLines(output)).toContainEqual(
+                expect.objectContaining({ stage: "configuration", passed: false, variable }),
+            )
+        } finally {
+            removeRoot(root)
+        }
     },
     // One process per case, with room for its existing ten-second deadline and fixture cleanup
     12_000,
 )
 
-test("users live script ignores stored participant selections and preserves another lock", () => {
+test.concurrent("users live script ignores stored participant selections and preserves another lock", async () => {
     const root = fixture()
-    writeFileSync(
-        join(root, ".env.test.local"),
-        [
-            "FLUXER_TEST_GUILD_ID=100",
-            "FLUXER_TEST_APPLICATION_ID=200",
-            "FLUXER_TEST_BOT_TOKEN=fixture-not-a-credential",
-            "FLUXER_TEST_DM_USER_ID=499",
-            "FLUXER_TEST_GROUP_DM_ID=stale-group",
-            "FLUXER_TEST_GROUP_EXTRA_USER_ID=stale-extra",
-            "",
-        ].join("\n"),
-    )
-    writeFileSync(join(root, ".env.test.local.lock"), "another-run")
-    const output = expectNoHttp(run(root, "users.mjs", ["default"], { FLUXER_TEST_DM_USER_ID: "400" }))
-    // The stale stored group selections are not refused, so the run reaches the lock and the lock refuses it
-    const lines = jsonLines(output)
-    expect(lines).toContainEqual(
-        expect.objectContaining({ stage: "configuration", passed: false, tag: "HarnessCheckError" }),
-    )
-    expect(lines.filter((line) => "variable" in line)).toEqual([])
-    expect(readFileSync(join(root, ".env.test.local.lock"), "utf8")).toBe("another-run")
+    try {
+        writeFileSync(
+            join(root, ".env.test.local"),
+            [
+                "FLUXER_TEST_GUILD_ID=100",
+                "FLUXER_TEST_APPLICATION_ID=200",
+                "FLUXER_TEST_BOT_TOKEN=fixture-not-a-credential",
+                "FLUXER_TEST_DM_USER_ID=499",
+                "FLUXER_TEST_GROUP_DM_ID=stale-group",
+                "FLUXER_TEST_GROUP_EXTRA_USER_ID=stale-extra",
+                "",
+            ].join("\n"),
+        )
+        writeFileSync(join(root, ".env.test.local.lock"), "another-run")
+        const output = expectNoHttp(await run(root, "users.mjs", ["default"], { FLUXER_TEST_DM_USER_ID: "400" }))
+        // The stale stored group selections are not refused, so the run reaches the lock and the lock refuses it
+        const lines = jsonLines(output)
+        expect(lines).toContainEqual(
+            expect.objectContaining({ stage: "configuration", passed: false, tag: "HarnessCheckError" }),
+        )
+        expect(lines.filter((line) => "variable" in line)).toEqual([])
+        expect(readFileSync(join(root, ".env.test.local.lock"), "utf8")).toBe("another-run")
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("quality SDK script rejects process-only targets before identity HTTP", () => {
+test.concurrent("quality SDK script rejects process-only targets before identity HTTP", async () => {
     const root = fixture()
-    const refused = (variable: string) => expect.objectContaining({ check: "configuration", passed: false, variable })
-    expect(jsonLines(expectNoHttp(run(root, "sdk.mjs", ["default", "--quality"])))).toContainEqual(
-        refused("FLUXER_TEST_DM_USER_ID"),
-    )
-    expect(
-        jsonLines(
-            expectNoHttp(
-                run(root, "sdk.mjs", ["default", "--quality"], {
-                    FLUXER_TEST_DM_USER_ID: "400",
-                    FLUXER_TEST_GROUP_DM_ID: "invalid",
-                }),
-            ),
-        ),
-    ).toContainEqual(refused("FLUXER_TEST_GROUP_DM_ID"))
+    try {
+        const refused = (variable: string) =>
+            expect.objectContaining({ check: "configuration", passed: false, variable })
+        const [missingDm, invalidGroup] = await Promise.all([
+            run(root, "sdk.mjs", ["default", "--quality"]),
+            run(root, "sdk.mjs", ["default", "--quality"], {
+                FLUXER_TEST_DM_USER_ID: "400",
+                FLUXER_TEST_GROUP_DM_ID: "invalid",
+            }),
+        ])
+        expect(jsonLines(expectNoHttp(missingDm))).toContainEqual(refused("FLUXER_TEST_DM_USER_ID"))
+        expect(jsonLines(expectNoHttp(invalidGroup))).toContainEqual(refused("FLUXER_TEST_GROUP_DM_ID"))
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery deletes a journaled message buried behind 100 unrelated messages without history cleanup", () => {
-    const root = recoveryFixture(
-        recoveryJournal({ messages: [{ channelId: "500", id: "700", marker: `${marker}:dm-hello` }] }),
-        {
-            messages: { "700": message("700", `${marker}:dm-hello`) },
-            history: {
-                first: Array.from({ length: 100 }, (_, index) => message(String(1_000 - index), "unrelated", "999")),
+test.concurrent(
+    "recovery deletes a journaled message buried behind 100 unrelated messages without history cleanup",
+    async () => {
+        const root = recoveryFixture(
+            recoveryJournal({ messages: [{ channelId: "500", id: "700", marker: `${marker}:dm-hello` }] }),
+            {
+                messages: { "700": message("700", `${marker}:dm-hello`) },
+                history: {
+                    first: Array.from({ length: 100 }, (_, index) =>
+                        message(String(1_000 - index), "unrelated", "999"),
+                    ),
+                },
             },
-        },
-    )
-    const result = runRecovery(root)
-    expect(result.status).toBe(recoveredOnlyExitCode)
-    const state = readState(root)
-    expect(state.deleted).toEqual(["700"])
-    expect(state.requests).toContain("GET /api/v1/channels/500/messages/700")
-    expect(state.requests.some((request: string) => request.includes("/messages?limit="))).toBe(false)
-    expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
-})
+        )
+        try {
+            const result = await runRecovery(root)
+            expect(result.status).toBe(recoveredOnlyExitCode)
+            const state = readState(root)
+            expect(state.deleted).toEqual(["700"])
+            expect(state.requests).toContain("GET /api/v1/channels/500/messages/700")
+            expect(state.requests.some((request: string) => request.includes("/messages?limit="))).toBe(false)
+            expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+        } finally {
+            removeRoot(root)
+        }
+    },
+)
 
-test("recovery reconciles one pending DM open and restores list-visible open state", () => {
+test.concurrent("recovery reconciles one pending DM open and restores list-visible open state", async () => {
     const root = recoveryFixture(recoveryJournal({ dm: { wasOpen: false, opening: true } }), { messages: {} })
-    const result = runRecovery(root)
-    expect(result.status).toBe(recoveredOnlyExitCode)
-    const state = readState(root)
-    expect(state.requests).toContain("DELETE /api/v1/channels/500")
-    expect(
-        state.requests.filter((request: string) => request === "GET /api/v1/users/@me/channels").length,
-    ).toBeGreaterThanOrEqual(3)
-    expect(state.privateChannels).toEqual([])
-    expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    try {
+        const result = await runRecovery(root)
+        expect(result.status).toBe(recoveredOnlyExitCode)
+        const state = readState(root)
+        expect(state.requests).toContain("DELETE /api/v1/channels/500")
+        expect(
+            state.requests.filter((request: string) => request === "GET /api/v1/users/@me/channels").length,
+        ).toBeGreaterThanOrEqual(3)
+        expect(state.privateChannels).toEqual([])
+        expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery accepts a test-opened DM already closed after its close response was lost", () => {
+test.concurrent("recovery accepts a test-opened DM already closed after its close response was lost", async () => {
     const root = recoveryFixture(recoveryJournal({ dm: { id: "500", wasOpen: false, closing: true } }), {
         messages: {},
         privateChannels: [],
     })
-    expect(runRecovery(root).status).toBe(recoveredOnlyExitCode)
-    const state = readState(root)
-    expect(state.requests).not.toContain("DELETE /api/v1/channels/500")
-    expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    try {
+        expect((await runRecovery(root)).status).toBe(recoveredOnlyExitCode)
+        const state = readState(root)
+        expect(state.requests).not.toContain("DELETE /api/v1/channels/500")
+        expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery records an uncertain close and finishes after its next list readback", () => {
+test.concurrent("recovery records an uncertain close and finishes after its next list readback", async () => {
     const root = recoveryFixture(recoveryJournal({ dm: { id: "500", wasOpen: false } }), {
         messages: {},
         loseCloseResponse: true,
     })
-    expect(runRecovery(root).status).toBe(1)
-    let state = readState(root)
-    expect(state.privateChannels).toEqual([])
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"closing":true')
-    state.loseCloseResponse = false
-    state.failPrivateList = false
-    writeFileSync(join(root, "state.json"), JSON.stringify(state))
-    expect(runRecovery(root).status).toBe(recoveredOnlyExitCode)
-    state = readState(root)
-    expect(state.requests.filter((request: string) => request === "DELETE /api/v1/channels/500")).toHaveLength(1)
-    expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    try {
+        expect((await runRecovery(root)).status).toBe(1)
+        let state = readState(root)
+        expect(state.privateChannels).toEqual([])
+        expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"closing":true')
+        state.loseCloseResponse = false
+        state.failPrivateList = false
+        writeFileSync(join(root, "state.json"), JSON.stringify(state))
+        expect((await runRecovery(root)).status).toBe(recoveredOnlyExitCode)
+        state = readState(root)
+        expect(state.requests.filter((request: string) => request === "DELETE /api/v1/channels/500")).toHaveLength(1)
+        expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery retains a test-opened DM with no known or pending identity", () => {
+test.concurrent("recovery retains a test-opened DM with no known or pending identity", async () => {
     const root = recoveryFixture(recoveryJournal({ dm: { wasOpen: false } }), { messages: {} })
-    expect(runRecovery(root).status).toBe(1)
-    expect(readState(root).deleted).toEqual([])
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"wasOpen":false')
+    try {
+        expect((await runRecovery(root)).status).toBe(1)
+        expect(readState(root).deleted).toEqual([])
+        expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"wasOpen":false')
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery retains a journal in an unsupported format before any cleanup request", () => {
+test.concurrent("recovery retains a journal in an unsupported format before any cleanup request", async () => {
     const { version: _version, ...unversioned } = recoveryJournal({
         messages: [{ channelId: "500", id: "700", marker: `${marker}:dm-hello` }],
     })
     const root = recoveryFixture(unversioned, { messages: { "700": message("700", `${marker}:dm-hello`) } })
-    expect(runRecovery(root).status).toBe(1)
-    const state = readState(root)
-    expect(state.deleted).toEqual([])
-    expect(state.requests.filter((request: string) => !request.startsWith("GET "))).toEqual([])
-    expect(JSON.parse(readFileSync(join(root, ".env.test.users.local"), "utf8"))).toEqual(unversioned)
+    try {
+        expect((await runRecovery(root)).status).toBe(1)
+        const state = readState(root)
+        expect(state.deleted).toEqual([])
+        expect(state.requests.filter((request: string) => !request.startsWith("GET "))).toEqual([])
+        expect(JSON.parse(readFileSync(join(root, ".env.test.users.local"), "utf8"))).toEqual(unversioned)
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery rejects an unverified journaled message channel before any message read or deletion", () => {
-    const entry = { channelId: "600", id: "700", marker: `${marker}:dm-hello` }
-    const root = recoveryFixture(recoveryJournal({ messages: [entry] }), {
-        messages: { "700": message("700", entry.marker) },
-    })
-    expect(runRecovery(root).status).toBe(1)
-    const state = readState(root)
-    expect(state.deleted).toEqual([])
-    expect(state.requests).not.toContain("GET /api/v1/channels/600/messages/700")
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"600"')
-})
+test.concurrent(
+    "recovery rejects an unverified journaled message channel before any message read or deletion",
+    async () => {
+        const entry = { channelId: "600", id: "700", marker: `${marker}:dm-hello` }
+        const root = recoveryFixture(recoveryJournal({ messages: [entry] }), {
+            messages: { "700": message("700", entry.marker) },
+        })
+        try {
+            expect((await runRecovery(root)).status).toBe(1)
+            const state = readState(root)
+            expect(state.deleted).toEqual([])
+            expect(state.requests).not.toContain("GET /api/v1/channels/600/messages/700")
+            expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"600"')
+        } finally {
+            removeRoot(root)
+        }
+    },
+)
 
-test("recovery retains a completed message entry without its journaled ID", () => {
+test.concurrent("recovery retains a completed message entry without its journaled ID", async () => {
     const root = recoveryFixture(recoveryJournal({ messages: [{ channelId: "500", marker: `${marker}:dm-hello` }] }), {
         messages: {},
     })
-    expect(runRecovery(root).status).toBe(1)
-    const state = readState(root)
-    expect(state.deleted).toEqual([])
-    expect(state.requests).not.toContain("GET /api/v1/channels/500/messages/undefined")
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain(":dm-hello")
+    try {
+        expect((await runRecovery(root)).status).toBe(1)
+        const state = readState(root)
+        expect(state.deleted).toEqual([])
+        expect(state.requests).not.toContain("GET /api/v1/channels/500/messages/undefined")
+        expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain(":dm-hello")
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery finds one pending lost-response send with bounded backwards history", () => {
+test.concurrent("recovery finds one pending lost-response send with bounded backwards history", async () => {
     const pending = `${marker}:dm-lost`
     const root = recoveryFixture(
         recoveryJournal({ pendingSends: { "dm-lost": { channelId: "500", marker: pending } } }),
@@ -368,15 +473,19 @@ test("recovery finds one pending lost-response send with bounded backwards histo
             },
         },
     )
-    const result = runRecovery(root)
-    expect(result.status).toBe(recoveredOnlyExitCode)
-    const state = readState(root)
-    expect(state.requests).toContain("GET /api/v1/channels/500/messages?limit=100")
-    expect(state.requests).toContain("GET /api/v1/channels/500/messages?limit=100&before=901")
-    expect(state.deleted).toEqual(["900"])
+    try {
+        const result = await runRecovery(root)
+        expect(result.status).toBe(recoveredOnlyExitCode)
+        const state = readState(root)
+        expect(state.requests).toContain("GET /api/v1/channels/500/messages?limit=100")
+        expect(state.requests).toContain("GET /api/v1/channels/500/messages?limit=100&before=901")
+        expect(state.deleted).toEqual(["900"])
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery preserves a journal when an uncertain send exceeds the 500-message cap", () => {
+test.concurrent("recovery preserves a journal when an uncertain send exceeds the 500-message cap", async () => {
     const page = (start: number) =>
         Array.from({ length: 100 }, (_, index) => message(String(start - index), "unrelated", "999"))
     const root = recoveryFixture(
@@ -386,24 +495,32 @@ test("recovery preserves a journal when an uncertain send exceeds the 500-messag
             history: { first: page(1_000), "901": page(900), "801": page(800), "701": page(700), "601": page(600) },
         },
     )
-    const result = runRecovery(root)
-    expect(result.status).toBe(1)
-    expect(readState(root).deleted).toEqual([])
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"pendingSends"')
+    try {
+        const result = await runRecovery(root)
+        expect(result.status).toBe(1)
+        expect(readState(root).deleted).toEqual([])
+        expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"pendingSends"')
+    } finally {
+        removeRoot(root)
+    }
 })
 
-test("recovery preserves an ownership mismatch and succeeds on a later verified rerun", () => {
+test.concurrent("recovery preserves an ownership mismatch and succeeds on a later verified rerun", async () => {
     const entry = { channelId: "500", id: "700", marker: `${marker}:dm-hello` }
     const root = recoveryFixture(recoveryJournal({ messages: [entry] }), {
         messages: { "700": message("700", entry.marker, "999") },
     })
-    expect(runRecovery(root).status).toBe(1)
-    expect(readState(root).deleted).toEqual([])
-    expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"700"')
-    const state = readState(root)
-    state.messages["700"] = message("700", entry.marker)
-    writeFileSync(join(root, "state.json"), JSON.stringify(state))
-    expect(runRecovery(root).status).toBe(recoveredOnlyExitCode)
-    expect(readState(root).deleted).toEqual(["700"])
-    expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    try {
+        expect((await runRecovery(root)).status).toBe(1)
+        expect(readState(root).deleted).toEqual([])
+        expect(readFileSync(join(root, ".env.test.users.local"), "utf8")).toContain('"700"')
+        const state = readState(root)
+        state.messages["700"] = message("700", entry.marker)
+        writeFileSync(join(root, "state.json"), JSON.stringify(state))
+        expect((await runRecovery(root)).status).toBe(recoveredOnlyExitCode)
+        expect(readState(root).deleted).toEqual(["700"])
+        expect(() => readFileSync(join(root, ".env.test.users.local"), "utf8")).toThrow()
+    } finally {
+        removeRoot(root)
+    }
 })

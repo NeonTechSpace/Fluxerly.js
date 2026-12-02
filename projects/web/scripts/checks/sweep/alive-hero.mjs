@@ -21,9 +21,8 @@ export function heroConductorTasks(ctx, screen, getSharp) {
             ["still", false],
         ].map(([mode, moves]) => ({
             priority: 170,
-            webgl: true,
             run: async () => {
-                const { context, page } = await openPage(screen, mode)
+                const { context, page } = await openPage(screen, mode, { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     // Asked of the animation itself, not of two readings in time, since the 3D sky's start can hold the page up for a moment
@@ -151,13 +150,12 @@ export function heroConductorTasks(ctx, screen, getSharp) {
         // with the same rules, and Still keeps the scene from moving the conductor between two readings
         {
             priority: 200,
-            webgl: true,
             run: async () => {
                 const sharp = await getSharp()
                 const pixelsOf = (picture) =>
                     sharp(picture).resize(80, 115, { fit: "fill" }).removeAlpha().raw().toBuffer()
                 const mode = "still"
-                const { context, page } = await openPage(screen, mode)
+                const { context, page } = await openPage(screen, mode, { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     let letThrough = () => {}
@@ -267,9 +265,10 @@ export function heroConductorTasks(ctx, screen, getSharp) {
         // screen of double density, where the two sizes pick different files
         {
             priority: 185,
-            webgl: true,
             run: async () => {
-                const { context, page } = await openPage({ width: 1280, height: 720, dpr: 2 }, "still")
+                const { context, page } = await openPage({ width: 1280, height: 720, dpr: 2 }, "still", {
+                    webgl: false,
+                })
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     let letThrough = () => {}
@@ -425,8 +424,9 @@ export function heroEffectTasks(ctx, screen) {
     const { report, openPage } = ctx
 
     return [
-        // The hero's cap fills with the breath while the site moves, and is gone once it goes still. How smoothly it moves is
-        // tests/face-life.test.ts's to check, since frames in a browser come when they will
+        // The hero's cap fills with the breath and its bow tie wiggles from its knot while the site moves, and once it goes
+        // still both are gone and the painted conductor is whole again. How smoothly they move is tests/face-life.test.ts's
+        // to check, since frames in a browser come when they will. A page opened in Still never asks for the bow tie
         {
             priority: 190,
             webgl: true,
@@ -434,99 +434,120 @@ export function heroEffectTasks(ctx, screen) {
                 const { context, page } = await openPage(screen, "immersive")
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
-                    const capHere = await page
-                        .waitForSelector("[data-conductor] [data-cap]", { state: "attached", timeout: 60000 })
-                        .then(
-                            () => true,
-                            () => false,
-                        )
+                    const [capHere, bowHere] = await Promise.all([
+                        page
+                            .waitForSelector("[data-conductor] [data-cap]", { state: "attached", timeout: 60000 })
+                            .then(
+                                () => true,
+                                () => false,
+                            ),
+                        page
+                            .waitForSelector("[data-conductor] [data-bow]", { state: "attached", timeout: 60000 })
+                            .then(
+                                () => true,
+                                () => false,
+                            ),
+                    ])
                     if (!capHere) report("the hero's cap never comes alive", "/")
-                    else {
-                        const first = await page.evaluate(() => document.querySelector("[data-cap]").style.transform)
-                        const moves = await page
-                            .waitForFunction(
-                                (was) => document.querySelector("[data-cap]").style.transform !== was,
-                                first,
-                                { timeout: 15000 },
-                            )
-                            .then(
-                                () => true,
-                                () => false,
-                            )
-                        if (!moves) report("the hero's cap stands still while the site moves", "/")
-                        await page.click(".motion[data-ready]")
-                        const gone = await page
-                            .waitForFunction(() => !document.querySelector("[data-cap]"), null, { timeout: 15000 })
-                            .then(
-                                () => true,
-                                () => false,
-                            )
-                        if (!gone) report("the hero's cap stays alive after a press to still", "/")
-                    }
-                } finally {
-                    await context.close()
-                }
-            },
-        },
-
-        // The hero's bow tie wiggles from its knot while the site moves, and once it goes still the bow is gone and the painted
-        // conductor whole again. How it moves is tests/face-life.test.ts's to check. A page opened in Still never asks for it
-        {
-            priority: 190,
-            webgl: true,
-            run: async () => {
-                const { context, page } = await openPage(screen, "immersive")
-                try {
-                    await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
-                    const bowHere = await page
-                        .waitForSelector("[data-conductor] [data-bow]", { state: "attached", timeout: 60000 })
-                        .then(
-                            () => true,
-                            () => false,
-                        )
                     if (!bowHere) report("the hero's bow tie never comes alive", "/")
-                    else {
-                        // Turned once, then turned to another angle, so a bow stuck at a tilt doesn't pass. Bounded by a few of its wiggles,
-                        // which come about every five seconds, only so a broken page can't hang the run
-                        const angle = () =>
-                            Number(
-                                /rotate\(([-\d.e]+)rad\)/.exec(
-                                    document.querySelector("[data-bow]").style.transform,
-                                )?.[1] ?? 0,
+                    if (capHere || bowHere) {
+                        const liveChecks = []
+                        if (capHere) {
+                            liveChecks.push(
+                                (async () => {
+                                    const first = await page.evaluate(
+                                        () => document.querySelector("[data-cap]").style.transform,
+                                    )
+                                    const moves = await page
+                                        .waitForFunction(
+                                            (was) => document.querySelector("[data-cap]").style.transform !== was,
+                                            first,
+                                            { timeout: 15000 },
+                                        )
+                                        .then(
+                                            () => true,
+                                            () => false,
+                                        )
+                                    if (!moves) report("the hero's cap stands still while the site moves", "/")
+                                })(),
                             )
-                        const tilt = await page
-                            .waitForFunction(`Math.abs((${angle})()) > 0.005 && (${angle})()`, null, { timeout: 30000 })
-                            .then(
-                                (handle) => handle.jsonValue(),
-                                () => null,
+                        }
+                        if (bowHere) {
+                            liveChecks.push(
+                                (async () => {
+                                    // Turned once, then turned to another angle, so a bow stuck at a tilt doesn't pass. Bounded by a few of its wiggles,
+                                    // which come about every five seconds, only so a broken page can't hang the run
+                                    const angle = () =>
+                                        Number(
+                                            /rotate\(([-\d.e]+)rad\)/.exec(
+                                                document.querySelector("[data-bow]").style.transform,
+                                            )?.[1] ?? 0,
+                                        )
+                                    const tilt = await page
+                                        .waitForFunction(`Math.abs((${angle})()) > 0.005 && (${angle})()`, null, {
+                                            timeout: 30000,
+                                        })
+                                        .then(
+                                            (handle) => handle.jsonValue(),
+                                            () => null,
+                                        )
+                                    const wiggles =
+                                        tilt !== null &&
+                                        (await page
+                                            .waitForFunction(`Math.abs((${angle})() - ${tilt}) > 0.005`, null, {
+                                                timeout: 30000,
+                                            })
+                                            .then(
+                                                () => true,
+                                                () => false,
+                                            ))
+                                    if (!wiggles) report("the hero's bow tie stands still while the site moves", "/")
+                                })(),
                             )
-                        const wiggles =
-                            tilt !== null &&
-                            (await page
-                                .waitForFunction(`Math.abs((${angle})() - ${tilt}) > 0.005`, null, { timeout: 30000 })
-                                .then(
-                                    () => true,
-                                    () => false,
-                                ))
-                        if (!wiggles) report("the hero's bow tie stands still while the site moves", "/")
+                        }
+                        await Promise.all(liveChecks)
                         await page.click(".motion[data-ready]")
-                        const gone = await page
-                            .waitForFunction(
-                                () =>
-                                    !document.querySelector("[data-bow], [data-bow-body]") &&
-                                    getComputedStyle(document.querySelector("[data-mascot]")).visibility === "visible",
-                                null,
-                                { timeout: 15000 },
+                        const teardownChecks = []
+                        if (capHere) {
+                            teardownChecks.push(
+                                page
+                                    .waitForFunction(() => !document.querySelector("[data-cap]"), null, {
+                                        timeout: 15000,
+                                    })
+                                    .then(
+                                        () => true,
+                                        () => false,
+                                    )
+                                    .then((gone) => {
+                                        if (!gone) report("the hero's cap stays alive after a press to still", "/")
+                                    }),
                             )
-                            .then(
-                                () => true,
-                                () => false,
+                        }
+                        if (bowHere) {
+                            teardownChecks.push(
+                                page
+                                    .waitForFunction(
+                                        () =>
+                                            !document.querySelector("[data-bow], [data-bow-body]") &&
+                                            getComputedStyle(document.querySelector("[data-mascot]")).visibility ===
+                                                "visible",
+                                        null,
+                                        { timeout: 15000 },
+                                    )
+                                    .then(
+                                        () => true,
+                                        () => false,
+                                    )
+                                    .then((gone) => {
+                                        if (!gone)
+                                            report(
+                                                "the hero's bow tie stays alive after a press to still, or leaves the painted conductor hidden",
+                                                "/",
+                                            )
+                                    }),
                             )
-                        if (!gone)
-                            report(
-                                "the hero's bow tie stays alive after a press to still, or leaves the painted conductor hidden",
-                                "/",
-                            )
+                        }
+                        await Promise.all(teardownChecks)
                     }
                 } finally {
                     await context.close()
@@ -686,76 +707,82 @@ export function heroEffectTasks(ctx, screen) {
                             const box = document.querySelector("[data-conductor]").getBoundingClientRect()
                             return { left: box.left, bottom: box.bottom, width: box.width, height: box.height }
                         })
-                        const read = () =>
-                            page.evaluate((box) => {
-                                const scratch = (window.__aliveScratch ??= {})
-                                const pixels = (slot, canvas, left, top, width, height) => {
-                                    let entry = scratch[slot]
-                                    if (!entry) {
-                                        const copy = document.createElement("canvas")
-                                        const context = copy.getContext("2d", { willReadFrequently: true })
-                                        entry = scratch[slot] = { copy, context }
+                        const read = (readWater) =>
+                            page.evaluate(
+                                ({ box, readWater }) => {
+                                    const scratch = (window.__aliveScratch ??= {})
+                                    const pixels = (slot, canvas, left, top, width, height) => {
+                                        let entry = scratch[slot]
+                                        if (!entry) {
+                                            const copy = document.createElement("canvas")
+                                            const context = copy.getContext("2d", { willReadFrequently: true })
+                                            entry = scratch[slot] = { copy, context }
+                                        }
+                                        if (entry.copy.width !== width || entry.copy.height !== height) {
+                                            entry.copy.width = width
+                                            entry.copy.height = height
+                                        }
+                                        entry.context.clearRect(0, 0, width, height)
+                                        entry.context.drawImage(canvas, left, top, width, height, 0, 0, width, height)
+                                        return entry.context.getImageData(0, 0, width, height).data
                                     }
-                                    if (entry.copy.width !== width || entry.copy.height !== height) {
-                                        entry.copy.width = width
-                                        entry.copy.height = height
+                                    const light = (data, index) =>
+                                        0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
+                                    // The mouth's strokes, in the face's own canvas: the 2048 canvas's box from 870,1140 to 1160,1260 in the glass's
+                                    const face = document.querySelector("[data-face-slot] canvas")
+                                    const left = Math.round(((870 - 537) / 992) * face.width)
+                                    const top = Math.round(((1140 - 800) / 815) * face.height)
+                                    const mouth = pixels(
+                                        "face",
+                                        face,
+                                        left,
+                                        top,
+                                        Math.round((290 / 992) * face.width),
+                                        Math.round((120 / 815) * face.height),
+                                    )
+                                    let sum = 0
+                                    for (let index = 0; index < mouth.length; index += 4) sum += light(mouth, index)
+                                    const mouthMean = sum / (mouth.length / 4)
+                                    if (!readWater) return { mouth: mouthMean, rows: [] }
+                                    // The water's rows under the conductor, two of its widths wide and from its feet down 60% of its height
+                                    const world = document.querySelector("[data-scene-slot] canvas")
+                                    const scale = world.width / world.clientWidth
+                                    const width = Math.round(box.width * 2 * scale)
+                                    const height = Math.round(box.height * 0.6 * scale)
+                                    const water = pixels(
+                                        "water",
+                                        world,
+                                        Math.round((box.left - box.width * 0.5) * scale),
+                                        Math.round(box.bottom * scale),
+                                        width,
+                                        height,
+                                    )
+                                    const rows = []
+                                    for (let row = 0; row < height; row++) {
+                                        let line = 0
+                                        for (let column = 0; column < width; column++)
+                                            line += light(water, (row * width + column) * 4)
+                                        rows.push(line / width)
                                     }
-                                    entry.context.clearRect(0, 0, width, height)
-                                    entry.context.drawImage(canvas, left, top, width, height, 0, 0, width, height)
-                                    return entry.context.getImageData(0, 0, width, height).data
-                                }
-                                const light = (data, index) =>
-                                    0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
-                                // The mouth's strokes, in the face's own canvas: the 2048 canvas's box from 870,1140 to 1160,1260 in the glass's
-                                const face = document.querySelector("[data-face-slot] canvas")
-                                const left = Math.round(((870 - 537) / 992) * face.width)
-                                const top = Math.round(((1140 - 800) / 815) * face.height)
-                                const mouth = pixels(
-                                    "face",
-                                    face,
-                                    left,
-                                    top,
-                                    Math.round((290 / 992) * face.width),
-                                    Math.round((120 / 815) * face.height),
-                                )
-                                let sum = 0
-                                for (let index = 0; index < mouth.length; index += 4) sum += light(mouth, index)
-                                // The water's rows under the conductor, two of its widths wide and from its feet down 60% of its height
-                                const world = document.querySelector("[data-scene-slot] canvas")
-                                const scale = world.width / world.clientWidth
-                                const width = Math.round(box.width * 2 * scale)
-                                const height = Math.round(box.height * 0.6 * scale)
-                                const water = pixels(
-                                    "water",
-                                    world,
-                                    Math.round((box.left - box.width * 0.5) * scale),
-                                    Math.round(box.bottom * scale),
-                                    width,
-                                    height,
-                                )
-                                const rows = []
-                                for (let row = 0; row < height; row++) {
-                                    let line = 0
-                                    for (let column = 0; column < width; column++)
-                                        line += light(water, (row * width + column) * 4)
-                                    rows.push(line / width)
-                                }
-                                return {
-                                    mouth: sum / (mouth.length / 4),
-                                    rows: rows.map(
-                                        (value, row) =>
-                                            (value + (rows[row - 1] ?? value) + (rows[row + 1] ?? value)) / 3,
-                                    ),
-                                }
-                            }, stands)
+                                    return {
+                                        mouth: mouthMean,
+                                        rows: rows.map(
+                                            (value, row) =>
+                                                (value + (rows[row - 1] ?? value) + (rows[row + 1] ?? value)) / 3,
+                                        ),
+                                    }
+                                },
+                                { box: stands, readWater },
+                            )
                         // Frames a tenth of a second apart. A message counts when its charge starts after a second of quiet in the mouth, never
                         // when one is already under way as the reading starts. Bounded by two of the rhythm's 22 s breaths, only so a broken
-                        // page can't hang the run
+                        // page can't hang the run. Since onset >= 20 and water rows are only referenced from onset - 12 (>= 8) onward,
+                        // frames 0..7 skip the WebGL water readback without changing any measurement
                         const seen = []
                         let onset = -1
                         for (let frame = 0; frame < 440 && (onset < 0 || frame < onset + 30); frame++) {
                             await page.clock.fastForward(100)
-                            seen.push(await read())
+                            seen.push(await read(frame >= 8))
                             const now = seen.length - 1
                             const quiet = (from, to) =>
                                 Math.max(...seen.slice(from, to).map((frame) => frame.mouth)) -

@@ -9,10 +9,21 @@ const { unit: workers, processes: processWorkers } = vitestWorkerCounts()
 // The examples' tests use node:test, as a bot project's own tests do, and run in the test:examples script
 const baseExclude = ["**/node_modules/**", "**/.git/**", "examples/**"]
 
-// These files start child processes or run in forked workers alongside the built SDK. Pure non-spawning unit tests in
-// sharedTests are excluded from this stage so they run in worker threads without fork overhead
+// These files start child processes, touch process-wide parent supervisor streams, or run in forked workers alongside
+// the built SDK. Pure non-spawning unit tests and mock-only supervisor child tests run in worker threads without fork
+// overhead
 const processTests = [
-    "tests/client/supervisor/**/*.test.ts",
+    "tests/client/supervisor/supervisor-account-limits.test.ts",
+    "tests/client/supervisor/supervisor-child-failures.test.ts",
+    "tests/client/supervisor/supervisor-child-options.test.ts",
+    "tests/client/supervisor/supervisor-ipc.test.ts",
+    "tests/client/supervisor/supervisor-output.test.ts",
+    "tests/client/supervisor/supervisor-public.test.ts",
+    "tests/client/supervisor/supervisor-reasons.test.ts",
+    "tests/client/supervisor/supervisor-scaling.test.ts",
+    "tests/client/supervisor/supervisor-spawn.test.ts",
+    "tests/client/supervisor/supervisor-watchdog-and-restarts.test.ts",
+    "tests/client/supervisor/supervisor.test.ts",
     "tests/client/transport-process.test.ts",
     "tests/live/**/*.test.{ts,js}",
     "tests/resources/cache/resource-cache-runtime.test.ts",
@@ -32,6 +43,7 @@ const sharedTests = [
     "tests/client/gateway-close-matrix.expect.test.ts",
     "tests/client/gateway-internal-queue.test.ts",
     "tests/client/gateway-parity.test.ts",
+    "tests/client/new-surface-integration.test.ts",
     "tests/client/rate-limits-model.test.ts",
     "tests/client/rest-error-facts.test.ts",
     "tests/client/sharding/sharding-cache.test.ts",
@@ -83,6 +95,7 @@ const sharedTests = [
     "tests/logging/handler-rejections.test.ts",
     "tests/logging/payload-masking.test.ts",
     "tests/resources/cache/cache-linearizability.test.ts",
+    "tests/resources/cache/cache-snapshot-property.test.ts",
     "tests/resources/cache/dispatch-member.test.ts",
     "tests/resources/cache/selective-and-partial.test.ts",
     "tests/resources/channels/announcement-channels.test.ts",
@@ -106,6 +119,7 @@ const sharedTests = [
     "tests/resources/messages/message-crosspost.test.ts",
     "tests/resources/messages/message-fields-decoder.test.ts",
     "tests/resources/messages/message-threads.test.ts",
+    "tests/resources/oauth/oauth-parity.test.ts",
     "tests/resources/page-order.test.ts",
     "tests/resources/response-field-paths.test.ts",
     "tests/resources/threads/archived-threads.test.ts",
@@ -124,9 +138,11 @@ const sharedTests = [
     "tests/testing/test-bot.test.ts",
     "tests/testing/test-clock.test.ts",
     "tests/testing/test-layer.test.ts",
+    "tests/testing/test-world.test.ts",
     "tests/unit/agents-section.test.ts",
     "tests/unit/api-examples.test.ts",
     "tests/unit/bounded-expiry-store.test.ts",
+    "tests/unit/cache-snapshot.test.ts",
     "tests/unit/cli-agent-tools.test.ts",
     "tests/unit/cli-theme.test.ts",
     "tests/unit/decode.test.ts",
@@ -135,14 +151,20 @@ const sharedTests = [
     "tests/unit/field-rules.test.ts",
     "tests/unit/format-duration.test.ts",
     "tests/unit/gateway-frames.test.ts",
+    "tests/unit/gateway-op28-and-op14.test.ts",
     "tests/unit/imports.test.ts",
     "tests/unit/message-wording.test.ts",
     "tests/unit/or-throw.test.ts",
+    "tests/unit/parity-flags-search-limits.test.ts",
     "tests/unit/permission-requirements.test.ts",
     "tests/unit/request-options.test.ts",
     "tests/unit/response-json.test.ts",
+    "tests/unit/singleflight.test.ts",
+    "tests/unit/stages-and-drift.test.ts",
     "tests/unit/support-built-sdk.test.ts",
+    "tests/unit/voice-signaling-and-cache.test.ts",
     "tests/unit/voice-waveform.test.ts",
+    "tests/unit/voice-workflow-property.test.ts",
 ]
 
 // Unit tests that only use resettable stubs, spies and fake timers with zero module mocks, server binds, process hooks
@@ -166,6 +188,7 @@ const sharedResetTests = [
     "tests/client/session-start-burst.test.ts",
     "tests/client/shutdown-drain.test.ts",
     "tests/client/stream-signal-cleanup.test.ts",
+    "tests/events/observability-and-delivery.test.ts",
     "tests/events/partition-ready.test.ts",
     "tests/events/thread-events.test.ts",
     "tests/logging/diagnostics.test.ts",
@@ -179,6 +202,7 @@ const sharedResetTests = [
     "tests/resources/assets/assets.test.ts",
     "tests/resources/attachments/attachment-delete.test.ts",
     "tests/resources/attachments/attachment-refresh.test.ts",
+    "tests/resources/attachments/refresh-on-expiry.test.ts",
     "tests/resources/audit-logs/audit-logs.test.ts",
     "tests/resources/audit-logs/audit-pagination.test.ts",
     "tests/resources/cache/cache-lookups.test.ts",
@@ -233,13 +257,16 @@ const sharedResetTests = [
     "tests/testing/effect-interruption.test.ts",
     "tests/unit/api-errors.test.ts",
     "tests/unit/builders.test.ts",
+    "tests/unit/gateway-zstd-and-byte-split.test.ts",
     "tests/unit/helpers.test.ts",
     "tests/unit/input-validation.test.ts",
     "tests/unit/operation-signals.test.ts",
     "tests/unit/request-body-limits.test.ts",
     "tests/unit/text-validation.test.ts",
     "tests/unit/transfer-source.test.ts",
+    "tests/unit/user-cache-races.test.ts",
     "tests/unit/vitest-isolation-policy.test.ts",
+    "tests/unit/webhook-url.test.ts",
 ]
 
 // Known slow compiler, property, fuzz and heavy suite files run ahead of smaller files so cold runs avoid long tails

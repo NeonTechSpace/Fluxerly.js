@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
-import { parallelLanes } from "../../../scripts/concurrency.mjs"
+import { parallelLanes, runBounded } from "../../../scripts/concurrency.mjs"
 import { headingKey } from "../../src/lib/docs-search.ts"
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -53,8 +53,8 @@ export async function writeSearchWords(site, options) {
                 counts.set(key, seen)
             }
         }
-        for (const result of results) {
-            const data = await result.data()
+        const pageData = await runBounded(results, 8, (result) => result.data())
+        for (const data of pageData) {
             const pageText = `${data.meta.title ?? ""} ${data.meta.search ?? ""} ${data.raw_content}`
             for (const word of new Set(allWordsOf(pageText))) {
                 const map = word.length >= shortestWord ? pages : shortPages

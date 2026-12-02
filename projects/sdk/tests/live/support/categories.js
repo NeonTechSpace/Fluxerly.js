@@ -49,16 +49,21 @@ export const categories = Object.freeze({
  * they sit under src/, src/internal/ or src/api/<binding>/. An SDK source file no rule names runs the smoke category
  */
 const sourceRules = [
-    [/^(reactions?|reaction-pages|reaction-collector)$/, ["reactions", "reactions-effect"]],
+    [/^(reactions?|reaction-pages|reaction-collector|reaction-confirm)$/, ["reactions", "reactions-effect"]],
     [/^(message-cleanup|cleanup-owner)$/, ["cleanup", "cleanup-effect", "own-history"]],
     [/^(message-search|message-search-workflow)$/, ["message-content"]],
-    [/^(messages?|message-errors|message-fields|nonce|text|field-text|field-rules)$/, ["messages", "message-content"]],
+    [
+        /^(messages?|message-errors|message-fields|nonce|text|text-normalize|field-text|field-rules)$/,
+        ["messages", "message-content"],
+    ],
     [/^(embeds|builders|colors)$/, ["message-content", "consumer-features"]],
     [/^(pagination|pins)$/, ["history"]],
     [
         /^(channels|channel-cache|channel-decode|permissions|permission-labels|permission-requirements|audit-logs|audit)$/,
         ["channels", "roles"],
     ],
+    [/^(voice|voice-workflow|stages)$/, ["channels"]],
+    [/^voice-cache$/, ["channels", "cache-collectors"]],
     [/^(threads|thread-events|voice-notes)$/, ["threads"]],
     [
         /^(guilds|guild-cache|guild-settings|roles|role-hierarchy|role-hierarchy-workflow|moderation|timeout-state|counts)$/,
@@ -70,7 +75,10 @@ const sourceRules = [
     ],
     [/^(webhooks|webhook-client)$/, ["webhooks", "threads"]],
     [/^(attachments|attachment-refresh|uploads|multipart|assets|transfer-source)$/, ["uploads"]],
-    [/^(cache|cache-changes|expiry-queue|retention-age|collectors?)$/, ["cache-collectors"]],
+    [
+        /^(cache|cache-changes|cache-snapshot|caches|bounded-expiry-store|expiry-queue|retention-age|snapshot-lifecycle|collectors?|collector-engine)$/,
+        ["cache-collectors"],
+    ],
     [
         /^(commands|command-arguments|command-help|command-guards|default-commands|native-commands|observer)$/,
         ["commands", "messages"],
@@ -80,13 +88,17 @@ const sourceRules = [
     // The typed raw event: its documented payload types, the documented dispatch list and the event's declaration
     [/^(gateway-payloads|documented-dispatches)$/, ["typed-raw", "recovery", "connection"]],
     [
-        /^(gateway|gateway-requests|presence|calls|retryable-connection|clock|logical-scheduler)$/,
+        /^(gateway|gateway-requests|gateway-workflow|presence|calls|retryable-connection|clock|logical-scheduler)$/,
         ["recovery", "connection"],
     ],
-    [/^(sharding|supervisor|default-supervisor|native-supervisor|bot-runner)$/, ["sharding", "connection"]],
+    [/^shard-loop$/, ["sharding", "recovery", "connection"]],
+    [
+        /^(sharding|sharding-hook|supervisor|default-supervisor|native-supervisor|bot-runner)$/,
+        ["sharding", "connection"],
+    ],
     [/^(oauth|application)$/, ["oauth"]],
     [/^(rest|rest-routes)$/, ["typed-raw", "rate-limits", "smoke"]],
-    [/^(rate-limits|rate-limit-templates)$/, ["rate-limits", "smoke"]],
+    [/^(rate-limits|rate-limit-templates|rate-limit-coordinator)$/, ["rate-limits", "smoke"]],
     [/^(expressions|emojis|stickers)$/, ["expressions"]],
     [/^(discovery|guild-discovery|invites|vanity-url|instance|instance-badges)$/, ["discovery-invites", "connection"]],
     [/^(scheduled-tasks|typing)$/, ["messages"]],
@@ -107,13 +119,17 @@ const helperCategories = { "attachment-sources.mjs": ["uploads"] }
 
 const liveFolder = new URL("../", import.meta.url)
 
+/** Reads every non-test live script in tests/live once so multiple importer lookups share one scan */
+export function readLiveSources() {
+    const files = readdirSync(liveFolder).filter((name) => /^[a-z0-9-]+\.m?js$/.test(name) && !name.includes(".test."))
+    return new Map(files.map((name) => [name, readFileSync(new URL(name, liveFolder), "utf8")]))
+}
+
 /**
  * The files in tests/live that import `file`, directly or through other files there, such as the harnesses that use a
  * shared fixture. Offline tests are left out
  */
-export function liveImporters(file) {
-    const files = readdirSync(liveFolder).filter((name) => /^[a-z0-9-]+\.m?js$/.test(name) && !name.includes(".test."))
-    const sources = new Map(files.map((name) => [name, readFileSync(new URL(name, liveFolder), "utf8")]))
+export function liveImporters(file, sources = readLiveSources()) {
     const importers = new Set()
     const pending = [file]
     while (pending.length > 0) {
@@ -147,6 +163,7 @@ function categoriesOfHarnesses(harnesses, checks) {
 export function categoriesForChanges(paths, checks) {
     const selected = new Set()
     const reasons = []
+    let liveSources
     const add = (path, names) => {
         for (const name of names) selected.add(name)
         reasons.push({ path, categories: names })
@@ -169,7 +186,8 @@ export function categoriesForChanges(paths, checks) {
         if (harness && !harness.includes(".test.") && !broadHarnesses.has(harness)) {
             const direct = categoriesOfHarnesses(new Set([harness]), checks)
             // A shared fixture or helper runs no check itself, so it selects the categories of the harnesses importing it
-            const importers = [...liveImporters(harness)].filter((name) => !broadHarnesses.has(name))
+            liveSources ??= readLiveSources()
+            const importers = [...liveImporters(harness, liveSources)].filter((name) => !broadHarnesses.has(name))
             const helpers = [harness, ...importers].flatMap((name) => helperCategories[name] ?? [])
             const names = [
                 ...new Set([

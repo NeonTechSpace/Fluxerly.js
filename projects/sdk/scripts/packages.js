@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseVersion } from "../../release/planning.js"
@@ -165,13 +165,35 @@ async function prepareNpmPackageAsync(target, version) {
     const files = commonFiles()
     const folders = [...new Set(files.map((path) => dirname(join(target, path))))]
     await Promise.all(folders.map((folder) => mkdir(folder, { recursive: true })))
-    await runBounded(files, 64, (path) =>
-        copyFile(path === "LICENSE" ? join(sdk, "../../LICENSE") : join(sdk, path), join(target, path)),
-    )
+    const stagedEntries = await runBounded(files, 64, async (path) => {
+        const source = path === "LICENSE" ? join(sdk, "../../LICENSE") : join(sdk, path)
+        const bytes = await readFile(source)
+        await writeFile(join(target, path), bytes)
+        return {
+            path,
+            bytes,
+            entry: { path, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") },
+        }
+    })
     // pnpm pack serializes the shipped manifest this way. Bind staging checksums to those exact archive bytes
-    await writeFile(join(target, "package.json"), JSON.stringify(manifest, null, 2))
-    // oxlint-disable-next-line typescript/require-array-sort-compare -- relative path strings use the default code-unit order
-    return [...files, "package.json"].toSorted()
+    const packageJsonBytes = Buffer.from(JSON.stringify(manifest, null, 2))
+    await writeFile(join(target, "package.json"), packageJsonBytes)
+    stagedEntries.push({
+        path: "package.json",
+        bytes: packageJsonBytes,
+        entry: {
+            path: "package.json",
+            size: packageJsonBytes.length,
+            sha256: createHash("sha256").update(packageJsonBytes).digest("hex"),
+        },
+    })
+    stagedEntries.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+    return {
+        name: manifest.name,
+        npmFiles: stagedEntries.map(({ path }) => path),
+        npm: stagedEntries.map(({ entry }) => entry),
+        buffers: new Map(stagedEntries.map(({ path, bytes }) => [path, bytes])),
+    }
 }
 
 async function fileManifestAsync(directory, files) {
@@ -214,22 +236,16 @@ export async function stageReleaseAsync({ version, output, packageManagerPath = 
     assert.ok(packageManagerPath, "Run staging through pnpm")
     await mkdir(output)
     const npmDirectory = join(output, "npm")
-    const npmFiles = await prepareNpmPackageAsync(npmDirectory, version)
+    const { name, npmFiles, npm, buffers } = await prepareNpmPackageAsync(npmDirectory, version)
     const tarball = join(output, "sdk.tgz")
     const args = ["pack", "--out", tarball, "--json"]
     const json = await packTarballAsync({ packageManagerPath, args, cwd: npmDirectory })
     const packed = JSON.parse(json)
     assert.deepEqual(packed.files.map((file) => file.path).toSorted(), npmFiles, "Unexpected npm pack inventory")
     const manifestPath = join(output, "manifest.json")
-    const [npm, [tarballEntry]] = await Promise.all([
-        fileManifestAsync(npmDirectory, npmFiles),
-        fileManifestAsync(output, ["sdk.tgz"]),
-    ])
-    await writeFile(
-        manifestPath,
-        `${JSON.stringify({ name: packageManifest(version).name, version, npm, tarball: tarballEntry }, null, 4)}\n`,
-    )
-    return { npm: { directory: npmDirectory, tarball }, manifestPath }
+    const [tarballEntry] = await fileManifestAsync(output, ["sdk.tgz"])
+    await writeFile(manifestPath, `${JSON.stringify({ name, version, npm, tarball: tarballEntry }, null, 4)}\n`)
+    return { npm: { directory: npmDirectory, tarball, files: npm, buffers }, manifestPath }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -30,6 +30,8 @@ const fixtureDirectory = fileURLToPath(new URL("./consumers/", import.meta.url))
 const fluxerNetworkGuard = `--import=${new URL("../../../scripts/no-fluxer-network.mjs", import.meta.url).href}`
 const manifest = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"))
 
+// Secondary example-only tsconfigs skip re-checking library declarations because each consumer's primary tsconfig.json
+// and starter-settings-tsconfig.json already verify every shipped .d.ts file with skipLibCheck false
 const exampleCompilerOptions = {
     target: "ES2024",
     module: "NodeNext",
@@ -43,6 +45,7 @@ const exampleCompilerOptions = {
     allowImportingTsExtensions: true,
     erasableSyntaxOnly: true,
     lib: ["ES2024"],
+    skipLibCheck: true,
 }
 
 /** Compute the compiler environment so parallel TypeScript 7 lanes stay within the GOMAXPROCS budget */
@@ -394,21 +397,34 @@ async function main() {
     const installSlot = createSemaphore(installLimit)
     const lightSlot = createSemaphore(lightLimit)
 
+    // Scale per-process GOMAXPROCS based on remaining tsc jobs so tail compilations are not capped at a 4-way split
+    let remainingTscJobs = 0
+    const currentTscEnv = () => {
+        const activeLanes = Math.max(1, Math.min(tscLimit, remainingTscJobs || tscLimit))
+        return activeLanes === tscLimit ? tscEnv : packageTscEnv({ baseEnv: process.env, heavyLimit: activeLanes })
+    }
+
     const runLight = (command, args, cwd, timeout = 120_000, env = process.env) =>
         lightSlot(() => runRaw(command, args, cwd, timeout, env))
-    const runTsc = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
-        tscSlot(() => runRaw(command, args, cwd, timeout, env), priority)
+    const runTsc = (command, args, cwd, timeout = 120_000, env, priority = 0) =>
+        tscSlot(async () => {
+            try {
+                return await runRaw(command, args, cwd, timeout, env ?? currentTscEnv())
+            } finally {
+                if (remainingTscJobs > 0) remainingTscJobs -= 1
+            }
+        }, priority)
     const runInstall = (command, args, cwd, timeout = 120_000, env = process.env, priority = 0) =>
         installSlot(() => runRaw(command, args, cwd, timeout, env), priority)
     const runCompiler = (args, cwd, timeout = 120_000, priority = 0) =>
-        runTsc(process.execPath, [compiler, ...args], cwd, timeout, tscEnv, priority)
+        runTsc(process.execPath, [compiler, ...args], cwd, timeout, undefined, priority)
 
-    function packageManager(args, cwd, timeout = 120_000, { lane = "tsc", env = process.env, priority = 0 } = {}) {
+    function packageManager(args, cwd, timeout = 120_000, { lane = "tsc", env, priority = 0 } = {}) {
         const runner =
             lane === "install"
-                ? (command, commandArgs) => runInstall(command, commandArgs, cwd, timeout, env, priority)
+                ? (command, commandArgs) => runInstall(command, commandArgs, cwd, timeout, env ?? process.env, priority)
                 : lane === "light"
-                  ? (command, commandArgs) => runLight(command, commandArgs, cwd, timeout, env)
+                  ? (command, commandArgs) => runLight(command, commandArgs, cwd, timeout, env ?? process.env)
                   : (command, commandArgs) => runTsc(command, commandArgs, cwd, timeout, env, priority)
         return /\.[cm]?js$/.test(pnpm) ? runner(process.execPath, [pnpm, ...args]) : runner(pnpm, args)
     }
@@ -788,7 +804,7 @@ async function main() {
             if (template !== "js") {
                 // The generated check script runs the compiler on the generated tsconfig.json and passes without
                 // changes. Prioritize it ahead of leaf consumer compiles because starter tests follow it
-                await packageManager(["run", "check"], starter, 120_000, { lane: "tsc", env: tscEnv, priority: 2 })
+                await packageManager(["run", "check"], starter, 120_000, { lane: "tsc", priority: 2 })
             }
             // node --test passes when it finds no test file, so the report must show the generated test passing
             assert.match(
@@ -867,7 +883,7 @@ async function main() {
         ])
     }
 
-    async function checkConsumer(kind, stagedBuffersPromise, files, tarball) {
+    async function checkConsumer(kind, stagedBuffers, files, tarball, onInstalledVerified) {
         const consumer = join(temporary, kind)
         mkdirSync(consumer)
         const dependencies = { [manifest.name]: `file:${tarball.replaceAll("\\", "/")}` }
@@ -890,12 +906,13 @@ async function main() {
         )
 
         const installed = join(consumer, "node_modules", manifest.name)
-        const stagedBuffers = await stagedBuffersPromise
-        for (const path of files) {
+        await runBounded(files, 64, async (path) => {
             const expected = stagedBuffers.get(path)
             assert.ok(expected !== undefined, `Missing cached staged bytes for ${path}`)
-            assert.deepEqual(readFileSync(join(installed, path)), expected, `Packed bytes differ from staged ${path}`)
-        }
+            const actual = await readFile(join(installed, path))
+            if (!actual.equals(expected)) assert.deepEqual(actual, expected, `Packed bytes differ from staged ${path}`)
+        })
+        onInstalledVerified()
         for (const path of ["README.md", "agents/AGENTS.md", "agents/TRIAGE.md"]) {
             assert.equal(readFileSync(join(installed, path), "utf8"), readFileSync(join(sdk, path), "utf8"))
         }
@@ -985,19 +1002,6 @@ async function main() {
                 ),
                 `Entry-point overview missing from packed dist/${entry}.d.ts`,
             )
-        }
-        assertDefaultDeclarationsAvoidEffect(installed)
-        for (const file of files.filter((file) => file.endsWith(".map"))) {
-            const sourceMap = JSON.parse(readFileSync(join(installed, file), "utf8"))
-            assert.ok(sourceMap.sources.length > 0)
-            // Maps point at the shipped src/ files instead of embedding a second copy of every source
-            assert.equal(sourceMap.sourcesContent, undefined, `${file} embeds sources that src/ already ships`)
-            for (const source of sourceMap.sources) {
-                const resolved = resolve(installed, dirname(file), sourceMap.sourceRoot ?? "", source)
-                const packedPath = relative(installed, resolved)
-                assert.ok(!isAbsolute(packedPath) && packedPath !== ".." && !packedPath.startsWith(`..${sep}`))
-                assert.ok(existsSync(resolved))
-            }
         }
 
         for (const file of ["loopback.js", "starter.js"])
@@ -1202,7 +1206,7 @@ async function main() {
                 ? "import { pingTest } from './out/testing-consumer.js'; const requests = await pingTest(); if (requests.length !== 1) throw Error('The respond handler did not run once')"
                 : "import { Effect } from 'effect'; import { pingTest } from './out/testing-consumer.js'; const requests = await Effect.runPromise(pingTest); if (requests.length !== 1) throw Error('The respond handler did not run once')"
         tasks.push(
-            runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 0).then(() =>
+            runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 2).then(() =>
                 Promise.all([
                     runLight(process.execPath, ["agent-guide.js"], consumer, 15_000).then((out) =>
                         process.stdout.write(withoutSdkOutput(out)),
@@ -1338,8 +1342,10 @@ async function main() {
         stagePromise.catch(() => undefined)
         const [staged] = await Promise.all([stagePromise, prepareDocumentation()])
         const tarball = staged.npm.tarball
-        const stagedFiles = JSON.parse(readFileSync(staged.manifestPath, "utf8")).npm
+        const stagedFiles = staged.npm.files ?? JSON.parse(readFileSync(staged.manifestPath, "utf8")).npm
         const files = stagedFiles.map((file) => file.path)
+        const stagedBuffers = staged.npm.buffers
+        assert.ok(stagedBuffers instanceof Map, "Expected in-memory staged file buffers from stageReleaseAsync")
         // A ceiling about a fifth above the current size catches accidental duplication, such as embedded map sources.
         // Raise it deliberately when the SDK itself grows. In 1004.0.0 it grew with gateway voice signaling, multi-event
         // ordered queues, command guards and confirmation prompts, structured logging upgrades and expanded CLI diagnostics
@@ -1393,19 +1399,62 @@ async function main() {
         // Consumer fixtures import ../hosted-discovery.mjs, which resolves only in this packed layout
         copyFileSync(join(sdk, "tests/support/hosted-discovery.mjs"), join(temporary, "hosted-discovery.mjs"))
 
-        // Read staged npm buffers once in memory while installs run instead of re-reading them twice from disk
-        const stagedBuffersPromise = runBounded(files, 64, async (path) => [
-            path,
-            await readFile(join(staged.npm.directory, path)),
-        ]).then((entries) => new Map(entries))
-        stagedBuffersPromise.catch(() => undefined)
+        const plannedConsumerTscJobs = (kind) => {
+            const hasRepoJs = repositoryExamples.some((e) => e.kind === kind && e.language === "js" && !e.test)
+            const hasUncheckedJs =
+                authoredGuideExamples.some((e) => e.kind === kind && e.language === "js") ||
+                repositoryExamples.some((e) => e.kind === kind && e.language === "js" && e.test)
+            // Primary tsconfig.json + starter-settings-tsconfig.json + strict examples + optional JS example tsconfigs
+            return 3 + (hasRepoJs ? 1 : 0) + (hasUncheckedJs ? 1 : 0)
+        }
+        // 2 starter checks (ts, effect) plus both consumers' tsconfig compilations
+        remainingTscJobs = 2 + plannedConsumerTscJobs("default") + plannedConsumerTscJobs("effect")
+
+        const defaultVerified = Promise.withResolvers()
+        const effectVerified = Promise.withResolvers()
+        defaultVerified.promise.catch(() => undefined)
+        effectVerified.promise.catch(() => undefined)
+
+        // Audit default declaration isolation and all source maps once on staged.npm.directory after both installed
+        // consumer trees have been verified byte-for-byte identical to staged.npm.directory
+        const auditStagedPackage = async () => {
+            await Promise.all([defaultVerified.promise, effectVerified.promise])
+            assertDefaultDeclarationsAvoidEffect(staged.npm.directory)
+            const fileSet = new Set(files)
+            const checkedSources = new Set()
+            for (const file of files) {
+                if (!file.endsWith(".map")) continue
+                const buffer = stagedBuffers.get(file)
+                assert.ok(buffer !== undefined, `Missing cached staged bytes for ${file}`)
+                const sourceMap = JSON.parse(buffer.toString("utf8"))
+                assert.ok(sourceMap.sources.length > 0)
+                // Maps point at the shipped src/ files instead of embedding a second copy of every source
+                assert.equal(sourceMap.sourcesContent, undefined, `${file} embeds sources that src/ already ships`)
+                for (const source of sourceMap.sources) {
+                    const resolved = resolve(staged.npm.directory, dirname(file), sourceMap.sourceRoot ?? "", source)
+                    const packedPath = relative(staged.npm.directory, resolved)
+                    assert.ok(!isAbsolute(packedPath) && packedPath !== ".." && !packedPath.startsWith(`..${sep}`))
+                    assert.ok(fileSet.has(packedPath.replaceAll("\\", "/")))
+                    if (!checkedSources.has(resolved)) {
+                        assert.ok(existsSync(resolved))
+                        checkedSources.add(resolved)
+                    }
+                }
+            }
+        }
 
         // Start checkInitSuite alongside both consumer installs using staged.npm.directory, whose files checkConsumer
         // verifies byte for byte against the installed package, so starterOptionsDeferred resolves before installs end
         await Promise.all([
-            stagedBuffersPromise,
-            checkConsumer("default", stagedBuffersPromise, files, tarball),
-            checkConsumer("effect", stagedBuffersPromise, files, tarball),
+            auditStagedPackage(),
+            checkConsumer("default", stagedBuffers, files, tarball, () => defaultVerified.resolve()).catch((error) => {
+                defaultVerified.reject(error)
+                throw error
+            }),
+            checkConsumer("effect", stagedBuffers, files, tarball, () => effectVerified.resolve()).catch((error) => {
+                effectVerified.reject(error)
+                throw error
+            }),
             checkInitSuite(staged.npm.directory, tarball),
             checkIncompatibleEffect(tarball),
         ])

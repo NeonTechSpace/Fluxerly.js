@@ -524,3 +524,54 @@ test("Reviewed release refuses a nightly target before registry reads or staging
     )
     await assert.rejects(access(join(root, "candidate")), { code: "ENOENT" })
 })
+
+test("prepareCandidate reads npm inventory exactly once for both nightly and reviewed candidates", async (t) => {
+    const nightlyRoot = await fixture("1000.2.3")
+    const stableRoot = await fixture("1000.3.0")
+    t.after(() => Promise.all([rm(nightlyRoot, { recursive: true }), rm(stableRoot, { recursive: true })]))
+
+    await note(nightlyRoot, "feature", "minor", "Add a feature")
+    let nightlyInventoryCalls = 0
+    const nightlyPrepared = await prepareCandidate({
+        workspace: nightlyRoot,
+        output: join(nightlyRoot, "candidate"),
+        channel: "nightly",
+        date: "20261019",
+        number: 1,
+        registries: {
+            inventory: async (name) => {
+                assert.equal(name, "@neontechspace/fluxerly")
+                nightlyInventoryCalls += 1
+                return { npmVersions: ["1000.2.3"] }
+            },
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version, "export const value = 0\n")),
+            }),
+        },
+        stage: stageFixture(),
+    })
+    assert.equal(nightlyInventoryCalls, 1)
+    assert.equal(nightlyPrepared.version, "1000.3.0-nightly.20261019.1")
+
+    await write(join(stableRoot, "sdk/CHANGELOG.md"), "# SDK\n\n## 1000.3.0\n\nStable release\n")
+    let stableInventoryCalls = 0
+    const stablePrepared = await prepareCandidate({
+        workspace: stableRoot,
+        output: join(stableRoot, "candidate"),
+        registries: {
+            inventory: async (name) => {
+                assert.equal(name, "@neontechspace/fluxerly")
+                stableInventoryCalls += 1
+                return { npmVersions: ["1000.3.0-nightly.20261019.1"] }
+            },
+            baseline: async (_name, version) => ({
+                version,
+                contentFingerprint: contentFingerprint(packages(version)),
+            }),
+        },
+        stage: stageFixture(),
+    })
+    assert.equal(stableInventoryCalls, 1)
+    assert.equal(stablePrepared.version, "1000.3.0")
+})

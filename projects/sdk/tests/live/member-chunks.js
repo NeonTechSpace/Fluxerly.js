@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Effect, Exit, Scope, Stream } from "effect"
 import WebSocket from "ws"
-import { acquireLock, finalizeOwned, loadSandboxEnvironment, verifySandboxIdentity } from "./support/harness.js"
+import { acquireLock, finalizeOwned, loadSandboxEnvironment, sandboxBotId } from "./support/harness.js"
 import { createMemberRequestPacing, memberRequestMaxWaitMs } from "./support/member-request-pacing.js"
 import { createFailureClassifier, createOutcomeReporter } from "./support/reporting.js"
 import { fromExit, settle as value } from "./support/results.js"
@@ -54,20 +54,26 @@ function observeGateway() {
     let dropped = false
     let problem = false
     let guildSeen = false
+    const trackSocket = (socket) => {
+        let entry = sockets.get(socket)
+        if (!entry) {
+            entry = { ready: 0, resumed: 0 }
+            sockets.set(socket, entry)
+            assert.ok(sockets.size <= 2)
+            const url = new URL(socket.url)
+            assert.equal(url.protocol, "wss:")
+            assert.equal(url.host, "gateway.fluxer.com")
+        }
+        return entry
+    }
     WebSocket.prototype.emit = function (event, ...args) {
         try {
             if (["open", "message", "error", "close"].includes(event)) {
-                if (!sockets.has(this)) {
-                    assert.ok(sockets.size < 2)
-                    const url = new URL(this.url)
-                    assert.equal(url.protocol, "wss:")
-                    assert.equal(url.host, "gateway.fluxer.com")
-                    sockets.set(this, { ready: 0, resumed: 0 })
-                }
+                const entry = trackSocket(this)
                 if (event === "message") {
                     const frame = JSON.parse(args[0].toString())
-                    if (frame.op === 0 && frame.t === "READY") sockets.get(this).ready++
-                    if (frame.op === 0 && frame.t === "RESUMED") sockets.get(this).resumed++
+                    if (frame.op === 0 && frame.t === "READY") entry.ready++
+                    if (frame.op === 0 && frame.t === "RESUMED") entry.resumed++
                     if (frame.op === 0 && frame.t === "GUILD_CREATE" && frame.d?.id === guildId && !frame.d.unavailable)
                         guildSeen = true
                     if (
@@ -89,6 +95,7 @@ function observeGateway() {
     }
     WebSocket.prototype.send = function (data, ...args) {
         try {
+            trackSocket(this)
             const frame = JSON.parse(data.toString())
             if (frame.op === 8) {
                 sent++
@@ -135,8 +142,10 @@ function observeGateway() {
             assert.equal([...sockets.values()][1].ready, 0)
             assert.ok([...sockets.values()][1].resumed >= 1)
         },
-        verifyClosed() {
+        assertValid() {
             assert.ok(!problem)
+        },
+        verifySocketsClosed() {
             assert.ok([...sockets.keys()].every((socket) => socket.readyState === WebSocket.CLOSED))
         },
         restore() {
@@ -194,13 +203,11 @@ try {
     token = sandbox.token
     guildId = sandbox.guildId
     stage = "sandbox_identity"
-    const { user: bot } = await verifySandboxIdentity(api, {
-        applicationId: sandbox.applicationId,
-        guildId,
+    botId = await sandboxBotId(api, {
+        ...sandbox,
         applicationPath: "/oauth2/applications/@me",
         concurrent: true,
     })
-    botId = bot.id
     assert.match(botId, /^[1-9][0-9]*$/)
     const botMember = await api(`/guilds/${guildId}/members/${botId}`)
     assert.equal(botMember.user?.id, botId)
@@ -340,7 +347,8 @@ try {
     await value(client.shutdown())
     expectFailure(await pending, undefined, "ClientClosedError")
     assert.equal(client.state, "Closed")
-    watch.verifyClosed()
+    watch.assertValid()
+    watch.verifySocketsClosed()
     report(stage, true, { socketsClosed: true })
 } catch (error) {
     report(stage, false, safeFailure(error))
@@ -353,7 +361,7 @@ try {
                 client && client.state !== "Closed" && ["client_shutdown", () => value(client.shutdown())],
                 scope && ["scope_close", () => Effect.runPromise(Scope.close(scope, Exit.void))],
             ],
-            checks: [["socket_verification", () => watch?.verifyClosed()]],
+            checks: [["socket_verification", () => watch?.verifySocketsClosed()]],
             lock,
             watchdog,
             onFailure: (finalizer) => {

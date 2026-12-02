@@ -1,6 +1,6 @@
 import { reportCopyFailed } from "../lib/copy-failed"
 import { Fragment, useEffect, useRef, useState } from "react"
-import { CheckIcon, CopyIcon } from "@phosphor-icons/react"
+import { CheckIcon, CopyIcon } from "../lib/icons"
 import { segments } from "../../scripts/docs/code-breaks.mjs"
 
 interface Props {

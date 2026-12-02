@@ -1,8 +1,21 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import {
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Cause, Effect, Exit, Scope } from "effect"
 import { afterEach, expect, test, vi } from "vitest"
+import { copyHarnessSupport, lockFiles } from "./support/fixture-root.js"
 import { acquireLock, finalizeOwned, shutdownDefaultClient } from "./support/harness.js"
 import { closeScenarioScope } from "./support/scenario-scope.js"
 
@@ -205,4 +218,269 @@ test("a native scope-close failure preserves the scenario failure alongside it",
         expect(Cause.hasFails(closed.exit.cause)).toBe(true)
         expect(Cause.hasDies(closed.exit.cause)).toBe(true)
     }
+})
+
+/**
+ * Builds an offline fixture root copying a real gateway-observing harness alongside fake `ws`, fake
+ * `@neontechspace/fluxerly`, and an in-memory `fetch` preload so no live network traffic can occur
+ */
+function runOfflineGatewayHarness(
+    harness: "sharding.js" | "presence.js" | "recovery-window.js" | "member-chunks.js",
+    scenario: { readonly closeSocketsOnShutdown: boolean; readonly triggerProtocolErrorBeforeTrack: boolean },
+) {
+    const root = mkdtempSync(join(parent, "fluxerly-live-gateway-finalizer-"))
+    roots.push(root)
+    copyHarnessSupport(root)
+    copyFileSync(new URL(`./${harness}`, import.meta.url), join(root, "tests/live", harness))
+    writeFileSync(
+        join(root, ".env.test.local"),
+        [
+            "FLUXER_TEST_BOT_TOKEN=111111111111111111.synthetic.token",
+            "FLUXER_TEST_GUILD_ID=222222222222222222",
+            "FLUXER_TEST_APPLICATION_ID=111111111111111111",
+        ].join("\n"),
+    )
+
+    mkdirSync(join(root, "node_modules/ws"), { recursive: true })
+    writeFileSync(
+        join(root, "node_modules/ws/package.json"),
+        JSON.stringify({ name: "ws", type: "module", exports: "./index.js" }),
+    )
+    writeFileSync(
+        join(root, "node_modules/ws/index.js"),
+        `
+        import { EventEmitter } from "node:events"
+        export default class FakeWebSocket extends EventEmitter {
+            static OPEN = 1
+            static CLOSED = 3
+            constructor(url) {
+                super()
+                this.url = url
+                this.readyState = FakeWebSocket.OPEN
+            }
+            send() {}
+            close() {
+                this.readyState = FakeWebSocket.CLOSED
+                this.removeAllListeners()
+            }
+            terminate() {
+                this.close()
+            }
+        }
+        `,
+    )
+
+    mkdirSync(join(root, "node_modules/@neontechspace/fluxerly"), { recursive: true })
+    writeFileSync(
+        join(root, "node_modules/@neontechspace/fluxerly/package.json"),
+        JSON.stringify({ name: "@neontechspace/fluxerly", type: "module", exports: "./index.js" }),
+    )
+    writeFileSync(
+        join(root, "node_modules/@neontechspace/fluxerly/index.js"),
+        `
+        import WebSocket from "ws"
+        const closeOnShutdown = ${JSON.stringify(scenario.closeSocketsOnShutdown)}
+        const badUrl = ${JSON.stringify(scenario.triggerProtocolErrorBeforeTrack)}
+        export function createClient({ token }) {
+            const opened = []
+            const client = {
+                state: "Disconnected",
+                shards: [
+                    Object.freeze({ shardId: 0, state: "Connected" }),
+                    Object.freeze({ shardId: 1, state: "Connected" }),
+                ],
+                on() {},
+                presence: { setMembers: () => ({ isErr: () => false, value: undefined }) },
+                async connect() {
+                    // Use an unexpected host or malformed command to trigger the harness's protocol assertion
+                    const url = badUrl ? "ws://unexpected.example.invalid" : "wss://gateway.fluxer.com"
+                    const socket = new WebSocket(url)
+                    opened.push(socket)
+                    socket.on("message", () => {})
+                    socket.emit("open")
+                    socket.send(JSON.stringify({ op: 99, d: { token } }))
+                    if (!badUrl) socket.send("not-json")
+                    client.state = "Connected"
+                    return { isErr: () => false, value: undefined }
+                },
+                async shutdown() {
+                    client.state = "Closed"
+                    if (closeOnShutdown) {
+                        for (const socket of opened) socket.close()
+                    }
+                    return { isErr: () => false, value: undefined }
+                },
+            }
+            return client
+        }
+        `,
+    )
+
+    symlinkSync(
+        fileURLToPath(new URL("../../node_modules/effect", import.meta.url)),
+        join(root, "node_modules/effect"),
+        "junction",
+    )
+
+    const preloadPath = join(root, "offline-fetch.mjs")
+    writeFileSync(
+        preloadPath,
+        `
+        const guildId = "222222222222222222"
+        const appId = "111111111111111111"
+        const botId = "333333333333333333"
+        const targetId = "444444444444444444"
+        globalThis.fetch = async (input) => {
+            const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+            if (url.pathname === "/api/v1/oauth2/applications/@me" || url.pathname === "/api/v1/applications/@me")
+                return Response.json({ id: appId, bot: { id: botId } })
+            if (url.pathname === "/api/v1/users/@me")
+                return Response.json({ id: botId, bot: true, username: "bot" })
+            if (url.pathname === "/api/v1/guilds/" + guildId)
+                return Response.json({ id: guildId, name: "sandbox" })
+            if (url.pathname === "/api/v1/guilds/" + guildId + "/members/" + botId)
+                return Response.json({ user: { id: botId, username: "bot", bot: true }, roles: [] })
+            if (url.pathname === "/api/v1/guilds/" + guildId + "/members/" + targetId)
+                return Response.json({ user: { id: targetId, username: "person", bot: false }, roles: [] })
+            if (url.pathname === "/api/v1/guilds/" + guildId + "/members")
+                return Response.json([{ user: { id: botId, username: "bot", bot: true }, roles: [] }])
+            throw new Error("Unexpected offline fetch path: " + url.pathname)
+        }
+        `,
+    )
+
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        FLUXERLY_LIVE_PACE_MS: "1",
+        ...(harness === "presence.js" ? { FLUXER_TEST_PRESENCE_USER_ID: "444444444444444444" } : {}),
+    }
+    const child = spawnSync(
+        process.execPath,
+        ["--import", pathToFileURL(preloadPath).href, join("tests/live", harness), "default"],
+        {
+            cwd: root,
+            env,
+            encoding: "utf8",
+            timeout: 15_000,
+            windowsHide: true,
+        },
+    )
+    expect(child.error).toBeUndefined()
+    expect(child.signal).toBeNull()
+    return { status: child.status, locks: lockFiles(root), stdout: child.stdout, stderr: child.stderr }
+}
+
+test.each(["sharding.js", "presence.js", "recovery-window.js", "member-chunks.js"] as const)(
+    "%s releases its lock on a protocol assertion failure when sockets close, and retains it when a socket stays open",
+    (harness) => {
+        // Protocol failure (wrong host / unexpected command) with closed sockets exits 1 AND releases the sandbox lock
+        const released = runOfflineGatewayHarness(harness, {
+            closeSocketsOnShutdown: true,
+            triggerProtocolErrorBeforeTrack: true,
+        })
+        expect(released.status, `${harness} released: ${released.stdout}${released.stderr}`).toBe(1)
+        expect(released.locks, `${harness} must release lock when sockets closed`).toEqual([])
+
+        // Even when a protocol assertion fails on the socket's first event/send, the socket is already tracked so an
+        // unclosed socket fails quiescence verification and retains the lock
+        const retained = runOfflineGatewayHarness(harness, {
+            closeSocketsOnShutdown: false,
+            triggerProtocolErrorBeforeTrack: true,
+        })
+        expect(retained.status, `${harness} retained: ${retained.stdout}${retained.stderr}`).toBe(1)
+        expect(retained.locks.length, `${harness} must retain lock when socket remains open`).toBe(1)
+    },
+)
+
+test("run-all.js stops remaining checks and reports exclusiveLockRetained only when the exclusive lock remains", () => {
+    const setupRunnerRoot = (lockFilename: string) => {
+        const root = mkdtempSync(join(parent, "fluxerly-live-lock-stop-"))
+        roots.push(root)
+        mkdirSync(join(root, "tests/live"), { recursive: true })
+        copyHarnessSupport(root)
+        copyFileSync(new URL("./run-all.js", import.meta.url), join(root, "tests/live/run-all.js"))
+        mkdirSync(join(root, "src"))
+        writeFileSync(join(root, "src/index.ts"), "export const fixture = 1\n")
+        writeFileSync(
+            join(root, "tsconfig.json"),
+            JSON.stringify({
+                compilerOptions: {
+                    target: "ES2024",
+                    module: "NodeNext",
+                    strict: true,
+                    rootDir: "src",
+                    outDir: "dist",
+                    types: [],
+                },
+                include: ["src/**/*.ts"],
+            }),
+        )
+        symlinkSync(
+            fileURLToPath(new URL("../../node_modules", import.meta.url)),
+            join(root, "node_modules"),
+            "junction",
+        )
+        writeFileSync(
+            join(root, "package.json"),
+            JSON.stringify({
+                type: "module",
+                scripts: {
+                    build: "node --eval 0",
+                    // sharding is shared-state (runs first in exclusive phase), webhooks is test-owned (runs second)
+                    "test:live:first": "pnpm run build && node tests/live/sharding.js default",
+                    "test:live:second": "pnpm run build && node tests/live/webhooks.js default",
+                },
+            }),
+        )
+        writeFileSync(
+            join(root, "tests/live/sharding.js"),
+            `
+            import { writeFileSync } from "node:fs"
+            import { stateRoot } from "./support/state-root.js"
+            writeFileSync(new URL(${JSON.stringify(lockFilename)}, stateRoot), String(process.pid))
+            console.log(JSON.stringify({ mode: "default", check: "retained_lock", passed: false }))
+            process.exitCode = 1
+            `,
+        )
+        writeFileSync(
+            join(root, "tests/live/webhooks.js"),
+            `
+            import { appendFileSync } from "node:fs"
+            import { stateRoot } from "./support/state-root.js"
+            appendFileSync(new URL("second-ran.log", stateRoot), "ran\\n")
+            console.log(JSON.stringify({ mode: "default", check: "second", passed: true }))
+            `,
+        )
+        return root
+    }
+
+    // 1. Exclusive lock (.env.test.local.lock) stops remaining checks and reports exclusiveLockRetained
+    const exclusiveRoot = setupRunnerRoot(".env.test.local.lock")
+    const exclusiveOut = join(exclusiveRoot, "out")
+    const exclusiveChild = spawnSync(
+        process.execPath,
+        ["tests/live/run-all.js", "--concurrency", "1", "--out", exclusiveOut, "first", "second"],
+        { cwd: exclusiveRoot, encoding: "utf8", timeout: 60_000, windowsHide: true },
+    )
+    expect(exclusiveChild.error).toBeUndefined()
+    expect(exclusiveChild.status).toBe(1)
+    const exclusiveSummary = readFileSync(join(exclusiveOut, "summary.txt"), "utf8")
+    expect(exclusiveSummary).toContain("exclusiveLockRetained")
+    expect(exclusiveSummary).toMatch(/^skipped +test-owned .* second$/m)
+    expect(existsSync(join(exclusiveRoot, "second-ran.log"))).toBe(false)
+
+    // 2. Shared lock (.env.test.local.lock.<key>) must NOT stop independent checks or report exclusiveLockRetained
+    const sharedRoot = setupRunnerRoot(".env.test.local.lock.other-check")
+    const sharedOut = join(sharedRoot, "out")
+    const sharedChild = spawnSync(
+        process.execPath,
+        ["tests/live/run-all.js", "--concurrency", "1", "--out", sharedOut, "first", "second"],
+        { cwd: sharedRoot, encoding: "utf8", timeout: 60_000, windowsHide: true },
+    )
+    expect(sharedChild.error).toBeUndefined()
+    expect(sharedChild.status).toBe(1)
+    const sharedSummary = readFileSync(join(sharedOut, "summary.txt"), "utf8")
+    expect(sharedSummary).not.toContain("exclusiveLockRetained")
+    expect(sharedSummary).toMatch(/^pass +test-owned .* second$/m)
+    expect(existsSync(join(sharedRoot, "second-ran.log"))).toBe(true)
 })

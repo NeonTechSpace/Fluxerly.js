@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import vm from "node:vm"
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib"
+import { promisify } from "node:util"
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib"
 import { buildPlaygroundTsAssets } from "../scripts/playground-ts-assets.mjs"
 import { selectPlaygroundNightly } from "../scripts/playground-channels.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
@@ -29,9 +30,22 @@ interface StartWorkerOptions {
 }
 
 let cachedAssets: ReturnType<typeof buildPlaygroundTsAssets> | undefined
+let cachedWorkerScript: vm.Script | undefined
+let cachedCoreBytes: Uint8Array | undefined
 function getPlaygroundTsAssets() {
     cachedAssets ??= buildPlaygroundTsAssets({ minify: true })
     return cachedAssets
+}
+
+async function getCompiledPlaygroundTsAssets() {
+    const assets = await getPlaygroundTsAssets()
+    cachedWorkerScript ??= new vm.Script(assets.workerCode, { filename: assets.workerFile })
+    cachedCoreBytes ??= new TextEncoder().encode(assets.coreJson)
+    return { assets, workerScript: cachedWorkerScript, coreBytes: cachedCoreBytes }
+}
+
+function sliceCoreBuffer(bytes: Uint8Array): ArrayBuffer {
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
 
 async function startTsWorkerVm(
@@ -39,7 +53,7 @@ async function startTsWorkerVm(
     initialCode: string,
     options: StartWorkerOptions = {},
 ): Promise<WorkerHarness> {
-    const assets = await getPlaygroundTsAssets()
+    const { assets, workerScript, coreBytes } = await getCompiledPlaygroundTsAssets()
     const fetchedUrls: string[] = []
     const listeners: ((event: { data: unknown }) => void)[] = []
     const messages: Record<string, unknown>[] = []
@@ -106,18 +120,17 @@ async function startTsWorkerVm(
     context.globalThis = context
     context.self = context
 
-    vm.runInContext(assets.workerCode, context)
+    workerScript.runInContext(context)
 
     const send = (message: MainToTsWorkerMessage) => {
         for (const listener of listeners) listener({ data: message })
     }
 
-    const coreBytes = new TextEncoder().encode(assets.coreJson)
     send({
         type: "init",
         coreTypesUrl: assets.manifest.coreTypesUrl,
         effectTypesUrl: options.effectTypesUrl ?? assets.manifest.effectTypesUrl,
-        coreBuffer: coreBytes.buffer.slice(coreBytes.byteOffset, coreBytes.byteOffset + coreBytes.byteLength),
+        coreBuffer: sliceCoreBuffer(coreBytes),
         fileName: initialFile,
         code: initialCode,
     })
@@ -145,10 +158,18 @@ test("static TypeScript 6.0 Web Worker provides zero-error presets, member autoc
     assert.equal(harness.fetchedUrls.length, 0, "Transferred coreBuffer avoids an extra fetch round-trip")
     // Brotli quality 6 matches edge CDN compression and bounds max-quality size strictly without burning 15s on q11
     const brotliOptions = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 } }
-    const workerBrKb = Math.round(brotliCompressSync(Buffer.from(harness.assets.workerCode), brotliOptions).length / 1024)
-    const coreBrKb = Math.round(brotliCompressSync(Buffer.from(harness.assets.coreJson), brotliOptions).length / 1024)
-    const effectBrKb = Math.round(brotliCompressSync(Buffer.from(harness.assets.effectJson), brotliOptions).length / 1024)
-    const coreGzKb = Math.round(gzipSync(Buffer.from(harness.assets.coreJson)).length / 1024)
+    const brotliAsync = promisify(brotliCompress)
+    const gzipAsync = promisify(gzip)
+    const [workerBr, coreBr, effectBr, coreGz] = await Promise.all([
+        brotliAsync(Buffer.from(harness.assets.workerCode), brotliOptions),
+        brotliAsync(Buffer.from(harness.assets.coreJson), brotliOptions),
+        brotliAsync(Buffer.from(harness.assets.effectJson), brotliOptions),
+        gzipAsync(Buffer.from(harness.assets.coreJson)),
+    ])
+    const workerBrKb = Math.round(workerBr.length / 1024)
+    const coreBrKb = Math.round(coreBr.length / 1024)
+    const effectBrKb = Math.round(effectBr.length / 1024)
+    const coreGzKb = Math.round(coreGz.length / 1024)
     assert.ok(workerBrKb < 950, `Expected TS worker brotli < 950 KB, got ${workerBrKb} KB`)
     assert.ok(coreBrKb < 400, `Expected core types brotli < 400 KB, got ${coreBrKb} KB (gzip ${coreGzKb} KB)`)
     assert.ok(effectBrKb < 650, `Expected compacted Effect types brotli < 650 KB, got ${effectBrKb} KB`)
@@ -477,12 +498,12 @@ export const probe = nightlyApi.nightlyMethod()`
     )
 
     // Switch back to Stable and verify cached Nightly types do not linger
-    const stableBytes = new TextEncoder().encode(harness.assets.coreJson)
+    const { coreBytes: stableCoreBytes } = await getCompiledPlaygroundTsAssets()
     harness.send({
         type: "switchChannel",
         coreTypesUrl: harness.assets.manifest.coreTypesUrl,
         effectTypesUrl: harness.assets.manifest.effectTypesUrl,
-        coreBuffer: stableBytes.buffer.slice(stableBytes.byteOffset, stableBytes.byteOffset + stableBytes.byteLength),
+        coreBuffer: sliceCoreBuffer(stableCoreBytes),
         fileName: "bot.ts",
         code: probeCode,
         version: 1,
@@ -512,7 +533,7 @@ export const probe = nightlyApi.nightlyMethod()`
 })
 
 test("stale in-flight Effect type fetches from a prior channel are ignored after switchChannel", async () => {
-    const assets = await getPlaygroundTsAssets()
+    const { assets, coreBytes } = await getCompiledPlaygroundTsAssets()
     const stableEffectUrl = "/playground/types-effect-stable.json"
     const nightlyEffectUrl = "/playground/types-effect-nightly.json"
     const stableRejectEffectUrl = "/playground/types-effect-stable-reject.json"
@@ -559,12 +580,11 @@ test("stale in-flight Effect type fetches from a prior channel are ignored after
     await stableFetchPromise
     assert.ok(resolveStableEffect, "Expected Stable Effect fetch to start")
 
-    const coreBytes = new TextEncoder().encode(assets.coreJson)
     harness.send({
         type: "switchChannel",
         coreTypesUrl: assets.manifest.coreTypesUrl,
         effectTypesUrl: nightlyEffectUrl,
-        coreBuffer: coreBytes.buffer.slice(coreBytes.byteOffset, coreBytes.byteOffset + coreBytes.byteLength),
+        coreBuffer: sliceCoreBuffer(coreBytes),
         fileName: "bot.ts",
         code: nonEffectCode,
         version: 3,
@@ -593,12 +613,11 @@ test("stale in-flight Effect type fetches from a prior channel are ignored after
     assert.deepEqual(harness.fetchedUrls, [stableEffectUrl, nightlyEffectUrl])
 
     // A superseded Effect fetch that rejects after switchChannel must not emit a worker error
-    const coreBytes2 = new TextEncoder().encode(assets.coreJson)
     harness.send({
         type: "switchChannel",
         coreTypesUrl: assets.manifest.coreTypesUrl,
         effectTypesUrl: stableRejectEffectUrl,
-        coreBuffer: coreBytes2.buffer.slice(coreBytes2.byteOffset, coreBytes2.byteOffset + coreBytes2.byteLength),
+        coreBuffer: sliceCoreBuffer(coreBytes),
         fileName: "bot.ts",
         code: nonEffectCode,
         version: 5,
@@ -609,12 +628,11 @@ test("stale in-flight Effect type fetches from a prior channel are ignored after
     await rejectFetchPromise
     assert.ok(rejectNightlyEffect)
 
-    const coreBytes3 = new TextEncoder().encode(assets.coreJson)
     harness.send({
         type: "switchChannel",
         coreTypesUrl: assets.manifest.coreTypesUrl,
         effectTypesUrl: nightlyEffectUrl,
-        coreBuffer: coreBytes3.buffer.slice(coreBytes3.byteOffset, coreBytes3.byteOffset + coreBytes3.byteLength),
+        coreBuffer: sliceCoreBuffer(coreBytes),
         fileName: "bot.ts",
         code: nonEffectCode,
         version: 7,
@@ -631,7 +649,7 @@ test("stale in-flight Effect type fetches from a prior channel are ignored after
 })
 
 test("superseded channel requests return empty replies, drop stale diagnostics and ignore abandoned switchChannel errors", async () => {
-    const assets = await getPlaygroundTsAssets()
+    const { assets, coreBytes } = await getCompiledPlaygroundTsAssets()
     const stableEffectUrl = "/playground/types-effect-queued-stable.json"
     const retryEffectUrl = "/playground/types-effect-retry-after-fail.json"
     const nightlyEffectUrl = "/playground/types-effect-queued-nightly.json"
@@ -693,10 +711,7 @@ test("superseded channel requests return empty replies, drop stale diagnostics a
         },
     })
 
-    const copyCoreBuffer = () => {
-        const bytes = new TextEncoder().encode(assets.coreJson)
-        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-    }
+    const copyCoreBuffer = () => sliceCoreBuffer(coreBytes)
 
     // 1. Queue complete, completionDetails, hover and diagnostics behind an in-flight Stable Effect fetch,
     //    then supersede the channel before they start executing

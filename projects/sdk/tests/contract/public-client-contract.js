@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Effect } from "effect"
-import { API, NodeBuilderFlags, SignatureKind } from "typescript/unstable/sync"
+import { API, NodeBuilderFlags, SignatureKind } from "typescript/unstable/async"
 import { clientNamespaces } from "./client-namespaces.js"
 
 // TypeScript 7 exposes its installed compiler AST through unstable entry points. This build-time check adds no runtime SDK dependency
@@ -52,44 +52,65 @@ function assertPairedDocumentation(label, defaultApi, native) {
     }
 }
 
-function interfacesFromExportGraph(
+async function interfacesFromExportGraph(
     checker,
     sourceFile,
     surfaceNames = pairedSurfaces,
     valueNames = pairedValues,
     { requireSymbolDocs = true } = {},
 ) {
-    const module = checker.getSymbolAtLocation(sourceFile)
+    const module = await checker.getSymbolAtLocation(sourceFile)
     assert.ok(module, `${sourceFile.fileName} is not a module`)
-    const exports = new Map(checker.getExportsOfModule(module).map((symbol) => [symbol.name, symbol]))
+    const exports = new Map((await checker.getExportsOfModule(module)).map((symbol) => [symbol.name, symbol]))
     const interfaces = new Map()
     for (const name of surfaceNames) {
         const exported = exports.get(name)
         if (!exported) continue
-        const symbol = exported.flags & symbolIsAlias ? checker.getAliasedSymbol(exported) : exported
+        const symbol = exported.flags & symbolIsAlias ? await checker.getAliasedSymbol(exported) : exported
         const type = valueNames.includes(name)
-            ? checker.getTypeOfSymbol(symbol)
-            : checker.getDeclaredTypeOfSymbol(symbol)
+            ? await checker.getTypeOfSymbol(symbol)
+            : await checker.getDeclaredTypeOfSymbol(symbol)
         const members = new Map()
-        for (const member of checker.getPropertiesOfType(type)) {
+        const propertyMembers = []
+        const symbolMembers = []
+        for (const member of await checker.getPropertiesOfType(type)) {
             // Well-known symbol members such as Symbol.dispose and Symbol.asyncDispose exist only where one API style
             // needs them: default handles support `using` / `await using`, while native handles close with their Scope.
             // They are unpaired, and SDK-declared symbol members must carry a public comment (interfaces that only
             // extend TypeScript's lib AsyncDisposable inherit its uncommented lib declaration)
             if (member.name.startsWith("__@")) {
-                if (requireSymbolDocs)
-                    assert.ok(
-                        checker.getDocumentationCommentOfSymbol(member).length > 0,
-                        `${name} symbol member ${member.name} needs a public comment`,
-                    )
+                if (requireSymbolDocs) symbolMembers.push(member)
                 continue
             }
-            const memberType = checker.getTypeOfSymbol(member)
+            propertyMembers.push(member)
+        }
+        if (symbolMembers.length > 0) {
+            const symbolDocs = await Promise.all(
+                symbolMembers.map((member) => checker.getDocumentationCommentOfSymbol(member)),
+            )
+            for (const [index, member] of symbolMembers.entries()) {
+                assert.ok(symbolDocs[index].length > 0, `${name} symbol member ${member.name} needs a public comment`)
+            }
+        }
+        const [memberTypes, memberDocs] = await Promise.all([
+            propertyMembers.length > 0 ? checker.getTypeOfSymbol(propertyMembers) : [],
+            Promise.all(propertyMembers.map((member) => checker.getDocumentationCommentOfSymbol(member))),
+        ])
+        const [typeNames, callSignatures] = await Promise.all([
+            Promise.all(
+                memberTypes.map((memberType) =>
+                    checker.typeToString(memberType, undefined, NodeBuilderFlags.NoTruncation),
+                ),
+            ),
+            Promise.all(memberTypes.map((memberType) => checker.getSignaturesOfType(memberType, SignatureKind.Call))),
+        ])
+        for (const [index, member] of propertyMembers.entries()) {
+            const documentationComment = memberDocs[index]
             members.set(member.name, {
-                documented: checker.getDocumentationCommentOfSymbol(member).length > 0,
-                documentation: normalizeDocumentation(checker.getDocumentationCommentOfSymbol(member)),
-                typeName: checker.typeToString(memberType, undefined, NodeBuilderFlags.NoTruncation),
-                callable: checker.getSignaturesOfType(memberType, SignatureKind.Call).length > 0,
+                documented: documentationComment.length > 0,
+                documentation: normalizeDocumentation(documentationComment),
+                typeName: typeNames[index],
+                callable: callSignatures[index].length > 0,
             })
         }
         interfaces.set(name, members)
@@ -97,11 +118,14 @@ function interfacesFromExportGraph(
     return interfaces
 }
 
-function assertExportGraphSelfTest() {
+async function assertExportGraphSelfTest() {
     const temporary = mkdtempSync(join(realpathSync(tmpdir()), "fluxerly-client-contract-"))
     const sourceRoot = join(temporary, "src")
     mkdirSync(sourceRoot)
-    writeFileSync(join(temporary, "tsconfig.json"), JSON.stringify({ compilerOptions: { module: "NodeNext" } }))
+    writeFileSync(
+        join(temporary, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { module: "NodeNext", types: [] } }),
+    )
     writeFileSync(
         join(sourceRoot, "client.ts"),
         `import type { Feature } from "./feature.js"\n/** client fixture documentation */\nexport interface Client {\n    /** client fixture member documentation */\n    readonly feature: Feature\n}\n`,
@@ -116,17 +140,17 @@ function assertExportGraphSelfTest() {
     )
     const api = new API({ cwd: temporary })
     try {
-        const snapshot = api.updateSnapshot({ openProjects: ["tsconfig.json"] })
+        const snapshot = await api.updateSnapshot({ openProjects: ["tsconfig.json"] })
         const project = snapshot.getProjects().find((candidate) => candidate.configFileName.endsWith("/tsconfig.json"))
         assert.ok(project, "Client-contract fixture project was not loaded")
-        const entry = project.program.getSourceFile(join(sourceRoot, "entry.ts"))
+        const entry = await project.program.getSourceFile(join(sourceRoot, "entry.ts"))
         assert.ok(entry, "Client-contract fixture entry was not loaded")
-        const interfaces = interfacesFromExportGraph(project.checker, entry, ["Client", "Feature"])
+        const interfaces = await interfacesFromExportGraph(project.checker, entry, ["Client", "Feature"])
         assert.deepEqual([...interfaces.keys()], ["Client", "Feature"])
         assert.equal(interfaces.get("Client")?.get("feature")?.documented, true)
         assert.equal(interfaces.get("Feature")?.get("value")?.documented, true)
     } finally {
-        api.close()
+        await api.close()
         const target = realpathSync(temporary)
         assert.equal(dirname(target), realpathSync(tmpdir()))
         rmSync(target, { recursive: true })
@@ -331,11 +355,30 @@ function fixtureTestingInterfaces(includeDefaultOnly = false) {
 
 const parityFixtures = new URL("./fixtures/public-client-parity/", import.meta.url)
 
-function fixtureDiagnostics(mutation) {
+const parityMutationMarkers = [
+    "    readonly includeAutomations?: boolean // parity-option\n",
+    "    readonly actorId: string // parity-projection\n",
+    "        options?: NativeAuditOptions, // parity-parameter\n",
+    "    readonly timeoutMs?: number // parity-testing-option\n",
+]
+
+// Runs the comparator that guards the real entry points against a fixture that starts valid, then removes one marked
+// line at a time: A dropped optional option, a dropped result field, a dropped options parameter and a dropped testing
+// option must each fail
+async function assertParityMutationSelfTest() {
+    const source = readFileSync(new URL("mutation.ts", parityFixtures), "utf8")
+    for (const marker of parityMutationMarkers)
+        assert.ok(source.includes(marker), `Parity mutation marker is missing: ${marker.trim()}`)
     // Inside the package so the fixture resolves the same effect and neverthrow declarations as actual.ts
     const cache = fileURLToPath(new URL("../../node_modules/.cache/", import.meta.url))
     mkdirSync(cache, { recursive: true })
     const temporary = mkdtempSync(join(realpathSync(cache), "fluxerly-parity-mutation-"))
+    const mutationFiles = parityMutationMarkers.map((marker, index) => ({
+        file: `mutation-${index}.ts`,
+        marker,
+        content: source.replace(marker, ""),
+    }))
+    const checkedFiles = ["baseline.ts", ...mutationFiles.map(({ file }) => file)]
     writeFileSync(
         join(temporary, "tsconfig.json"),
         JSON.stringify({
@@ -347,45 +390,41 @@ function fixtureDiagnostics(mutation) {
                 exactOptionalPropertyTypes: true,
                 types: [],
             },
-            files: ["mutation.ts"],
+            files: checkedFiles,
         }),
     )
     writeFileSync(join(temporary, "package.json"), JSON.stringify({ type: "module" }))
     writeFileSync(join(temporary, "compare.ts"), readFileSync(new URL("compare.ts", parityFixtures)))
-    writeFileSync(join(temporary, "mutation.ts"), mutation)
+    writeFileSync(join(temporary, "baseline.ts"), source)
+    for (const { file, content } of mutationFiles) writeFileSync(join(temporary, file), content)
     const api = new API({ cwd: temporary })
     try {
-        const snapshot = api.updateSnapshot({ openProjects: ["tsconfig.json"] })
+        const snapshot = await api.updateSnapshot({ openProjects: ["tsconfig.json"] })
         const project = snapshot.getProjects().find((candidate) => candidate.configFileName.endsWith("/tsconfig.json"))
         assert.ok(project, "Parity mutation fixture project was not loaded")
-        return ["compare.ts", "mutation.ts"].flatMap((file) =>
-            [...project.program.getSyntacticDiagnostics(file), ...project.program.getSemanticDiagnostics(file)].map(
-                (diagnostic) => diagnostic.code,
-            ),
-        )
+        const diagnosticsOf = async (file) => {
+            const loaded = await project.program.getSourceFile(file)
+            assert.ok(loaded, `Parity mutation fixture file was not loaded: ${file}`)
+            const [syntactic, semantic] = await Promise.all([
+                project.program.getSyntacticDiagnostics(loaded.fileName),
+                project.program.getSemanticDiagnostics(loaded.fileName),
+            ])
+            return [...syntactic, ...semantic].map((diagnostic) => diagnostic.code)
+        }
+        const [compareDiags, baselineDiags, ...mutationDiags] = await Promise.all([
+            diagnosticsOf("compare.ts"),
+            diagnosticsOf("baseline.ts"),
+            ...mutationFiles.map(({ file }) => diagnosticsOf(file)),
+        ])
+        assert.deepEqual([...compareDiags, ...baselineDiags], [], "Parity mutation fixture must start valid")
+        for (const [index, { marker }] of mutationFiles.entries()) {
+            assert.ok(mutationDiags[index].includes(2344), `Removing ${marker.trim()} did not fail type parity`)
+        }
     } finally {
-        api.close()
+        await api.close()
         const target = realpathSync(temporary)
         assert.equal(dirname(target), realpathSync(cache))
         rmSync(target, { recursive: true })
-    }
-}
-
-// Runs the comparator that guards the real entry points against a fixture that starts valid, then removes one marked
-// line at a time: A dropped optional option, a dropped result field, a dropped options parameter and a dropped testing
-// option must each fail
-function assertParityMutationSelfTest() {
-    const source = readFileSync(new URL("mutation.ts", parityFixtures), "utf8")
-    assert.deepEqual(fixtureDiagnostics(source), [], "Parity mutation fixture must start valid")
-    for (const marker of [
-        "    readonly includeAutomations?: boolean // parity-option\n",
-        "    readonly actorId: string // parity-projection\n",
-        "        options?: NativeAuditOptions, // parity-parameter\n",
-        "    readonly timeoutMs?: number // parity-testing-option\n",
-    ]) {
-        assert.ok(source.includes(marker), `Parity mutation marker is missing: ${marker.trim()}`)
-        const diagnostics = fixtureDiagnostics(source.replace(marker, ""))
-        assert.ok(diagnostics.includes(2344), `Removing ${marker.trim()} did not fail type parity`)
     }
 }
 
@@ -599,88 +638,100 @@ async function runtimeTestingSurface() {
     }
 }
 
-function sourceInterfaces() {
-    const api = new API({ cwd: fileURLToPath(new URL("../../", import.meta.url)) })
+async function sourceInterfaces() {
+    const sdk = fileURLToPath(new URL("../../", import.meta.url))
+    const parityConfig = "tests/contract/fixtures/public-client-parity/tsconfig.json"
+    const api = new API({ cwd: sdk })
     try {
-        const snapshot = api.updateSnapshot({ openProjects: ["tsconfig.json", "tsconfig.test.json"] })
-        const project = snapshot.getProjects().find((candidate) => candidate.configFileName.endsWith("/tsconfig.json"))
-        const parityProject = snapshot
+        const snapshot = await api.updateSnapshot({ openProjects: [parityConfig] })
+        const project = snapshot
             .getProjects()
-            .find((candidate) => candidate.configFileName.endsWith("/tsconfig.test.json"))
-        assert.ok(project, "TypeScript project was not loaded")
-        assert.ok(parityProject, "TypeScript test project was not loaded")
-        const defaultApi = project.program.getSourceFile("src/index.ts")
-        const native = project.program.getSourceFile("src/effect.ts")
-        const defaultTesting = project.program.getSourceFile("src/testing.ts")
-        const nativeTesting = project.program.getSourceFile("src/effect-testing.ts")
-        const parity = parityProject.program.getSourceFile("tests/contract/fixtures/public-client-parity/actual.ts")
-        assert.ok(defaultApi, "Default source file was not loaded")
-        assert.ok(native, "Native source file was not loaded")
-        assert.ok(defaultTesting, "Default testing source file was not loaded")
-        assert.ok(nativeTesting, "Native testing source file was not loaded")
+            .find((candidate) => candidate.configFileName.endsWith(`/${parityConfig}`))
+        assert.ok(project, "TypeScript public client parity project was not loaded")
+        const [defaultApiFile, nativeFile, defaultTestingFile, nativeTestingFile, parity] = await Promise.all([
+            project.program.getSourceFile(join(sdk, "src/index.ts")),
+            project.program.getSourceFile(join(sdk, "src/effect.ts")),
+            project.program.getSourceFile(join(sdk, "src/testing.ts")),
+            project.program.getSourceFile(join(sdk, "src/effect-testing.ts")),
+            project.program.getSourceFile(join(sdk, "tests/contract/fixtures/public-client-parity/actual.ts")),
+        ])
+        assert.ok(defaultApiFile, "Default source file was not loaded")
+        assert.ok(nativeFile, "Native source file was not loaded")
+        assert.ok(defaultTestingFile, "Default testing source file was not loaded")
+        assert.ok(nativeTestingFile, "Native testing source file was not loaded")
         assert.ok(parity, "Public client parity fixture was not loaded")
-        const parityDiagnostics = [
-            ...parityProject.program.getSyntacticDiagnostics(parity.fileName),
-            ...parityProject.program.getSemanticDiagnostics(parity.fileName),
-        ].map((diagnostic) => diagnostic.code)
+        const [
+            syntacticDiagnostics,
+            semanticDiagnostics,
+            parityModule,
+            defaultApi,
+            native,
+            defaultTesting,
+            nativeTesting,
+        ] = await Promise.all([
+            project.program.getSyntacticDiagnostics(parity.fileName),
+            project.program.getSemanticDiagnostics(parity.fileName),
+            project.checker.getSymbolAtLocation(parity),
+            interfacesFromExportGraph(project.checker, defaultApiFile),
+            interfacesFromExportGraph(project.checker, nativeFile),
+            interfacesFromExportGraph(project.checker, defaultTestingFile, pairedTestingSurfaces, testingValues, {
+                requireSymbolDocs: false,
+            }),
+            interfacesFromExportGraph(project.checker, nativeTestingFile, pairedTestingSurfaces, testingValues, {
+                requireSymbolDocs: false,
+            }),
+        ])
+        const parityDiagnostics = [...syntacticDiagnostics, ...semanticDiagnostics].map((diagnostic) => diagnostic.code)
         assert.deepEqual(
             parityDiagnostics,
             [],
             `Public client parity fixture failed with ${parityDiagnostics.join(", ")}`,
         )
-        const parityModule = parityProject.checker.getSymbolAtLocation(parity)
         assert.ok(parityModule, "Public client parity fixture is not a module")
-        const parityExports = parityProject.checker.getExportsOfModule(parityModule)
+        const parityExports = await project.checker.getExportsOfModule(parityModule)
         const paired = parityExports.find((symbol) => symbol.name === "Paired")
         const testingPaired = parityExports.find((symbol) => symbol.name === "TestingPaired")
         assert.ok(paired, "Public client parity fixture does not export Paired")
         assert.ok(testingPaired, "Public client parity fixture does not export TestingPaired")
+        const [pairedType, testingPairedType] = await Promise.all([
+            project.checker.getDeclaredTypeOfSymbol(paired),
+            project.checker.getDeclaredTypeOfSymbol(testingPaired),
+        ])
+        const [pairedProperties, testingPairedProperties] = await Promise.all([
+            project.checker.getPropertiesOfType(pairedType),
+            project.checker.getPropertiesOfType(testingPairedType),
+        ])
         return {
-            typeParityFixtureSurfaces: parityProject.checker
-                .getPropertiesOfType(parityProject.checker.getDeclaredTypeOfSymbol(paired))
-                .map((member) => member.name),
-            testingParityFixtureSurfaces: parityProject.checker
-                .getPropertiesOfType(parityProject.checker.getDeclaredTypeOfSymbol(testingPaired))
-                .map((member) => member.name),
-            defaultApi: interfacesFromExportGraph(project.checker, defaultApi),
-            native: interfacesFromExportGraph(project.checker, native),
-            defaultTesting: interfacesFromExportGraph(
-                project.checker,
-                defaultTesting,
-                pairedTestingSurfaces,
-                testingValues,
-                { requireSymbolDocs: false },
-            ),
-            nativeTesting: interfacesFromExportGraph(
-                project.checker,
-                nativeTesting,
-                pairedTestingSurfaces,
-                testingValues,
-                { requireSymbolDocs: false },
-            ),
+            typeParityFixtureSurfaces: pairedProperties.map((member) => member.name),
+            testingParityFixtureSurfaces: testingPairedProperties.map((member) => member.name),
+            defaultApi,
+            native,
+            defaultTesting,
+            nativeTesting,
         }
     } finally {
-        api.close()
+        await api.close()
     }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     assertGuardSelfTest()
-    assertExportGraphSelfTest()
-    assertParityMutationSelfTest()
-    const {
-        typeParityFixtureSurfaces,
-        testingParityFixtureSurfaces,
-        defaultApi,
-        native,
-        defaultTesting,
-        nativeTesting,
-    } = sourceInterfaces()
+    const [
+        ,
+        ,
+        { typeParityFixtureSurfaces, testingParityFixtureSurfaces, defaultApi, native, defaultTesting, nativeTesting },
+        { defaultRuntime, nativeRuntime },
+        { defaultTestingRuntime, nativeTestingRuntime },
+    ] = await Promise.all([
+        assertExportGraphSelfTest(),
+        assertParityMutationSelfTest(),
+        sourceInterfaces(),
+        runtimeClientSurface(),
+        runtimeTestingSurface(),
+    ])
     assertTypeParitySurfaces(typeParityFixtureSurfaces)
     assertTypeParitySurfaces(testingParityFixtureSurfaces, pairedTestingSurfaces, "Testing client")
-    const { defaultRuntime, nativeRuntime } = await runtimeClientSurface()
     assertPublicClientContract({ defaultApi, native, defaultRuntime, nativeRuntime })
-    const { defaultTestingRuntime, nativeTestingRuntime } = await runtimeTestingSurface()
     assertTestingClientContract({ defaultTesting, nativeTesting, defaultTestingRuntime, nativeTestingRuntime })
     console.log("Public client contract passed")
 }

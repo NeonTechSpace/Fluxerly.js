@@ -107,8 +107,8 @@ function pnpm(args, cwd, env = process.env) {
 
 async function stage(options) {
     // Resolved at runtime so that type checking stays within the release tooling
-    const { stageRelease } = await import(new URL("../sdk/scripts/packages.js", import.meta.url).href)
-    return stageRelease(options)
+    const { stageReleaseAsync } = await import(new URL("../sdk/scripts/packages.js", import.meta.url).href)
+    return stageReleaseAsync(options)
 }
 
 async function assertBaseline(candidate) {

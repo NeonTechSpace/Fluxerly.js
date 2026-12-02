@@ -88,7 +88,12 @@ export function goMaxProcsFor(lanes, options = {}) {
 export function vitestWorkerCounts(options = {}) {
     const env = options.env ?? process.env
     const override = concurrencyOverride({ env, envVar: "VITEST_MAX_WORKERS" })
-    if (override !== undefined) return { unit: override, processes: Math.max(1, override - 1) }
+    if (override !== undefined) {
+        // When check.mjs explicitly scopes VITEST_MAX_WORKERS for a specific suite, keep the exact worker count
+        // instead of subtracting 1 from the already-budgeted slot allocation
+        const scoped = env.FLUXERLY_VITEST_SCOPED === "1" && parsePositiveInt(env.VITEST_MAX_WORKERS) !== undefined
+        return { unit: override, processes: scoped ? override : Math.max(1, override - 1) }
+    }
     const cores = Math.max(1, Math.floor(options.cores ?? availableParallelism()))
     const ci = options.ci ?? Boolean(env.CI)
     if (ci) return { unit: cores, processes: Math.max(1, cores - 1) }
