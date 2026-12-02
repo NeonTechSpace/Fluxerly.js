@@ -87,7 +87,8 @@ function observeGateway() {
         assert.deepEqual(Object.keys(frame).sort(), ["d", "op"])
 
         if (frame.op === 2) {
-            assert.deepEqual(Object.keys(frame.d).sort(), ["properties", "shard", "token"])
+            assert.deepEqual(Object.keys(frame.d).sort(), ["flags", "properties", "shard", "token"])
+            assert.equal(frame.d.flags, 16)
             assert.equal(typeof frame.d.properties, "object")
             assert.ok(Array.isArray(frame.d.shard))
             assert.equal(frame.d.shard.length, 2)

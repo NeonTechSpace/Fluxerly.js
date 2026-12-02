@@ -787,3 +787,92 @@ test("A nightly target push skips release preparation before registry inspection
     assert.equal(result.prepare, false)
     assert.equal(result.version, "2000.0.0-nightly.0")
 })
+
+test("Draft release lookup falls back to paginated GraphQL ordered by creation time when REST omits drafts", async () => {
+    const draft = { id: 466677721, tag_name: "v1005.0.0-nightly.20261202.129", draft: true }
+    const calls = []
+    const github = createGithub("NeonTechSpace/Fluxerly.js", async (args, options) => {
+        calls.push({ args, options })
+        if (args[1] === "repos/NeonTechSpace/Fluxerly.js/releases/tags/v1005.0.0-nightly.20261202.129") return null
+        if (args[1] === "repos/NeonTechSpace/Fluxerly.js/releases?per_page=100&page=1")
+            return [{ id: 1, tag_name: "v1004.0.0", draft: false }]
+        if (args[1] === "graphql") {
+            const after = options.input.variables.after
+            assert.equal(options.input.variables.owner, "NeonTechSpace")
+            assert.equal(options.input.variables.name, "Fluxerly.js")
+            if (after === null)
+                return {
+                    data: {
+                        repository: {
+                            releases: {
+                                nodes: [{ databaseId: 1, tagName: "v1004.0.0" }],
+                                pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+                            },
+                        },
+                    },
+                }
+            assert.equal(after, "cursor-1")
+            return {
+                data: {
+                    repository: {
+                        releases: {
+                            nodes: [{ databaseId: draft.id, tagName: draft.tag_name }],
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                    },
+                },
+            }
+        }
+        if (args[1] === `repos/NeonTechSpace/Fluxerly.js/releases/${draft.id}`) return draft
+        throw new Error(`Unexpected call ${args.join(" ")}`)
+    })
+    assert.deepEqual(await github.release(draft.tag_name), draft)
+    assert.equal(calls.filter((call) => call.args[1] === "graphql").length, 2)
+})
+
+test("Draft release GraphQL fallback rejects ambiguous duplicates and invalid inventory responses", async () => {
+    const tag = "v1005.0.0-nightly.20261202.129"
+    const stub = (graphqlResponse) =>
+        createGithub("NeonTechSpace/Fluxerly.js", async (args) => {
+            if (args[1].includes("releases/tags/")) return null
+            if (args[1].includes("releases?per_page=100")) return []
+            if (args[1] === "graphql") return graphqlResponse
+            throw new Error(`Unexpected call ${args.join(" ")}`)
+        })
+    await assert.rejects(
+        stub({
+            data: {
+                repository: {
+                    releases: {
+                        nodes: [
+                            { databaseId: 10, tagName: tag },
+                            { databaseId: 11, tagName: tag },
+                        ],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                },
+            },
+        }).release(tag),
+        /ambiguous releases/,
+    )
+    assert.equal(
+        await stub({
+            data: { repository: { releases: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } },
+        }).release(tag),
+        null,
+    )
+    await assert.rejects(stub({ errors: [{ message: "Unavailable" }] }).release(tag), /inventory is invalid/)
+    await assert.rejects(
+        stub({
+            data: {
+                repository: {
+                    releases: {
+                        nodes: [{ databaseId: "bad", tagName: tag }],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                },
+            },
+        }).release(tag),
+        /inventory is invalid/,
+    )
+})

@@ -491,6 +491,7 @@ function command(args, { input, binary = false, allowMissing = false } = {}) {
  */
 export function createGithub(repository, request = command) {
     if (!repository || !repositoryPattern.test(repository)) throw new Error("Invalid GitHub repository")
+    const [owner, name] = repository.split("/")
     const root = `repos/${repository}`
     /**
      * @param {string} path
@@ -516,6 +517,40 @@ export function createGithub(repository, request = command) {
             if (!Array.isArray(values)) throw new Error("GitHub inventory is invalid")
             result.push(...values)
             if (values.length < 100) return result
+        }
+        throw new Error("GitHub inventory exceeded the pagination bound")
+    }
+    /**
+     * Finds releases for a tag through GraphQL ordered by creation time, which still lists drafts when REST
+     * `GET /repos/{owner}/{repo}/releases` omits them, then loads the single match by ID
+     * @param {string} tag
+     */
+    async function releaseFromGraphql(tag) {
+        const query =
+            "query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { releases(first: 100, orderBy: { field: CREATED_AT, direction: DESC }, after: $after) { nodes { databaseId tagName } pageInfo { hasNextPage endCursor } } } }"
+        /** @type {number[]} */
+        const matches = []
+        /** @type {string | null} */
+        let after = null
+        for (let page = 1; page <= 100; page++) {
+            const response = await request(["api", "graphql", "--input", "-"], {
+                input: { query, variables: { owner, name, after } },
+            })
+            if (Array.isArray(response?.errors) && response.errors.length)
+                throw new Error("GitHub inventory is invalid")
+            const connection = response?.data?.repository?.releases
+            if (!Array.isArray(connection?.nodes)) throw new Error("GitHub inventory is invalid")
+            for (const node of connection.nodes) {
+                if (node?.tagName !== tag) continue
+                if (!Number.isSafeInteger(node.databaseId)) throw new Error("GitHub inventory is invalid")
+                matches.push(node.databaseId)
+            }
+            if (!connection.pageInfo?.hasNextPage) {
+                if (matches.length > 1) throw new Error("GitHub has ambiguous releases for this tag")
+                return matches.length === 1 ? api(`releases/${matches[0]}`, { allowMissing: true }) : null
+            }
+            if (typeof connection.pageInfo.endCursor !== "string") throw new Error("GitHub inventory is invalid")
+            after = connection.pageInfo.endCursor
         }
         throw new Error("GitHub inventory exceeded the pagination bound")
     }
@@ -559,10 +594,11 @@ export function createGithub(repository, request = command) {
         async release(tag) {
             const published = await api(`releases/tags/${encodeURIComponent(tag)}`, { allowMissing: true })
             if (published) return published
-            // The tag endpoint only promises published releases, drafts require the authenticated inventory
+            // The tag endpoint only promises published releases, drafts require the authenticated inventory.
+            // Fall back to GraphQL ordered by creation time when REST omits drafts
             const matches = (await pages("releases")).filter((release) => release.tag_name === tag)
             if (matches.length > 1) throw new Error("GitHub has ambiguous releases for this tag")
-            return matches[0] ?? null
+            return matches[0] ?? releaseFromGraphql(tag)
         },
         /** @param {number} id */
         releaseById: (id) => api(`releases/${id}`, { allowMissing: true }),
