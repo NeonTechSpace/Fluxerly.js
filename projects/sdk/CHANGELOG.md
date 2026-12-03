@@ -1,5 +1,11 @@
 # @neontechspace/fluxerly
 
+## 1005.0.1
+
+### Patch Changes
+
+- fc86414: Support `gateway: { compress: "zstd-stream" }` in `createTestClient` and `createTestBot` in-memory gateway sessions, including compressed dispatches, client commands, `idle()` settlement, reconnects and resumes with fresh per-connection streams, and stream cleanup on shutdown
+
 ## 1005.0.0
 
 ### Major Changes
