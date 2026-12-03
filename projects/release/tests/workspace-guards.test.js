@@ -22,6 +22,7 @@ import {
     selfTest as networkIsolationSelfTest,
 } from "../../scripts/network-isolation.mjs"
 import {
+    hasInstalledTypescriptPlatformBinary,
     packageTscEnv,
     planExampleTsconfigs,
     planInitInstallArgs,
@@ -643,6 +644,28 @@ test("shouldRetryPreferOffline retries only on pnpm offline cache and metadata m
     ]
     for (const output of noRetryCases) {
         assert.equal(shouldRetryPreferOffline(output), false, `Expected no retry for: ${String(output)}`)
+    }
+})
+
+test("hasInstalledTypescriptPlatformBinary detects whether TypeScript 7 resolved its optional platform binary", () => {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), "fluxerly-ts-platform-"))
+    try {
+        assert.equal(hasInstalledTypescriptPlatformBinary(root, "linux", "x64"), false)
+        const tsDir = join(root, "node_modules/typescript")
+        mkdirSync(tsDir, { recursive: true })
+        writeFileSync(join(tsDir, "package.json"), JSON.stringify({ name: "typescript", version: "7.0.2" }))
+        assert.equal(hasInstalledTypescriptPlatformBinary(root, "linux", "x64"), false)
+
+        const platformDir = join(root, "node_modules/@typescript/typescript-linux-x64")
+        mkdirSync(platformDir, { recursive: true })
+        writeFileSync(
+            join(platformDir, "package.json"),
+            JSON.stringify({ name: "@typescript/typescript-linux-x64", version: "7.0.2" }),
+        )
+        assert.equal(hasInstalledTypescriptPlatformBinary(root, "linux", "x64"), true)
+        assert.equal(hasInstalledTypescriptPlatformBinary(root, "darwin", "arm64"), false)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
     }
 })
 

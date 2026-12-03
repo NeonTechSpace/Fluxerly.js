@@ -108,6 +108,18 @@ export function shouldRetryPreferOffline(errorOutput) {
     return offlineCacheMissPattern.test(text)
 }
 
+/** Verify a TypeScript 7 installation resolved its optional host platform binary, which --offline can silently skip */
+export function hasInstalledTypescriptPlatformBinary(directory, platform = process.platform, arch = process.arch) {
+    const manifestPath = join(directory, "node_modules/typescript/package.json")
+    if (!existsSync(manifestPath)) return false
+    try {
+        createRequire(realpathSync(manifestPath)).resolve(`@typescript/typescript-${platform}-${arch}/package.json`)
+        return true
+    } catch {
+        return false
+    }
+}
+
 /** Plan deduplicated example tsconfig definitions for one packed consumer */
 export function planExampleTsconfigs({
     consumer,
@@ -430,7 +442,7 @@ async function main() {
     }
 
     const disableVersionManagement = "--config.manage-package-manager-versions=false"
-    async function installPackageManager(baseArgs, cwd, { priority = 0 } = {}) {
+    async function installPackageManager(baseArgs, cwd, { priority = 0, verify } = {}) {
         const withFlag = (args) =>
             args.includes(disableVersionManagement) ? args : [...args, disableVersionManagement]
         const preferOfflineArgs = withFlag(baseArgs)
@@ -439,7 +451,15 @@ async function main() {
         }
         const offlineArgs = withFlag(baseArgs.map((arg) => (arg === "--prefer-offline" ? "--offline" : arg)))
         try {
-            return await packageManager(offlineArgs, cwd, 120_000, { lane: "install", priority })
+            const output = await packageManager(offlineArgs, cwd, 120_000, { lane: "install", priority })
+            if (verify !== undefined && !verify()) {
+                // pnpm --offline exits 0 even when an optional platform binary (such as TypeScript 7's native
+                // compiler) lacks offline metadata. Clear the incomplete install and retry with --prefer-offline
+                rmSync(join(cwd, "pnpm-lock.yaml"), { force: true })
+                rmSync(join(cwd, "node_modules"), { recursive: true, force: true })
+                return await packageManager(preferOfflineArgs, cwd, 120_000, { lane: "install", priority })
+            }
+            return output
         } catch (error) {
             const output = `${error?.stdout ?? ""}\n${error?.stderr ?? ""}\n${error?.message ?? ""}`
             if (!shouldRetryPreferOffline(output)) throw error
@@ -800,6 +820,7 @@ async function main() {
             writeFileSync(join(starter, "pnpm-workspace.yaml"), "allowBuilds:\n  msgpackr-extract: false\n")
             await installPackageManager(planInitInstallArgs(template, tarball), starter, {
                 priority: template === "js" ? 1 : 2,
+                verify: template === "js" ? undefined : () => hasInstalledTypescriptPlatformBinary(starter),
             })
             if (template !== "js") {
                 // The generated check script runs the compiler on the generated tsconfig.json and passes without
