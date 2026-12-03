@@ -23,6 +23,8 @@ export interface ClientServices {
      * its manual clock checks for SDK calls
      */
     readonly events: Pick<EventBus, "drainState" | "callbackRuns">
+    /** Pending asynchronous gateway frame operations (such as zstd compression or decompression) */
+    pendingGatewayFrames(): number
     /** The bot account ID for command mention prefixes, or undefined when it cannot be read yet */
     selfUserId(): Effect.Effect<string | undefined>
 }

@@ -573,6 +573,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
     readonly state: ClientState<M>
     readonly sharding: ShardCoordinator<M>
     readonly readyUser: (body: unknown, shardId: number) => void
+    readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
 }): ShardLoopHost<M> {
     const {
         configuration,
@@ -587,6 +588,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         state,
         sharding,
         readyUser,
+        onPendingGatewayFrame,
     } = options
     const loadedSessions = new Map<number, CacheSnapshotShardSession>()
     const recordLoadedSession = (shardId: number, value: unknown): void => {
@@ -663,5 +665,6 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         // and thread member-list updates, so cached threads may be stale
         resumed: (shardId) => caches.channelCache?.dropThreads(state.shardGuilds(shardId)),
         readyUser,
+        onPendingGatewayFrame,
     }
 }

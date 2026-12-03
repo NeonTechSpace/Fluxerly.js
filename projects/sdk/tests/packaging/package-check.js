@@ -1347,12 +1347,12 @@ async function main() {
         const stagedBuffers = staged.npm.buffers
         assert.ok(stagedBuffers instanceof Map, "Expected in-memory staged file buffers from stageReleaseAsync")
         // A ceiling about a fifth above the current size catches accidental duplication, such as embedded map sources.
-        // Raise it deliberately when the SDK itself grows. In 1004.0.0 it grew with gateway voice signaling, multi-event
-        // ordered queues, command guards and confirmation prompts, structured logging upgrades and expanded CLI diagnostics
+        // Raise it deliberately when the SDK itself grows. In 1005.0.0 and 1005.0.1 it grew to 18.0 MB with Stage
+        // Channels, voice signaling, bidirectional zstd-stream compression, test worlds, multi-host scaling and CLI tools
         const unpackedBytes = stagedFiles.reduce((total, file) => total + file.size, 0)
         assert.ok(
-            unpackedBytes <= 18_000_000,
-            `The npm package unpacks to ${unpackedBytes} bytes, above the 18.0 MB ceiling`,
+            unpackedBytes <= 21_600_000,
+            `The npm package unpacks to ${unpackedBytes} bytes, above the 21.6 MB ceiling`,
         )
         for (const entry of ["index", "effect", "testing", "effect-testing", "cache", "application", "sharding"]) {
             for (const extension of ["js", "js.map", "d.ts", "d.ts.map"]) {

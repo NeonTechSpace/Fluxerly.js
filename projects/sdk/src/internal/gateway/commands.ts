@@ -64,8 +64,10 @@ export function commandSender(options: {
     readonly failed: (failure: SendFailure) => void
     /** Optional per-socket persistent zstd codec when gateway.compress is "zstd-stream" */
     readonly zstd?: ZstdCodec | undefined
+    /** Track asynchronous outbound frame work (such as zstd compression) while in flight */
+    readonly onPendingFrame?: ((delta: 1 | -1) => void) | undefined
 }): SendCommand {
-    const { socket, logger, context, shardId, stopping, failed, zstd } = options
+    const { socket, logger, context, shardId, stopping, failed, zstd, onPendingFrame } = options
     let outbound: Promise<void> = Promise.resolve()
     const sendSocketFrame = (frame: string | Uint8Array) => {
         socket.send(frame, (error) => {
@@ -128,101 +130,108 @@ export function commandSender(options: {
             return true
         }
         // Serialize compression and socket writes strictly FIFO so persistent zstd frames never interleave
+        onPendingFrame?.(1)
         outbound = outbound.then(async () => {
-            if (stopping()) {
-                settleOnce(false)
-                return
-            }
-            if (isCancelled?.()) {
-                settleOnce(false)
-                return
-            }
-            if (socket.readyState !== SocketState.open) {
-                failed({
-                    error: new ConnectionError("gateway", "network", null, {
-                        details: { detail: "the socket was not open for a gateway command" },
-                    }),
-                })
-                settleOnce(false)
-                return
-            }
-            let compressed: Buffer
             try {
-                compressed = await zstd.compress(serialized)
-            } catch (error) {
-                if (!stopping()) {
-                    if (error instanceof ZstdCodecError) {
-                        if (error.reason === "outboundTooLarge") {
+                if (stopping()) {
+                    settleOnce(false)
+                    return
+                }
+                if (isCancelled?.()) {
+                    settleOnce(false)
+                    return
+                }
+                if (socket.readyState !== SocketState.open) {
+                    failed({
+                        error: new ConnectionError("gateway", "network", null, {
+                            details: { detail: "the socket was not open for a gateway command" },
+                        }),
+                    })
+                    settleOnce(false)
+                    return
+                }
+                let compressed: Buffer
+                try {
+                    compressed = await zstd.compress(serialized)
+                } catch (error) {
+                    if (!stopping()) {
+                        if (error instanceof ZstdCodecError) {
+                            if (error.reason === "outboundTooLarge") {
+                                failed({
+                                    error: new ConnectionError("gateway", "protocol", CloseCode.messageTooBig, {
+                                        details: {
+                                            detail: "an outbound gateway frame exceeded the maximum allowed size",
+                                        },
+                                    }),
+                                    retry: false,
+                                    end: "protocol",
+                                })
+                            } else if (error.reason !== "destroyed") {
+                                failed({
+                                    error: new ConnectionError("gateway", "protocol", null, {
+                                        details: { detail: "compressing an outbound gateway command failed" },
+                                    }),
+                                    retry: false,
+                                    end: "protocol",
+                                })
+                            }
+                        } else {
                             failed({
-                                error: new ConnectionError("gateway", "protocol", CloseCode.messageTooBig, {
-                                    details: { detail: "an outbound gateway frame exceeded the maximum allowed size" },
+                                error: new ConnectionError("gateway", "network", null, {
+                                    cause: new TransportError(error, "gateway send"),
+                                    details: { detail: "sending a gateway command failed" },
                                 }),
-                                retry: false,
-                                end: "protocol",
-                            })
-                        } else if (error.reason !== "destroyed") {
-                            failed({
-                                error: new ConnectionError("gateway", "protocol", null, {
-                                    details: { detail: "compressing an outbound gateway command failed" },
-                                }),
-                                retry: false,
-                                end: "protocol",
                             })
                         }
-                    } else {
+                    }
+                    settleOnce(false)
+                    return
+                }
+                if (stopping()) {
+                    settleOnce(false)
+                    return
+                }
+                if (isCancelled?.()) {
+                    // Bytes already entered the persistent zstd compressor, so dropping the frame without reconnecting would
+                    // break stream sync with Fluxer's decompressor. Destroy the codec and trigger a retryable resumable reconnect instead
+                    zstd.destroy()
+                    failed({
+                        error: new ConnectionError("gateway", "closed", null, {
+                            details: {
+                                detail: "a cancelled compressed gateway command invalidated the outbound zstd stream",
+                            },
+                        }),
+                    })
+                    settleOnce(false)
+                    return
+                }
+                if (socket.readyState !== SocketState.open) {
+                    failed({
+                        error: new ConnectionError("gateway", "network", null, {
+                            details: { detail: "the socket was not open for a gateway command" },
+                        }),
+                    })
+                    settleOnce(false)
+                    return
+                }
+                logSend()
+                try {
+                    sendSocketFrame(compressed)
+                } catch (error) {
+                    if (!stopping())
                         failed({
                             error: new ConnectionError("gateway", "network", null, {
                                 cause: new TransportError(error, "gateway send"),
                                 details: { detail: "sending a gateway command failed" },
                             }),
                         })
-                    }
+                    settleOnce(false)
+                    return
                 }
-                settleOnce(false)
-                return
+                settleOnce(true)
+            } finally {
+                onPendingFrame?.(-1)
             }
-            if (stopping()) {
-                settleOnce(false)
-                return
-            }
-            if (isCancelled?.()) {
-                // Bytes already entered the persistent zstd compressor, so dropping the frame without reconnecting would
-                // break stream sync with Fluxer's decompressor. Destroy the codec and trigger a retryable resumable reconnect instead
-                zstd.destroy()
-                failed({
-                    error: new ConnectionError("gateway", "closed", null, {
-                        details: {
-                            detail: "a cancelled compressed gateway command invalidated the outbound zstd stream",
-                        },
-                    }),
-                })
-                settleOnce(false)
-                return
-            }
-            if (socket.readyState !== SocketState.open) {
-                failed({
-                    error: new ConnectionError("gateway", "network", null, {
-                        details: { detail: "the socket was not open for a gateway command" },
-                    }),
-                })
-                settleOnce(false)
-                return
-            }
-            logSend()
-            try {
-                sendSocketFrame(compressed)
-            } catch (error) {
-                if (!stopping())
-                    failed({
-                        error: new ConnectionError("gateway", "network", null, {
-                            cause: new TransportError(error, "gateway send"),
-                            details: { detail: "sending a gateway command failed" },
-                        }),
-                    })
-                settleOnce(false)
-                return
-            }
-            settleOnce(true)
         })
         return true
     }

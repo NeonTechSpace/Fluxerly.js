@@ -302,6 +302,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     readonly shardIdForGuild: (guildId: string) => number | undefined
     readonly isGuildConnected: (guildId: string) => boolean
     readonly defaultShutdownDrainMs?: () => number
+    readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
     readonly guild: <A>(
         operation: GuildOperation,
         build: () => GuildRequest<A> | InputValidationFailure,
@@ -333,6 +334,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         shardIdForGuild,
         isGuildConnected,
         defaultShutdownDrainMs,
+        onPendingGatewayFrame,
         guild,
         channel,
     } = options
@@ -425,6 +427,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         state,
         sharding,
         readyUser: (body, shardId) => identity.observeReady(body, shardId),
+        onPendingGatewayFrame,
     })
     const operations: ClientOperationHost<M> = {
         state,

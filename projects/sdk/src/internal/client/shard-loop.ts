@@ -112,6 +112,8 @@ export interface ShardLoopHost<M extends MessageCore> {
     readonly restored?: (shardId: number) => void
     /** Note that this shard resumed a session, after Fluxer replayed the missed dispatches it retained */
     readonly resumed?: (shardId: number) => void
+    /** Track asynchronous gateway frame work (such as zstd compression or decompression) while in flight */
+    readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
 }
 
 /** One loop's inputs */
@@ -445,6 +447,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     messageDecoder: configuration.decodeGatewayMessage,
                     url,
                     compress: configuration.gateway.compress,
+                    onPendingFrame: host.onPendingGatewayFrame,
                     token: configuration.token,
                     session: shard.session,
                     timeoutMs: Math.max(0, attemptDeadline - now()),

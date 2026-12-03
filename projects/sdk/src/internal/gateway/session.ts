@@ -230,6 +230,8 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     readonly compress?: "zstd-stream" | false | undefined
     /** Override for maximum decompressed frame size on zstd-stream attempts, defaulting to maxGatewayMessageBytes */
     readonly maxDecompressedBytes?: number | undefined
+    /** Track asynchronous gateway frame work (such as zstd compression or decompression) while in flight */
+    readonly onPendingFrame?: ((delta: 1 | -1) => void) | undefined
 }
 
 function closeSocket(socket: GatewaySocket, preserveSession: boolean) {
@@ -302,6 +304,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 sockets = defaultSocketFactory,
                 compress = false,
                 maxDecompressedBytes = maxGatewayMessageBytes,
+                onPendingFrame,
             } = options
             const clock = yield* Clock.Clock
             const now = () => nowMs(clock)
@@ -393,6 +396,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         failed: ({ error, retry = true, end = "sendFailed" }) =>
                             fail(new AttemptFailure(error, retry, false, end)),
                         zstd,
+                        onPendingFrame,
                     })
                     const sentAt = (session.commandSentAt ??= [])
                     if (!resuming) sentAt.length = 0
@@ -659,9 +663,10 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         }
                         const wire = socketDataToBuffer(data)
                         // Serialize inbound decompression strictly FIFO so persistent zstd stream chunks never interleave
+                        onPendingFrame?.(1)
                         inbound = inbound.then(async () => {
-                            if (isStopping()) return
                             try {
+                                if (isStopping()) return
                                 const decompressed = await zstd.decompress(wire)
                                 if (isStopping()) return
                                 const frame = decodeJsonBuffer(decompressed)
@@ -694,6 +699,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                     return
                                 }
                                 die(error)
+                            } finally {
+                                onPendingFrame?.(-1)
                             }
                         })
                     }

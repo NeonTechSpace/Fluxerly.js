@@ -63,6 +63,7 @@ export interface TestClientWork {
     readonly diagnostics: ClientDiagnostics
     readonly runningTasks: number
     readonly pendingHandlers: number
+    readonly pendingGatewayFrames: number
     readonly callbacksOutsideSdk: number
 }
 
@@ -75,6 +76,7 @@ export function clientWork(client: { diagnostics(): TestClientWork["diagnostics"
             diagnostics: client.diagnostics(),
             runningTasks: services?.tasks.running ?? 0,
             pendingHandlers: handlers === undefined ? 0 : handlers.running + handlers.waiting,
+            pendingGatewayFrames: services?.pendingGatewayFrames() ?? 0,
             callbacksOutsideSdk:
                 (services?.events.callbackRuns.outsideSdk ?? 0) + (services?.tasks.callbackRuns.outsideSdk ?? 0),
         }
@@ -530,17 +532,20 @@ export class TestHarness {
                 diagnostics: { events, rest, gatewayRequests },
                 runningTasks,
                 pendingHandlers,
+                pendingGatewayFrames,
                 callbacksOutsideSdk,
             } = work()
             return {
                 busy:
                     events.activeHandlers +
                         pendingHandlers +
+                        pendingGatewayFrames +
                         rest.activeRequests +
                         rest.queuedRequests +
                         gatewayRequests.activeRequests +
                         runningTasks >
                     0,
+                pendingGatewayFrames,
                 inSdk: callbacksOutsideSdk === 0,
             }
         }
@@ -564,9 +569,12 @@ export class TestHarness {
             const check = () => {
                 const now = activity()
                 const still = turned && now === last && this.http.inFlight === 0 && this.gateway.inFlight === 0
-                const { busy, inSdk } = still ? state() : { busy: true, inSdk: false }
-                quiet = still && !busy ? quiet + 1 : 0
-                blocked = waiting && still && inSdk ? blocked + 1 : 0
+                const { busy, pendingGatewayFrames, inSdk } = still
+                    ? state()
+                    : { busy: true, pendingGatewayFrames: 1, inSdk: false }
+                const settledNow = still && pendingGatewayFrames === 0
+                quiet = settledNow && !busy ? quiet + 1 : 0
+                blocked = waiting && settledNow && inSdk ? blocked + 1 : 0
                 stalled = turned ? 0 : stalled + 1
                 last = now
                 if (quiet >= idleTurns || blocked >= blockedTurns) return settle({ value: undefined })

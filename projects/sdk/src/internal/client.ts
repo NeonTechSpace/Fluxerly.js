@@ -216,6 +216,7 @@ export class ClientOwner<M extends MessageCore = Message> {
     readonly #messageFields: readonly MessageField[] | null
     readonly #clientFingerprint: string
     #defaultShutdownDrainMs = 0
+    #pendingGatewayFrames = 0
     readonly #state: ClientState<M>
     readonly #sharding: ShardCoordinator<M>
     readonly #typingClosed = Deferred.makeUnsafe<void>()
@@ -257,6 +258,9 @@ export class ClientOwner<M extends MessageCore = Message> {
             shardIdForGuild: (guildId) => this.shardIdForGuild(guildId),
             isGuildConnected: (guildId) => this.gatewayState(guildId) === "Connected",
             defaultShutdownDrainMs: () => this.#defaultShutdownDrainMs,
+            onPendingGatewayFrame: (delta) => {
+                this.#pendingGatewayFrames += delta
+            },
             guild: (operation, build, options) => this.guild(operation, build, options),
             channel: (operation, build, options) => this.channel(operation, build, options),
         })
@@ -393,6 +397,10 @@ export class ClientOwner<M extends MessageCore = Message> {
     /** The bot's own public account from the latest READY, kept for the client lifetime. It never fails */
     getSelf() {
         return this.#identity.getSelf()
+    }
+    /** Pending asynchronous gateway frame operations (such as zstd compression or decompression) */
+    pendingGatewayFrames(): number {
+        return this.#pendingGatewayFrames
     }
     /** The bot account ID for command mention prefixes, kept for the client lifetime */
     selfUserId(): Effect.Effect<string | undefined> {

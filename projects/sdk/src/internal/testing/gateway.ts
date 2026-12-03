@@ -9,9 +9,11 @@
  */
 import { EventEmitter } from "node:events"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
+import { maxGatewayMessageBytes } from "#sdk/internal/gateway/frames"
+import { createZstdCodec, ZstdCodecError, type ZstdCodec } from "#sdk/internal/gateway/zstd"
 import type { WebSocketLike, WebSocketOptions } from "#sdk/rest"
 import type { GatewayErrorData } from "../../gateway-payloads.js"
-import { CloseCode, Opcode } from "../protocol/gateway.js"
+import { CloseCode, maxClientPayloadBytes, Opcode } from "../protocol/gateway.js"
 import { SocketState } from "../transport/index.js"
 import { guildShardId } from "../sharding.js"
 import type { WireUser } from "./fixtures.js"
@@ -54,22 +56,77 @@ export interface InternalTestGatewayRoute extends TestGatewayRoute {
     next(options?: TestWaitOptions, signal?: AbortSignal): Promise<TestGatewayCommand>
 }
 
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true })
+
+function negotiatesZstdStream(url: string): boolean {
+    return URL.canParse(url) && new URL(url).searchParams.get("compress") === "zstd-stream"
+}
+
 /** A ws-compatible socket whose server side is the test gateway */
 class FakeSocket extends EventEmitter {
     readyState: number = SocketState.open
     shardId: number | null = null
+    readonly #zstd: ZstdCodec | undefined
+    #inbound: Promise<void> = Promise.resolve()
+    #outbound: Promise<void> = Promise.resolve()
 
-    constructor(private readonly gateway: TestGatewayTransport) {
+    constructor(
+        private readonly gateway: TestGatewayTransport,
+        compress: boolean,
+        private readonly onWork: (delta: 1 | -1) => void,
+    ) {
         super()
+        this.#zstd = compress
+            ? createZstdCodec({
+                  maxDecompressedBytes: maxClientPayloadBytes,
+                  maxOutboundBytes: maxGatewayMessageBytes,
+              })
+            : undefined
     }
 
-    send(data: string, callback: (error?: Error) => void) {
+    send(data: string | Uint8Array, callback: (error?: Error) => void) {
         if (this.readyState !== SocketState.open) {
             queueMicrotask(() => callback(new Error("The test gateway socket is not open")))
             return
         }
         queueMicrotask(() => callback())
-        this.gateway.receive(this, data)
+        if (!this.#zstd) {
+            if (typeof data !== "string") {
+                this.serverClose(CloseCode.decodeError)
+                return
+            }
+            this.gateway.receive(this, data)
+            return
+        }
+        if (typeof data === "string") {
+            this.serverClose(CloseCode.decodeError)
+            return
+        }
+        const zstd = this.#zstd
+        const wire = Buffer.from(data)
+        this.onWork(1)
+        this.#inbound = this.#inbound.then(async () => {
+            try {
+                if (this.readyState !== SocketState.open) return
+                const decompressed = await zstd.decompress(wire)
+                if (this.readyState !== SocketState.open) return
+                let text: string
+                try {
+                    text = utf8Decoder.decode(decompressed)
+                } catch {
+                    // allow-silent: Invalid UTF-8 in a decompressed client command closes with 4002 as Fluxer does
+                    this.serverClose(CloseCode.decodeError)
+                    return
+                }
+                this.gateway.receive(this, text)
+            } catch (error) {
+                if (error instanceof ZstdCodecError && error.reason === "destroyed") return
+                // allow-silent: Corrupt or oversized compressed client commands close with 4002 as Fluxer does
+                this.serverClose(CloseCode.decodeError)
+            } finally {
+                this.onWork(-1)
+            }
+        })
     }
 
     close(code: number) {
@@ -80,16 +137,37 @@ class FakeSocket extends EventEmitter {
         this.#close(CloseCode.abnormal)
     }
 
-    /** Deliver a frame synchronously, as one received text message */
+    /** Deliver a frame, synchronously on uncompressed sockets and in FIFO compressed order on zstd-stream sockets */
     deliver(frame: unknown) {
         if (this.readyState !== SocketState.open) return
-        this.emit("message", Buffer.from(JSON.stringify(frame)), false)
+        const json = JSON.stringify(frame)
+        if (!this.#zstd) {
+            this.emit("message", Buffer.from(json), false)
+            return
+        }
+        const zstd = this.#zstd
+        this.onWork(1)
+        this.#outbound = this.#outbound.then(async () => {
+            try {
+                if (this.readyState !== SocketState.open) return
+                const compressed = await zstd.compress(json)
+                if (this.readyState !== SocketState.open) return
+                this.emit("message", compressed, true)
+            } catch (error) {
+                if (error instanceof ZstdCodecError && error.reason === "destroyed") return
+                // allow-silent: Server-side compression failures end the fake socket rather than leaking an unhandled rejection
+                this.serverClose(CloseCode.unknownError)
+            } finally {
+                this.onWork(-1)
+            }
+        })
     }
 
     /** Close from either side. The close event follows in a microtask, exactly once */
     #close(code: number) {
         if (this.readyState === SocketState.closing || this.readyState === SocketState.closed) return
         this.readyState = SocketState.closing
+        this.#zstd?.destroy()
         this.gateway.detach(this)
         queueMicrotask(() => {
             this.readyState = SocketState.closed
@@ -189,14 +267,16 @@ export class TestGatewayTransport implements TestGateway {
         },
     ) {}
 
-    /** Command handlers queued or awaiting an async promise */
+    /** Pending zstd frame operations and command handlers queued or awaiting an async promise */
     get inFlight() {
         return this.#inFlight
     }
 
     /** The socket factory passed to the client's transport option */
-    readonly webSocket = (_url: string, _options: WebSocketOptions): WebSocketLike => {
-        const socket = new FakeSocket(this)
+    readonly webSocket = (url: string, _options: WebSocketOptions): WebSocketLike => {
+        const socket = new FakeSocket(this, !this.#closed && negotiatesZstdStream(url), (delta) => {
+            this.#inFlight += delta
+        })
         if (this.#closed) {
             // A socket requested after cleanup closes like a refused connection instead of reaching any network
             socket.serverClose(CloseCode.abnormal)
@@ -416,7 +496,7 @@ export class TestGatewayTransport implements TestGateway {
         return session as ShardSession & { socket: FakeSocket }
     }
 
-    /** Deliver one dispatch synchronously to a connected shard with the next sequence number */
+    /** Deliver one dispatch to a connected shard with the next sequence number */
     emit(type: unknown, payload: unknown, options: TestEmitOptions | undefined) {
         if (typeof type !== "string" || !/^[A-Z0-9_]+$/.test(type))
             throw new ConfigurationError(
@@ -457,7 +537,7 @@ export class TestGatewayTransport implements TestGateway {
         session.socket.deliver(frame)
     }
 
-    /** Deliver one opcode 12 Gateway Error frame synchronously to a connected shard, shard 0 by default. It has no sequence */
+    /** Deliver one opcode 12 Gateway Error frame to a connected shard, shard 0 by default. It has no sequence */
     emitGatewayError(payload: unknown, options: TestEmitOptions | undefined) {
         if (options !== undefined && (typeof options !== "object" || options === null))
             throw new ConfigurationError("event", "Emit options must be an object")
