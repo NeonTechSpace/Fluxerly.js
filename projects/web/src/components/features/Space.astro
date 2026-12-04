@@ -34,10 +34,11 @@ const { accent } = Astro.props
 
     const space = document.querySelector<HTMLElement>("[data-space]")
     if (space) {
-        const update = () => space.toggleAttribute("data-still", getExperience() === "still")
-        update()
-        subscribeExperience(update)
-        space.classList.add("js")
+        const riseItems = Array.from(space.querySelectorAll<HTMLElement>("[data-rise]"))
+        const settleEls = Array.from(space.querySelectorAll<HTMLElement>(".feature-hero .arrival, .feature-hero figure.hero-companion"))
+        const markSettled = () => {
+            for (const element of settleEls) element.setAttribute("data-settled", "")
+        }
 
         // Content rises into view once, the first time the visitor sees it
         const seen = new IntersectionObserver(
@@ -50,7 +51,29 @@ const { accent } = Astro.props
             },
             { rootMargin: "0px 0px -8% 0px" },
         )
-        for (const element of space.querySelectorAll("[data-rise]")) seen.observe(element)
+        for (const element of riseItems) seen.observe(element)
+
+        const revealPassedRise = () => {
+            const limit = window.innerHeight + 48
+            for (const element of riseItems) {
+                if (element.classList.contains("is-in")) continue
+                if (element.getBoundingClientRect().top <= limit) {
+                    element.classList.add("is-in")
+                    seen.unobserve(element)
+                }
+            }
+        }
+
+        const update = (fromToggle = false) => {
+            const still = getExperience() === "still"
+            if (still || fromToggle) markSettled()
+            if (!still && space.hasAttribute("data-still")) revealPassedRise()
+            space.toggleAttribute("data-still", still)
+        }
+        update(false)
+        if (getExperience() !== "still") window.setTimeout(markSettled, 1700)
+        subscribeExperience(() => update(true))
+        space.classList.add("js")
 
         // Pause the rising stardust while space is off screen
         const motes = space.querySelector<HTMLElement>(".motes")
@@ -122,6 +145,7 @@ const { accent } = Astro.props
         z-index: 1;
         overflow: hidden;
         pointer-events: none;
+        transition: opacity var(--speed-normal) ease;
     }
 
     .mote {
@@ -182,11 +206,7 @@ const { accent } = Astro.props
         transition: none;
     }
 
-    .space[data-still] .mote {
-        animation: none;
-    }
-
     .space[data-still] .motes {
-        display: none;
+        opacity: 0;
     }
 </style>

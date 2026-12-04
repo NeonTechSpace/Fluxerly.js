@@ -1,7 +1,8 @@
 // The geodesic glass dome over the sky: a subdivided icosahedron seen from inside and projected
 // into hero pixels once per layout. Seeded jitter makes the panes irregular while shared points
 // keep the frame connected. Every pane carries what its shader needs to draw its own share of
-// the struts and hubs, so the whole dome is one mesh and one draw call.
+// the struts, hubs, crystalline facet clusters and 360-degree star-cut vertex nodes, so the
+// whole dome is one mesh and one draw call.
 
 import { BufferAttribute, BufferGeometry } from "three"
 import { seededRandom } from "../lib/stars"
@@ -10,6 +11,7 @@ type Vec3 = [number, number, number]
 type Point = [number, number]
 
 interface Hub {
+    id: number
     position: Vec3
     // The icosahedron's own corners are the five way hubs
     major: boolean
@@ -22,6 +24,23 @@ interface Pane {
     primary: [boolean, boolean, boolean]
 }
 
+interface ShownPane extends Pane {
+    points: [Point, Point, Point]
+    center: Point
+}
+
+interface ClusterAssignment {
+    slot: number
+    delay: number
+    weight: number
+    angle: number
+}
+
+interface HubGlowInfo {
+    slot: number
+    weight: number
+}
+
 export interface DomeView {
     width: number
     height: number
@@ -32,12 +51,12 @@ export interface DomeView {
 
 export interface Dome {
     geometry: BufferGeometry
-    glintPanes: number
+    clusterCount: number
 }
 
 const frequency = 9
 const jitter = 0.05
-// Share of panes left clear, without a sheen
+// Share of panes left clear, without a static sheen
 const clearShare = 0.25
 const sheenColors: Vec3[] = [
     [0.56, 0.7, 1.0],
@@ -46,6 +65,19 @@ const sheenColors: Vec3[] = [
     [0.72, 0.64, 1.0],
     [0.58, 0.66, 0.91],
 ]
+
+// Four well-spaced celestial vault clusters (as shares of width and horizon) safely below the
+// site header so every cluster reveals all 3-4 connected facets clearly across the dark sky
+const clusterSpecs: readonly { x: number; y: number; angle: number }[] = [
+    { x: 0.16, y: 0.28, angle: -0.42 },
+    { x: 0.36, y: 0.22, angle: -0.18 },
+    { x: 0.54, y: 0.25, angle: 0.26 },
+    { x: 0.27, y: 0.40, angle: -0.34 },
+]
+
+// Staggered timing and hierarchy for the 2-3 edge-sharing neighbor facets around each primary facet
+const neighborDelays = [0.20, 0.38, 0.56] as const
+const neighborWeights = [0.76, 0.62, 0.48] as const
 
 const golden = (1 + Math.sqrt(5)) / 2
 const icoCorners: Vec3[] = [
@@ -76,18 +108,19 @@ function orient(v: Vec3): Vec3 {
     return [x * Math.cos(yaw) - v[2] * Math.sin(yaw), y, x * Math.sin(yaw) + v[2] * Math.cos(yaw)]
 }
 
-function buildPanes(): { hubs: Hub[], panes: Pane[] } {
+function buildPanes(): { hubs: Hub[]; panes: Pane[] } {
     const byKey = new Map<string, Hub>()
     const panes: Pane[] = []
+    let nextHubId = 0
     for (const face of icoFaces) {
-        const [a, b, c] = face.map((index) => icoCorners[index])
+        const [a, b, c] = face.map((index) => icoCorners[index]!) as [Vec3, Vec3, Vec3]
         const hubAt = (i: number, j: number) => {
-            const raw: Vec3 = [0, 1, 2].map((axis) => a[axis] + ((b[axis] - a[axis]) * i) / frequency + ((c[axis] - a[axis]) * j) / frequency) as Vec3
+            const raw: Vec3 = [0, 1, 2].map((axis) => a[axis]! + ((b[axis]! - a[axis]!) * i) / frequency + ((c[axis]! - a[axis]!) * j) / frequency) as Vec3
             const position = orient(unit(raw))
             const key = position.map((value) => value.toFixed(4)).join()
             let hub = byKey.get(key)
             if (!hub) {
-                hub = { position, major: false, pixel: null }
+                hub = { id: nextHubId++, position, major: false, pixel: null }
                 byKey.set(key, hub)
             }
             if ((i === 0 && j === 0) || (i === frequency && j === 0) || (i === 0 && j === frequency)) hub.major = true
@@ -113,7 +146,7 @@ function buildPanes(): { hubs: Hub[], panes: Pane[] } {
 }
 
 // Built once per page: the sphere does not depend on the layout
-let sphere: { hubs: Hub[], panes: Pane[] } | null = null
+let sphere: { hubs: Hub[]; panes: Pane[] } | null = null
 
 function jitteredSphere() {
     if (sphere) return sphere
@@ -125,7 +158,7 @@ function jitteredSphere() {
         const along = cross(hub.position, across)
         const shiftA = (random() - 0.5) * jitter
         const shiftB = (random() - 0.5) * jitter
-        hub.position = unit([0, 1, 2].map((axis) => hub.position[axis] + across[axis] * shiftA + along[axis] * shiftB) as Vec3)
+        hub.position = unit([0, 1, 2].map((axis) => hub.position[axis]! + across[axis]! * shiftA + along[axis]! * shiftB) as Vec3)
     }
     return sphere
 }
@@ -147,30 +180,142 @@ function projector(view: DomeView) {
     }
 }
 
-function insideTriangle(p: Point, a: Point, b: Point, c: Point) {
-    const side = (u: Point, v: Point) => (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0])
-    const s1 = side(a, b)
-    const s2 = side(b, c)
-    const s3 = side(c, a)
-    return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)
-}
+// Builds edge-sharing facet clusters across the upper dome so light ripples from each primary glass
+// facet across its shared struts into 2-3 staggered neighboring facets, while recording seamless
+// 360-degree vertex-node glow weights for every surrounding pane that meets an active hub
+function buildClusters(view: DomeView, shown: ShownPane[]) {
+    const edgeToPanes = new Map<string, number[]>()
+    const hubToPanes = new Map<number, number[]>()
 
-// The glint follows panes along an arc that rises at the left, crosses the sky above the title
-// and settles just short of the conductor
-function glintPath(view: DomeView, panes: { points: [Point, Point, Point] }[]) {
-    const from: Point = [0.02 * view.width, view.horizon * 0.4]
-    const peak: Point = [0.24 * view.width, view.horizon * 0.1]
-    const to: Point = [0.56 * view.width, view.horizon * 0.14]
-    const order = new Map<number, number>()
-    const samples = 400
-    for (let s = 0; s <= samples; s++) {
-        const t = s / samples
-        const v = 1 - t
-        const p: Point = [v * v * from[0] + 2 * v * t * peak[0] + t * t * to[0], v * v * from[1] + 2 * v * t * peak[1] + t * t * to[1]]
-        const index = panes.findIndex((pane) => insideTriangle(p, ...pane.points))
-        if (index >= 0 && !order.has(index)) order.set(index, order.size)
+    const registerEdge = (h0: number, h1: number, paneIndex: number) => {
+        const key = h0 < h1 ? `${h0}:${h1}` : `${h1}:${h0}`
+        let list = edgeToPanes.get(key)
+        if (!list) {
+            list = []
+            edgeToPanes.set(key, list)
+        }
+        list.push(paneIndex)
     }
-    return order
+
+    shown.forEach((pane, index) => {
+        const [c0, c1, c2] = pane.corners
+        registerEdge(c0.id, c1.id, index)
+        registerEdge(c1.id, c2.id, index)
+        registerEdge(c2.id, c0.id, index)
+        for (const hub of pane.corners) {
+            let list = hubToPanes.get(hub.id)
+            if (!list) {
+                list = []
+                hubToPanes.set(hub.id, list)
+            }
+            list.push(index)
+        }
+    })
+
+    const neighbors: number[][] = shown.map(() => [])
+    for (const list of edgeToPanes.values()) {
+        if (list.length !== 2) continue
+        const [a, b] = list as [number, number]
+        neighbors[a]!.push(b)
+        neighbors[b]!.push(a)
+    }
+
+    const clusters = new Map<number, ClusterAssignment>()
+    const hubGlow = new Map<number, HubGlowInfo>()
+    // Prevents any single pane from touching hubs belonging to two different clusters
+    const blockedHubs = new Set<number>()
+    const usedPanes = new Set<number>()
+
+    const minX = view.width * 0.05
+    const maxX = view.width * 0.72
+    const minY = Math.max(82, view.horizon * 0.16)
+    const maxY = view.fadeBottom * 0.86
+
+    const isClear = (paneIndex: number) => {
+        if (usedPanes.has(paneIndex)) return false
+        return shown[paneIndex]!.corners.every((hub) => !blockedHubs.has(hub.id))
+    }
+
+    let placed = 0
+    clusterSpecs.forEach((spec, slot) => {
+        const tx = spec.x * view.width
+        const ty = spec.y * view.horizon
+        let bestIndex = -1
+        let bestDist = Infinity
+
+        for (let i = 0; i < shown.length; i++) {
+            const pane = shown[i]!
+            const [cx, cy] = pane.center
+            if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue
+            if (!isClear(i)) continue
+            // Prefer interior facets with at least 2 clear edge-sharing neighbors for a full cascade
+            const clearNeighbors = neighbors[i]!.filter(isClear)
+            if (clearNeighbors.length < 2) continue
+            const dist = Math.hypot(cx - tx, cy - ty)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIndex = i
+            }
+        }
+
+        if (bestIndex < 0) return
+        placed++
+        const primaryPane = shown[bestIndex]!
+        const [pcx, pcy] = primaryPane.center
+        const sweepDx = Math.cos(spec.angle)
+        const sweepDy = Math.sin(spec.angle)
+
+        clusters.set(bestIndex, { slot, delay: 0, weight: 1, angle: spec.angle })
+        usedPanes.add(bestIndex)
+        const clusterHubIds = new Set<number>()
+        for (const hub of primaryPane.corners) {
+            hubGlow.set(hub.id, { slot, weight: 1 })
+            clusterHubIds.add(hub.id)
+        }
+
+        // Order edge-sharing neighbors along the primary light-sweep direction so the shimmer cascades
+        // organically across shared edges
+        const adj = neighbors[bestIndex]!
+            .filter(isClear)
+            .sort((a, b) => {
+                const pa = shown[a]!.center
+                const pb = shown[b]!.center
+                const projA = (pa[0] - pcx) * sweepDx + (pa[1] - pcy) * sweepDy
+                const projB = (pb[0] - pcx) * sweepDx + (pb[1] - pcy) * sweepDy
+                return projA - projB
+            })
+            .slice(0, 3)
+
+        adj.forEach((neighborIndex, k) => {
+            const neighborPane = shown[neighborIndex]!
+            const [ncx, ncy] = neighborPane.center
+            const outwardAngle = Math.atan2(ncy - pcy, ncx - pcx)
+            clusters.set(neighborIndex, {
+                slot,
+                delay: neighborDelays[k] ?? 0.62,
+                weight: neighborWeights[k] ?? 0.4,
+                angle: outwardAngle,
+            })
+            usedPanes.add(neighborIndex)
+            for (const hub of neighborPane.corners) {
+                if (!hubGlow.has(hub.id)) hubGlow.set(hub.id, { slot, weight: 0.48 })
+                clusterHubIds.add(hub.id)
+            }
+        })
+
+        // Block all hubs of this cluster plus every hub sharing a pane with them so 360-degree vertex
+        // stars never overlap two clusters on the same triangle
+        for (const hubId of clusterHubIds) {
+            blockedHubs.add(hubId)
+            const incident = hubToPanes.get(hubId)
+            if (!incident) continue
+            for (const paneIndex of incident) {
+                for (const otherHub of shown[paneIndex]!.corners) blockedHubs.add(otherHub.id)
+            }
+        }
+    })
+
+    return { clusters, hubGlow, clusterCount: placed }
 }
 
 export function buildDome(view: DomeView): Dome {
@@ -180,11 +325,15 @@ export function buildDome(view: DomeView): Dome {
 
     const margin = 60
     const visible = (p: Point) => p[0] > -margin && p[0] < view.width + margin && p[1] > -margin && p[1] < view.fadeBottom + margin
-    const shown = panes
+    const shown: ShownPane[] = panes
         .filter((pane) => pane.corners.every((hub) => hub.pixel) && pane.corners.some((hub) => visible(hub.pixel!)))
-        .map((pane) => ({ ...pane, points: pane.corners.map((hub) => hub.pixel!) as [Point, Point, Point] }))
+        .map((pane) => {
+            const points = pane.corners.map((hub) => hub.pixel!) as [Point, Point, Point]
+            const center: Point = [(points[0][0] + points[1][0] + points[2][0]) / 3, (points[0][1] + points[1][1] + points[2][1]) / 3]
+            return { ...pane, points, center }
+        })
 
-    const glint = glintPath(view, shown)
+    const { clusters, hubGlow, clusterCount } = buildClusters(view, shown)
     const random = seededRandom(7741)
     const light = unit([0.5, 0.62, -0.6])
     const count = shown.length * 3
@@ -196,6 +345,8 @@ export function buildDome(view: DomeView): Dome {
     const primary = new Float32Array(count * 3)
     const major = new Float32Array(count * 3)
     const sheen = new Float32Array(count * 4)
+    const clusterAttr = new Float32Array(count * 4)
+    const hubGlowAttr = new Float32Array(count * 4)
 
     shown.forEach((pane, index) => {
         const [a, b, c] = pane.points
@@ -206,21 +357,37 @@ export function buildDome(view: DomeView): Dome {
         const facing = Math.max(0, dot(normal, light)) ** 3
         const clear = random() < clearShare
         const strength = clear ? 0 : 0.035 + random() * 0.045 + facing * 0.04
-        const color = sheenColors[Math.floor(random() * sheenColors.length)]
+        const color = sheenColors[Math.floor(random() * sheenColors.length)]!
         const sheenCorner = Math.floor(random() * 3)
-        const glintOrder = glint.get(index) ?? -1
+        const facetSeed = random()
+
+        const assignment = clusters.get(index)
+        const cSlot = assignment ? assignment.slot : -1
+        const cDelay = assignment ? assignment.delay : 0
+        const cWeight = assignment ? assignment.weight : 0
+        const cAngle = assignment ? assignment.angle : -0.35 + (facetSeed - 0.5) * 0.6
+
+        const hg0 = hubGlow.get(pane.corners[0].id)
+        const hg1 = hubGlow.get(pane.corners[1].id)
+        const hg2 = hubGlow.get(pane.corners[2].id)
+        const hubSlot = hg0?.slot ?? hg1?.slot ?? hg2?.slot ?? -1
+        const hw0 = hg0 && hg0.slot === hubSlot ? hg0.weight : 0
+        const hw1 = hg1 && hg1.slot === hubSlot ? hg1.weight : 0
+        const hw2 = hg2 && hg2.slot === hubSlot ? hg2.weight : 0
 
         for (let k = 0; k < 3; k++) {
             const v = index * 3 + k
-            const point = pane.points[k]
+            const point = pane.points[k]!
             position.set([point[0] - view.width / 2, view.horizon - point[1], 0], v * 3)
             bary.set([k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0], v * 3)
             heights.set([altitude(b, c), altitude(c, a), altitude(a, b)], v * 3)
             cornersAB.set([a[0], a[1], b[0], b[1]], v * 4)
-            cornerC.set([c[0], c[1], glintOrder, sheenCorner], v * 4)
+            cornerC.set([c[0], c[1], sheenCorner, facetSeed], v * 4)
             primary.set(pane.primary.map(Number), v * 3)
             major.set(pane.corners.map((hub) => Number(hub.major)), v * 3)
             sheen.set([...color, strength], v * 4)
+            clusterAttr.set([cSlot, cDelay, cWeight, cAngle], v * 4)
+            hubGlowAttr.set([hubSlot, hw0, hw1, hw2], v * 4)
         }
     })
 
@@ -233,5 +400,7 @@ export function buildDome(view: DomeView): Dome {
     geometry.setAttribute("aPrimary", new BufferAttribute(primary, 3))
     geometry.setAttribute("aMajor", new BufferAttribute(major, 3))
     geometry.setAttribute("aSheen", new BufferAttribute(sheen, 4))
-    return { geometry, glintPanes: glint.size }
+    geometry.setAttribute("aCluster", new BufferAttribute(clusterAttr, 4))
+    geometry.setAttribute("aHubGlow", new BufferAttribute(hubGlowAttr, 4))
+    return { geometry, clusterCount }
 }

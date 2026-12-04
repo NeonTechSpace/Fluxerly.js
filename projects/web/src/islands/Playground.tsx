@@ -54,8 +54,14 @@ import type {
 import CodeEditor, { type CodeEditorJumpTarget } from "./CodeEditor"
 import type { TsChannel, TsDiagnostic } from "../playground-ts/protocol"
 import { playgroundTsClient, type TsClientStatus } from "./ts-client"
-import { getPreset, playgroundPresets, type PlaygroundPreset } from "./playground-presets"
-import { PlaygroundInspector, type InspectorFocusRequest } from "./PlaygroundInspector"
+import { getPreset, playgroundPresets, type PlaygroundPreset, type PlaygroundQuickPrompt } from "./playground-presets"
+import {
+    PlaygroundInspector,
+    type InspectorAnimateFloor,
+    type InspectorFilterFloor,
+    type InspectorFocusRequest,
+    type LogFilter,
+} from "./PlaygroundInspector"
 import {
     copyText,
     hasPersonaReacted,
@@ -69,14 +75,31 @@ import "./playground.css"
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
+type SignalPulseKind = "boot" | "run" | "send" | "reply" | "retry" | "fault" | "resume" | "error"
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
-const inspectorTabs: readonly RightTab[] = ["logs", "rest", "gateway"]
+const inspectorTabs: readonly InspectorTab[] = ["logs", "rest", "gateway"]
 const channelOnlyTabs: readonly RightTab[] = ["channel"]
+const wideTriPaneQuery = "(min-width: 1840px) and (min-aspect-ratio: 4/5)"
+const layoutStorageKey = "fluxerly.playground.layout.v1"
 const splitStorageKey = "fluxerly.playground.split.v1"
+const wideSplitStorageKey = "fluxerly.playground.split-wide.v1"
+const wideInspectorSplitStorageKey = "fluxerly.playground.split-wide-ins.v1"
 const defaultSplitPct = 54
 const minSplitPct = 34
 const maxSplitPct = 66
+const defaultWideSplitPct = 40
+const defaultWideMidPct = 32
+const minTriPanePct = 22
+const maxTriCombinedPct = 76
+const maxWideSplitPct = maxTriCombinedPct - minTriPanePct
+
+const initialInspectorAnimateFloor: InspectorAnimateFloor = {
+    sdkLogs: 0,
+    consoleId: 0,
+    restIndex: 0,
+    gwIndex: 0,
+}
 
 const emptyTelemetry: SandboxTelemetry = {
     logs: [],
@@ -174,8 +197,8 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
     ].join("")
 }
 
-function clampSplit(value: number): number {
-    return Math.round(Math.max(minSplitPct, Math.min(maxSplitPct, value)) * 10) / 10
+function clampSplit(value: number, min = minSplitPct, max = maxSplitPct): number {
+    return Math.round(Math.max(min, Math.min(max, value)) * 10) / 10
 }
 
 function offsetToLineCol(source: string, offset: number): { readonly line: number; readonly column: number } {
@@ -199,8 +222,11 @@ export interface PlaygroundProps {
 export default function Playground({ stableVersion = "", nightlyVersion }: PlaygroundProps = {}) {
     const baseId = useId()
     const [still, setStill] = useState(false)
-    const [mac, setMac] = useState(false)
+    const [arrivalSettled, setArrivalSettled] = useState(false)
     const [narrowViewport, setNarrowViewport] = useState(false)
+    const [wideViewport, setWideViewport] = useState(false)
+    const [widePanePref, setWidePanePref] = useState<"2" | "3">("3")
+    const wideTriPane = wideViewport && widePanePref === "3"
     const [sdkChannel, setSdkChannel] = useState<TsChannel>("stable")
     const [runtimeReloadSeq, setRuntimeReloadSeq] = useState(0)
     const [nightlyInfoOpen, setNightlyInfoOpen] = useState(false)
@@ -214,7 +240,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [autoRun, setAutoRun] = useState(true)
     const [wordWrap, setWordWrap] = useState(false)
     const [splitPct, setSplitPct] = useState(defaultSplitPct)
-    const [resizingSplit, setResizingSplit] = useState(false)
+    const [wideSplitPct, setWideSplitPct] = useState(defaultWideSplitPct)
+    const [wideMidPct, setWideMidPct] = useState(defaultWideMidPct)
+    const [resizingHandle, setResizingHandle] = useState<"editor" | "inspector" | null>(null)
     const [mobilePane, setMobilePane] = useState<MobilePane>("code")
     const [mobileUnread, setMobileUnread] = useState<{ channel: boolean; inspector: boolean }>({
         channel: false,
@@ -226,7 +254,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [iframeKey, setIframeKey] = useState(0)
     const [bootState, setBootState] = useState<"loading" | "ready" | "error">("loading")
     const [bootError, setBootError] = useState<string | null>(null)
-    const [bootMs, setBootMs] = useState<number | null>(null)
     const [sdkVersion, setSdkVersion] = useState<string>("")
 
     const [running, setRunning] = useState(false)
@@ -245,11 +272,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [sending, setSending] = useState(false)
     const [armedFault, setArmedFault] = useState<ArmedFaultKind | null>(null)
     const [faultMenuOpen, setFaultMenuOpen] = useState(false)
-    const [guideExpanded, setGuideExpanded] = useState(true)
     const faultMenuRef = useRef<HTMLDivElement>(null)
     const faultTriggerRef = useRef<HTMLButtonElement>(null)
 
     const [rightTab, setRightTab] = useState<RightTab>("channel")
+    const [inspectorTab, setInspectorTab] = useState<InspectorTab>("logs")
     const [consoleEntries, setConsoleEntries] = useState<SandboxConsoleEntry[]>([])
     const [telemetry, setTelemetry] = useState<SandboxTelemetry>(emptyTelemetry)
     const [tabPulse, setTabPulse] = useState<{ logs: number; rest: number; gateway: number }>({
@@ -259,9 +286,31 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     })
     const [unseenLogErrors, setUnseenLogErrors] = useState(0)
     const [runResetSeq, setRunResetSeq] = useState(0)
+    const [runSweepSeq, setRunSweepSeq] = useState<number | null>(null)
+    const [signalPulse, setSignalPulse] = useState<{ readonly seq: number; readonly kind: SignalPulseKind } | null>(null)
+    const [latestBotReplyId, setLatestBotReplyId] = useState<number | null>(null)
+    const [resetSpinSeq, setResetSpinSeq] = useState<number | null>(null)
+    const [presetSeq, setPresetSeq] = useState<number | null>(null)
+    const [tryCascadeSeq, setTryCascadeSeq] = useState<number | null>(1)
+    const tryCascadeSeqRef = useRef(1)
+    const [minAnimateChatId, setMinAnimateChatId] = useState(0)
+    const [minAnimateInspector, setMinAnimateInspector] = useState<InspectorAnimateFloor>(initialInspectorAnimateFloor)
+    const [logFilter, setLogFilter] = useState<LogFilter>("info")
+    const [inspectorFilterFloor, setInspectorFilterFloor] = useState<InspectorFilterFloor>({ sdkLogs: 0, consoleId: 0 })
+    const [expandedRest, setExpandedRest] = useState<Record<number, boolean>>({})
+    const [expandedGateway, setExpandedGateway] = useState<Record<number, boolean>>({})
     const [focusRequest, setFocusRequest] = useState<InspectorFocusRequest | null>(null)
-    const [consoleFocusSeq, setConsoleFocusSeq] = useState(0)
+    const [activeFocusPulseSeq, setActiveFocusPulseSeq] = useState<number | null>(null)
     const focusSeqRef = useRef(0)
+    const scrolledFocusSeqRef = useRef(0)
+    const inspectorScrollRef = useRef<Record<"logs" | "rest" | "gateway", number>>({ logs: 0, rest: 0, gateway: 0 })
+    const focusPulseTimerRef = useRef<number | undefined>(undefined)
+    const dragCleanupRef = useRef<(() => void) | null>(null)
+    const signalSeqRef = useRef(0)
+    const runSweepSeqRef = useRef(0)
+    const resetSpinSeqRef = useRef(0)
+    const presetSeqRef = useRef(0)
+    const stillRef = useRef(still)
 
     const prevCountsRef = useRef<{ logs: number; rest: number; gateway: number; logErrors: number }>({
         logs: 0,
@@ -270,7 +319,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         logErrors: 0,
     })
     const bootSettledRef = useRef(false)
-    const lastInspectorTabRef = useRef<InspectorTab>("logs")
+    const inspectorTabRef = useRef<InspectorTab>(inspectorTab)
 
     const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "ready" | "too-large">("idle")
     const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
@@ -284,6 +333,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const zipTimerRef = useRef<number | undefined>(undefined)
     const announceTimerRef = useRef<number | undefined>(undefined)
     const confirmResetTimerRef = useRef<number | undefined>(undefined)
+    const signalClearTimerRef = useRef<number | undefined>(undefined)
+    const runSweepTimerRef = useRef<number | undefined>(undefined)
+    const presetScanTimerRef = useRef<number | undefined>(undefined)
+    const quickRowRef = useRef<HTMLDivElement>(null)
+    const resetSpinTimerRef = useRef<number | undefined>(undefined)
+    const latestReplyTimerRef = useRef<number | undefined>(undefined)
+    const tabPulseTimerRef = useRef<number | undefined>(undefined)
 
     const [tsDiagnostics, setTsDiagnostics] = useState<readonly TsDiagnostic[]>([])
     const [problemsOpen, setProblemsOpen] = useState(false)
@@ -294,10 +350,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
     const iframeRef = useRef<HTMLIFrameElement>(null)
     const runSeqRef = useRef(0)
+    const silentRunIdRef = useRef(0)
     const reqSeqRef = useRef(0)
     const activeSayIdRef = useRef(0)
     const activeReactIdRef = useRef(0)
     const activeFaultIdRef = useRef(0)
+    const implicitFaultIdsRef = useRef(new Set<number>())
     const runTimeoutRef = useRef<number | undefined>(undefined)
     const pendingRestartRunRef = useRef<{ readonly code: string; readonly mode: SandboxMode } | null>(null)
     const lastRanRef = useRef<{ readonly code: string; readonly mode: SandboxMode } | null>(null)
@@ -317,7 +375,15 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const rightTabRef = useRef(rightTab)
     const mobilePaneRef = useRef(mobilePane)
     const narrowViewportRef = useRef(narrowViewport)
+    const wideTriPaneRef = useRef(wideTriPane)
+    const widePanePrefRef = useRef(widePanePref)
+    const splitPctRef = useRef(splitPct)
+    const wideSplitPctRef = useRef(wideSplitPct)
+    const wideMidPctRef = useRef(wideMidPct)
+    const telemetryRef = useRef(telemetry)
+    const consoleEntriesRef = useRef(consoleEntries)
     const lastReqIndexRef = useRef(0)
+    const rateLimitWaitsRef = useRef(0)
     const pendingSayRef = useRef<{
         readonly beforeWaits: number
         readonly beforeLastReqIndex: number
@@ -327,7 +393,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         beforeLastReqIndex: 0,
         faultWas: null,
     })
-    const pendingReactRef = useRef<{ readonly beforeLastReqIndex: number }>({
+    const pendingReactRef = useRef<{ readonly beforeWaits: number; readonly beforeLastReqIndex: number }>({
+        beforeWaits: 0,
         beforeLastReqIndex: 0,
     })
 
@@ -336,9 +403,81 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     sharedPendingRunRef.current = sharedPendingRun
     hashSettledRef.current = hashSettled
     rightTabRef.current = rightTab
+    inspectorTabRef.current = inspectorTab
     mobilePaneRef.current = mobilePane
     narrowViewportRef.current = narrowViewport
+    wideTriPaneRef.current = wideTriPane
+    widePanePrefRef.current = widePanePref
+    splitPctRef.current = splitPct
+    wideSplitPctRef.current = wideSplitPct
+    wideMidPctRef.current = wideMidPct
+    telemetryRef.current = telemetry
+    consoleEntriesRef.current = consoleEntries
+    stillRef.current = still
     lastReqIndexRef.current = telemetry.requests.at(-1)?.index ?? 0
+    rateLimitWaitsRef.current = telemetry.counters.rateLimitWaits
+
+    const clearTransientTimers = useCallback(() => {
+        if (signalClearTimerRef.current !== undefined) {
+            window.clearTimeout(signalClearTimerRef.current)
+            signalClearTimerRef.current = undefined
+        }
+        if (runSweepTimerRef.current !== undefined) {
+            window.clearTimeout(runSweepTimerRef.current)
+            runSweepTimerRef.current = undefined
+        }
+        if (presetScanTimerRef.current !== undefined) {
+            window.clearTimeout(presetScanTimerRef.current)
+            presetScanTimerRef.current = undefined
+        }
+        if (resetSpinTimerRef.current !== undefined) {
+            window.clearTimeout(resetSpinTimerRef.current)
+            resetSpinTimerRef.current = undefined
+        }
+        if (latestReplyTimerRef.current !== undefined) {
+            window.clearTimeout(latestReplyTimerRef.current)
+            latestReplyTimerRef.current = undefined
+        }
+        if (tabPulseTimerRef.current !== undefined) {
+            window.clearTimeout(tabPulseTimerRef.current)
+            tabPulseTimerRef.current = undefined
+        }
+        if (focusPulseTimerRef.current !== undefined) {
+            window.clearTimeout(focusPulseTimerRef.current)
+            focusPulseTimerRef.current = undefined
+        }
+    }, [])
+
+    const clearTransientMotion = useCallback(() => {
+        clearTransientTimers()
+        setSignalPulse(null)
+        setRunSweepSeq(null)
+        setPresetSeq(null)
+        setTryCascadeSeq(null)
+        setResetSpinSeq(null)
+        setLatestBotReplyId(null)
+        setActiveFocusPulseSeq(null)
+        setTabPulse({ logs: 0, rest: 0, gateway: 0 })
+        setMinAnimateChatId(chatSeqRef.current)
+        const currentTel = telemetryRef.current
+        setMinAnimateInspector({
+            sdkLogs: currentTel.logs.length,
+            consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+            restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
+            gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
+        })
+    }, [clearTransientTimers])
+
+    const emitSignal = useCallback((kind: SignalPulseKind) => {
+        if (stillRef.current) return
+        const seq = ++signalSeqRef.current
+        setSignalPulse({ seq, kind })
+        if (signalClearTimerRef.current !== undefined) window.clearTimeout(signalClearTimerRef.current)
+        signalClearTimerRef.current = window.setTimeout(() => {
+            signalClearTimerRef.current = undefined
+            setSignalPulse((current) => (current?.seq === seq ? null : current))
+        }, 760)
+    }, [])
 
     const clearRunWatchdog = useCallback(() => {
         if (runTimeoutRef.current !== undefined) {
@@ -368,36 +507,139 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const activePreset: PlaygroundPreset = getPreset(presetId)
     const hasEditsFromPreset = code !== activePreset.code
     const isDirty = lastRan !== null && (lastRan.code !== code || lastRan.mode !== mode)
-    const hasUserMessage = useMemo(() => chat.some((item) => item.kind === "user"), [chat])
-    const logsVisible = rightTab === "logs" && (!narrowViewport || mobilePane === "inspector")
+    const activeInspectorView: RightTab = wideTriPane ? inspectorTab : rightTab
+    const logsVisible = wideTriPane
+        ? inspectorTab === "logs"
+        : rightTab === "logs" && (!narrowViewport || mobilePane === "inspector")
 
     useEffect(() => {
-        const update = () => setStill(getExperience() === "still")
-        update()
-        return subscribeExperience(update)
+        let arrivalTimer: number | undefined
+        const sync = (isInitial: boolean) => {
+            const nextStill = getExperience() === "still"
+            const changed = stillRef.current !== nextStill
+            stillRef.current = nextStill
+            setStill(nextStill)
+            if (isInitial) {
+                if (nextStill) {
+                    setArrivalSettled(true)
+                    setTryCascadeSeq(null)
+                } else {
+                    arrivalTimer = window.setTimeout(() => setArrivalSettled(true), 720)
+                }
+            } else if (changed) {
+                setArrivalSettled(true)
+                clearTransientMotion()
+            }
+        }
+        sync(true)
+        const unsubscribe = subscribeExperience(() => sync(false))
+        return () => {
+            if (arrivalTimer !== undefined) window.clearTimeout(arrivalTimer)
+            unsubscribe()
+        }
+    }, [clearTransientMotion])
+
+    const syncQuickOverflow = useCallback(() => {
+        const el = quickRowRef.current
+        if (!el) return
+        const last = el.lastElementChild
+        const overflows = last
+            ? last.getBoundingClientRect().right - el.getBoundingClientRect().right > 1.5
+            : el.scrollWidth - el.clientWidth > 2 && el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+        el.toggleAttribute("data-overflow", overflows)
     }, [])
 
     useEffect(() => {
-        setMac(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent))
-        const media = window.matchMedia("(max-width: 1080px)")
-        const syncViewport = () => {
-            setNarrowViewport(media.matches)
-            if (media.matches) {
-                setMobilePane((current) => reconcileMobilePane(current, rightTabRef.current))
-            }
-        }
-        syncViewport()
-        media.addEventListener("change", syncViewport)
+        const narrowMedia = window.matchMedia("(max-width: 1080px)")
+        const wideMedia = window.matchMedia(wideTriPaneQuery)
         try {
+            const rawLayout = window.localStorage.getItem(layoutStorageKey)
+            if (rawLayout === "2" || rawLayout === "3") {
+                widePanePrefRef.current = rawLayout
+                setWidePanePref(rawLayout)
+            }
             const saved = Number(window.localStorage.getItem(splitStorageKey))
             if (Number.isFinite(saved) && saved >= minSplitPct && saved <= maxSplitPct) {
                 setSplitPct(clampSplit(saved))
             }
+            const rawWide = window.localStorage.getItem(wideSplitStorageKey)
+            const rawMid = window.localStorage.getItem(wideInspectorSplitStorageKey)
+            const parsedWide = rawWide !== null ? Number(rawWide) : Number.NaN
+            const parsedMid = rawMid !== null ? Number(rawMid) : Number.NaN
+            const nextWide =
+                Number.isFinite(parsedWide) && parsedWide >= minTriPanePct && parsedWide <= maxWideSplitPct
+                    ? clampSplit(parsedWide, minTriPanePct, maxWideSplitPct)
+                    : defaultWideSplitPct
+            const maxMid = Math.max(minTriPanePct, maxTriCombinedPct - nextWide)
+            const nextMid =
+                Number.isFinite(parsedMid) && parsedMid >= minTriPanePct && parsedMid <= maxWideSplitPct
+                    ? clampSplit(parsedMid, minTriPanePct, maxMid)
+                    : clampSplit(defaultWideMidPct, minTriPanePct, maxMid)
+            if (rawWide !== null || rawMid !== null) {
+                setWideSplitPct(nextWide)
+                setWideMidPct(nextMid)
+            }
         } catch {
             // Ignore blocked storage
         }
-        return () => media.removeEventListener("change", syncViewport)
-    }, [])
+        const syncViewport = (isInitial: boolean) => {
+            dragCleanupRef.current?.()
+            dragCleanupRef.current = null
+            const nextWideTri = wideMedia.matches && widePanePrefRef.current === "3"
+            if (!isInitial) {
+                const wasChannelVisible =
+                    wideTriPaneRef.current ||
+                    (rightTabRef.current === "channel" &&
+                        (!narrowViewportRef.current || mobilePaneRef.current === "channel"))
+                const nextMobilePane = narrowMedia.matches
+                    ? reconcileMobilePane(mobilePaneRef.current, rightTabRef.current)
+                    : mobilePaneRef.current
+                const nextChannelVisible =
+                    nextWideTri ||
+                    (rightTabRef.current === "channel" && (!narrowMedia.matches || nextMobilePane === "channel"))
+                if (wasChannelVisible && !nextChannelVisible) {
+                    setTryCascadeSeq(null)
+                }
+            }
+            if (nextWideTri !== wideTriPaneRef.current) {
+                const currentTel = telemetryRef.current
+                setMinAnimateInspector({
+                    sdkLogs: currentTel.logs.length,
+                    consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+                    restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
+                    gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
+                })
+            }
+            setNarrowViewport(narrowMedia.matches)
+            setWideViewport(wideMedia.matches)
+            if (wideMedia.matches && widePanePrefRef.current === "3" && inspectorTabRef.current === "logs") {
+                setUnseenLogErrors(0)
+            }
+            if (narrowMedia.matches) {
+                setMobilePane((current) => reconcileMobilePane(current, rightTabRef.current))
+            }
+        }
+        const onViewportChange = () => syncViewport(false)
+        syncViewport(true)
+        narrowMedia.addEventListener("change", onViewportChange)
+        wideMedia.addEventListener("change", onViewportChange)
+        syncQuickOverflow()
+        void document.fonts?.ready.then(syncQuickOverflow)
+        const quickObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncQuickOverflow) : null
+        if (quickRowRef.current && quickObserver) quickObserver.observe(quickRowRef.current)
+        return () => {
+            quickObserver?.disconnect()
+            narrowMedia.removeEventListener("change", onViewportChange)
+            wideMedia.removeEventListener("change", onViewportChange)
+        }
+    }, [syncQuickOverflow])
+
+    useEffect(() => {
+        const el = quickRowRef.current
+        if (!el) return
+        el.scrollLeft = 0
+        syncQuickOverflow()
+    }, [presetId, wideTriPane, syncQuickOverflow])
 
     useEffect(() => {
         return playgroundTsClient.subscribeStatus((status) => {
@@ -449,19 +691,24 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
             return
         }
-        const inspectorShowing = !narrowViewport || mobilePane === "inspector"
-        const isLogsVisible = rightTab === "logs" && inspectorShowing
-        const isRestVisible = rightTab === "rest" && inspectorShowing
-        const isGatewayVisible = rightTab === "gateway" && inspectorShowing
+        const inspectorShowing = wideTriPane || !narrowViewport || mobilePane === "inspector"
+        const isLogsVisible = activeInspectorView === "logs" && inspectorShowing
+        const isRestVisible = activeInspectorView === "rest" && inspectorShowing
+        const isGatewayVisible = activeInspectorView === "gateway" && inspectorShowing
         const bumpLogs = !isLogsVisible && next.logs > prev.logs
         const bumpRest = !isRestVisible && next.rest > prev.rest
         const bumpGateway = !isGatewayVisible && next.gateway > prev.gateway
-        if (bumpLogs || bumpRest || bumpGateway) {
+        if ((bumpLogs || bumpRest || bumpGateway) && !stillRef.current) {
             setTabPulse((current) => ({
                 logs: bumpLogs ? current.logs + 1 : current.logs,
                 rest: bumpRest ? current.rest + 1 : current.rest,
                 gateway: bumpGateway ? current.gateway + 1 : current.gateway,
             }))
+            if (tabPulseTimerRef.current !== undefined) window.clearTimeout(tabPulseTimerRef.current)
+            tabPulseTimerRef.current = window.setTimeout(() => {
+                tabPulseTimerRef.current = undefined
+                setTabPulse({ logs: 0, rest: 0, gateway: 0 })
+            }, 540)
         }
         if (!isLogsVisible && next.logErrors > prev.logErrors) {
             setUnseenLogErrors((count) => count + (next.logErrors - prev.logErrors))
@@ -478,7 +725,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         restCount,
         gatewayCount,
         totalLogErrors,
-        rightTab,
+        activeInspectorView,
+        wideTriPane,
         mobilePane,
         narrowViewport,
         bootState,
@@ -557,6 +805,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
+        implicitFaultIdsRef.current.clear()
         setIframeSrcDoc(null)
         setBootState("loading")
         setBootError(null)
@@ -568,6 +817,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setSending(false)
         setArmedFault(null)
         setFaultMenuOpen(false)
+        setLatestBotReplyId(null)
         loadRuntimeScript(sdkChannel)
             .then((script) => {
                 if (!cancelled) {
@@ -634,7 +884,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
     useEffect(
         () => () => {
+            dragCleanupRef.current?.()
+            dragCleanupRef.current = null
             clearRunWatchdog()
+            clearTransientTimers()
             if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
             if (copyCodeTimerRef.current !== undefined) window.clearTimeout(copyCodeTimerRef.current)
             if (downloadTimerRef.current !== undefined) window.clearTimeout(downloadTimerRef.current)
@@ -642,35 +895,79 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             if (announceTimerRef.current !== undefined) window.clearTimeout(announceTimerRef.current)
             if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
         },
-        [clearRunWatchdog],
+        [clearRunWatchdog, clearTransientTimers],
     )
 
     const postToSandbox = useCallback((message: ParentToSandboxMessage) => {
         iframeRef.current?.contentWindow?.postMessage(message, "*")
     }, [])
 
-    const selectRightTab = useCallback((next: RightTab) => {
-        rightTabRef.current = next
-        setRightTab(next)
-        setMobilePane((current) => reconcileMobilePane(current, next))
-        if (next !== "channel") {
-            lastInspectorTabRef.current = next
-            setMobileUnread((current) => (current.inspector ? { ...current, inspector: false } : current))
-        } else {
-            setMobileUnread((current) => (current.channel ? { ...current, channel: false } : current))
-        }
-        if (next === "logs") {
-            setUnseenLogErrors(0)
-        }
+    const snapInspectorFloorForTab = useCallback((tab: InspectorTab) => {
+        const currentTel = telemetryRef.current
+        setMinAnimateInspector((prev) => {
+            if (tab === "logs") {
+                return {
+                    ...prev,
+                    sdkLogs: currentTel.logs.length,
+                    consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+                }
+            }
+            if (tab === "rest") {
+                return { ...prev, restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1 }
+            }
+            return { ...prev, gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1 }
+        })
     }, [])
+
+    const selectInspectorTab = useCallback(
+        (next: InspectorTab) => {
+            snapInspectorFloorForTab(next)
+            inspectorTabRef.current = next
+            setInspectorTab(next)
+            if (rightTabRef.current !== "channel") {
+                rightTabRef.current = next
+                setRightTab(next)
+            }
+            if (next === "logs") {
+                setUnseenLogErrors(0)
+            }
+        },
+        [snapInspectorFloorForTab],
+    )
+
+    const selectRightTab = useCallback(
+        (next: RightTab) => {
+            if (next !== "channel") {
+                if (!wideTriPaneRef.current) setTryCascadeSeq(null)
+                snapInspectorFloorForTab(next)
+            }
+            rightTabRef.current = next
+            setRightTab(next)
+            setMobilePane((current) => reconcileMobilePane(current, next))
+            if (next !== "channel") {
+                inspectorTabRef.current = next
+                setInspectorTab(next)
+                setMobileUnread((current) => (current.inspector ? { ...current, inspector: false } : current))
+            } else {
+                setMobileUnread((current) => (current.channel ? { ...current, channel: false } : current))
+            }
+            if (next === "logs") {
+                setUnseenLogErrors(0)
+            }
+        },
+        [snapInspectorFloorForTab],
+    )
 
     const selectMobilePane = useCallback(
         (pane: MobilePane) => {
+            if (mobilePaneRef.current === "channel" && pane !== "channel") {
+                setTryCascadeSeq(null)
+            }
             setMobilePane(pane)
             if (pane === "channel") {
                 selectRightTab("channel")
             } else if (pane === "inspector") {
-                selectRightTab(rightTabRef.current === "channel" ? lastInspectorTabRef.current : rightTabRef.current)
+                selectRightTab(rightTabRef.current === "channel" ? inspectorTabRef.current : rightTabRef.current)
             }
         },
         [selectRightTab],
@@ -689,6 +986,39 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 for (const edit of edits) editMap.set(edit.id, edit)
             }
             const deletedSet = new Set(deletedIds ?? [])
+            const additions: ChatItem[] = replies.map((reply) => {
+                const edit = editMap.get(reply.id)
+                const isDeleted = deletedSet.has(reply.id)
+                const currentReactions =
+                    reactions && Object.hasOwn(reactions, reply.id) ? reactions[reply.id] : reply.reactions
+                const replyRequestId = reply.requestId ?? meta.requestId
+                return {
+                    id: chatSeqRef.current++,
+                    messageId: reply.id,
+                    channelId: reply.channelId,
+                    kind: "bot",
+                    author: reply.author,
+                    text: isDeleted ? "Message deleted" : (edit?.content ?? reply.content),
+                    embeds: isDeleted ? [] : (edit?.embeds ?? reply.embeds),
+                    badge: meta.retried ? `Retried after 429 (${meta.durationMs} ms)` : `${meta.durationMs} ms`,
+                    ...(replyRequestId !== undefined ? { requestId: replyRequestId } : {}),
+                    ...(edit ? { edited: true } : {}),
+                    ...(isDeleted ? { deleted: true } : {}),
+                    ...(currentReactions && currentReactions.length > 0 && !isDeleted
+                        ? { reactions: currentReactions }
+                        : {}),
+                }
+            })
+
+            const newestBotId = additions.at(-1)?.id
+            if (newestBotId !== undefined && !stillRef.current) {
+                setLatestBotReplyId(newestBotId)
+                if (latestReplyTimerRef.current !== undefined) window.clearTimeout(latestReplyTimerRef.current)
+                latestReplyTimerRef.current = window.setTimeout(() => {
+                    latestReplyTimerRef.current = undefined
+                    setLatestBotReplyId((current) => (current === newestBotId ? null : current))
+                }, 580)
+            }
 
             setChat((previous) => {
                 const updated = previous.map((item) => {
@@ -721,30 +1051,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     return nextItem
                 })
 
-                const additions: ChatItem[] = replies.map((reply) => {
-                    const edit = editMap.get(reply.id)
-                    const isDeleted = deletedSet.has(reply.id)
-                    const currentReactions =
-                        reactions && Object.hasOwn(reactions, reply.id) ? reactions[reply.id] : reply.reactions
-                    const replyRequestId = reply.requestId ?? meta.requestId
-                    return {
-                        id: chatSeqRef.current++,
-                        messageId: reply.id,
-                        channelId: reply.channelId,
-                        kind: "bot",
-                        author: reply.author,
-                        text: isDeleted ? "Message deleted" : (edit?.content ?? reply.content),
-                        embeds: isDeleted ? [] : (edit?.embeds ?? reply.embeds),
-                        badge: meta.retried ? `Retried after 429 (${meta.durationMs} ms)` : `${meta.durationMs} ms`,
-                        ...(replyRequestId !== undefined ? { requestId: replyRequestId } : {}),
-                        ...(edit ? { edited: true } : {}),
-                        ...(isDeleted ? { deleted: true } : {}),
-                        ...(currentReactions && currentReactions.length > 0 && !isDeleted
-                            ? { reactions: currentReactions }
-                            : {}),
-                    }
-                })
-
                 return [...updated, ...additions].slice(-maxChatItems)
             })
         },
@@ -752,12 +1058,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     )
 
     const startRun = useCallback(
-        (targetCode: string, targetMode: SandboxMode) => {
+        (targetCode: string, targetMode: SandboxMode, silent = false) => {
             clearRunWatchdog()
             const runId = ++runSeqRef.current
+            if (silent) silentRunIdRef.current = runId
             activeSayIdRef.current = 0
             activeReactIdRef.current = 0
             activeFaultIdRef.current = 0
+            implicitFaultIdsRef.current.clear()
             const snapshot = { code: targetCode, mode: targetMode }
             lastRanRef.current = snapshot
             setLastRan(snapshot)
@@ -771,10 +1079,26 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             setFaultMenuOpen(false)
             setConsoleEntries([])
             setChat([])
+            setLatestBotReplyId(null)
             setRunResetSeq((seq) => seq + 1)
+            setExpandedRest({})
+            setExpandedGateway({})
+            setActiveFocusPulseSeq(null)
+            setInspectorFilterFloor({ sdkLogs: 0, consoleId: 0 })
+            setMinAnimateInspector(initialInspectorAnimateFloor)
+            if (!silent && !stillRef.current) {
+                const sweepSeq = ++runSweepSeqRef.current
+                setRunSweepSeq(sweepSeq)
+                if (runSweepTimerRef.current !== undefined) window.clearTimeout(runSweepTimerRef.current)
+                runSweepTimerRef.current = window.setTimeout(() => {
+                    runSweepTimerRef.current = undefined
+                    setRunSweepSeq((current) => (current === sweepSeq ? null : current))
+                }, 560)
+            }
             setFocusRequest(null)
+            scrolledFocusSeqRef.current = 0
+            inspectorScrollRef.current = { logs: 0, rest: 0, gateway: 0 }
             setUnseenLogErrors(0)
-            setGuideExpanded(true)
             postToSandbox({ type: "run", runId, code: targetCode, mode: targetMode })
             runTimeoutRef.current = window.setTimeout(() => {
                 if (runSeqRef.current !== runId) return
@@ -784,17 +1108,19 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 setInteractive(false)
                 setSending(false)
                 setSandboxTimedOut(true)
+                emitSignal("error")
                 setRunError({
                     name: "TimeoutError",
                     message: `Run timed out after ${runTimeoutMs / 1000} s. Click Reset or Run to restart the isolated sandbox`,
                 })
             }, runTimeoutMs)
         },
-        [clearRunWatchdog, postToSandbox],
+        [clearRunWatchdog, emitSignal, postToSandbox],
     )
 
     const triggerRun = useCallback(
-        (nextCode?: string, nextMode?: SandboxMode) => {
+        (nextCode?: string, nextMode?: SandboxMode, preserveTryCascade = false) => {
+            if (!preserveTryCascade) setTryCascadeSeq(null)
             const targetCode = nextCode ?? latestCodeRef.current
             const targetMode = nextMode ?? latestModeRef.current
             if (sandboxTimedOut || running) {
@@ -832,7 +1158,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 clearRunWatchdog()
                 setBootState("ready")
                 setBootError(null)
-                setBootMs(data.bootMs)
                 setSdkVersion(data.sdkVersion)
                 setSending(false)
                 activeSayIdRef.current = 0
@@ -845,7 +1170,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     return
                 }
                 if (hashSettledRef.current && !sharedPendingRunRef.current) {
-                    startRun(latestCodeRef.current, latestModeRef.current)
+                    startRun(latestCodeRef.current, latestModeRef.current, true)
                 }
                 return
             }
@@ -890,16 +1215,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 setInteractive(data.interactive)
                 setTelemetry(data.telemetry)
                 setRunError(data.error ?? null)
-                if (data.ok) {
-                    appendChat([
-                        {
-                            id: chatSeqRef.current++,
-                            kind: "system",
-                            text: data.interactive
-                                ? `Connected ${data.botName} on in-memory Fluxer gateway (${data.compileMs} ms compile, ${data.runMs} ms boot)`
-                                : `Script finished (${data.compileMs} ms compile, ${data.runMs} ms run)`,
-                        },
-                    ])
+                const isSilentBoot = silentRunIdRef.current === data.runId
+                if (isSilentBoot) silentRunIdRef.current = 0
+                if (!data.ok) {
+                    emitSignal("error")
+                } else if (!isSilentBoot) {
+                    emitSignal("boot")
                 }
                 return
             }
@@ -922,6 +1243,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 const hasReactions = Boolean(data.reactions && Object.keys(data.reactions).length > 0)
 
                 if (!data.ok && data.error) {
+                    emitSignal("error")
                     if (hasReactions) {
                         applyChatTurnUpdates([], undefined, undefined, data.reactions, {
                             durationMs: data.durationMs,
@@ -942,12 +1264,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     (data.edits && data.edits.length > 0) ||
                     (data.deletedIds && data.deletedIds.length > 0)
                 ) {
+                    emitSignal(retried ? "retry" : "reply")
                     applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
                         durationMs: data.durationMs,
                         retried,
                         requestId: latestRequestId,
                     })
                 } else if (pending.faultWas === "403" && nextArmedFault !== "403") {
+                    emitSignal("error")
                     if (hasReactions) {
                         applyChatTurnUpdates([], undefined, undefined, data.reactions, {
                             durationMs: data.durationMs,
@@ -964,12 +1288,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         },
                     ])
                 } else if (hasReactionMutation) {
+                    emitSignal(retried ? "retry" : "reply")
                     applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
                         durationMs: data.durationMs,
                         retried,
                         requestId: latestRequestId,
                     })
                 } else {
+                    emitSignal(!data.ok ? "error" : retried ? "retry" : "reply")
                     appendChat([
                         {
                             id: chatSeqRef.current++,
@@ -990,11 +1316,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 setSending(false)
                 setTelemetry(data.telemetry)
                 setArmedFault(toArmedFault(data.armedFault))
+                const retried = data.telemetry.counters.rateLimitWaits > pendingReactRef.current.beforeWaits
                 const newRequests = data.telemetry.requests.filter(
                     (req) => req.index > pendingReactRef.current.beforeLastReqIndex,
                 )
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 if (!data.ok && data.error) {
+                    emitSignal("error")
                     if (Object.keys(data.reactions).length > 0) {
                         applyChatTurnUpdates([], undefined, undefined, data.reactions, {
                             durationMs: data.durationMs,
@@ -1014,6 +1342,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     }
                     return
                 }
+                emitSignal(!data.ok ? "error" : retried ? "retry" : "reply")
                 applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
                     durationMs: data.durationMs,
                     requestId: latestRequestId,
@@ -1025,18 +1354,25 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
 
             if (data.type === "faultResult") {
+                const isImplicit = implicitFaultIdsRef.current.delete(data.requestId)
                 if (data.requestId !== activeFaultIdRef.current) return
                 setTelemetry(data.telemetry)
+                if (isImplicit && data.ok) return
+                emitSignal(
+                    !data.ok ? "error" : data.fault === "disconnect" ? "resume" : data.fault === "429" ? "retry" : "fault",
+                )
                 if (data.ok && data.fault !== "disconnect") {
                     setArmedFault(data.fault)
                 }
-                appendChat([
-                    {
-                        id: chatSeqRef.current++,
-                        kind: data.ok ? "system" : "error",
-                        text: data.note,
-                    },
-                ])
+                if (!data.ok || data.fault === "disconnect") {
+                    appendChat([
+                        {
+                            id: chatSeqRef.current++,
+                            kind: data.ok ? "system" : "error",
+                            text: data.note,
+                        },
+                    ])
+                }
                 return
             }
 
@@ -1044,24 +1380,17 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 if (data.requestId !== activeFaultIdRef.current) return
                 setTelemetry(data.telemetry)
                 setArmedFault(null)
-                appendChat([
-                    {
-                        id: chatSeqRef.current++,
-                        kind: "system",
-                        text: data.note,
-                    },
-                ])
             }
         }
 
         window.addEventListener("message", onMessage)
         return () => window.removeEventListener("message", onMessage)
-    }, [appendChat, applyChatTurnUpdates, clearRunWatchdog, startRun])
+    }, [appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, startRun])
 
     // Run once after mount if sandbox booted before URL hash check settled (and no shared snippet awaits explicit Run)
     useEffect(() => {
         if (!hashSettled || bootState !== "ready" || sharedPendingRun || lastRanRef.current !== null) return
-        startRun(latestCodeRef.current, latestModeRef.current)
+        startRun(latestCodeRef.current, latestModeRef.current, true)
     }, [bootState, hashSettled, sharedPendingRun, startRun])
 
     // Debounced auto-run when user edits code (360ms quiet period so typing stays zero-jank)
@@ -1079,36 +1408,94 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             lastScrolledChatIdRef.current = 0
             return
         }
-        if (rightTab !== "channel") return
+        if (!wideTriPane && rightTab !== "channel") return
         const latestId = chat.at(-1)?.id ?? 0
         if (!sending && latestId === lastScrolledChatIdRef.current) return
         lastScrolledChatIdRef.current = latestId
         const log = chatLogRef.current
         if (log) log.scrollTop = log.scrollHeight
-    }, [chat, rightTab, sending])
+    }, [chat, rightTab, sending, wideTriPane])
 
     const jumpToRequest = useCallback(
         (requestId: number, destination: "rest" | "logs") => {
-            setFocusRequest({ requestId, destination, seq: ++focusSeqRef.current })
+            const seq = ++focusSeqRef.current
+            setFocusRequest({ requestId, destination, seq })
+            if (!stillRef.current) {
+                setActiveFocusPulseSeq(seq)
+                if (focusPulseTimerRef.current !== undefined) window.clearTimeout(focusPulseTimerRef.current)
+                focusPulseTimerRef.current = window.setTimeout(() => {
+                    focusPulseTimerRef.current = undefined
+                    setActiveFocusPulseSeq((current) => (current === seq ? null : current))
+                }, 560)
+            }
+            if (destination === "logs") {
+                const matchingLog = telemetryRef.current.logs.find((entry) => entry.requestId === requestId)
+                setLogFilter((current) => {
+                    if (matchingLog && (matchingLog.level === "debug" || matchingLog.level === "trace")) return "all"
+                    if (current === "console") return "info"
+                    if (current === "warn" && matchingLog && matchingLog.level === "info") return "info"
+                    return current
+                })
+            }
+            if (wideTriPaneRef.current) {
+                selectInspectorTab(destination)
+                return
+            }
             if (narrowViewportRef.current) setMobilePane("inspector")
             selectRightTab(destination)
         },
-        [selectRightTab],
+        [selectInspectorTab, selectRightTab],
     )
 
     const openConsoleLogs = useCallback(() => {
-        setConsoleFocusSeq((seq) => seq + 1)
+        setInspectorFilterFloor({
+            sdkLogs: telemetryRef.current.logs.length,
+            consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+        })
+        setLogFilter("console")
+        if (wideTriPaneRef.current) {
+            selectInspectorTab("logs")
+            return
+        }
         if (narrowViewportRef.current) setMobilePane("inspector")
         selectRightTab("logs")
-    }, [selectRightTab])
+    }, [selectInspectorTab, selectRightTab])
+
+    const handleSelectLogFilter = useCallback((next: LogFilter) => {
+        setInspectorFilterFloor({
+            sdkLogs: telemetryRef.current.logs.length,
+            consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+        })
+        setLogFilter(next)
+    }, [])
+
+    const handleToggleRestRow = useCallback((index: number) => {
+        setExpandedRest((prev) => ({ ...prev, [index]: !prev[index] }))
+    }, [])
+
+    const handleToggleGatewayRow = useCallback((index: number) => {
+        setExpandedGateway((prev) => ({ ...prev, [index]: !prev[index] }))
+    }, [])
 
     const clearChat = useCallback(() => {
+        setTryCascadeSeq(null)
         setChat([])
+        setLatestBotReplyId(null)
         chatInputRef.current?.focus()
     }, [])
 
+    const handleTryCascadeEnd = useCallback((seq: number) => {
+        setTryCascadeSeq((current) => (current === seq ? null : current))
+    }, [])
+
     const onTabKeyDown = (event: { key: string; preventDefault(): void }, current: RightTab) => {
-        const visibleTabs = narrowViewport ? (mobilePane === "inspector" ? inspectorTabs : channelOnlyTabs) : rightTabs
+        const visibleTabs: readonly RightTab[] = wideTriPane
+            ? inspectorTabs
+            : narrowViewport
+              ? mobilePane === "inspector"
+                  ? inspectorTabs
+                  : channelOnlyTabs
+              : rightTabs
         if (visibleTabs.length <= 1) return
         const index = visibleTabs.indexOf(current)
         if (index < 0) return
@@ -1120,55 +1507,248 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         if (nextIndex < 0) return
         event.preventDefault()
         const next = visibleTabs[nextIndex]!
-        selectRightTab(next)
+        if (wideTriPane && next !== "channel") {
+            selectInspectorTab(next)
+        } else {
+            selectRightTab(next)
+        }
         tabRefs.current[next]?.focus()
     }
 
-    const saveSplit = useCallback((nextPct: number) => {
-        const clamped = clampSplit(nextPct)
-        setSplitPct(clamped)
+    const persistTwoPaneSplit = useCallback((pct: number) => {
         try {
-            window.localStorage.setItem(splitStorageKey, String(clamped))
+            window.localStorage.setItem(splitStorageKey, String(pct))
         } catch {
             // Ignore blocked storage
         }
     }, [])
 
+    const persistTriSplit = useCallback((wide: number, mid: number) => {
+        try {
+            window.localStorage.setItem(wideSplitStorageKey, String(wide))
+            window.localStorage.setItem(wideInspectorSplitStorageKey, String(mid))
+        } catch {
+            // Ignore blocked storage
+        }
+    }, [])
+
+    const applyTwoPaneSplit = useCallback(
+        (nextPct: number, persist: boolean) => {
+            const clamped = clampSplit(nextPct)
+            splitPctRef.current = clamped
+            setSplitPct(clamped)
+            if (persist) persistTwoPaneSplit(clamped)
+        },
+        [persistTwoPaneSplit],
+    )
+
+    const applyTriSplit = useCallback(
+        (nextWide: number, nextMid: number, persist: boolean) => {
+            const clampedWide = clampSplit(nextWide, minTriPanePct, maxWideSplitPct)
+            const clampedMid = clampSplit(
+                nextMid,
+                minTriPanePct,
+                Math.max(minTriPanePct, maxTriCombinedPct - clampedWide),
+            )
+            wideSplitPctRef.current = clampedWide
+            wideMidPctRef.current = clampedMid
+            setWideSplitPct(clampedWide)
+            setWideMidPct(clampedMid)
+            if (persist) persistTriSplit(clampedWide, clampedMid)
+        },
+        [persistTriSplit],
+    )
+
+    const saveTwoPaneSplit = useCallback(
+        (nextPct: number) => applyTwoPaneSplit(nextPct, true),
+        [applyTwoPaneSplit],
+    )
+
+    const saveTriSplit = useCallback(
+        (nextWide: number, nextMid: number) => applyTriSplit(nextWide, nextMid, true),
+        [applyTriSplit],
+    )
+
+    const resetEditorSplit = useCallback(() => {
+        if (!wideTriPaneRef.current) {
+            saveTwoPaneSplit(defaultSplitPct)
+            return
+        }
+        const rightEdge = wideSplitPctRef.current + wideMidPctRef.current
+        const nextMid = clampSplit(
+            rightEdge - defaultWideSplitPct,
+            minTriPanePct,
+            Math.max(minTriPanePct, maxTriCombinedPct - defaultWideSplitPct),
+        )
+        saveTriSplit(defaultWideSplitPct, nextMid)
+    }, [saveTriSplit, saveTwoPaneSplit])
+
+    const resetInspectorSplit = useCallback(() => {
+        const nextWide = clampSplit(
+            wideSplitPctRef.current,
+            minTriPanePct,
+            Math.max(minTriPanePct, maxTriCombinedPct - defaultWideMidPct),
+        )
+        saveTriSplit(nextWide, defaultWideMidPct)
+    }, [saveTriSplit])
+
     const onSplitPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) return
         const container = splitRef.current
         if (!container) return
+        dragCleanupRef.current?.()
+        dragCleanupRef.current = null
         event.preventDefault()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        setResizingSplit(true)
+        const handle = event.currentTarget
+        try {
+            handle.setPointerCapture(event.pointerId)
+        } catch {
+            // Synthetic or detached pointer events cannot be captured
+        }
+        setResizingHandle("editor")
+        const isWide = wideTriPaneRef.current
+        const startEdge = wideSplitPctRef.current + wideMidPctRef.current
         const rect = container.getBoundingClientRect()
         const updateFromX = (clientX: number) => {
             if (rect.width <= 0) return
-            saveSplit(((clientX - rect.left) / rect.width) * 100)
+            const pointerPct = ((clientX - rect.left - 5) / rect.width) * 100
+            if (!isWide) {
+                applyTwoPaneSplit(pointerPct, false)
+                return
+            }
+            const nextWide = clampSplit(pointerPct, minTriPanePct, maxWideSplitPct)
+            const nextMid = clampSplit(
+                startEdge - nextWide,
+                minTriPanePct,
+                Math.max(minTriPanePct, maxTriCombinedPct - nextWide),
+            )
+            applyTriSplit(nextWide, nextMid, false)
         }
         updateFromX(event.clientX)
+        let stopped = false
         const onMove = (moveEvent: PointerEvent) => updateFromX(moveEvent.clientX)
         const onStop = () => {
-            setResizingSplit(false)
+            if (stopped) return
+            stopped = true
+            dragCleanupRef.current = null
+            setResizingHandle(null)
             window.removeEventListener("pointermove", onMove)
             window.removeEventListener("pointerup", onStop)
             window.removeEventListener("pointercancel", onStop)
+            window.removeEventListener("blur", onStop)
+            handle.removeEventListener("lostpointercapture", onStop)
+            if (isWide) persistTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
+            else persistTwoPaneSplit(splitPctRef.current)
         }
+        dragCleanupRef.current = onStop
         window.addEventListener("pointermove", onMove)
         window.addEventListener("pointerup", onStop)
         window.addEventListener("pointercancel", onStop)
+        window.addEventListener("blur", onStop)
+        handle.addEventListener("lostpointercapture", onStop)
     }
 
     const onSplitKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (event.key === "ArrowLeft") {
+        if (!wideTriPane) {
+            if (event.key === "ArrowLeft") {
+                event.preventDefault()
+                saveTwoPaneSplit(splitPct - 4)
+            } else if (event.key === "ArrowRight") {
+                event.preventDefault()
+                saveTwoPaneSplit(splitPct + 4)
+            } else if (event.key === "Home") {
+                event.preventDefault()
+                saveTwoPaneSplit(defaultSplitPct)
+            } else if (event.key === "End") {
+                event.preventDefault()
+                saveTwoPaneSplit(maxSplitPct)
+            }
+            return
+        }
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault()
-            saveSplit(splitPct - 4)
-        } else if (event.key === "ArrowRight") {
-            event.preventDefault()
-            saveSplit(splitPct + 4)
+            const delta = event.key === "ArrowLeft" ? -4 : 4
+            const rightEdge = wideSplitPct + wideMidPct
+            const nextWide = clampSplit(wideSplitPct + delta, minTriPanePct, maxWideSplitPct)
+            const nextMid = clampSplit(
+                rightEdge - nextWide,
+                minTriPanePct,
+                Math.max(minTriPanePct, maxTriCombinedPct - nextWide),
+            )
+            saveTriSplit(nextWide, nextMid)
         } else if (event.key === "Home") {
             event.preventDefault()
-            saveSplit(defaultSplitPct)
+            resetEditorSplit()
+        } else if (event.key === "End") {
+            event.preventDefault()
+            saveTriSplit(maxWideSplitPct, minTriPanePct)
+        }
+    }
+
+    const onInspectorSplitPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0) return
+        const container = splitRef.current
+        if (!container) return
+        dragCleanupRef.current?.()
+        dragCleanupRef.current = null
+        event.preventDefault()
+        const handle = event.currentTarget
+        try {
+            handle.setPointerCapture(event.pointerId)
+        } catch {
+            // Synthetic or detached pointer events cannot be captured
+        }
+        setResizingHandle("inspector")
+        const startWide = wideSplitPctRef.current
+        const rect = container.getBoundingClientRect()
+        const updateFromX = (clientX: number) => {
+            if (rect.width <= 0) return
+            const pointerPct = ((clientX - rect.left - 15) / rect.width) * 100
+            // Keep the editor width anchored while resizing Channel vs Inspector, matching keyboard bounds
+            const clampedEdge = clampSplit(pointerPct, startWide + minTriPanePct, maxTriCombinedPct)
+            const nextMid = clampSplit(
+                clampedEdge - startWide,
+                minTriPanePct,
+                Math.max(minTriPanePct, maxTriCombinedPct - startWide),
+            )
+            applyTriSplit(startWide, nextMid, false)
+        }
+        updateFromX(event.clientX)
+        let stopped = false
+        const onMove = (moveEvent: PointerEvent) => updateFromX(moveEvent.clientX)
+        const onStop = () => {
+            if (stopped) return
+            stopped = true
+            dragCleanupRef.current = null
+            setResizingHandle(null)
+            window.removeEventListener("pointermove", onMove)
+            window.removeEventListener("pointerup", onStop)
+            window.removeEventListener("pointercancel", onStop)
+            window.removeEventListener("blur", onStop)
+            handle.removeEventListener("lostpointercapture", onStop)
+            persistTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
+        }
+        dragCleanupRef.current = onStop
+        window.addEventListener("pointermove", onMove)
+        window.addEventListener("pointerup", onStop)
+        window.addEventListener("pointercancel", onStop)
+        window.addEventListener("blur", onStop)
+        handle.addEventListener("lostpointercapture", onStop)
+    }
+
+    const onInspectorSplitKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "ArrowLeft") {
+            event.preventDefault()
+            saveTriSplit(wideSplitPct, wideMidPct - 4)
+        } else if (event.key === "ArrowRight") {
+            event.preventDefault()
+            saveTriSplit(wideSplitPct, wideMidPct + 4)
+        } else if (event.key === "Home") {
+            event.preventDefault()
+            resetInspectorSplit()
+        } else if (event.key === "End") {
+            event.preventDefault()
+            saveTriSplit(wideSplitPct, Math.max(minTriPanePct, maxTriCombinedPct - wideSplitPct))
         }
     }
 
@@ -1178,22 +1758,45 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setPresetId(preset.id)
         setMode(preset.mode)
         setCode(preset.code)
+        if (!stillRef.current) {
+            setTryCascadeSeq(++tryCascadeSeqRef.current)
+            const scanSeq = ++presetSeqRef.current
+            setPresetSeq(scanSeq)
+            if (presetScanTimerRef.current !== undefined) window.clearTimeout(presetScanTimerRef.current)
+            presetScanTimerRef.current = window.setTimeout(() => {
+                presetScanTimerRef.current = undefined
+                setPresetSeq((current) => (current === scanSeq ? null : current))
+            }, 340)
+        } else {
+            setTryCascadeSeq(null)
+        }
         setDraft("")
         setSharedPendingRun(false)
         sharedPendingRunRef.current = false
         setArmedFault(null)
         setFaultMenuOpen(false)
+        setLatestBotReplyId(null)
         setSending(false)
-        setGuideExpanded(true)
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
+        implicitFaultIdsRef.current.clear()
         window.history.replaceState(null, "", `#${preset.id}`)
-        triggerRun(preset.code, preset.mode)
+        triggerRun(preset.code, preset.mode, true)
     }
 
     const resetSandbox = () => {
         clearRunWatchdog()
+        setTryCascadeSeq(null)
+        if (!stillRef.current) {
+            const spinSeq = ++resetSpinSeqRef.current
+            setResetSpinSeq(spinSeq)
+            if (resetSpinTimerRef.current !== undefined) window.clearTimeout(resetSpinTimerRef.current)
+            resetSpinTimerRef.current = window.setTimeout(() => {
+                resetSpinTimerRef.current = undefined
+                setResetSpinSeq((current) => (current === spinSeq ? null : current))
+            }, 380)
+        }
         const preset = getPreset(presetId)
         setMode(preset.mode)
         setCode(preset.code)
@@ -1208,12 +1811,19 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setBootError(null)
         setArmedFault(null)
         setFaultMenuOpen(false)
-        setGuideExpanded(true)
+        setLatestBotReplyId(null)
         setUnseenLogErrors(0)
+        setExpandedRest({})
+        setExpandedGateway({})
+        setActiveFocusPulseSeq(null)
+        setInspectorFilterFloor({ sdkLogs: 0, consoleId: 0 })
         setFocusRequest(null)
+        scrolledFocusSeqRef.current = 0
+        inspectorScrollRef.current = { logs: 0, rest: 0, gateway: 0 }
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
+        implicitFaultIdsRef.current.clear()
         lastRanRef.current = null
         setLastRan(null)
         pendingRestartRunRef.current = { code: preset.code, mode: preset.mode }
@@ -1270,29 +1880,46 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         zipTimerRef.current = window.setTimeout(() => setZipStatus("idle"), 2000)
     }
 
-    const sendChat = (text: string) => {
-        const trimmed = text.trim()
-        if (!trimmed || !interactive || sending || running) return
-        setSending(true)
-        setGuideExpanded(false)
-        const history = sentHistoryRef.current
-        if (history.at(-1) !== trimmed) {
-            sentHistoryRef.current = [...history.slice(-(maxHistoryItems - 1)), trimmed]
-        }
-        historyIndexRef.current = -1
-        savedDraftRef.current = ""
+    const sendChat = useCallback(
+        (text: string, faultOverride?: "429" | "403") => {
+            const trimmed = text.trim()
+            if (!trimmed || !interactive || sending || running) return
+            setSending(true)
+            const history = sentHistoryRef.current
+            if (history.at(-1) !== trimmed) {
+                sentHistoryRef.current = [...history.slice(-(maxHistoryItems - 1)), trimmed]
+            }
+            historyIndexRef.current = -1
+            savedDraftRef.current = ""
 
-        const requestId = ++reqSeqRef.current
-        activeSayIdRef.current = requestId
-        pendingSayRef.current = {
-            beforeWaits: telemetry.counters.rateLimitWaits,
-            beforeLastReqIndex: lastReqIndexRef.current,
-            faultWas: armedFault,
-        }
-        const authorLabel = persona === "owner" ? "you" : `you · ${personaLabels[persona]}`
-        appendChat([{ id: chatSeqRef.current++, kind: "user", author: authorLabel, text: trimmed }])
-        postToSandbox({ type: "say", requestId, content: trimmed, persona })
-    }
+            if (faultOverride) {
+                const faultRequestId = ++reqSeqRef.current
+                activeFaultIdRef.current = faultRequestId
+                implicitFaultIdsRef.current.add(faultRequestId)
+                postToSandbox({ type: "fault", requestId: faultRequestId, fault: faultOverride })
+            }
+
+            const requestId = ++reqSeqRef.current
+            activeSayIdRef.current = requestId
+            pendingSayRef.current = {
+                beforeWaits: rateLimitWaitsRef.current,
+                beforeLastReqIndex: lastReqIndexRef.current,
+                faultWas: faultOverride ?? armedFault,
+            }
+            const authorLabel = persona === "owner" ? "you" : `you · ${personaLabels[persona]}`
+            emitSignal("send")
+            appendChat([{ id: chatSeqRef.current++, kind: "user", author: authorLabel, text: trimmed }])
+            postToSandbox({ type: "say", requestId, content: trimmed, persona })
+        },
+        [appendChat, armedFault, emitSignal, interactive, persona, postToSandbox, running, sending],
+    )
+
+    const tryPrompt = useCallback(
+        (prompt: PlaygroundQuickPrompt) => {
+            sendChat(prompt.message, prompt.fault)
+        },
+        [sendChat],
+    )
 
     const toggleReaction = useCallback(
         (item: ChatItem, reaction: SandboxReaction) => {
@@ -1300,7 +1927,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             setSending(true)
             const requestId = ++reqSeqRef.current
             activeReactIdRef.current = requestId
-            pendingReactRef.current = { beforeLastReqIndex: lastReqIndexRef.current }
+            pendingReactRef.current = {
+                beforeWaits: rateLimitWaitsRef.current,
+                beforeLastReqIndex: lastReqIndexRef.current,
+            }
+            emitSignal("send")
             postToSandbox({
                 type: "react",
                 requestId,
@@ -1311,7 +1942,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 persona,
             })
         },
-        [interactive, persona, postToSandbox, running, sending],
+        [emitSignal, interactive, persona, postToSandbox, running, sending],
     )
 
     const onChatSubmit = (event: { preventDefault(): void }) => {
@@ -1347,23 +1978,26 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         }
     }
 
-    const triggerFault = (fault: SandboxFaultKind, fromPopover = false) => {
-        if (!interactive || running) return
-        if (fromPopover) {
-            setFaultMenuOpen(false)
-            faultTriggerRef.current?.focus()
-        } else {
-            closeFaultMenu(true)
-        }
-        const requestId = ++reqSeqRef.current
-        activeFaultIdRef.current = requestId
-        if (fault !== "disconnect" && armedFault === fault) {
-            setArmedFault(null)
-            postToSandbox({ type: "clearFault", requestId })
-            return
-        }
-        postToSandbox({ type: "fault", requestId, fault })
-    }
+    const triggerFault = useCallback(
+        (fault: SandboxFaultKind, fromPopover = false) => {
+            if (!interactive || running) return
+            if (fromPopover) {
+                setFaultMenuOpen(false)
+                faultTriggerRef.current?.focus()
+            } else {
+                closeFaultMenu(true)
+            }
+            const requestId = ++reqSeqRef.current
+            activeFaultIdRef.current = requestId
+            if (fault !== "disconnect" && armedFault === fault) {
+                setArmedFault(null)
+                postToSandbox({ type: "clearFault", requestId })
+                return
+            }
+            postToSandbox({ type: "fault", requestId, fault })
+        },
+        [armedFault, closeFaultMenu, interactive, postToSandbox, running],
+    )
 
     const disarmFault = () => {
         if (!interactive || running || !armedFault) return
@@ -1417,20 +2051,20 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 : "ok"
     const statusLabel =
         bootState === "loading"
-            ? "Booting runtime"
+            ? "Booting"
             : bootState === "error"
-              ? "Boot error"
+              ? "Boot Error"
               : running
                 ? "Running"
                 : sharedPendingRun
-                  ? "Review before run"
+                  ? "Paused"
                   : runError
                     ? runError.name
                     : showDirtyStatus
-                      ? "Edited: Run to Apply"
+                      ? "Edited"
                       : interactive
-                        ? "Bot online"
-                        : "Script finished"
+                        ? "Ready"
+                        : "Finished"
 
     const shareButtonText =
         shareStatus === "copied"
@@ -1449,10 +2083,170 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 ? "Too Large to share in URL"
                 : "Share playground URL"
 
-    const splitStyle = { "--pg-split-left": `${splitPct}%` } as CSSProperties
+    const selectWidePanePref = useCallback(
+        (next: "2" | "3") => {
+            if (next === widePanePref) return
+            dragCleanupRef.current?.()
+            dragCleanupRef.current = null
+            const currentTel = telemetryRef.current
+            setMinAnimateInspector({
+                sdkLogs: currentTel.logs.length,
+                consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+                restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
+                gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
+            })
+            widePanePrefRef.current = next
+            setWidePanePref(next)
+            setResizingHandle(null)
+            if (next === "2" && rightTabRef.current !== "channel") {
+                setTryCascadeSeq(null)
+            }
+            if (next === "3" && inspectorTabRef.current === "logs") {
+                setUnseenLogErrors(0)
+            }
+            try {
+                window.localStorage.setItem(layoutStorageKey, next)
+            } catch {
+                // Ignore blocked storage
+            }
+            announceStatus(next === "3" ? "Switched to 3-pane layout" : "Switched to 2-pane layout")
+        },
+        [announceStatus, widePanePref],
+    )
+
+    const splitStyle = {
+        "--pg-split-left": `${splitPct}%`,
+        "--pg-split-wide": `${wideSplitPct}%`,
+        "--pg-split-mid": `${wideMidPct}%`,
+    } as CSSProperties
+
+    const renderInspectorTabButtons = (selectedTab: RightTab, onPick: (tab: InspectorTab) => void) => (
+        <>
+            <button
+                ref={(node) => {
+                    tabRefs.current.logs = node
+                }}
+                type="button"
+                role="tab"
+                id={`${baseId}-tab-logs`}
+                aria-controls={`${baseId}-panel-logs`}
+                className="pg-vtab"
+                aria-selected={selectedTab === "logs"}
+                tabIndex={selectedTab === "logs" ? 0 : -1}
+                onClick={() => onPick("logs")}
+                onKeyDown={(event) => onTabKeyDown(event, "logs")}
+            >
+                Logs
+                <span
+                    key={`logs-${tabPulse.logs}`}
+                    className="pg-vtab-count"
+                    data-pulse={tabPulse.logs > 0 || undefined}
+                >
+                    {logsCount}
+                </span>
+                {unseenLogErrors > 0 && !logsVisible && (
+                    <>
+                        <span className="pg-tab-err-dot" aria-hidden="true" />
+                        <span className="sr-only">
+                            , {unseenLogErrors} unseen {unseenLogErrors === 1 ? "error" : "errors"}
+                        </span>
+                    </>
+                )}
+            </button>
+            <button
+                ref={(node) => {
+                    tabRefs.current.rest = node
+                }}
+                type="button"
+                role="tab"
+                id={`${baseId}-tab-rest`}
+                aria-controls={`${baseId}-panel-rest`}
+                className="pg-vtab"
+                aria-selected={selectedTab === "rest"}
+                tabIndex={selectedTab === "rest" ? 0 : -1}
+                onClick={() => onPick("rest")}
+                onKeyDown={(event) => onTabKeyDown(event, "rest")}
+            >
+                REST
+                <span
+                    key={`rest-${tabPulse.rest}`}
+                    className="pg-vtab-count"
+                    data-pulse={tabPulse.rest > 0 || undefined}
+                >
+                    {restCount}
+                </span>
+            </button>
+            <button
+                ref={(node) => {
+                    tabRefs.current.gateway = node
+                }}
+                type="button"
+                role="tab"
+                id={`${baseId}-tab-gateway`}
+                aria-controls={`${baseId}-panel-gateway`}
+                className="pg-vtab"
+                aria-selected={selectedTab === "gateway"}
+                tabIndex={selectedTab === "gateway" ? 0 : -1}
+                onClick={() => onPick("gateway")}
+                onKeyDown={(event) => onTabKeyDown(event, "gateway")}
+            >
+                WS
+                <span
+                    key={`ws-${tabPulse.gateway}`}
+                    className="pg-vtab-count"
+                    data-pulse={tabPulse.gateway > 0 || undefined}
+                >
+                    {gatewayCount}
+                </span>
+            </button>
+        </>
+    )
+
+    const countersBlock = (
+        <div className="pg-counters" role="group" aria-label="SDK Diagnostics Counters">
+            <span>
+                <span className="sr-only">Rate-limit 429 waits: </span>
+                <span aria-hidden="true">429 </span>
+                {telemetry.counters.rateLimitWaits}
+            </span>
+            <span className="pg-counter-sep" aria-hidden="true">
+                ·
+            </span>
+            <span>
+                <span className="sr-only">Gateway resumes: </span>
+                <span aria-hidden="true">Resumes </span>
+                {telemetry.counters.resumes}
+            </span>
+        </div>
+    )
+
+    const inspectorPanels = (
+        <PlaygroundInspector
+            baseId={baseId}
+            rightTab={activeInspectorView}
+            still={still}
+            consoleEntries={consoleEntries}
+            telemetry={telemetry}
+            runResetSeq={runResetSeq}
+            minAnimate={minAnimateInspector}
+            logFilter={logFilter}
+            filterFloor={inspectorFilterFloor}
+            expandedRest={expandedRest}
+            expandedGateway={expandedGateway}
+            focusRequest={focusRequest}
+            activeFocusPulseSeq={activeFocusPulseSeq}
+            scrolledFocusSeqRef={scrolledFocusSeqRef}
+            scrollTopsRef={inspectorScrollRef}
+            onSelectLogFilter={handleSelectLogFilter}
+            onToggleRestRow={handleToggleRestRow}
+            onToggleGatewayRow={handleToggleGatewayRow}
+            onJumpToRequest={jumpToRequest}
+            onStatusAnnounce={announceStatus}
+        />
+    )
 
     return (
-        <div className="pg" data-still={still || undefined}>
+        <div className="pg" data-still={still || undefined} data-settled={arrivalSettled ? "true" : undefined}>
             {iframeSrcDoc && (
                 <iframe
                     key={iframeKey}
@@ -1471,6 +2265,32 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     <span className="hi">Fluxerly</span> SDK Sandbox
                 </h1>
                 <div className="pg-channel-bar">
+                    {wideViewport && (
+                        <div
+                            className="pg-channel-switch pg-layout-switch"
+                            role="group"
+                            aria-label="Workspace Layout"
+                        >
+                            <button
+                                type="button"
+                                className="pg-channel-btn"
+                                data-active={widePanePref === "2" ? "" : undefined}
+                                aria-pressed={widePanePref === "2"}
+                                onClick={() => selectWidePanePref("2")}
+                            >
+                                2 Panes
+                            </button>
+                            <button
+                                type="button"
+                                className="pg-channel-btn"
+                                data-active={widePanePref === "3" ? "" : undefined}
+                                aria-pressed={widePanePref === "3"}
+                                onClick={() => selectWidePanePref("3")}
+                            >
+                                3 Panes
+                            </button>
+                        </div>
+                    )}
                     {(sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)) && (
                         <span className="pg-sdk-tag">
                             v{sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)}
@@ -1547,120 +2367,172 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 </div>
             </header>
 
-            <div className="pg-toolbar glass">
-                <div className="pg-presets" role="group" aria-label="SDK Examples">
-                    {playgroundPresets.map((preset) => (
-                        <button
-                            key={preset.id}
-                            type="button"
-                            className="pg-preset-btn"
-                            data-active={presetId === preset.id || undefined}
-                            aria-pressed={presetId === preset.id}
-                            onClick={() => selectPreset(preset)}
+            <div className="pg-workbench">
+                <div className="pg-toolbar">
+                    <div className="pg-presets-group">
+                        <span className="pg-presets-label" aria-hidden="true">
+                            Examples
+                        </span>
+                        <div className="pg-presets" role="group" aria-label="SDK Examples">
+                            {playgroundPresets.map((preset) => (
+                                <button
+                                    key={preset.id}
+                                    type="button"
+                                    className="pg-preset-btn"
+                                    data-active={presetId === preset.id || undefined}
+                                    aria-pressed={presetId === preset.id}
+                                    onClick={() => selectPreset(preset)}
+                                >
+                                    {preset.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="pg-actions">
+                        <span
+                            className="pg-status-pill"
+                            data-tone={statusTone}
+                            data-nudge={signalPulse?.kind === "error" ? "true" : undefined}
                         >
-                            {preset.label}
+                            <span className="pg-dot" aria-hidden="true" />
+                            <span className="pg-status-text">{statusLabel}</span>
+                            {compileMs !== null && runMs !== null && !running && !runError && !showDirtyStatus && (
+                                <span className="pg-timing">
+                                    <span className="pg-timing-sep" aria-hidden="true">
+                                        ·
+                                    </span>
+                                    {Math.round((compileMs + runMs) * 10) / 10} ms
+                                </span>
+                            )}
+                        </span>
+
+                        <button
+                            type="button"
+                            className="pg-btn pg-btn-primary"
+                            data-dirty={showDirtyStatus ? "true" : undefined}
+                            disabled={(bootState !== "ready" && !sandboxTimedOut) || running}
+                            onClick={() => triggerRun()}
+                        >
+                            {runSweepSeq !== null && (
+                                <span
+                                    key={runSweepSeq}
+                                    className="pg-run-sweep"
+                                    aria-hidden="true"
+                                    onAnimationEnd={() => setRunSweepSeq(null)}
+                                />
+                            )}
+                            <PlayIcon size={16} weight="fill" aria-hidden="true" />
+                            Run
                         </button>
-                    ))}
+
+                        <button
+                            type="button"
+                            className="pg-btn pg-btn-subtle pg-btn-reset"
+                            data-confirm={confirmReset ? "true" : undefined}
+                            onClick={onResetClick}
+                            aria-label={confirmReset ? "Confirm Reset sandbox and code" : "Reset sandbox and code"}
+                        >
+                            <span
+                                key={resetSpinSeq ?? 0}
+                                className="pg-reset-icon"
+                                data-spin={resetSpinSeq !== null ? "true" : undefined}
+                                aria-hidden="true"
+                                onAnimationEnd={() => setResetSpinSeq(null)}
+                            >
+                                <ArrowClockwiseIcon size={16} weight="bold" />
+                            </span>
+                            {confirmReset ? "Confirm Reset" : "Reset"}
+                        </button>
+
+                        <button
+                            type="button"
+                            className="pg-btn pg-btn-subtle pg-btn-share"
+                            onClick={() => void shareLink()}
+                            aria-label={shareButtonAriaLabel}
+                        >
+                            {shareStatus === "copied" || shareStatus === "ready" ? (
+                                <CheckIcon size={16} weight="bold" aria-hidden="true" />
+                            ) : shareStatus === "too-large" ? (
+                                <WarningCircleIcon size={16} weight="bold" aria-hidden="true" />
+                            ) : (
+                                <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
+                            )}
+                            {shareButtonText}
+                        </button>
+                        <span className="sr-only" role="status" aria-live="polite">
+                            {statusAnnouncement}
+                        </span>
+                    </div>
+                    {signalPulse && (
+                        <span
+                            key={signalPulse.seq}
+                            className="pg-toolbar-pulse"
+                            data-kind={signalPulse.kind}
+                            aria-hidden="true"
+                        />
+                    )}
                 </div>
 
-                <div className="pg-actions">
-                    <span className="pg-status-pill" data-tone={statusTone}>
-                        <span className="pg-dot" aria-hidden="true" />
-                        <span className="pg-status-text">{statusLabel}</span>
-                        {compileMs !== null && runMs !== null && !running && !runError && !showDirtyStatus && (
-                            <span className="pg-timing">{Math.round((compileMs + runMs) * 10) / 10} ms</span>
+                <div className="pg-mobile-switcher" role="group" aria-label="Mobile Workspace Panes">
+                    <button
+                        type="button"
+                        className="pg-mobile-seg"
+                        aria-pressed={mobilePane === "code"}
+                        onClick={() => selectMobilePane("code")}
+                    >
+                        <span>Code</span>
+                        {(runError || tsDiagnostics.length > 0) && mobilePane !== "code" && (
+                            <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
                         )}
-                    </span>
-
-                    <button
-                        type="button"
-                        className="pg-btn pg-btn-primary"
-                        data-dirty={showDirtyStatus ? "true" : undefined}
-                        disabled={(bootState !== "ready" && !sandboxTimedOut) || running}
-                        onClick={() => triggerRun()}
-                    >
-                        <PlayIcon size={16} weight="fill" aria-hidden="true" />
-                        Run
                     </button>
-
                     <button
                         type="button"
-                        className="pg-btn pg-btn-subtle pg-btn-reset"
-                        data-confirm={confirmReset ? "true" : undefined}
-                        onClick={onResetClick}
-                        aria-label={confirmReset ? "Confirm Reset sandbox and code" : "Reset sandbox and code"}
+                        className="pg-mobile-seg"
+                        aria-pressed={mobilePane === "channel"}
+                        onClick={() => selectMobilePane("channel")}
                     >
-                        <ArrowClockwiseIcon size={16} weight="bold" aria-hidden="true" />
-                        {confirmReset ? "Confirm Reset" : "Reset"}
-                    </button>
-
-                    <button
-                        type="button"
-                        className="pg-btn pg-btn-subtle pg-btn-share"
-                        onClick={() => void shareLink()}
-                        aria-label={shareButtonAriaLabel}
-                    >
-                        {shareStatus === "copied" || shareStatus === "ready" ? (
-                            <CheckIcon size={16} weight="bold" aria-hidden="true" />
-                        ) : shareStatus === "too-large" ? (
-                            <WarningCircleIcon size={16} weight="bold" aria-hidden="true" />
-                        ) : (
-                            <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
+                        <span>Channel</span>
+                        {mobileUnread.channel && mobilePane !== "channel" && (
+                            <span className="pg-seg-dot" aria-hidden="true" />
                         )}
-                        {shareButtonText}
                     </button>
-                    <span className="sr-only" role="status" aria-live="polite">
-                        {statusAnnouncement}
-                    </span>
+                    <button
+                        type="button"
+                        className="pg-mobile-seg"
+                        aria-pressed={mobilePane === "inspector"}
+                        onClick={() => selectMobilePane("inspector")}
+                    >
+                        <span>Inspector</span>
+                        {unseenLogErrors > 0 && mobilePane !== "inspector" ? (
+                            <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
+                        ) : mobileUnread.inspector && mobilePane !== "inspector" ? (
+                            <span className="pg-seg-dot" aria-hidden="true" />
+                        ) : null}
+                    </button>
                 </div>
-            </div>
 
-            <div className="pg-mobile-switcher" role="group" aria-label="Mobile Workspace Panes">
-                <button
-                    type="button"
-                    className="pg-mobile-seg"
-                    aria-pressed={mobilePane === "code"}
-                    onClick={() => selectMobilePane("code")}
+                <div
+                    ref={splitRef}
+                    className="pg-split"
+                    style={splitStyle}
+                    data-layout={wideTriPane ? "tri" : undefined}
+                    data-mobile-pane={mobilePane}
+                    data-resizing={resizingHandle ?? undefined}
                 >
-                    <span>Code</span>
-                    {(runError || tsDiagnostics.length > 0) && mobilePane !== "code" && (
-                        <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
-                    )}
-                </button>
-                <button
-                    type="button"
-                    className="pg-mobile-seg"
-                    aria-pressed={mobilePane === "channel"}
-                    onClick={() => selectMobilePane("channel")}
-                >
-                    <span>Channel</span>
-                    {mobileUnread.channel && mobilePane !== "channel" && (
-                        <span className="pg-seg-dot" aria-hidden="true" />
-                    )}
-                </button>
-                <button
-                    type="button"
-                    className="pg-mobile-seg"
-                    aria-pressed={mobilePane === "inspector"}
-                    onClick={() => selectMobilePane("inspector")}
-                >
-                    <span>Inspector</span>
-                    {unseenLogErrors > 0 && mobilePane !== "inspector" ? (
-                        <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
-                    ) : mobileUnread.inspector && mobilePane !== "inspector" ? (
-                        <span className="pg-seg-dot" aria-hidden="true" />
-                    ) : null}
-                </button>
-            </div>
-
-            <div
-                ref={splitRef}
-                className="pg-split"
-                style={splitStyle}
-                data-mobile-pane={mobilePane}
-                data-resizing={resizingSplit ? "true" : undefined}
-            >
-                <section className="pg-pane pg-editor-pane glass" aria-label="SDK Code Editor">
+                    <section id={`${baseId}-pane-editor`} className="pg-pane pg-editor-pane" aria-label="SDK Code Editor">
+                        {signalPulse &&
+                            (signalPulse.kind === "send" ||
+                                signalPulse.kind === "run" ||
+                                signalPulse.kind === "error") && (
+                                <span
+                                    key={signalPulse.seq}
+                                    className="pg-rim-catch"
+                                    data-kind={signalPulse.kind}
+                                    data-pane="editor"
+                                    aria-hidden="true"
+                                />
+                            )}
                     <header className="pg-pane-head pg-editor-head">
                         <div className="pg-file-meta">
                             <TerminalWindowIcon
@@ -1771,7 +2643,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                         ? "Saved"
                                         : zipStatus === "failed"
                                           ? "Download Failed"
-                                          : "Starter (.zip)"}
+                                          : "Starter"}
                                 </span>
                             </button>
                             <button
@@ -1794,9 +2666,6 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 />
                                 <span>Auto-Run</span>
                             </label>
-                            <span className="pg-shortcut" aria-hidden="true">
-                                {mac ? "Cmd+Enter" : "Ctrl+Enter"}
-                            </span>
                         </div>
                     </header>
 
@@ -1811,6 +2680,14 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             onDiagnosticsChange={setTsDiagnostics}
                             jumpToOffset={jumpTarget}
                         />
+                        {presetSeq !== null && (
+                            <span
+                                key={presetSeq}
+                                className="pg-preset-scan"
+                                aria-hidden="true"
+                                onAnimationEnd={() => setPresetSeq(null)}
+                            />
+                        )}
                     </div>
 
                     {problemsOpen && diagnosticRows.length > 0 && (
@@ -1883,124 +2760,72 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 </section>
 
                 <div
-                    className="pg-split-handle"
+                    className="pg-split-handle pg-split-handle-editor"
                     role="separator"
                     aria-orientation="vertical"
-                    aria-label="Resize Editor and Output Panes"
-                    aria-valuemin={minSplitPct}
-                    aria-valuemax={maxSplitPct}
-                    aria-valuenow={Math.round(splitPct)}
+                    aria-controls={`${baseId}-pane-editor ${baseId}-pane-channel`}
+                    aria-label={wideTriPane ? "Resize Code Editor and Channel Panes" : "Resize Editor and Output Panes"}
+                    aria-valuemin={wideTriPane ? minTriPanePct : minSplitPct}
+                    aria-valuemax={wideTriPane ? maxWideSplitPct : maxSplitPct}
+                    aria-valuenow={Math.round(wideTriPane ? wideSplitPct : splitPct)}
                     tabIndex={0}
                     onPointerDown={onSplitPointerDown}
-                    onDoubleClick={() => saveSplit(defaultSplitPct)}
+                    onDoubleClick={resetEditorSplit}
                     onKeyDown={onSplitKeyDown}
                 />
 
                 <section
-                    className="pg-pane pg-right-pane glass"
-                    aria-label="Live Simulated Fluxer Channel and Runtime Inspector"
+                    id={`${baseId}-pane-channel`}
+                    className="pg-pane pg-right-pane"
+                    aria-label={
+                        wideTriPane
+                            ? "Live Simulated Fluxer Channel"
+                            : "Live Simulated Fluxer Channel and Runtime Inspector"
+                    }
                 >
-                    <header className="pg-pane-head pg-right-head">
-                        <div className="pg-view-tabs" role="tablist" aria-label="Playground Output Views">
-                            <button
-                                ref={(node) => {
-                                    tabRefs.current.channel = node
-                                }}
-                                type="button"
-                                role="tab"
-                                id={`${baseId}-tab-channel`}
-                                aria-controls={`${baseId}-panel-channel`}
-                                className="pg-vtab pg-vtab-channel"
-                                aria-selected={rightTab === "channel"}
-                                tabIndex={rightTab === "channel" ? 0 : -1}
-                                onClick={() => selectRightTab("channel")}
-                                onKeyDown={(event) => onTabKeyDown(event, "channel")}
-                            >
-                                <span className="pg-hash" aria-hidden="true">
+                    {signalPulse && signalPulse.kind !== "send" && signalPulse.kind !== "run" && (
+                        <span
+                            key={signalPulse.seq}
+                            className="pg-rim-catch"
+                            data-kind={signalPulse.kind}
+                            data-pane="right"
+                            aria-hidden="true"
+                        />
+                    )}
+                    <header className="pg-pane-head pg-right-head" data-tri={wideTriPane ? "true" : undefined}>
+                        {wideTriPane ? (
+                            <div className="pg-channel-heading">
+                                <span className="pg-channel-hash" aria-hidden="true">
                                     #
                                 </span>
-                                Channel
-                            </button>
-                            <button
-                                ref={(node) => {
-                                    tabRefs.current.logs = node
-                                }}
-                                type="button"
-                                role="tab"
-                                id={`${baseId}-tab-logs`}
-                                aria-controls={`${baseId}-panel-logs`}
-                                className="pg-vtab"
-                                aria-selected={rightTab === "logs"}
-                                tabIndex={rightTab === "logs" ? 0 : -1}
-                                onClick={() => selectRightTab("logs")}
-                                onKeyDown={(event) => onTabKeyDown(event, "logs")}
-                            >
-                                Logs
-                                <span
-                                    key={`logs-${tabPulse.logs}`}
-                                    className="pg-vtab-count"
-                                    data-pulse={tabPulse.logs > 0 || undefined}
+                                <span className="pg-channel-name">Channel</span>
+                            </div>
+                        ) : (
+                            <div className="pg-view-tabs" role="tablist" aria-label="Playground Output Views">
+                                <button
+                                    ref={(node) => {
+                                        tabRefs.current.channel = node
+                                    }}
+                                    type="button"
+                                    role="tab"
+                                    id={`${baseId}-tab-channel`}
+                                    aria-controls={`${baseId}-panel-channel`}
+                                    className="pg-vtab pg-vtab-channel"
+                                    aria-selected={rightTab === "channel"}
+                                    tabIndex={rightTab === "channel" ? 0 : -1}
+                                    onClick={() => selectRightTab("channel")}
+                                    onKeyDown={(event) => onTabKeyDown(event, "channel")}
                                 >
-                                    {logsCount}
-                                </span>
-                                {unseenLogErrors > 0 && !logsVisible && (
-                                    <>
-                                        <span className="pg-tab-err-dot" aria-hidden="true" />
-                                        <span className="sr-only">
-                                            , {unseenLogErrors} unseen {unseenLogErrors === 1 ? "error" : "errors"}
-                                        </span>
-                                    </>
-                                )}
-                            </button>
-                            <button
-                                ref={(node) => {
-                                    tabRefs.current.rest = node
-                                }}
-                                type="button"
-                                role="tab"
-                                id={`${baseId}-tab-rest`}
-                                aria-controls={`${baseId}-panel-rest`}
-                                className="pg-vtab"
-                                aria-selected={rightTab === "rest"}
-                                tabIndex={rightTab === "rest" ? 0 : -1}
-                                onClick={() => selectRightTab("rest")}
-                                onKeyDown={(event) => onTabKeyDown(event, "rest")}
-                            >
-                                REST
-                                <span
-                                    key={`rest-${tabPulse.rest}`}
-                                    className="pg-vtab-count"
-                                    data-pulse={tabPulse.rest > 0 || undefined}
-                                >
-                                    {restCount}
-                                </span>
-                            </button>
-                            <button
-                                ref={(node) => {
-                                    tabRefs.current.gateway = node
-                                }}
-                                type="button"
-                                role="tab"
-                                id={`${baseId}-tab-gateway`}
-                                aria-controls={`${baseId}-panel-gateway`}
-                                className="pg-vtab"
-                                aria-selected={rightTab === "gateway"}
-                                tabIndex={rightTab === "gateway" ? 0 : -1}
-                                onClick={() => selectRightTab("gateway")}
-                                onKeyDown={(event) => onTabKeyDown(event, "gateway")}
-                            >
-                                WS
-                                <span
-                                    key={`ws-${tabPulse.gateway}`}
-                                    className="pg-vtab-count"
-                                    data-pulse={tabPulse.gateway > 0 || undefined}
-                                >
-                                    {gatewayCount}
-                                </span>
-                            </button>
-                        </div>
+                                    <span className="pg-hash" aria-hidden="true">
+                                        #
+                                    </span>
+                                    Channel
+                                </button>
+                                {renderInspectorTabButtons(rightTab, selectRightTab)}
+                            </div>
+                        )}
 
-                        {rightTab === "channel" ? (
+                        {wideTriPane || rightTab === "channel" ? (
                             <div className="pg-right-actions">
                                 {chat.length > 0 && (
                                     <button
@@ -2011,10 +2836,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                         title="Clear Chat"
                                     >
                                         <EraserIcon size={15} weight="bold" aria-hidden="true" />
-                                        <span className="pg-head-btn-label">Clear Chat</span>
+                                        <span className="pg-head-btn-label">Clear</span>
                                     </button>
                                 )}
                                 <div className="pg-fault-strip" role="group" aria-label="Fault Injection Controls">
+                                    <span className="pg-fault-group-label" aria-hidden="true">
+                                        Faults
+                                    </span>
                                     <button
                                         type="button"
                                         className="pg-fault-btn"
@@ -2105,40 +2933,16 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 </div>
                             </div>
                         ) : (
-                            <div className="pg-counters" role="group" aria-label="SDK Diagnostics Counters">
-                                <span>
-                                    <span className="sr-only">Rate-limit 429 waits: </span>
-                                    <span aria-hidden="true">429 </span>
-                                    {telemetry.counters.rateLimitWaits}
-                                </span>
-                                <span className="pg-counter-sep" aria-hidden="true">
-                                    ·
-                                </span>
-                                <span>
-                                    <span className="sr-only">Gateway resumes: </span>
-                                    <span aria-hidden="true">Resumes </span>
-                                    {telemetry.counters.resumes}
-                                </span>
-                                {bootMs !== null && (
-                                    <span className="pg-counter-boot">
-                                        <span className="pg-counter-sep" aria-hidden="true">
-                                            ·{" "}
-                                        </span>
-                                        <span className="sr-only">Sandbox cold boot time: </span>
-                                        <span aria-hidden="true">Boot </span>
-                                        {bootMs} ms
-                                    </span>
-                                )}
-                            </div>
+                            countersBlock
                         )}
                     </header>
 
                     <div
                         className="pg-channel-view"
-                        role="tabpanel"
+                        role={wideTriPane ? undefined : "tabpanel"}
                         id={`${baseId}-panel-channel`}
-                        aria-labelledby={`${baseId}-tab-channel`}
-                        hidden={rightTab !== "channel"}
+                        aria-labelledby={wideTriPane ? undefined : `${baseId}-tab-channel`}
+                        hidden={!wideTriPane && rightTab !== "channel"}
                     >
                         <div
                             ref={chatLogRef}
@@ -2153,23 +2957,36 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 sending={sending}
                                 interactive={interactive}
                                 running={running}
+                                still={still}
                                 bootState={bootState}
                                 bootError={bootError}
                                 runError={runError}
                                 sharedPendingRun={sharedPendingRun}
-                                guideExpanded={guideExpanded}
-                                guideText={activePreset.guide}
-                                hasUserMessage={hasUserMessage}
+                                hasCompletedRun={lastRan !== null}
+                                presetGuide={activePreset.guide}
+                                presetLabel={activePreset.label}
+                                presetFilename={activePreset.filename}
+                                quickPrompts={activePreset.quickPrompts}
+                                tryCascadeSeq={tryCascadeSeq}
                                 persona={persona}
-                                onSetGuideExpanded={setGuideExpanded}
+                                latestBotReplyId={latestBotReplyId}
+                                minAnimateChatId={minAnimateChatId}
                                 onOpenConsoleLogs={openConsoleLogs}
                                 onJumpToRequest={jumpToRequest}
                                 onToggleReaction={toggleReaction}
+                                onTryPrompt={tryPrompt}
+                                onTryCascadeEnd={handleTryCascadeEnd}
                             />
                         </div>
 
                         <div className="pg-quick-bar">
-                            <div className="pg-quick-row" role="group" aria-label="Quick Test Messages">
+                            <div
+                                ref={quickRowRef}
+                                className="pg-quick-row"
+                                role="group"
+                                aria-label="Quick Test Messages"
+                                onScroll={syncQuickOverflow}
+                            >
                                 {activePreset.quickMessages.map((sample) => (
                                     <button
                                         key={sample}
@@ -2208,7 +3025,12 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
                         {armedFault && (
                             <div className="pg-armed-banner" role="status">
-                                <LightningIcon size={15} weight="fill" aria-hidden="true" />
+                                <LightningIcon
+                                    size={15}
+                                    weight="fill"
+                                    className="pg-armed-icon"
+                                    aria-hidden="true"
+                                />
                                 <span className="pg-armed-text">
                                     {armedFault === "429"
                                         ? "Armed HTTP 429: Next bot reply will pause and auto-retry"
@@ -2260,19 +3082,46 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         </form>
                     </div>
 
-                    <PlaygroundInspector
-                        baseId={baseId}
-                        rightTab={rightTab}
-                        still={still}
-                        consoleEntries={consoleEntries}
-                        telemetry={telemetry}
-                        runResetSeq={runResetSeq}
-                        focusRequest={focusRequest}
-                        consoleFocusSeq={consoleFocusSeq}
-                        onJumpToRequest={jumpToRequest}
-                        onStatusAnnounce={announceStatus}
-                    />
+                    {!wideTriPane && inspectorPanels}
                 </section>
+
+                {wideTriPane && (
+                    <>
+                        <div
+                            className="pg-split-handle pg-split-handle-inspector"
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-controls={`${baseId}-pane-channel ${baseId}-pane-inspector`}
+                            aria-label="Resize Channel and Inspector Panes"
+                            aria-valuemin={minTriPanePct}
+                            aria-valuemax={Math.round(maxTriCombinedPct - wideSplitPct)}
+                            aria-valuenow={Math.round(wideMidPct)}
+                            tabIndex={0}
+                            onPointerDown={onInspectorSplitPointerDown}
+                            onDoubleClick={resetInspectorSplit}
+                            onKeyDown={onInspectorSplitKeyDown}
+                        />
+                        <section id={`${baseId}-pane-inspector`} className="pg-pane pg-inspector-pane" aria-label="Live Runtime Inspector">
+                            {signalPulse && signalPulse.kind !== "send" && signalPulse.kind !== "run" && (
+                                <span
+                                    key={signalPulse.seq}
+                                    className="pg-rim-catch"
+                                    data-kind={signalPulse.kind}
+                                    data-pane="inspector"
+                                    aria-hidden="true"
+                                />
+                            )}
+                            <header className="pg-pane-head pg-inspector-head">
+                                <div className="pg-view-tabs" role="tablist" aria-label="Live Inspector Views">
+                                    {renderInspectorTabButtons(inspectorTab, selectInspectorTab)}
+                                </div>
+                                {countersBlock}
+                            </header>
+                            {inspectorPanels}
+                        </section>
+                    </>
+                )}
+                </div>
             </div>
         </div>
     )

@@ -96,7 +96,9 @@
 }
 
 .space[data-still] .feature-hero .arrival::before,
-.space[data-still] .feature-hero .arrival::after {
+.space[data-still] .feature-hero .arrival::after,
+.feature-hero .arrival[data-settled]::before,
+.feature-hero .arrival[data-settled]::after {
     animation: none;
 }
 

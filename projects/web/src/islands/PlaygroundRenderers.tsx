@@ -1,6 +1,8 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
-import { memo, type ReactNode } from "react"
-import { TerminalWindowIcon } from "../lib/icons"
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
+import iconParts from "../lib/icon-parts.json"
+import type { PlaygroundQuickPrompt } from "./playground-presets"
 import type {
     SandboxEmbed,
     SandboxErrorPayload,
@@ -8,6 +10,143 @@ import type {
     SandboxPersona,
     SandboxReaction,
 } from "../playground-runtime/protocol"
+
+interface IconPartMove {
+    readonly kind: string
+    readonly seconds: number
+    readonly x: number
+    readonly y: number
+    readonly turn: number
+    readonly aroundX: number
+    readonly aroundY: number
+}
+
+interface IconPartPiece {
+    readonly src: string
+    readonly left: number
+    readonly top: number
+    readonly width: number
+    readonly height: number
+    readonly move?: IconPartMove
+}
+
+interface IconPartSet {
+    readonly shadow: string
+    readonly shadowRoom: number
+    readonly pieces: readonly IconPartPiece[]
+}
+
+const testingFlaskParts: IconPartSet = iconParts["testing-flask"]
+const pct = (share: number) => `${(share * 100).toFixed(3)}%`
+
+function flaskPieceStyle(piece: IconPartPiece): CSSProperties {
+    const style: Record<string, string | number> = {
+        left: pct(piece.left),
+        top: pct(piece.top),
+        width: pct(piece.width),
+        height: pct(piece.height),
+    }
+    const move = piece.move
+    if (move) {
+        const originX = (move.aroundX - piece.left) / piece.width
+        const originY = (move.aroundY - piece.top) / piece.height
+        style.transformOrigin = `${pct(originX)} ${pct(originY)}`
+        style["--x"] = move.x
+        style["--y"] = move.y
+        style["--turn"] = `${move.turn}deg`
+        style["--seconds"] = `${move.seconds}s`
+    }
+    return style as CSSProperties
+}
+
+function TestingFlaskCompanion({ still }: { readonly still: boolean }) {
+    const [live, setLive] = useState(false)
+    const partsRef = useRef<HTMLSpanElement>(null)
+
+    useEffect(() => {
+        if (still) {
+            setLive(false)
+            return
+        }
+        const container = partsRef.current
+        if (!container) return
+        let cancelled = false
+        const imgs = Array.from(container.querySelectorAll<HTMLImageElement>("img"))
+        if (imgs.length === 0) return
+        const ready = imgs.map((img) => {
+            if (img.complete && img.naturalWidth > 0) {
+                return typeof img.decode === "function" ? img.decode().catch(() => {}) : Promise.resolve()
+            }
+            return new Promise<void>((resolve) => {
+                const finish = () => {
+                    if (typeof img.decode === "function") {
+                        img.decode()
+                            .catch(() => {})
+                            .finally(resolve)
+                    } else {
+                        resolve()
+                    }
+                }
+                img.addEventListener("load", finish, { once: true })
+                img.addEventListener("error", () => resolve(), { once: true })
+            })
+        })
+        void Promise.all(ready).then(() => {
+            if (!cancelled && imgs.every((img) => img.complete && img.naturalWidth > 0)) {
+                setLive(true)
+            }
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [still])
+
+    const shadowStyle: CSSProperties = {
+        left: pct(-testingFlaskParts.shadowRoom),
+        top: pct(-testingFlaskParts.shadowRoom),
+        width: pct(1 + 2 * testingFlaskParts.shadowRoom),
+        height: pct(1 + 2 * testingFlaskParts.shadowRoom),
+    }
+
+    return (
+        <div className="pg-flask-stage" data-live={!still && live ? "true" : undefined} aria-hidden="true">
+            <span className="pg-flask-float">
+                <img
+                    className="pg-flask-whole"
+                    src="/art/icons/testing-flask-640.webp"
+                    srcSet="/art/icons/testing-flask-160.webp 160w, /art/icons/testing-flask-640.webp 640w"
+                    sizes="88px"
+                    alt=""
+                    width={88}
+                    height={88}
+                    decoding="async"
+                />
+                {!still && (
+                    <span ref={partsRef} className="pg-flask-parts">
+                        <img
+                            className="pg-flask-shadow"
+                            src={testingFlaskParts.shadow}
+                            alt=""
+                            decoding="async"
+                            style={shadowStyle}
+                        />
+                        {testingFlaskParts.pieces.map((piece) => (
+                            <img
+                                key={piece.src}
+                                className="pg-flask-part"
+                                src={piece.src}
+                                data-move={piece.move?.kind}
+                                alt=""
+                                decoding="async"
+                                style={flaskPieceStyle(piece)}
+                            />
+                        ))}
+                    </span>
+                )}
+            </span>
+        </div>
+    )
+}
 
 export type RightTab = "channel" | "logs" | "rest" | "gateway"
 
@@ -222,23 +361,73 @@ function EmbedPreview({ embed }: { readonly embed: SandboxEmbed }) {
     )
 }
 
+interface ReactionPillProps {
+    readonly item: ChatItem
+    readonly reaction: SandboxReaction
+    readonly active: boolean
+    readonly disabled: boolean
+    readonly still: boolean
+    readonly onToggleReaction: (item: ChatItem, reaction: SandboxReaction) => void
+}
+
+function ReactionPill({ item, reaction, active, disabled, still, onToggleReaction }: ReactionPillProps) {
+    const [popSeq, setPopSeq] = useState(0)
+    const prevCountRef = useRef(reaction.count)
+
+    useEffect(() => {
+        if (still) setPopSeq(0)
+    }, [still])
+
+    useEffect(() => {
+        if (prevCountRef.current !== reaction.count) {
+            prevCountRef.current = reaction.count
+            if (!still) setPopSeq((seq) => seq + 1)
+        }
+    }, [reaction.count, still])
+
+    const popPhase = popSeq === 0 || still ? undefined : popSeq % 2 === 1 ? "a" : "b"
+
+    return (
+        <button
+            type="button"
+            className="pg-reaction-pill"
+            data-active={active ? "true" : undefined}
+            data-pop={popPhase}
+            aria-pressed={active}
+            disabled={disabled}
+            onAnimationEnd={() => setPopSeq(0)}
+            onClick={() => onToggleReaction(item, reaction)}
+        >
+            <span>{reaction.emoji}</span>
+            <span>{reaction.count}</span>
+        </button>
+    )
+}
+
 export interface PlaygroundChatListProps {
     readonly chat: readonly ChatItem[]
     readonly sending: boolean
     readonly interactive: boolean
     readonly running: boolean
+    readonly still: boolean
     readonly bootState: "loading" | "ready" | "error"
     readonly bootError: string | null
     readonly runError: SandboxErrorPayload | null
     readonly sharedPendingRun: boolean
-    readonly guideExpanded: boolean
-    readonly guideText: string
-    readonly hasUserMessage: boolean
+    readonly hasCompletedRun: boolean
+    readonly presetGuide: string
+    readonly presetLabel?: string
+    readonly presetFilename?: string
+    readonly quickPrompts?: readonly PlaygroundQuickPrompt[]
+    readonly tryCascadeSeq?: number | null
     readonly persona: SandboxPersona
-    readonly onSetGuideExpanded: (expanded: boolean) => void
+    readonly latestBotReplyId: number | null
+    readonly minAnimateChatId: number
     readonly onOpenConsoleLogs: () => void
     readonly onJumpToRequest: (requestId: number, destination: "rest" | "logs") => void
     readonly onToggleReaction: (item: ChatItem, reaction: SandboxReaction) => void
+    readonly onTryPrompt?: (prompt: PlaygroundQuickPrompt) => void
+    readonly onTryCascadeEnd?: (seq: number) => void
 }
 
 export const PlaygroundChatList = memo(function PlaygroundChatList({
@@ -246,53 +435,70 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
     sending,
     interactive,
     running,
+    still,
     bootState,
     bootError,
     runError,
     sharedPendingRun,
-    guideExpanded,
-    guideText,
-    hasUserMessage,
+    hasCompletedRun,
+    presetGuide,
+    presetLabel,
+    presetFilename,
+    quickPrompts,
+    tryCascadeSeq = null,
     persona,
-    onSetGuideExpanded,
+    latestBotReplyId,
+    minAnimateChatId,
     onOpenConsoleLogs,
     onJumpToRequest,
     onToggleReaction,
+    onTryPrompt,
+    onTryCascadeEnd,
 }: PlaygroundChatListProps) {
+    const finishedTryCardsRef = useRef<{ seq: number; indices: Set<number> }>({ seq: 0, indices: new Set() })
+    const tryGridRef = useRef<HTMLDivElement>(null)
+    const tryAnimate = !still && tryCascadeSeq !== null
+    const showGatewayStage =
+        chat.length === 0 && interactive && !running && bootState === "ready" && !bootError && !runError && !sharedPendingRun
+
+    useEffect(() => {
+        const grid = tryGridRef.current
+        if (!grid || !tryAnimate || tryCascadeSeq === null || !onTryCascadeEnd) return
+        const onCancel = (event: AnimationEvent) => {
+            if (event.animationName !== "pg-try-in") return
+            onTryCascadeEnd(tryCascadeSeq)
+        }
+        grid.addEventListener("animationcancel", onCancel)
+        return () => grid.removeEventListener("animationcancel", onCancel)
+    }, [tryAnimate, tryCascadeSeq, onTryCascadeEnd, showGatewayStage, presetLabel])
+
     return (
         <>
-            {guideExpanded || !hasUserMessage ? (
-                <div className="pg-guide-bar">
-                    <span className="pg-guide-label">Try</span>
-                    <span className="pg-guide-text">{guideText}</span>
-                    {hasUserMessage && (
-                        <button type="button" className="pg-guide-toggle" onClick={() => onSetGuideExpanded(false)}>
-                            Hide Tip
-                        </button>
-                    )}
-                </div>
-            ) : (
-                <button type="button" className="pg-guide-collapsed" onClick={() => onSetGuideExpanded(true)}>
-                    <span className="pg-guide-label">Try</span>
-                    <span>Show Tip</span>
-                </button>
-            )}
-
-            {chat.length === 0 ? (
+            {chat.length === 0 && !showGatewayStage ? (
                 bootError || runError ? (
                     <p className="pg-empty pg-empty-error">
                         Bot stopped on a code error. Inspect the error panel under the editor and click Run again
                     </p>
                 ) : sharedPendingRun ? (
                     <p className="pg-empty">Shared snippet paused for review. Click Run when you are ready to connect</p>
-                ) : interactive && !running && bootState === "ready" ? (
-                    <p className="pg-empty">Chat cleared. Send a message below to test the bot</p>
+                ) : bootState === "ready" && !running && !interactive && hasCompletedRun ? (
+                    <p className="pg-empty">Script finished. Open Logs to inspect output</p>
                 ) : (
                     <p className="pg-empty">Waiting for the in-memory Fluxer gateway to connect</p>
                 )
             ) : (
                 chat.map((item) => (
-                    <div key={item.id} className={`pg-msg pg-msg-${item.kind}`} data-deleted={item.deleted || undefined}>
+                    <div
+                        key={item.id}
+                        className={`pg-msg pg-msg-${item.kind}`}
+                        data-deleted={item.deleted || undefined}
+                        data-animate={!still && item.id >= minAnimateChatId ? "true" : undefined}
+                        data-latest={
+                            !still && item.kind === "bot" && latestBotReplyId !== null && item.id === latestBotReplyId
+                                ? "true"
+                                : undefined
+                        }
+                    >
                         {item.kind === "console-link" ? (
                             <button type="button" className="pg-console-link" onClick={onOpenConsoleLogs}>
                                 <TerminalWindowIcon size={15} weight="bold" aria-hidden="true" />
@@ -314,6 +520,11 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                         ) : (
                             <>
                                 <div className="pg-msg-meta">
+                                    {item.kind === "bot" && (
+                                        <span className="pg-bot-avatar" aria-hidden="true">
+                                            ≈
+                                        </span>
+                                    )}
                                     <span className="pg-msg-author">{item.author}</span>
                                     {item.kind === "bot" && <span className="pg-bot-badge">BOT</span>}
                                     {item.edited && <span className="pg-msg-edited">(edited)</span>}
@@ -336,23 +547,17 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                 {item.embeds?.map((embed, index) => <EmbedPreview key={index} embed={embed} />)}
                                 {item.reactions && item.reactions.length > 0 && (
                                     <div className="pg-reactions" role="group" aria-label="Message Reactions">
-                                        {item.reactions.map((reaction) => {
-                                            const active = hasPersonaReacted(reaction, persona)
-                                            return (
-                                                <button
-                                                    key={reaction.emoji}
-                                                    type="button"
-                                                    className="pg-reaction-pill"
-                                                    data-active={active ? "true" : undefined}
-                                                    aria-pressed={active}
-                                                    disabled={!interactive || sending || running}
-                                                    onClick={() => onToggleReaction(item, reaction)}
-                                                >
-                                                    <span>{reaction.emoji}</span>
-                                                    <span>{reaction.count}</span>
-                                                </button>
-                                            )
-                                        })}
+                                        {item.reactions.map((reaction) => (
+                                            <ReactionPill
+                                                key={reaction.emoji}
+                                                item={item}
+                                                reaction={reaction}
+                                                active={hasPersonaReacted(reaction, persona)}
+                                                disabled={!interactive || sending || running}
+                                                still={still}
+                                                onToggleReaction={onToggleReaction}
+                                            />
+                                        ))}
                                     </div>
                                 )}
                             </>
@@ -360,6 +565,82 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                     </div>
                 ))
             )}
+
+            {showGatewayStage && (
+                <div className="pg-gateway-stage">
+                    <div className="pg-stage-hero">
+                        <TestingFlaskCompanion still={still} />
+                        <div className="pg-stage-copy">
+                            <h2 className="pg-stage-title">{presetLabel ? `Try ${presetLabel}` : "Sandbox Ready"}</h2>
+                            <p className="pg-stage-prompt">
+                                {presetGuide || "Send a message below or pick a quick command"}
+                            </p>
+                        </div>
+                    </div>
+                    {quickPrompts && quickPrompts.length > 0 && onTryPrompt && (
+                        <div
+                            key={presetLabel ?? "try"}
+                            ref={tryGridRef}
+                            className="pg-try-grid"
+                            data-animate={tryAnimate ? "true" : undefined}
+                            role="group"
+                            aria-label="Try Commands"
+                        >
+                            {quickPrompts.map((prompt, index) => (
+                                <button
+                                    key={`${prompt.fault ?? "ok"}-${prompt.message}`}
+                                    type="button"
+                                    className="pg-try-card"
+                                    data-fault={prompt.fault || undefined}
+                                    style={{ "--i": index } as CSSProperties}
+                                    disabled={!interactive || sending || running}
+                                    onAnimationEnd={(event) => {
+                                        if (
+                                            event.animationName !== "pg-try-in" ||
+                                            still ||
+                                            tryCascadeSeq === null ||
+                                            !onTryCascadeEnd
+                                        ) {
+                                            return
+                                        }
+                                        if (finishedTryCardsRef.current.seq !== tryCascadeSeq) {
+                                            finishedTryCardsRef.current = { seq: tryCascadeSeq, indices: new Set() }
+                                        }
+                                        finishedTryCardsRef.current.indices.add(index)
+                                        if (finishedTryCardsRef.current.indices.size >= quickPrompts.length) {
+                                            onTryCascadeEnd(tryCascadeSeq)
+                                        }
+                                    }}
+                                    onClick={() => onTryPrompt(prompt)}
+                                >
+                                    <span className="pg-try-top">
+                                        <code className="pg-try-cmd">{prompt.message}</code>
+                                        {prompt.fault && (
+                                            <span className="pg-try-fault">
+                                                <LightningIcon size={13} weight="fill" aria-hidden="true" />
+                                                {prompt.fault}
+                                            </span>
+                                        )}
+                                        <CaretRightIcon
+                                            size={15}
+                                            weight="bold"
+                                            className="pg-try-arrow"
+                                            aria-hidden="true"
+                                        />
+                                    </span>
+                                    <span className="pg-try-hint">{prompt.hint}</span>
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                    {presetFilename && (
+                        <p className="pg-stage-tip">
+                            Edit <code>{presetFilename}</code> on the left to reload live
+                        </p>
+                    )}
+                </div>
+            )}
+
             {sending && (
                 <div className="pg-msg pg-msg-bot" role="status">
                     <span className="sr-only">Bot is replying</span>

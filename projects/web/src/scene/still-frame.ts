@@ -13,7 +13,8 @@ export function frameKey(width: number, height: number) {
 }
 
 export function currentFrameKey(hero: HTMLElement) {
-    const box = hero.getBoundingClientRect()
+    const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
+    const box = stage.getBoundingClientRect()
     return frameKey(box.width, box.height)
 }
 

@@ -32,6 +32,8 @@ const place = (b: ArtBox) =>
     document.documentElement.dataset[iconsKnown ? "artHere" : "iconsHeld"] = ""
 </script>
 <section class="hero" data-hero aria-labelledby="hero-title">
+    <span class="drowned-band-probe" data-drowned-band aria-hidden="true"></span>
+    <div class="stage-pin" data-stage-pin>
     <div class="stage" style={`--eye-line: ${mascotArt.eyeLine}; --art-ratio: ${mascotArt.height / mascotArt.width}`}>
         <div class="backdrop" aria-hidden="true">
             <div class="sky"></div>
@@ -59,8 +61,8 @@ const place = (b: ArtBox) =>
             <svg class="filters" width="0" height="0" focusable="false">
                 <filter id="still-ripple" x="-4%" y="-4%" width="108%" height="108%">
                     <feTurbulence type="fractalNoise" baseFrequency="0.005 0.07" numOctaves="2" seed="11" result="noise"></feTurbulence>
-                    <feDisplacementMap in="SourceGraphic" in2="noise" scale="10" xChannelSelector="R" yChannelSelector="G" result="moved"></feDisplacementMap>
-                    <feGaussianBlur in="moved" stdDeviation="1.4 2.6"></feGaussianBlur>
+                    <feDisplacementMap in="SourceGraphic" in2="noise" scale="5" xChannelSelector="R" yChannelSelector="G" result="moved"></feDisplacementMap>
+                    <feGaussianBlur in="moved" stdDeviation="0.55 1.1"></feGaussianBlur>
                 </filter>
             </svg>
         </div>
@@ -150,6 +152,7 @@ const place = (b: ArtBox) =>
 
         <NpmWaterline />
     </div>
+    </div>
     <span id="hero-end" hidden></span>
     <!-- The hero is whole, so the page may show, see Site.astro -->
     <script is:inline>
@@ -175,13 +178,29 @@ const place = (b: ArtBox) =>
 <style>
     .hero {
         position: relative;
-        /* One screen. Viewport units grow with the page zoom on wide screens, so divide it back out */
         height: calc(100svh / var(--page-zoom, 1));
         min-height: 560px;
-        overflow: hidden;
+        overflow: clip;
         isolation: isolate;
-        container-type: size;
         background: var(--color-night);
+    }
+
+    .drowned-band-probe {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 0;
+        height: var(--drowned-band, 0px);
+        pointer-events: none;
+        visibility: hidden;
+    }
+
+    .stage-pin {
+        position: relative;
+        height: 100%;
+        min-height: 560px;
+        overflow: clip;
+        container-type: size;
     }
 
     /* The conductor's picture waits unseen until it is decoded, see the inline scripts above, then comes in
@@ -212,15 +231,36 @@ const place = (b: ArtBox) =>
         opacity: 0;
     }
 
-    /* The water deepens into the sections below. Nothing below the surface keeps its light for long */
-    .hero::after {
+    /* Seamless dark-ocean fallback seam before WebGL mounts or without WebGL, matching Night's top edge */
+    .stage-pin::after {
         content: "";
         position: absolute;
         inset: auto 0 0;
         z-index: 2;
-        height: 36cqh;
-        background: linear-gradient(to bottom, rgb(5 8 32 / 0), rgb(5 8 32 / 0.6) 55%, rgb(5 8 32 / 0.94) 85%, #050820);
+        height: 20cqh;
+        background: linear-gradient(
+            to right,
+            rgb(4 8 25) 0%,
+            rgb(5 9 28) 25%,
+            rgb(6 11 32) 45%,
+            rgb(6 12 34) 62%,
+            rgb(6 11 32) 82%,
+            rgb(5 9 28) 100%
+        );
+        mask-image: linear-gradient(
+            to bottom,
+            transparent 0%,
+            rgb(0 0 0 / 0.30) 40%,
+            rgb(0 0 0 / 0.82) 76%,
+            #000 100%
+        );
         pointer-events: none;
+    }
+
+    /* When either the live WebGL scene or its captured 2D still frame is painted, the Hero shader
+       blends smoothly into Night's exact dark midnight ocean top edge without a CSS seam band */
+    .hero:is([data-scene="live"], [data-scene="frame"]) .stage-pin::after {
+        opacity: 0;
     }
 
     .stage {
@@ -260,6 +300,15 @@ const place = (b: ArtBox) =>
         .stage {
             --eye: 42cqh;
             --horizon: 76cqh;
+        }
+    }
+
+    /* Wide tall screens (1080p/1440p/ultrawide/4K): lower the horizon modestly so the water band stays balanced
+       and Your First Reply arrives promptly below the waterline without an empty vertical void */
+    @container (min-height: 940px) and (min-width: 900px) and (min-aspect-ratio: 4/5) {
+        .stage {
+            --horizon: 68cqh;
+            --eye: 41.5cqh;
         }
     }
 
@@ -333,10 +382,9 @@ const place = (b: ArtBox) =>
         position: absolute;
         inset: var(--horizon) 0 0;
         background:
-            radial-gradient(60cqw 9cqh at 62% 0%, rgb(70 227 239 / 0.26), transparent),
-            radial-gradient(14cqw 34cqh at 62% 0%, rgb(70 227 239 / 0.12), transparent),
-            radial-gradient(30cqw 32cqh at 73% 89%, rgb(165 124 255 / 0.06), transparent 72%),
-            linear-gradient(to bottom, #080d2a 0%, #050820 26%, #03051a 62%, #020412 100%);
+            radial-gradient(50cqw 5cqh at 62% 0%, rgb(142 241 247 / 0.24), transparent),
+            radial-gradient(12cqw 22cqh at 62% 0%, rgb(70 227 239 / 0.11), transparent),
+            linear-gradient(to bottom, rgb(5 14 34) 0%, rgb(4 9 28) 46%, rgb(5 9 28) 100%);
     }
 
     .horizon-glow {
@@ -344,9 +392,9 @@ const place = (b: ArtBox) =>
         inset: calc(var(--horizon) - 16cqh) 0 auto;
         height: 32cqh;
         background:
-            radial-gradient(54cqw 1.6cqh at 62% 50%, rgb(205 250 255 / 0.5), rgb(70 227 239 / 0.35) 40%, transparent),
-            radial-gradient(60cqw 6cqh at 62% 50%, rgb(70 227 239 / 0.18), transparent),
-            radial-gradient(70cqw 22cqh at 62% 50%, rgb(70 227 239 / 0.06), transparent);
+            linear-gradient(to right, rgb(165 124 255 / 0.28), rgb(200 251 255 / 0.85) 62%, rgb(165 124 255 / 0.35)) 0 50% / 100% 2px no-repeat,
+            radial-gradient(50cqw 2.4cqh at 62% 50%, rgb(70 227 239 / 0.24), transparent),
+            radial-gradient(62cqw 8cqh at 62% 50%, rgb(70 227 239 / 0.08), transparent);
         mask-image: linear-gradient(to right, rgb(0 0 0 / 0.3), #000 35%, #000 80%, rgb(0 0 0 / 0.45));
         /* The sky side of the light only. The water paints its own reflection of it */
         clip-path: inset(0 0 calc(50% - 1px) 0);
@@ -402,6 +450,13 @@ const place = (b: ArtBox) =>
     /* Its own layer from the first paint when it will move, so its picture isn't redrawn a little softer as the scene starts */
     :global(html:not([data-still])) .conductor {
         will-change: transform;
+    }
+
+    /* Promote the sky copy and waterline bar at the start of a Hero glide so waking them near the top
+       never triggers a mid-flight layer promotion hitch */
+    :global(html[data-hero-gliding]) .stage > .copy,
+    :global(html[data-hero-gliding]) [data-waterline] {
+        will-change: transform, opacity;
     }
 
     .sky-icons {
@@ -546,11 +601,18 @@ const place = (b: ArtBox) =>
             height: auto;
             min-height: 0;
             margin-bottom: 0;
+        }
+
+        .stage-pin {
+            position: relative;
+            height: auto;
+            min-height: 0;
+            overflow: visible;
             container-type: inline-size;
         }
 
-        .hero::after {
-            height: 96px;
+        .stage-pin::after {
+            height: 64px;
         }
 
         .stage {
@@ -701,7 +763,7 @@ const place = (b: ArtBox) =>
 
     /* A phone on its side: the words and controls on the left and the conductor on the right, all on the first screen */
     @media (max-height: 480px) {
-        .hero::after {
+        .stage-pin::after {
             height: 24px;
         }
 

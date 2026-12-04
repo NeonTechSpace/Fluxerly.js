@@ -1,6 +1,12 @@
 // Verified, runnable SDK presets executed on the real @neontechspace/fluxerly + createTestBot runtime
 import type { SandboxMode } from "../playground-runtime/protocol"
 
+export interface PlaygroundQuickPrompt {
+    readonly message: string
+    readonly hint: string
+    readonly fault?: "429" | "403"
+}
+
 export interface PlaygroundPreset {
     readonly id: string
     readonly label: string
@@ -8,6 +14,7 @@ export interface PlaygroundPreset {
     readonly mode: SandboxMode
     readonly filename: string
     readonly quickMessages: readonly string[]
+    readonly quickPrompts: readonly PlaygroundQuickPrompt[]
     readonly code: string
 }
 
@@ -15,10 +22,16 @@ export const playgroundPresets: readonly PlaygroundPreset[] = [
     {
         id: "commands",
         label: "Commands",
-        guide: 'Send !ping or !ban oops below, then edit "Pong!" in bot.ts to watch it update live',
+        guide: "Pick a command to run live on the in-memory Fluxer gateway",
         mode: "default",
         filename: "bot.ts",
         quickMessages: ["!ping", "!ban <@42> 7 spam", "!ban oops", "!help"],
+        quickPrompts: [
+            { message: "!ping", hint: "Reply with a live Fluxer embed" },
+            { message: "!ban <@42> 7 spam", hint: "Parse typed user mention, days and reason" },
+            { message: "!ban oops", hint: "See typed argument validation catch bad input" },
+            { message: "!help", hint: "List every registered command automatically" },
+        ],
         code: `import { builders, colors, commands, defineBot } from "@neontechspace/fluxerly"
 
 export default defineBot({
@@ -70,10 +83,19 @@ export default defineBot({
     {
         id: "results",
         label: "Results",
-        guide: "Click 403, send !announce, then open Logs to see Fluxerly return a typed Result with a hint instead of crashing",
+        guide: "See Fluxerly return typed Result errors with recovery hints instead of crashing",
         mode: "default",
         filename: "results.ts",
         quickMessages: ["!announce Live on Fluxer", "!check"],
+        quickPrompts: [
+            {
+                message: "!announce Live on Fluxer",
+                fault: "403",
+                hint: "Inject HTTP 403 and inspect the typed Result in Logs",
+            },
+            { message: "!announce Live on Fluxer", hint: "Deliver a clean reply and log its message ID" },
+            { message: "!check", hint: "Trigger a typed 404 on an unknown channel fetch" },
+        ],
         code: `import { defineBot, describeError, errors } from "@neontechspace/fluxerly"
 
 // Click 403 in the channel bar, then send !announce
@@ -118,10 +140,18 @@ export default defineBot({
     {
         id: "resilience",
         label: "429 & Resume",
-        guide: "Click 429, send !ping to watch auto-retry, then send !status to see the counter increase",
+        guide: "Inject a 429 rate limit or drop the WebSocket to watch automatic recovery",
         mode: "default",
         filename: "resilience.ts",
         quickMessages: ["!ping", "!status"],
+        quickPrompts: [
+            {
+                message: "!ping",
+                fault: "429",
+                hint: "Inject HTTP 429 and watch Fluxerly wait and auto-retry",
+            },
+            { message: "!status", hint: "Inspect live retry, rate-limit and resume counters" },
+        ],
         code: `import { builders, colors, defineBot } from "@neontechspace/fluxerly"
 
 // Click 429 then !ping, then !status to see live recovery counters
@@ -158,10 +188,17 @@ export default defineBot({
     {
         id: "embeds",
         label: "Builders",
-        guide: "Send !release below, then tweak the color hex or fields in embeds.ts to preview live",
+        guide: "Preview validated embeds, relative timestamps and safe user mentions",
         mode: "default",
         filename: "embeds.ts",
         quickMessages: ['!release 1004.0.0 "Zero-backend browser sandbox"', "!mention <@42>"],
+        quickPrompts: [
+            {
+                message: '!release 1004.0.0 "Zero-backend browser sandbox"',
+                hint: "Render a structured EmbedBuilder release card",
+            },
+            { message: "!mention <@42>", hint: "Parse and re-format a typed user mention safely" },
+        ],
         code: `import { builders, colors, commands, defineBot, format, TimestampStyles } from "@neontechspace/fluxerly"
 
 export default defineBot({
@@ -203,10 +240,15 @@ export default defineBot({
     {
         id: "effect",
         label: "Effect 4",
-        guide: "Send !ping, or click 403, send !ping, and open Logs to watch Effect.catch handle the typed error",
+        guide: "Run the same Fluxerly runtime on Effect 4 with typed error channels",
         mode: "effect",
         filename: "bot-effect.ts",
         quickMessages: ["!ping", '!echo "Hello Effect 4"'],
+        quickPrompts: [
+            { message: "!ping", fault: "403", hint: "Inject HTTP 403 and watch Effect.catch handle it" },
+            { message: "!ping", hint: "Run an Effect.gen handler and send an embed" },
+            { message: '!echo "Hello Effect 4"', hint: "Echo quoted text through an Effect command" },
+        ],
         code: `import { Effect } from "effect"
 import { builders, colors, commands, defineBot, describeError } from "@neontechspace/fluxerly/effect"
 
@@ -249,10 +291,16 @@ export default defineBot({
     {
         id: "guards",
         label: "Guards & Roles",
-        guide: "Switch between Owner, Moderator, Member and DM below, then send !owner, !mod, !secret or !shout twice to test guards and cooldowns",
+        guide: "Test role permissions, DM scopes and per-user cooldowns across personas",
         mode: "default",
         filename: "guards.ts",
         quickMessages: ["!mod", "!owner", "!secret", "!shout Hello"],
+        quickPrompts: [
+            { message: "!mod", hint: "Verify ManageMessages permission in a community" },
+            { message: "!owner", hint: "Allow only the community owner (switch persona below)" },
+            { message: "!secret", hint: "Allow DMs only (try switching to As: DM below)" },
+            { message: "!shout Hello", hint: "Send twice to trigger the 10-second user cooldown" },
+        ],
         code: `import { builders, colors, defineBot, guards } from "@neontechspace/fluxerly"
 
 // Switch personas in the bottom-right menu (Owner, Moderator, Member, DM) to test each guard live
@@ -313,10 +361,14 @@ export default defineBot({
     {
         id: "collectors",
         label: "Confirm & Pages",
-        guide: "Send !deploy and click the checkmark or cross reaction, or send !guide and turn pages with the arrows",
+        guide: "Confirm actions and turn embed pages in place with clickable reactions",
         mode: "default",
         filename: "collectors.ts",
         quickMessages: ["!deploy", "!guide"],
+        quickPrompts: [
+            { message: "!deploy", hint: "Send a confirmation prompt with clickable reactions" },
+            { message: "!guide", hint: "Browse a 3-page interactive embed with arrow reactions" },
+        ],
         code: `import { builders, colors, defineBot } from "@neontechspace/fluxerly"
 
 // Click the reaction pills below a bot message to confirm an action or turn pages in place

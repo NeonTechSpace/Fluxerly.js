@@ -4,7 +4,7 @@ import { chunkScreens, frames, screenPixelArea, watchLine } from "./runtime.mjs"
 // Hides decorative backdrop layers and removes software blur passes so SwiftShader compositing never drags frame rate down.
 // Keeps layout, scroll-following, signal line, stations, beads and figure.companion animations completely intact
 const scrollBackdropCss =
-    ".nebula,.rays,.motes,.field,.near,.far,.panel-light{display:none!important}.thread-glow{filter:none!important}.bead{box-shadow:none!important}*{backdrop-filter:none!important}.home-waves,.motion-strip{animation-play-state:paused!important}"
+    ".ocean-water,.field,.near,.far,.panel-light{display:none!important}.thread-glow{filter:none!important}.bead{box-shadow:none!important}*{backdrop-filter:none!important}.home-waves,.motion-strip{animation-play-state:paused!important}"
 // In questions, also pauses companion sway/float animations and decorative ripple (without changing layout boxes or height glides)
 const questionsBackdropCss = `${scrollBackdropCss}.companion,.companion *{animation-play-state:paused!important}.companion img{filter:none!important}.item[open] summary::after{animation:none!important}`
 
@@ -498,6 +498,60 @@ export function registerHomeParts(ctx) {
                                 }
                             }
                         }
+                        // On wide Home screens, verify faded Hero controls drop out of hit-testing and focus while keeping h1 accessible
+                        if (
+                            document.querySelector("[data-hero]") &&
+                            window.matchMedia("(min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5)")
+                                .matches &&
+                            CSS.supports("animation-timeline", "scroll()")
+                        ) {
+                            if (innerHeight >= 1300) {
+                                window.scrollTo(0, Math.round(innerHeight * 0.25))
+                                await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                                const copyEarly = document.querySelector("[data-hero] .stage > .copy")
+                                if (copyEarly && Number(getComputedStyle(copyEarly).opacity) < 0.95) {
+                                    list.add(
+                                        `hero .copy faded too early on tall screen at 25% scroll (opacity=${getComputedStyle(copyEarly).opacity})`,
+                                    )
+                                }
+                            }
+                            window.scrollTo(0, Math.round(innerHeight * 0.52))
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                            const h1 = document.querySelector("#hero-title")
+                            if (h1 && getComputedStyle(h1).visibility !== "visible") {
+                                list.add(`hero h1 hidden from accessibility tree after scroll (visibility=${getComputedStyle(h1).visibility})`)
+                            }
+                            const copyEl = document.querySelector("[data-hero] .stage > .copy")
+                            if (copyEl && getComputedStyle(copyEl).pointerEvents !== "none") {
+                                list.add(`faded hero .copy still accepts pointer events after scroll`)
+                            }
+                            for (const el of [
+                                ...document.querySelectorAll("[data-hero] .stage > .copy :is(a, button)"),
+                                document.querySelector("[data-hero] [data-waterline]"),
+                            ]) {
+                                if (!el) continue
+                                const cs = getComputedStyle(el)
+                                if (cs.visibility !== "hidden" || cs.pointerEvents !== "none") {
+                                    list.add(
+                                        `faded hero control still interactive after scroll (${el.tagName} visibility=${cs.visibility}, pointer-events=${cs.pointerEvents})`,
+                                    )
+                                }
+                            }
+                            window.scrollTo(0, 0)
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                            for (const el of [
+                                ...document.querySelectorAll("[data-hero] .stage > .copy :is(a, button)"),
+                                document.querySelector("[data-hero] [data-waterline]"),
+                            ]) {
+                                if (!el) continue
+                                const cs = getComputedStyle(el)
+                                if (cs.visibility !== "visible" || cs.pointerEvents === "none") {
+                                    list.add(
+                                        `hero control failed to restore visibility at top (${el.tagName} visibility=${cs.visibility}, pointer-events=${cs.pointerEvents})`,
+                                    )
+                                }
+                            }
+                        }
                         return [...list]
                     })
                     for (const problem of problems) report(problem, `${screen.name} ${route}`)
@@ -519,7 +573,6 @@ export function registerHomeParts(ctx) {
                 await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                 // Wake Night.astro's deferred build immediately instead of waiting 1500 ms for its fallback timer
                 await page.evaluate(() => window.dispatchEvent(new Event("scroll")))
-                await page.addStyleTag({ content: questionsBackdropCss })
                 await page.evaluate(() => document.fonts.ready.then(() => {}))
                 await page.waitForFunction(
                     () => !document.querySelector("astro-island[ssr]:not([client=visible])"),
@@ -527,6 +580,99 @@ export function registerHomeParts(ctx) {
                     { timeout: 30000 },
                 )
                 await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
+                // Regression guard against FAQ open/close lag: pointer parallax must never write inherited
+                // --cam-x/--cam-y onto [data-night] (which invalidates ~1,800 elements per frame), and full-page
+                // backdrop/starfield/thread layers must stay pinned during the 360 ms glide instead of resizing
+                // and re-rasterizing every frame, then re-sync cleanly once settled
+                if (size.width >= 1280 && !size.touch) {
+                    const summaryBox = await page.evaluate(() => {
+                        const first = document.querySelector("#questions details.item summary")
+                        first?.scrollIntoView({ block: "center", behavior: "instant" })
+                        const rect = first?.getBoundingClientRect()
+                        return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null
+                    })
+                    if (summaryBox) {
+                        await page.mouse.move(summaryBox.x + 80, summaryBox.y - 40, { steps: 4 })
+                        await frames(page, 3)
+                        const perfGuard = await page.evaluate(async () => {
+                            const night = document.querySelector("[data-night]")
+                            const first = document.querySelector("#questions details.item")
+                            const summary = first?.querySelector("summary")
+                            if (!(night instanceof HTMLElement) || !(first instanceof HTMLDetailsElement) || !(summary instanceof HTMLElement)) {
+                                return null
+                            }
+                            const rootCamMutated =
+                                night.style.getPropertyValue("--cam-x") !== "" ||
+                                night.style.getPropertyValue("--cam-y") !== ""
+                            const fieldFar = night.querySelector(":scope > .field-far")
+                            const directCamActive = fieldFar instanceof HTMLElement && fieldFar.style.translate !== ""
+                            const heights = () => ({
+                                night: night.getBoundingClientRect().height,
+                                backdrop: night.querySelector("[data-night-backdrop]")?.getBoundingClientRect().height ?? 0,
+                                fieldFar: fieldFar?.getBoundingClientRect().height ?? 0,
+                                fieldNear: night.querySelector(":scope > .field-near")?.getBoundingClientRect().height ?? 0,
+                                threadReveal: night.querySelector("[data-thread-reveal]")?.getBoundingClientRect().height ?? 0,
+                                threadStations: night.querySelector("[data-thread-stations]")?.getBoundingClientRect().height ?? 0,
+                            })
+                            const before = heights()
+                            summary.click()
+                            // Sample mid-glide (~120 ms into the 360 ms height transition)
+                            await new Promise((done) => window.setTimeout(done, 120))
+                            const mid = heights()
+                            const maxLayerDriftMidGlide = Math.max(
+                                Math.abs(mid.backdrop - before.backdrop),
+                                Math.abs(mid.fieldFar - before.fieldFar),
+                                Math.abs(mid.fieldNear - before.fieldNear),
+                                Math.abs(mid.threadReveal - before.threadReveal),
+                                Math.abs(mid.threadStations - before.threadStations),
+                            )
+                            // Wait for the 360 ms height glide plus the 460 ms post-settle rebuild to complete
+                            await new Promise((done) => window.setTimeout(done, 1150))
+                            for (let tries = 0; window.lineDue && tries < 180; tries++) {
+                                await new Promise((done) => requestAnimationFrame(done))
+                            }
+                            const settledOpen = heights()
+                            const backdropGapAfterSettle = Math.abs(settledOpen.backdrop - settledOpen.night)
+                            const stationsGapAfterSettle = Math.abs(settledOpen.threadStations - settledOpen.night)
+                            // Close back cleanly before the remaining questions sweep runs
+                            summary.click()
+                            await new Promise((done) => window.setTimeout(done, 1150))
+                            for (let tries = 0; window.lineDue && tries < 180; tries++) {
+                                await new Promise((done) => requestAnimationFrame(done))
+                            }
+                            return {
+                                rootCamMutated,
+                                directCamActive,
+                                maxLayerDriftMidGlide,
+                                backdropGapAfterSettle,
+                                stationsGapAfterSettle,
+                            }
+                        })
+                        if (perfGuard) {
+                            if (perfGuard.rootCamMutated)
+                                report(
+                                    "pointer parallax wrote --cam-x/--cam-y onto [data-night], invalidating the whole subtree every frame",
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (!perfGuard.directCamActive)
+                                report(
+                                    "2.5D pointer parallax did not move .field-far directly on desktop pointermove",
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (perfGuard.maxLayerDriftMidGlide > 2)
+                                report(
+                                    `full-page night layers resized by ${Math.round(perfGuard.maxLayerDriftMidGlide)} px mid-FAQ glide`,
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (perfGuard.backdropGapAfterSettle > 3 || perfGuard.stationsGapAfterSettle > 3)
+                                report(
+                                    `pinned night layers did not re-sync after FAQ settled (backdrop gap ${Math.round(perfGuard.backdropGapAfterSettle)} px, stations gap ${Math.round(perfGuard.stationsGapAfterSettle)} px)`,
+                                    `${size.width}x${size.height}`,
+                                )
+                        }
+                    }
+                }
+                await page.addStyleTag({ content: questionsBackdropCss })
                 const result = await page.evaluate(async () => {
                     const list = document.querySelector("#questions .list")
                     const items = [...list.querySelectorAll("details.item")]
@@ -717,6 +863,24 @@ export function registerHomeParts(ctx) {
                                     getComputedStyle(document.querySelector(selector)).transitionDuration !== "0s",
                             )
                         })
+                        // Still mode freezes Night's near field, hides ocean rays and keeps .ocean-water paused at y = 0
+                        const stillOceanIssues = await page.evaluate(() => {
+                            const issues = []
+                            const near = document.querySelector("[data-night] > .field-near")
+                            if (near && getComputedStyle(near).animationName !== "none") {
+                                issues.push(`field-near still animates in Still (${getComputedStyle(near).animationName})`)
+                            }
+                            const rays = document.querySelector("[data-night] .ocean-rays")
+                            if (rays && Number(getComputedStyle(rays).opacity) > 0.01) {
+                                issues.push(`ocean-rays visible in Still (opacity=${getComputedStyle(rays).opacity})`)
+                            }
+                            const water = document.querySelector("[data-ocean-water]")
+                            if (water && water.hasAttribute("data-on")) {
+                                issues.push("ocean-water activated at scrollY = 0 on Hero")
+                            }
+                            return issues
+                        })
+                        for (const issue of stillOceanIssues) report(issue, "sky")
                         for (const selector of fades) report(`${selector} still fades with time stopped`, "sky")
                     } finally {
                         await context.close()

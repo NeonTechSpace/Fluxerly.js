@@ -139,7 +139,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         animation: companion-float 6.5s ease-in-out infinite paused;
     }
 
-    .companion[data-seen]:not(.resting) .float {
+    :global(html:not([data-still])) .companion[data-seen]:not(.resting) .float {
         animation-play-state: running;
     }
 
@@ -179,19 +179,12 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         object-fit: fill;
     }
 
+    /* Once live parts are mounted, keep them frozen in place in Still instead of hard-swapping back to .whole */
     .companion[data-live] .parts {
         visibility: visible;
     }
 
     .companion[data-live] .whole {
-        visibility: hidden;
-    }
-
-    :global(html[data-still]) .companion .whole {
-        visibility: visible;
-    }
-
-    :global(html[data-still]) .companion .parts {
         visibility: hidden;
     }
 
@@ -205,7 +198,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         animation-play-state: paused;
     }
 
-    .companion[data-live][data-seen] .part[data-move] {
+    :global(html:not([data-still])) .companion[data-live][data-seen] .part[data-move] {
         animation-play-state: running;
     }
 
@@ -280,9 +273,12 @@ const place = (piece: IconPartSet["pieces"][number]) => {
     @keyframes companion-float {
         0%,
         100% {
-            transform: translateY(0) rotate(-2deg);
+            transform: translateY(0) rotate(0deg);
         }
-        50% {
+        25% {
+            transform: translateY(-4.5px) rotate(-2deg);
+        }
+        75% {
             transform: translateY(-9px) rotate(2deg);
         }
     }
@@ -292,12 +288,6 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         animation: none;
         transition: none;
         transform: none;
-    }
-
-    :global(.night[data-still]) .float,
-    :global(html[data-still]) .float,
-    :global(html[data-still]) .companion[data-live] .part[data-move] {
-        animation: none;
     }
 
     @media (max-width: 899px) {

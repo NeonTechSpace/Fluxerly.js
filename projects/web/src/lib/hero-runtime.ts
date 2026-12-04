@@ -65,7 +65,7 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
     }
     const place = () => {
         const layout = measureHero(hero, parts)
-        const zoom = hero.offsetWidth > 0 ? layout.width / hero.offsetWidth : 1
+        const zoom = parts.stage.offsetWidth > 0 ? layout.width / parts.stage.offsetWidth : 1
         icons.forEach((icon, index) => {
             const spec = specs[index]!
             const shown = !layout.stacked && (spec.fits?.(layout) ?? true)
@@ -77,7 +77,7 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
             icon.style.transform = `translate(${x / zoom}px, ${y / zoom}px) translate(-50%, -50%) rotate(${-spec.tilt[0]}deg)`
         })
     }
-    new ResizeObserver(place).observe(hero)
+    new ResizeObserver(place).observe(parts.stage)
     void document.fonts?.ready.then(place)
     place()
     // On a first visit, switch visible sky icons from lazy to eager as soon as the conductor's picture settles
@@ -108,17 +108,18 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
 const afterPaint = () => new Promise<void>((done) => requestAnimationFrame(() => window.setTimeout(done, 0)))
 
 function watchControlReflections(hero: HTMLElement) {
+    const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
     const wrap = hero.querySelector<HTMLElement>("[data-controls]")
     const horizon = hero.querySelector<HTMLElement>("[data-horizon]")
     if (!wrap || !horizon) return
     const update = () => {
         const gap = horizon.getBoundingClientRect().top - wrap.getBoundingClientRect().bottom
-        const near = gap > 0 && gap <= hero.clientHeight * nearWater
+        const near = gap > 0 && gap <= stage.clientHeight * nearWater
         wrap.dataset.reflect = near ? "on" : "off"
         // The mirrored row starts as far below the waterline as the real row ends above it
         wrap.style.setProperty("--reflect-gap", `${(gap * 2).toFixed(1)}px`)
     }
-    new ResizeObserver(update).observe(hero)
+    new ResizeObserver(update).observe(stage)
     void document.fonts?.ready.then(update)
     update()
 }
@@ -137,18 +138,49 @@ function driveScene(
     takeFrame: () => Promise<typeof import("../scene/hero-frame")> | null,
 ) {
     let scene: HeroScene | null = null
+    let disposingScene: HeroScene | null = null
     let still: HeroFrame | null = null
     let sceneModule: Promise<typeof import("../scene/hero-scene")> | null = null
     let frameModule: Promise<typeof import("../scene/hero-frame")> | null = null
+    let deferObserver: IntersectionObserver | null = null
     let request = 0
+
+    const clearDeferred = () => {
+        deferObserver?.disconnect()
+        deferObserver = null
+    }
+
+    const mountLiveScene = async (ticket: number) => {
+        await pictureReady(hero)
+        if (ticket !== request) return
+        sceneModule ??= takeScene() ?? import("../scene/hero-scene")
+        try {
+            const module = await sceneModule
+            if (ticket !== request) return
+            // Keep the captured Still frame visible underneath while replacing the resize observer with the live scene
+            still?.dispose()
+            still = null
+            // Immediately finalize any fading previous scene so rapid toggles never overlap two live WebGL canvases
+            disposingScene?.dispose(true)
+            disposingScene = null
+            scene = module.createHeroScene(hero)
+        } catch {
+            sceneModule = null
+        }
+    }
 
     const apply = async (mode: Experience) => {
         const ticket = ++request
+        clearDeferred()
         hero.dataset.experience = mode
         if (mode === "still") {
             // A live scene leaves its rest frame behind as it fades out
-            scene?.dispose()
-            scene = null
+            if (scene) {
+                disposingScene?.dispose(true)
+                disposingScene = scene
+                scene.dispose(false)
+                scene = null
+            }
             if (still) return
             await pictureReady(hero)
             if (ticket !== request) return
@@ -163,20 +195,29 @@ function driveScene(
             }
             return
         }
-        // The frame stays under the live canvas, which fades in over it
-        still?.dispose()
-        still = null
         if (scene) return
-        await pictureReady(hero)
-        if (ticket !== request) return
-        sceneModule ??= takeScene() ?? import("../scene/hero-scene")
-        try {
-            const module = await sceneModule
-            if (ticket !== request) return
-            scene = module.createHeroScene(hero)
-        } catch {
-            sceneModule = null
+        // When resuming Motion while scrolled well past the hero, wait until the hero nears the viewport
+        // so compiling Three.js shaders never freezes CSS resume animations on lower sections. Keep the
+        // Still frame listener alive until the live scene actually mounts so resizes off screen stay crisp
+        const heroBox = hero.getBoundingClientRect()
+        if (heroBox.bottom < -120 && typeof IntersectionObserver !== "undefined") {
+            deferObserver = new IntersectionObserver(
+                (entries) => {
+                    if (ticket !== request) {
+                        clearDeferred()
+                        return
+                    }
+                    if (entries.some((entry) => entry.isIntersecting)) {
+                        clearDeferred()
+                        void mountLiveScene(ticket)
+                    }
+                },
+                { rootMargin: "240px 0px" },
+            )
+            deferObserver.observe(hero)
+            return
         }
+        await mountLiveScene(ticket)
     }
 
     void apply(getExperience())

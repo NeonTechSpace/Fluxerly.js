@@ -74,7 +74,10 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         let lastY = window.scrollY
         let travel = 0
         let hidden = false
+        let attached = false
         let frame = 0
+        // CSS pixels needed to clear the 76px header plus its 28px backdrop fade completely off-screen
+        const offscreenPx = 110
 
         // At the very top of the page the header always shows
         const inTopArea = (y: number) => y <= threshold
@@ -82,11 +85,22 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         // button doesn't
         const isHeld = () => header.querySelector(':focus-visible, [aria-expanded="true"]') !== null
 
+        const setAttached = (on: boolean, initialY?: number) => {
+            if (on === attached) return
+            attached = on
+            header.toggleAttribute("data-hero-attached", on)
+            if (on) {
+                if (initialY !== undefined) header.style.transform = `translate3d(0, ${(-Math.min(offscreenPx, Math.max(0, initialY))).toFixed(2)}px, 0)`
+            } else {
+                header.style.transform = ""
+            }
+        }
+
         // Drawn from the position already read, so the attributes are written without reading the page's layout
         // back in between
-        const render = (y: number) => {
+        const render = (y: number, gliding = false) => {
             header.toggleAttribute("data-hidden", hidden)
-            header.toggleAttribute("data-over-content", y > 8)
+            header.toggleAttribute("data-over-content", !gliding && !attached && y > 8)
         }
 
         const update = () => {
@@ -94,19 +108,54 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             const y = window.scrollY
             const delta = y - lastY
             lastY = y
-            if (inTopArea(y) || isHeld()) {
+            const glideDir = document.documentElement.dataset.heroGliding ?? ""
+            const gliding = glideDir.length > 0
+            if (isHeld()) {
+                setAttached(false)
                 hidden = false
                 travel = 0
-            } else if (delta !== 0) {
-                travel = Math.sign(delta) === Math.sign(travel) ? travel + delta : delta
-                if (travel > threshold) hidden = true
-                else if (travel < -threshold) hidden = false
+            } else if (glideDir === "down") {
+                // Ride the transparent header up off the top edge 1:1 with the Hero sky, then park it
+                // as data-hidden once completely off-screen so it leaves the Tab order below the fold
+                if (y < offscreenPx * 1.6 && (!hidden || attached)) {
+                    setAttached(true, y)
+                    hidden = false
+                } else {
+                    setAttached(false)
+                    hidden = true
+                }
+                travel = 0
+            } else if (glideDir === "up") {
+                // Pre-attach the transparent header off-screen while already hidden so it is ready on the
+                // GPU long before the top arrives and scrolls right back into view locked 1:1 to the Hero sky
+                if (attached) {
+                    hidden = false
+                } else if (hidden || y <= offscreenPx * 1.6) {
+                    setAttached(true, Math.max(y, offscreenPx))
+                    hidden = false
+                } else {
+                    // Entering from deeper down the page with a visible sticky bar: tuck it away first
+                    hidden = true
+                }
+                travel = 0
+            } else {
+                setAttached(false)
+                if (inTopArea(y)) {
+                    hidden = false
+                    travel = 0
+                } else if (delta !== 0) {
+                    travel = Math.sign(delta) === Math.sign(travel) ? travel + delta : delta
+                    if (travel > threshold) hidden = true
+                    else if (travel < -threshold) hidden = false
+                }
             }
-            render(y)
+            render(y, gliding)
         }
 
         const show = () => {
-            if (!isHeld() || !hidden) return
+            if (!isHeld()) return
+            setAttached(false)
+            if (!hidden) return
             hidden = false
             travel = 0
             render(lastY)
@@ -119,6 +168,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             },
             { passive: true },
         )
+        window.addEventListener("fluxerly:hero-glide", update)
         header.addEventListener("focusin", show)
         new MutationObserver(show).observe(header, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] })
 
@@ -176,6 +226,18 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         opacity: 1;
     }
 
+    /* Locked 1:1 to the top of the Hero sky during dive/resurface glides: already awake off-screen,
+       so scrolling back up never fires a late visibility wakeup or slide-down transition */
+    .site-header[data-hero-attached] {
+        transition: none;
+        will-change: transform;
+    }
+
+    .site-header[data-hero-attached]::before {
+        opacity: 0;
+        transition: none;
+    }
+
     .site-header[data-instant],
     .site-header[data-instant]::before {
         transition: none;
@@ -227,9 +289,13 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         overflow: visible;
     }
 
-    :global(html:not([data-still])) .home-waves {
-        animation: home-roll 3s linear infinite;
+    .home-waves {
+        animation: home-roll 3s linear infinite paused;
         will-change: transform;
+    }
+
+    :global(html:not([data-still])) .home-waves {
+        animation-play-state: running;
     }
 
     /* Lit like the signal line, a soft halo in its own light */
@@ -266,9 +332,9 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         opacity: 1;
     }
 
-    /* In Still the waves rest */
+    /* In Still the waves pause cleanly in place */
     .site-header[data-instant] .home-waves {
-        animation: none;
+        animation-play-state: paused;
     }
 
     .site-header[data-instant] .home-mark {

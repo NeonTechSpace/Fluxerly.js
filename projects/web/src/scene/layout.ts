@@ -1,6 +1,7 @@
 // Reads the hero composition from the DOM. CSS owns the layout, the scene follows it.
 
 export interface HeroParts {
+    stage: HTMLElement
     horizon: HTMLElement
     conductorSlot: HTMLElement
     conductorReflection: HTMLElement
@@ -38,12 +39,13 @@ export const stackedQuery = "(max-width: 899px), (max-height: 480px), (max-aspec
 export const uprightPhoneQuery = "(max-width: 599px) and (orientation: portrait)"
 
 export function findHeroParts(hero: HTMLElement): HeroParts | null {
+    const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
     const horizon = hero.querySelector<HTMLElement>("[data-horizon]")
     const conductorSlot = hero.querySelector<HTMLElement>("[data-conductor-slot]")
     const conductorReflection = hero.querySelector<HTMLElement>("[data-conductor-reflection]")
     if (!horizon || !conductorSlot || !conductorReflection) return null
     const text = [...hero.querySelectorAll<HTMLElement>("[data-hero-text], [data-controls] > :first-child, [data-slab]")]
-    return { horizon, conductorSlot, conductorReflection, text }
+    return { stage, horizon, conductorSlot, conductorReflection, text }
 }
 
 // The ink of an element: the union of its line boxes and child boxes
@@ -55,7 +57,7 @@ function inkBox(element: HTMLElement) {
 }
 
 export function measureHero(hero: HTMLElement, parts: HeroParts): HeroLayout {
-    const box = hero.getBoundingClientRect()
+    const box = parts.stage.getBoundingClientRect()
     const slot = parts.conductorSlot.getBoundingClientRect()
     const reflection = parts.conductorReflection.getBoundingClientRect()
     const horizon = parts.horizon.getBoundingClientRect().top - box.top
@@ -71,19 +73,51 @@ export function measureHero(hero: HTMLElement, parts: HeroParts): HeroLayout {
     let gap = (reflection.top - box.top - bottom) / 2
     if (!(reflection.height > 0) || !(gap > 0)) gap = Math.max(box.height * 0.024, horizon + box.height * 0.03 - bottom)
 
+    // Strip any active scroll-timeline translate or live lift transform on .copy so mid-dive resizes keep rest companion anchors
+    const copy = hero.querySelector<HTMLElement>(".stage > .copy")
+    let copyShiftY = 0
+    if (copy) {
+        const style = getComputedStyle(copy)
+        const zoom = parts.stage.offsetWidth > 0 ? box.width / parts.stage.offsetWidth : 1
+        const rawTranslate = style.translate
+        if (rawTranslate && rawTranslate !== "none") {
+            const partsY = rawTranslate.trim().split(/\s+/)
+            const parsedY = parseFloat(partsY[1] ?? "0")
+            if (Number.isFinite(parsedY)) copyShiftY += parsedY * zoom
+        }
+        const rawTransform = style.transform
+        if (rawTransform && rawTransform !== "none") {
+            let transformY = 0
+            if (rawTransform.startsWith("matrix3d(")) {
+                transformY = parseFloat(rawTransform.slice(9, -1).split(",")[13] ?? "0")
+            } else if (rawTransform.startsWith("matrix(")) {
+                transformY = parseFloat(rawTransform.slice(7, -1).split(",")[5] ?? "0")
+            }
+            if (Number.isFinite(transformY)) copyShiftY += transformY * zoom
+        }
+    }
+
     const text: Box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
     for (const element of parts.text) {
         const ink = inkBox(element)
         if (!(ink.width > 0)) continue
+        const shift = copy?.contains(element) ? copyShiftY : 0
         text.left = Math.min(text.left, ink.left - box.left)
-        text.top = Math.min(text.top, ink.top - box.top)
+        text.top = Math.min(text.top, ink.top - box.top - shift)
         text.right = Math.max(text.right, ink.right - box.left)
-        text.bottom = Math.max(text.bottom, ink.bottom - box.top)
+        text.bottom = Math.max(text.bottom, ink.bottom - box.top - shift)
     }
     if (!(text.right > text.left)) Object.assign(text, { left: 0, top: horizon, right: 0, bottom: horizon })
 
     const titleInk = hero.querySelector<HTMLElement>(".wordmark")?.getBoundingClientRect()
-    const title: Box = titleInk ? { left: titleInk.left - box.left, top: titleInk.top - box.top, right: titleInk.right - box.left, bottom: titleInk.bottom - box.top } : text
+    const title: Box = titleInk
+        ? {
+              left: titleInk.left - box.left,
+              top: titleInk.top - box.top - copyShiftY,
+              right: titleInk.right - box.left,
+              bottom: titleInk.bottom - box.top - copyShiftY,
+          }
+        : text
 
     return {
         width: box.width,

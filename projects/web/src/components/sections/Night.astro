@@ -10,6 +10,29 @@ interface Props {
 }
 
 const { stops } = Astro.props
+
+// Signature Fluxerly faceted crystal bubbles rising slowly in the free outer ocean margins on wide screens,
+// reusing #crystal-cyan / #crystal-violet / #crystal-gold from FooterSeaFloor's <CrystalDefs />
+const oceanBubbles = [
+    { side: "left", at: 2.2, size: 22, rise: 34, wait: -7, sway: 16, turn: 64, tone: "cyan" },
+    { side: "left", at: 5.4, size: 15, rise: 28, wait: -19, sway: -14, turn: -58, tone: "violet" },
+    { side: "left", at: 3.6, size: 26, rise: 40, wait: -29, sway: 18, turn: 76, tone: "gold" },
+    { side: "left", at: 6.4, size: 13, rise: 25, wait: -13, sway: -12, turn: -48, tone: "cyan" },
+    { side: "right", at: 6.0, size: 24, rise: 37, wait: -11, sway: -16, turn: -70, tone: "cyan" },
+    { side: "right", at: 8.6, size: 16, rise: 30, wait: -24, sway: 14, turn: 54, tone: "violet" },
+    { side: "right", at: 5.2, size: 19, rise: 33, wait: -4, sway: -13, turn: -62, tone: "gold" },
+    { side: "right", at: 7.4, size: 14, rise: 26, wait: -17, sway: 15, turn: 46, tone: "cyan" },
+] as const
+
+// Six whisper-soft suspended underwater plankton specks (pure radial-gradient, zero box-shadow)
+const oceanPlankton = [
+    { x: 9, d: 34, w: -8, s: 4, sway: 26 },
+    { x: 26, d: 42, w: -21, s: 3.5, sway: -22 },
+    { x: 48, d: 38, w: -14, s: 3, sway: 24 },
+    { x: 67, d: 46, w: -29, s: 4.5, sway: -26 },
+    { x: 82, d: 36, w: -5, s: 3.5, sway: 20 },
+    { x: 92, d: 40, w: -18, s: 3, sway: -18 },
+] as const
 ---
 
 <div class="night" data-night>
@@ -18,21 +41,40 @@ const { stops } = Astro.props
     <script is:inline>
         if (document.documentElement.hasAttribute("data-still")) document.currentScript.parentElement.setAttribute("data-still", "")
     </script>
-    <!-- Stars at two depths, the farthest things in space. The scroll moves them least, the far ones least of all.
-         The bodies of the conductor's universe sit in the sections, far behind them, and the near plane passes in
-         front of the margins, so space has depth all the way down -->
+    <div class="night-backdrop" aria-hidden="true" data-night-backdrop></div>
+    <!-- Single lightweight viewport-sticky ocean detail layer: 6 tiny suspended marine plankton specks and
+         8 faceted crystal bubbles in wide outer margins. Surface light shafts are painted statically in
+         .night-backdrop so scrolling and FAQ toggles never composite 4 rotating full-viewport ray layers.
+         Keeps the .rays class so sweep's layout check exempts outer decorative boxes -->
+    <div class="ocean-water rays" aria-hidden="true" data-ocean-water>
+        <div class="ocean-plankton">
+            {oceanPlankton.map((speck) => <span class="plankton" style={`--x: ${speck.x}%; --d: ${speck.d}s; --w: ${speck.w}s; --s: ${speck.s}px; --sway: ${speck.sway}px`} />)}
+        </div>
+        <div class="ocean-bubbles">
+            {
+                oceanBubbles.map((bubble) => (
+                    <span
+                        class="ocean-bubble"
+                        data-bubble={bubble.tone}
+                        data-side={bubble.side}
+                        style={`--at: ${bubble.at}%; --size: ${bubble.size}px; --rise-for: ${bubble.rise}s; --wait: ${bubble.wait}s; --sway: ${bubble.sway}px; --turn: ${bubble.turn}deg`}
+                    >
+                        <svg viewBox="0 0 40 40" focusable="false">
+                            <use href={`#crystal-${bubble.tone}`} />
+                        </svg>
+                    </span>
+                ))
+            }
+        </div>
+    </div>
+    <!-- Suspended aquatic marine snow at two parallax depths (GPU scroll timeline, 0ms JS) -->
     <div class="field field-far" aria-hidden="true"></div>
     <div class="field field-near" aria-hidden="true"></div>
+    <!-- Static 300px top feather in exact shallow-ocean color so Hero's bottom edge meets Night with zero seam -->
+    <div class="night-surface-blend" aria-hidden="true"></div>
     <Near seeds={11} />
-    <!-- Nebula light near the horizon, slowly breathing, under the first sections -->
-    <div class="nebula" aria-hidden="true"><div class="nebula-light"></div></div>
-    <div class="rays" aria-hidden="true"><div class="rays-light"></div></div>
     <!-- The reader's light. Its frame moves with the scroll, so the light stays under a resting pointer -->
     <div class="torch-frame" aria-hidden="true"><div class="torch" data-torch></div></div>
-    <!-- Stardust drifting up through the dark, space's own slow life -->
-    <div class="motes" aria-hidden="true">
-        {Array.from({ length: 14 }, (_, i) => <span class="mote" style={`--x: ${(7 + i * 6.6 + (i % 3) * 2.1) % 96}%; --d: ${34 + (i * 7) % 23}s; --w: ${-(i * 13) % 34}s; --s: ${2 + (i % 4) * 0.8}px; --sway: ${(i % 2 ? 1 : -1) * (18 + (i % 5) * 9)}px`} />)}
-    </div>
     <!-- The thread. Script draws it through the stations. As the reader descends, the scroll opens its window
          further down the line, so it lengthens in step with the page -->
     <div class="thread-reveal" aria-hidden="true" data-thread-reveal>
@@ -40,12 +82,14 @@ const { stops } = Astro.props
             <svg class="thread" focusable="false" data-thread>
                 <defs>
                     <linearGradient id="thread-fade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100%">
-                        <stop offset="0" stop-color="#46e3ef" />
-                        <stop offset="0.55" stop-color="#7fb0ff" />
-                        <stop offset="1" stop-color="#a57cff" />
+                        <stop offset="0" stop-color="#46e3ef" stop-opacity="0" />
+                        <stop offset="0.015" stop-color="#46e3ef" stop-opacity="1" />
+                        <stop offset="0.55" stop-color="#7fb0ff" stop-opacity="1" />
+                        <stop offset="1" stop-color="#a57cff" stop-opacity="1" />
                     </linearGradient>
                 </defs>
                 <path class="thread-glow" data-thread-glow d="" />
+                <path class="thread-glow-mid" data-thread-glow-mid d="" />
                 <path class="thread-line" data-thread-line d="" />
             </svg>
             <!-- Messages travelling down the descent, the same beads that ride the hero's ribbon -->
@@ -82,12 +126,8 @@ const { stops } = Astro.props
     const night = document.querySelector<HTMLElement>("[data-night]")
     if (night) {
         const isStill = () => getExperience() === "still"
-        const update = () => night.toggleAttribute("data-still", isStill())
-        update()
-        subscribeExperience(update)
-        night.classList.add("js")
-
         // Content rises into view once, the first time the visitor sees it
+        const riseItems = Array.from(night.querySelectorAll<HTMLElement>("[data-rise]"))
         const seen = new IntersectionObserver(
             (entries) => {
                 for (const entry of entries) {
@@ -99,22 +139,64 @@ const { stops } = Astro.props
             },
             { rootMargin: "0px 0px -8% 0px" },
         )
-        for (const element of night.querySelectorAll("[data-rise]")) seen.observe(element)
+        for (const element of riseItems) seen.observe(element)
 
-        // Pause infinite ambient layers while they are off screen
-        const ambient = new IntersectionObserver(
-            (entries) => {
-                for (const entry of entries) (entry.target as HTMLElement).toggleAttribute("data-on", entry.isIntersecting)
-            },
-            { rootMargin: "200px 0px" },
-        )
-        for (const layer of night.querySelectorAll<HTMLElement>(".rays, .nebula, .motes")) ambient.observe(layer)
+        const revealPassedRise = () => {
+            const limit = window.innerHeight + 48
+            for (const element of riseItems) {
+                if (element.classList.contains("is-in")) continue
+                if (element.getBoundingClientRect().top <= limit) {
+                    element.classList.add("is-in")
+                    seen.unobserve(element)
+                }
+            }
+        }
 
+        const revealFirstReply = () => {
+            if (window.scrollY < 24 && document.documentElement.dataset.heroGliding !== "down") return
+            const first = document.getElementById("first-reply")
+            if (!first) return
+            for (const element of first.querySelectorAll<HTMLElement>("[data-rise]")) {
+                if (element.classList.contains("is-in")) continue
+                element.classList.add("is-in")
+                seen.unobserve(element)
+            }
+            window.removeEventListener("scroll", revealFirstReply)
+            window.removeEventListener("fluxerly:hero-glide", revealFirstReply)
+        }
+        window.addEventListener("scroll", revealFirstReply, { passive: true })
+        window.addEventListener("fluxerly:hero-glide", revealFirstReply)
+
+        const update = () => {
+            const still = isStill()
+            if (!still && night.hasAttribute("data-still")) revealPassedRise()
+            night.toggleAttribute("data-still", still)
+        }
+        update()
+        subscribeExperience(update)
+        night.classList.add("js")
+
+        // Pause the underwater rays and margin bubbles while Night is off screen (-2px bottom margin keeps them paused at scrollY = 0 on Hero)
+        const oceanWater = night.querySelector<HTMLElement>("[data-ocean-water]")
+        if (oceanWater) {
+            new IntersectionObserver(
+                ([entry]) => oceanWater.toggleAttribute("data-on", Boolean(entry?.isIntersecting)),
+                { rootMargin: "-2px 0px" },
+            ).observe(night)
+        }
+
+        const backdrop = night.querySelector<HTMLElement>("[data-night-backdrop]")
+        const fieldFar = night.querySelector<HTMLElement>(":scope > .field-far")
+        const camPlanes = [
+            { element: fieldFar, mx: -8, my: -5 },
+            { element: night.querySelector<HTMLElement>(":scope > .near"), mx: 22, my: 14 },
+        ]
         // The line runs from the npm coin at the horizon through every station to the last one
         const reveal = night.querySelector<HTMLElement>("[data-thread-reveal]")
         const svg = night.querySelector<SVGSVGElement>("[data-thread]")
         const line = night.querySelector<SVGPathElement>("[data-thread-line]")
         const glow = night.querySelector<SVGPathElement>("[data-thread-glow]")
+        const glowMid = night.querySelector<SVGPathElement>("[data-thread-glow-mid]")
         const beadLayer = night.querySelector<HTMLElement>("[data-beads]")
         const stationsSvg = night.querySelector<SVGSVGElement>("[data-thread-stations]")
         const stationsGroup = night.querySelector<SVGGElement>("[data-stations]")
@@ -168,6 +250,11 @@ const { stops } = Astro.props
         // compositor runs in step with the scroll itself. They need only where the night starts, where
         // the reading line sits and where each body of space is anchored, written again when the page or
         // the screen changes size
+        let lastNightTopCss = ""
+        let lastReadingLineCss = ""
+        let lastPinnedHeightCss = ""
+        let lastNightWidth = 0
+
         const measureScroll = () => {
             const box = night.getBoundingClientRect()
             scrollTop = window.scrollY
@@ -175,8 +262,16 @@ const { stops } = Astro.props
             nightLeft = box.left
             zoom = night.offsetWidth > 0 ? box.width / night.offsetWidth : 1
             viewport = window.innerHeight
-            night.style.setProperty("--night-top", `${nightTop.toFixed(1)}px`)
-            night.style.setProperty("--reading-line", `${(viewport * readingLine).toFixed(1)}px`)
+            const nextNightTopCss = `${nightTop.toFixed(1)}px`
+            if (nextNightTopCss !== lastNightTopCss) {
+                night.style.setProperty("--night-top", nextNightTopCss)
+                lastNightTopCss = nextNightTopCss
+            }
+            const nextReadingLineCss = `${(viewport * readingLine).toFixed(1)}px`
+            if (nextReadingLineCss !== lastReadingLineCss) {
+                night.style.setProperty("--reading-line", nextReadingLineCss)
+                lastReadingLineCss = nextReadingLineCss
+            }
             fitPinnedIntros(night)
             anchorDepth(night)
         }
@@ -204,6 +299,15 @@ const { stops } = Astro.props
             const box = night.getBoundingClientRect()
             const width = box.width
             const height = box.height
+            const cssHeight = Math.ceil(height / zoom)
+            lastNightWidth = night.offsetWidth
+            const nextPinnedHeightCss = `${cssHeight}px`
+            if (nextPinnedHeightCss !== lastPinnedHeightCss) {
+                lastPinnedHeightCss = nextPinnedHeightCss
+                if (backdrop) backdrop.style.setProperty("--night-backdrop-height", nextPinnedHeightCss)
+                if (reveal) reveal.style.setProperty("--thread-height", nextPinnedHeightCss)
+                stationsSvg.style.setProperty("--thread-height", nextPinnedHeightCss)
+            }
             svg.setAttribute("viewBox", `0 0 ${width} ${height}`)
             stationsSvg.setAttribute("viewBox", `0 0 ${width} ${height}`)
 
@@ -272,6 +376,7 @@ const { stops } = Astro.props
             }
             line.setAttribute("d", d)
             glow.setAttribute("d", d)
+            glowMid?.setAttribute("d", d)
             total = line.getTotalLength()
 
             // The table walks each piece in steps of about two pixels and keeps a point every table step.
@@ -393,6 +498,7 @@ const { stops } = Astro.props
         // Keyframes per bead along its stretch of line, about ten pixels apart
         const beadSteps = 24
         let beadStart: number | null = null
+        let beadPausedAt: number | null = null
         // Each bead with the stretch of the night its animation covers, top and bottom in viewport pixels
         let beads: { element: HTMLElement; animation: Animation; top: number; bottom: number; running: boolean }[] = []
         let lastBeadKey = ""
@@ -448,12 +554,11 @@ const { stops } = Astro.props
         }
 
         // A bead runs while its stretch of line is within a screen of the view, rejoining the shared stream
-        // where it stands now. Elsewhere, and while time stands still, it waits at its first place, so the
-        // page never services animations nobody can see
+        // where it stands now. Pausing into Still freezes beads in place rather than snapping them back to 0
         const runBeads = () => {
             const still = night.hasAttribute("data-still")
-            const viewTop = scrollTop - nightTop - viewport
-            const viewBottom = scrollTop - nightTop + 2 * viewport
+            const viewTop = scrollTop - nightTop - viewport * 0.4
+            const viewBottom = scrollTop - nightTop + viewport * 1.4
             for (const bead of beads) {
                 const run = !still && bead.bottom >= viewTop && bead.top <= viewBottom
                 if (run === bead.running) continue
@@ -462,7 +567,7 @@ const { stops } = Astro.props
                     bead.animation.startTime = beadStart
                 } else {
                     bead.animation.pause()
-                    bead.animation.currentTime = 0
+                    if (!still) bead.animation.currentTime = 0
                 }
             }
         }
@@ -478,9 +583,20 @@ const { stops } = Astro.props
         let logShown: boolean | null = null
         let currentStop: string | null = null
         let ticking = false
+        const clearLightSweeps = () => {
+            for (const section of sections) section.removeAttribute("data-light-sweep")
+        }
+        for (const section of sections) {
+            section.addEventListener("animationend", (event) => {
+                if ((event as AnimationEvent).animationName === "name-catches-light") {
+                    section.removeAttribute("data-light-sweep")
+                }
+            })
+        }
+
         // Runs once per scrolled frame from stored positions only. The line itself, the stars, the reader's
         // light and the companions follow the scroll in CSS, so nothing here moves them
-        const reach = () => {
+        const reach = (allowSweep = true) => {
             ticking = false
             if (!built) return
             const scrollY = scrollTop
@@ -492,8 +608,13 @@ const { stops } = Astro.props
                 if (stationLit[index] === on) return
                 stationLit[index] = on
                 station.classList.toggle("is-lit", on)
-                // The thread reaching a section wakes it: its keepsake glows
-                sections[index]?.toggleAttribute("data-reached", on)
+                // The thread reaching a section wakes it: its keepsake glows, and its heading sweeps once in Motion
+                const section = sections[index]
+                section?.toggleAttribute("data-reached", on)
+                if (section) {
+                    if (on && allowSweep && !still) section.setAttribute("data-light-sweep", "")
+                    else if (!on) section.removeAttribute("data-light-sweep")
+                }
             })
 
             // The course log appears once the hero is gone, and marks the section in view
@@ -552,10 +673,14 @@ const { stops } = Astro.props
         let camWritten = { x: 0, y: 0 }
         let torchOn = false
         let torchFrame = 0
+        const coarsePointer = window.matchMedia("(any-pointer: coarse)")
         const writeCam = (x: number, y: number) => {
             if (Math.abs(x - camWritten.x) < 0.002 && Math.abs(y - camWritten.y) < 0.002) return
-            night.style.setProperty("--cam-x", x.toFixed(3))
-            night.style.setProperty("--cam-y", y.toFixed(3))
+            const zero = (x === 0 && y === 0) || coarsePointer.matches
+            for (const plane of camPlanes) {
+                if (!plane.element) continue
+                plane.element.style.translate = zero ? "" : `${(x * plane.mx).toFixed(2)}px ${(y * plane.my).toFixed(2)}px`
+            }
             camWritten = { x, y }
         }
         const torchStep = () => {
@@ -1021,18 +1146,19 @@ const { stops } = Astro.props
             }
             if (ticking) return
             ticking = true
-            requestAnimationFrame(reach)
+            requestAnimationFrame(() => reach())
         }
         window.addEventListener("scroll", onScroll, { passive: true })
         // After the first build, redraw once the size has settled, because an FAQ answer gliding open
-        // resizes the page on every frame, and the line is costly to lay out
+        // resizes the page on every frame for 360 ms, and the line is costly to lay out
         let sized = false
         const resize = new ResizeObserver(() => {
             if (!sized) {
                 sized = true
                 return
             }
-            scheduleRebuild(120)
+            const widthChanged = Math.abs(night.offsetWidth - lastNightWidth) > 0.5
+            scheduleRebuild(widthChanged ? 120 : 280)
         })
         resize.observe(night)
         // A screen that changes height moves the hero's end and the reading line, without resizing the night
@@ -1052,7 +1178,9 @@ const { stops } = Astro.props
             ensureBuilt()
             const target = document.getElementById(id)
             if (!target) return false
-            const top = target.getBoundingClientRect().top + window.scrollY - parseFloat(getComputedStyle(target).scrollMarginTop)
+            window.dispatchEvent(new Event("fluxerly:jump"))
+            const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0
+            const top = target.getBoundingClientRect().top + window.scrollY - margin * zoom
             window.scrollTo({ top: Math.max(0, Math.round(top)), behavior: isStill() ? "instant" : "smooth" })
             // Focus follows the jump, so the next Tab continues from the section instead of from the link
             const heading = target.querySelector<HTMLElement>(".section-title") ?? target
@@ -1072,9 +1200,13 @@ const { stops } = Astro.props
         document.fonts?.ready.then(() => {
             if (built) scheduleRebuild(0)
         })
-        // Time stopping or starting again changes the beads and the reader's light
+        // Time stopping or starting again changes the beads, the reader's light and the sticky Hero dive runway
         const onTimeChange = () => {
+            const clock = document.timeline.currentTime
+            const prevNightTop = nightTop
+            clearLightSweeps()
             if (night.hasAttribute("data-still")) {
+                if (beadPausedAt === null && clock !== null) beadPausedAt = Number(clock)
                 torchOn = false
                 camTarget = { x: 0, y: 0 }
                 camNow = { x: 0, y: 0 }
@@ -1082,9 +1214,29 @@ const { stops } = Astro.props
                 night.toggleAttribute("data-torch-on", false)
                 clearPanelTilts()
                 wakeLight()
+            } else if (beadPausedAt !== null) {
+                if (beadStart !== null && clock !== null) {
+                    beadStart += Number(clock) - beadPausedAt
+                }
+                beadPausedAt = null
             }
             if (isStill() && !built) ensureBuilt()
-            reach()
+            if (built && prevNightTop > 0) {
+                measureScroll()
+                const deltaTop = nightTop - prevNightTop
+                if (Math.abs(deltaTop) > 4) {
+                    if (window.scrollY >= prevNightTop - viewport * 0.45) {
+                        window.scrollBy({ top: deltaTop, behavior: "instant" })
+                    } else if (isStill() && window.scrollY > 0) {
+                        window.scrollTo({ top: 0, behavior: "instant" })
+                    }
+                    measureScroll()
+                }
+                measureFloats()
+                sectionTops = sections.map((section) => section.getBoundingClientRect().top + window.scrollY)
+                pageHeight = document.documentElement.scrollHeight
+            }
+            reach(false)
             wakeSignal()
         }
         subscribeExperience(onTimeChange)
@@ -1095,10 +1247,11 @@ const { stops } = Astro.props
         if (nearFold) {
             build()
         } else {
+            window.addEventListener("scroll", ensureBuilt, { once: true, passive: true })
             window.addEventListener(
                 "fluxerly:hero-ready",
                 () => {
-                    if (!built) window.setTimeout(ensureBuilt, 500)
+                    if (!built) window.setTimeout(ensureBuilt, 120)
                 },
                 { once: true },
             )
@@ -1122,47 +1275,221 @@ const { stops } = Astro.props
            scrolls inside, moving the sections away from the line's stations, and which keeps the sections' sticky
            intros from following the reader */
         overflow: clip;
-        padding-block: clamp(72px, 6vw, 112px) clamp(96px, 6.6vw, 128px);
-        /* Space starts in the dark the hero's water deepens into, so no edge shows where one ends and the other
-           begins. From there down into open space, one unbroken dark, with a faint violet reach of the nebula and
-           the cyan light at the last station */
-        background:
-            radial-gradient(42vw 520px at 88% 900px, rgb(165 124 255 / 0.06), transparent 70%),
-            radial-gradient(38vw 480px at 8% 46%, rgb(61 112 204 / 0.06), transparent 72%),
-            radial-gradient(46vw 420px at 70% calc(100% - 330px), rgb(70 227 239 / 0.05), transparent 72%),
-            linear-gradient(to bottom, #050820 0, #04061c 30%, var(--color-night) 60%, #03040f 100%);
+        padding-block: clamp(20px, 2vw, 32px) clamp(96px, 6.6vw, 128px);
+        background: #03040f;
     }
 
-    /* Stars and far bodies sit behind the ambient light and the footer's rising sea floor, while section content stays above them */
+    /* Full-page dark midnight ocean matching Fluxerly's original deep palette (#050820 -> #04061c ->
+       var(--color-night) -> #03040f) with bit-exact Hero handoff at y = 0, static moonlit surface
+       shafts near the top and quiet depth accents below (zero per-frame ray compositing) */
+    .night-backdrop {
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 0;
+        width: 100%;
+        height: var(--night-backdrop-height, 100%);
+        pointer-events: none;
+        background:
+            radial-gradient(28vw 720px at 26% 240px, rgb(64 166 208 / 0.055), transparent 72%),
+            radial-gradient(32vw 820px at 62% 200px, rgb(64 166 208 / 0.068), transparent 74%),
+            radial-gradient(42vw 540px at 86% 1200px, rgb(165 124 255 / 0.045), transparent 70%),
+            radial-gradient(40vw 520px at 10% 42%, rgb(46 112 184 / 0.05), transparent 72%),
+            radial-gradient(44vw 560px at 84% 62%, rgb(138 104 236 / 0.045), transparent 72%),
+            radial-gradient(44vw 460px at 70% calc(100% - 340px), rgb(70 227 239 / 0.04), transparent 72%),
+            linear-gradient(
+                to bottom,
+                rgb(4 8 25 / 0) 0px,
+                rgb(4 8 25 / 0) 200px,
+                #04061c 22%,
+                var(--color-night) 56%,
+                #03040f 100%
+            ),
+            linear-gradient(
+                to right,
+                rgb(4 8 25) 0%,
+                rgb(5 9 28) 25%,
+                rgb(6 11 32) 45%,
+                rgb(6 12 34) 62%,
+                rgb(6 11 32) 82%,
+                rgb(5 9 28) 100%
+            );
+    }
+
+    /* Static 300px surface feather matching Hero's exact dark bottom edge over .ocean-water and .field
+       so the Hero -> Night transition stays 100% seamless at every scroll stop */
+    .night-surface-blend {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 1;
+        height: 300px;
+        pointer-events: none;
+        background: linear-gradient(
+            to right,
+            rgb(4 8 25) 0%,
+            rgb(5 9 28) 25%,
+            rgb(6 11 32) 45%,
+            rgb(6 12 34) 62%,
+            rgb(6 11 32) 82%,
+            rgb(5 9 28) 100%
+        );
+        mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.65) 54%, transparent 100%);
+    }
+
+    /* Single viewport-sticky underwater atmosphere layer (modeled on Docs' zero-lag water engine):
+       6 whisper-soft drifting plankton specks and 8 signature Fluxerly crystal bubbles rising in the
+       free outer ocean margins (surface light shafts are baked statically into .night-backdrop). One
+       viewport tall, contain: strict, pure GPU compositor transforms and paused off-screen or in Still */
+    .ocean-water {
+        position: sticky;
+        top: 0;
+        z-index: 0;
+        width: 100%;
+        height: calc(100lvh / var(--page-zoom, 1));
+        margin-bottom: calc(-100lvh / var(--page-zoom, 1));
+        overflow: hidden;
+        contain: strict;
+        pointer-events: none;
+    }
+
+    .ocean-plankton,
+    .ocean-bubbles {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+    }
+
+    .plankton {
+        position: absolute;
+        left: var(--x);
+        bottom: -24px;
+        width: calc(var(--s) * 3);
+        height: calc(var(--s) * 3);
+        border-radius: 50%;
+        background: radial-gradient(circle, rgb(172 242 255 / 0.56) 0%, rgb(92 212 242 / 0.18) 38%, transparent 72%);
+        opacity: 0;
+        animation: plankton-drift var(--d) linear var(--w) infinite paused;
+    }
+
+    @keyframes plankton-drift {
+        0% {
+            transform: translate3d(0, 0, 0);
+            opacity: 0;
+        }
+        14% {
+            opacity: 0.7;
+        }
+        50% {
+            transform: translate3d(var(--sway), calc(-54vh / var(--page-zoom, 1)), 0);
+        }
+        86% {
+            opacity: 0.55;
+        }
+        100% {
+            transform: translate3d(calc(var(--sway) * -0.35), calc(-110vh / var(--page-zoom, 1)), 0);
+            opacity: 0;
+        }
+    }
+
+    /* Signature faceted crystal bubbles rising cleanly in the free outer margins outside --frame: 1720px */
+    @media (max-width: 1919px) {
+        .ocean-bubbles {
+            display: none;
+        }
+    }
+
+    .ocean-bubble {
+        position: absolute;
+        bottom: -44px;
+        width: var(--size);
+        height: var(--size);
+        opacity: 0;
+        animation: ocean-bubble-rise var(--rise-for) linear var(--wait) infinite paused;
+    }
+
+    .ocean-bubble[data-side="left"] {
+        left: var(--at);
+    }
+
+    .ocean-bubble[data-side="right"] {
+        right: var(--at);
+    }
+
+    .ocean-bubble[data-bubble="gold"] {
+        --bubble-light: 0.72;
+    }
+
+    .ocean-bubble svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+    }
+
+    @keyframes ocean-bubble-rise {
+        0% {
+            opacity: 0;
+            transform: translate3d(0, 0, 0) rotate(0deg) scale(0.76);
+        }
+        12% {
+            opacity: var(--bubble-light, 0.44);
+        }
+        50% {
+            transform: translate3d(var(--sway), calc(-56vh / var(--page-zoom, 1)), 0) rotate(calc(var(--turn) * 0.5)) scale(1);
+        }
+        86% {
+            opacity: var(--bubble-light, 0.44);
+        }
+        100% {
+            opacity: 0;
+            transform: translate3d(calc(var(--sway) * -0.35), calc(-114vh / var(--page-zoom, 1)), 0) rotate(var(--turn)) scale(1.04);
+        }
+    }
+
+    .night:not([data-still]) .ocean-water[data-on] :is(.plankton, .ocean-bubble) {
+        animation-play-state: running;
+        will-change: transform;
+    }
+
+    .night[data-still] :is(.plankton, .ocean-bubble) {
+        animation: none;
+    }
+
+    .night[data-still] :is(.ocean-plankton, .ocean-bubbles) {
+        opacity: 0;
+    }
+
+    /* Single viewport-sticky marine snow layer backed by one pre-rasterized SVG pattern tile instead of
+       two 13,000px multi-radial-gradient scroll layers (keeps 2.5D pointer parallax at ~60fps) */
     .night > :global(.field),
     .night :global(.far) {
         z-index: 0;
     }
 
-    /* Extra horizontal bleed lets the star fields shift with the 2.5D pointer parallax without showing an edge */
-    .night > :global(.field) {
-        inset-inline: -24px;
+    .night > :global(.field-far) {
+        position: sticky;
+        top: 0;
+        bottom: auto;
+        height: calc(100lvh / var(--page-zoom, 1));
+        margin-bottom: calc(-100lvh / var(--page-zoom, 1));
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='480'%3E%3Ccircle cx='72' cy='110' r='1.8' fill='rgb(156,232,252)' fill-opacity='0.26'/%3E%3Ccircle cx='236' cy='292' r='1.4' fill='rgb(120,210,245)' fill-opacity='0.22'/%3E%3Ccircle cx='404' cy='58' r='2.1' fill='rgb(172,242,255)' fill-opacity='0.24'/%3E%3Ccircle cx='518' cy='226' r='1.6' fill='rgb(146,218,250)' fill-opacity='0.22'/%3E%3Ccircle cx='332' cy='412' r='1.9' fill='rgb(165,194,255)' fill-opacity='0.22'/%3E%3Ccircle cx='154' cy='440' r='1.3' fill='rgb(134,224,248)' fill-opacity='0.18'/%3E%3Ccircle cx='594' cy='374' r='1.6' fill='rgb(165,202,255)' fill-opacity='0.20'/%3E%3C/svg%3E");
+        background-size: 640px 480px;
+        opacity: 0.84;
+        animation: none;
     }
 
-    /* Three-plane 2.5D camera shift: far stars drift opposite the pointer, foreground lights drift with it */
-    .night:not([data-still]) > :global(.field-far) {
-        translate: calc(var(--cam-x, 0) * -8px) calc(var(--cam-y, 0) * -5px);
+    .night > :global(.field-near) {
+        display: none;
+        animation: none;
     }
 
-    .night:not([data-still]) > :global(.field-near) {
-        translate: calc(var(--cam-x, 0) * -18px) calc(var(--cam-y, 0) * -11px);
-    }
-
-    .night:not([data-still]) > .nebula {
-        translate: calc(var(--cam-x, 0) * -12px) calc(var(--cam-y, 0) * -8px);
-    }
-
-    .night:not([data-still]) > :global(.near) {
-        translate: calc(var(--cam-x, 0) * 22px) calc(var(--cam-y, 0) * 14px);
+    /* Hide puffy sky clouds in the underwater Home ocean (feature pages using Space keep them) */
+    .night > :global(.near) :global(.cloud) {
+        display: none;
     }
 
     .night[data-still] > :global(.field),
-    .night[data-still] > .nebula,
     .night[data-still] > :global(.near) {
         translate: none;
     }
@@ -1172,19 +1499,6 @@ const { stops } = Astro.props
         z-index: 2;
     }
 
-    /* A far body lags behind the page, so near the top of the page it sits higher than where it was placed and is
-       cut by space's top edge. Over the far bodies and under everything else, this dark hides that cut: they rise
-       out of it instead */
-    .night::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto;
-        z-index: 1;
-        height: 360px;
-        background: linear-gradient(to bottom, #050820 25%, rgb(5 8 32 / 0));
-        pointer-events: none;
-    }
-
     /* Layers that keep pace with the scroll. The compositor runs these with the scroll itself, so they
        never trail it by a frame */
     .torch-frame,
@@ -1192,92 +1506,6 @@ const { stops } = Astro.props
     .thread-hold {
         animation-timing-function: linear;
         animation-fill-mode: both;
-    }
-
-    /* Soft diagonal beams of the horizon light, reaching down into space. They sway very slowly while the world is alive.
-       The sway moves the layer and the masked beams inside it are painted once. They rise out of the dark from
-       space's top edge */
-    .rays {
-        position: absolute;
-        /* A fixed reach, not a share of the night's height, which would move the beams as the page takes its
-           final height and count as a layout shift */
-        inset: 0 -10% auto;
-        z-index: 1;
-        height: 1500px;
-        pointer-events: none;
-        transform-origin: 50% 0;
-        animation: rays-sway 46s ease-in-out infinite alternate paused;
-    }
-
-    .night:not([data-still]) .rays[data-on] {
-        animation-play-state: running;
-    }
-
-    .rays-light {
-        position: absolute;
-        inset: 0;
-        background:
-            linear-gradient(104deg, transparent 30%, rgb(70 227 239 / 0.08) 33%, transparent 36.5%),
-            linear-gradient(104deg, transparent 44%, rgb(120 200 255 / 0.06) 47.5%, transparent 51%),
-            linear-gradient(104deg, transparent 58%, rgb(70 227 239 / 0.07) 61%, transparent 64%),
-            linear-gradient(104deg, transparent 70%, rgb(120 200 255 / 0.045) 73%, transparent 76.5%);
-        mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.7) 260px, rgb(0 0 0 / 0.5) 600px, transparent 1400px);
-    }
-
-    @keyframes rays-sway {
-        from {
-            transform: translateX(-1.2%) skewX(-1deg);
-        }
-        to {
-            transform: translateX(1.2%) skewX(1deg);
-        }
-    }
-
-    /* Stardust rises through the whole stretch of space */
-    .motes {
-        position: absolute;
-        inset: 0;
-        z-index: 1;
-        overflow: hidden;
-        pointer-events: none;
-    }
-
-    .mote {
-        position: absolute;
-        left: var(--x);
-        bottom: -20px;
-        width: var(--s);
-        height: var(--s);
-        border-radius: 50%;
-        background: rgb(190 240 255 / 0.9);
-        box-shadow: 0 0 6px 1px rgb(70 227 239 / 0.35);
-        opacity: 0;
-        animation: mote-rise var(--d) linear var(--w) infinite paused;
-    }
-
-    .night:not([data-still]) .motes[data-on] .mote {
-        animation-play-state: running;
-        will-change: transform, opacity;
-    }
-
-    @keyframes mote-rise {
-        0% {
-            transform: translate3d(0, 0, 0);
-            opacity: 0;
-        }
-        12% {
-            opacity: 0.55;
-        }
-        50% {
-            transform: translate3d(var(--sway), -1400px, 0);
-        }
-        88% {
-            opacity: 0.35;
-        }
-        100% {
-            transform: translate3d(0, -2800px, 0);
-            opacity: 0;
-        }
     }
 
     /* The torch's frame keeps the top left corner of the screen while the page scrolls: it moves down by
@@ -1366,11 +1594,10 @@ const { stops } = Astro.props
         will-change: transform, opacity;
     }
 
-    /* Glass keeps the faint light it has always shown at rest: centered high above the panel, so only a short
-       panel catches its edge. It never moves, so it is painted once */
+    /* Glass keeps a soft aquatic cerulean catchlight at rest, centered high above the panel and painted once */
     .night :global(.glass) {
         background-image:
-            radial-gradient(220px 160px at 50% -100%, rgb(70 227 239 / 0.1), transparent 70%),
+            radial-gradient(240px 170px at 50% -96%, rgb(96 226 248 / 0.13), transparent 72%),
             var(--glass-fill);
     }
 
@@ -1411,12 +1638,9 @@ const { stops } = Astro.props
         left: 0;
         z-index: 1;
         width: 100%;
-        height: 200%;
+        height: calc(var(--thread-height, 100%) * 2);
         overflow: clip;
         pointer-events: none;
-        /* The drawn tip thins out over the last stretch above the reading line, so the line never ends in a cut
-           and its glow never stops on a straight edge. The fade belongs to the window and moves with it */
-        mask-image: linear-gradient(to bottom, #000 calc(100% - 160px), transparent);
         animation-name: thread-window;
         animation-timeline: scroll(root);
         animation-range: 0px var(--follow);
@@ -1466,20 +1690,20 @@ const { stops } = Astro.props
         pointer-events: none;
     }
 
-    /* The window is twice the night's height, the line inside it covers the night. The line rises out of the
-       hero's water instead of starting at a cut: its first stretch fades in. The mask never changes, so it is
-       painted once like the line */
+    /* The window is twice the night's height, the line inside it covers the night. Top fade is baked into
+       the SVG #thread-fade gradient to avoid allocating a full-page CSS mask surface */
     .thread {
         height: 50%;
-        mask-image: linear-gradient(to bottom, transparent 0, #000 180px);
     }
 
     .thread-stations {
         z-index: 1;
+        height: var(--thread-height, 100%);
     }
 
     .thread-line,
-    .thread-glow {
+    .thread-glow,
+    .thread-glow-mid {
         fill: none;
         stroke-linecap: round;
     }
@@ -1490,10 +1714,18 @@ const { stops } = Astro.props
         opacity: 0.85;
     }
 
+    /* Two pure SVG layered halo strokes reuse #thread-fade so the top edge fades smoothly to 0
+       opacity instead of showing a blunt stub, while avoiding filter: blur(8px) across a 13,000px SVG */
     .thread-glow {
-        stroke: rgb(70 227 239 / 0.3);
-        stroke-width: 10;
-        filter: blur(8px);
+        stroke: url(#thread-fade);
+        stroke-width: 13;
+        opacity: 0.12;
+    }
+
+    .thread-glow-mid {
+        stroke: url(#thread-fade);
+        stroke-width: 5;
+        opacity: 0.24;
     }
 
     /* Beads of light run down the drawn thread, a message every few seconds. A bead is a short dash of
@@ -1517,50 +1749,6 @@ const { stops } = Astro.props
         box-shadow: 0 0 calc(12px / var(--page-zoom)) rgb(70 227 239 / 0.9);
         /* A resting bead keeps its own layer, so stopping or starting it never paints the line again */
         will-change: transform;
-    }
-
-    /* Nebula light near the horizon, slowly breathing, under the first sections. The breathing moves the
-       layer and the masked light inside it is painted once. It rises out of the dark, so no light is cut at
-       space's top edge */
-    .nebula {
-        position: absolute;
-        inset: 0 0 auto;
-        z-index: 1;
-        height: 1100px;
-        pointer-events: none;
-        animation: caustics 28s ease-in-out infinite alternate paused;
-    }
-
-    .night:not([data-still]) .nebula[data-on] {
-        animation-play-state: running;
-    }
-
-    .nebula-light {
-        position: absolute;
-        inset: 0;
-        background:
-            radial-gradient(ellipse 18% 9% at 20% 8%, rgb(70 227 239 / 0.12), transparent 70%),
-            radial-gradient(ellipse 22% 10% at 58% 4%, rgb(120 200 255 / 0.1), transparent 70%),
-            radial-gradient(ellipse 16% 8% at 84% 10%, rgb(70 227 239 / 0.09), transparent 70%),
-            radial-gradient(ellipse 26% 8% at 40% 18%, rgb(120 200 255 / 0.06), transparent 70%);
-        background-size: 100% 100%;
-        mask-image: linear-gradient(to bottom, transparent 0, #000 200px, rgb(0 0 0 / 0.5) 400px, transparent 1000px);
-    }
-
-    @keyframes caustics {
-        0% {
-            transform: translateX(-3%) scaleY(1);
-        }
-        50% {
-            transform: translateX(2%) scaleY(1.15);
-        }
-        100% {
-            transform: translateX(3%) scaleY(0.95);
-        }
-    }
-
-    .night[data-still] .nebula {
-        animation: none;
     }
 
     .thread-stations :global(.station-halo) {
@@ -1786,15 +1974,6 @@ const { stops } = Astro.props
         transition: none;
     }
 
-    .night[data-still] .rays,
-    .night[data-still] .mote {
-        animation: none;
-    }
-
-    .night[data-still] .motes {
-        display: none;
-    }
-
     /* With time stopped the stations and the course log switch at once, as the header does */
     .night[data-still] .log,
     .night[data-still] .log-dot,
@@ -1833,7 +2012,6 @@ const { stops } = Astro.props
         }
 
         .night > :global(.field),
-        .night > .nebula,
         .night > :global(.near) {
             translate: none;
         }
@@ -1842,17 +2020,10 @@ const { stops } = Astro.props
             inset-inline: auto;
         }
 
-        .rays {
+        .ocean-plankton,
+        .ocean-bubbles {
             animation: none;
-        }
-
-        .thread-reveal {
-            mask-image: none;
-        }
-
-        .thread-glow {
-            filter: none;
-            opacity: 0.3;
+            display: none;
         }
     }
 </style>

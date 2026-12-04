@@ -136,6 +136,7 @@
     background: radial-gradient(closest-side, rgb(96 190 224 / 0.13), rgb(96 190 224 / 0.05) 58%, rgb(96 190 224 / 0));
     transform-origin: 50% 0;
     animation-name: docs-ray;
+    transition: opacity var(--speed-slow) ease;
 }
 
 .ray-a {
@@ -259,7 +260,8 @@
 }
 
 .docs[data-still] :is(.ray, .docs-bubble) {
-    display: none;
+    animation: none;
+    opacity: 0;
 }
 
 .docs .site-footer {

@@ -1,5 +1,5 @@
 // Memoized Logs, REST and Gateway inspector panels for Playground
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { CaretDownIcon, CaretRightIcon, CheckIcon, CopyIcon, WarningCircleIcon } from "../lib/icons"
 import type {
     SandboxConsoleEntry,
@@ -15,7 +15,12 @@ import {
     type RightTab,
 } from "./PlaygroundRenderers"
 
-type LogFilter = "info" | "all" | "warn" | "console"
+export type LogFilter = "info" | "all" | "warn" | "console"
+
+export interface InspectorFilterFloor {
+    readonly sdkLogs: number
+    readonly consoleId: number
+}
 
 type MergedLogItem =
     | { readonly kind: "console"; readonly time: number; readonly order: number; readonly entry: SandboxConsoleEntry }
@@ -27,6 +32,13 @@ export interface InspectorFocusRequest {
     readonly seq: number
 }
 
+export interface InspectorAnimateFloor {
+    readonly sdkLogs: number
+    readonly consoleId: number
+    readonly restIndex: number
+    readonly gwIndex: number
+}
+
 interface WirePayloadSection {
     readonly label?: string
     readonly content: string
@@ -35,7 +47,9 @@ interface WirePayloadSection {
 interface WirePayloadCardProps {
     readonly rowRef?: (node: HTMLDivElement | null) => void
     readonly level: "info" | "warn" | "error"
+    readonly animate?: boolean
     readonly isFocused?: boolean
+    readonly focusSeq?: number
     readonly header: ReactNode
     readonly preview?: string
     readonly sections: readonly WirePayloadSection[]
@@ -48,7 +62,9 @@ interface WirePayloadCardProps {
 function WirePayloadCard({
     rowRef,
     level,
+    animate,
     isFocused,
+    focusSeq,
     header,
     preview,
     sections,
@@ -58,8 +74,16 @@ function WirePayloadCard({
     onCopy,
 }: WirePayloadCardProps) {
     const hasDetails = sections.length > 0
+    const focusPulse = isFocused && focusSeq !== undefined ? (focusSeq % 2 === 0 ? "b" : "a") : undefined
     return (
-        <div ref={rowRef} className="pg-log-row" data-level={level} data-focused={isFocused ? "true" : undefined}>
+        <div
+            ref={rowRef}
+            className="pg-log-row"
+            data-level={level}
+            data-animate={animate ? "true" : undefined}
+            data-focused={isFocused ? "true" : undefined}
+            data-focus-pulse={focusPulse}
+        >
             <div className="pg-wire-head">
                 {header}
                 {hasDetails && (
@@ -112,8 +136,18 @@ export interface PlaygroundInspectorProps {
     readonly consoleEntries: readonly SandboxConsoleEntry[]
     readonly telemetry: SandboxTelemetry
     readonly runResetSeq: number
+    readonly minAnimate: InspectorAnimateFloor
+    readonly logFilter: LogFilter
+    readonly filterFloor: InspectorFilterFloor
+    readonly expandedRest: Readonly<Record<number, boolean>>
+    readonly expandedGateway: Readonly<Record<number, boolean>>
     readonly focusRequest: InspectorFocusRequest | null
-    readonly consoleFocusSeq: number
+    readonly activeFocusPulseSeq: number | null
+    readonly scrolledFocusSeqRef: RefObject<number>
+    readonly scrollTopsRef: RefObject<Record<"logs" | "rest" | "gateway", number>>
+    readonly onSelectLogFilter: (filter: LogFilter) => void
+    readonly onToggleRestRow: (index: number) => void
+    readonly onToggleGatewayRow: (index: number) => void
     readonly onJumpToRequest: (requestId: number, destination: "rest" | "logs") => void
     readonly onStatusAnnounce: (message: string) => void
 }
@@ -125,21 +159,66 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
     consoleEntries,
     telemetry,
     runResetSeq,
+    minAnimate,
+    logFilter,
+    filterFloor,
+    expandedRest,
+    expandedGateway,
     focusRequest,
-    consoleFocusSeq,
+    activeFocusPulseSeq,
+    scrolledFocusSeqRef,
+    scrollTopsRef,
+    onSelectLogFilter,
+    onToggleRestRow,
+    onToggleGatewayRow,
     onJumpToRequest,
     onStatusAnnounce,
 }: PlaygroundInspectorProps) {
-    const [logFilter, setLogFilter] = useState<LogFilter>("info")
-    const [expandedRest, setExpandedRest] = useState<Record<number, boolean>>({})
-    const [expandedGateway, setExpandedGateway] = useState<Record<number, boolean>>({})
     const [cardCopyState, setCardCopyState] = useState<{ readonly key: string; readonly status: "copied" | "failed" } | null>(null)
     const copiedCardTimerRef = useRef<number | undefined>(undefined)
     const restRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
     const logRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+    const logsPanelRef = useRef<HTMLDivElement>(null)
+    const restPanelRef = useRef<HTMLDivElement>(null)
+    const gatewayPanelRef = useRef<HTMLDivElement>(null)
+    const restoringScrollRef = useRef<Record<"logs" | "rest" | "gateway", number | null>>({
+        logs: null,
+        rest: null,
+        gateway: null,
+    })
     const lastResetSeqRef = useRef(runResetSeq)
-    const lastConsoleFocusSeqRef = useRef(consoleFocusSeq)
-    const lastFocusSeqRef = useRef(0)
+
+    const handlePanelScroll = useCallback(
+        (tab: "logs" | "rest" | "gateway", scrollTop: number) => {
+            if (rightTab !== tab) return
+            const restoredTarget = restoringScrollRef.current[tab]
+            if (restoredTarget !== null) {
+                restoringScrollRef.current[tab] = null
+                // Ignore the programmatic scroll event from clamping in a wider 2-pane layout so returning to 3-pane restores the full position
+                if (Math.abs(Math.round(scrollTop) - restoredTarget) <= 2) return
+            }
+            scrollTopsRef.current[tab] = scrollTop
+        },
+        [rightTab, scrollTopsRef],
+    )
+
+    useEffect(() => {
+        if (rightTab === "channel") return
+        const panel =
+            rightTab === "logs"
+                ? logsPanelRef.current
+                : rightTab === "rest"
+                  ? restPanelRef.current
+                  : gatewayPanelRef.current
+        const saved = scrollTopsRef.current[rightTab]
+        if (!panel || saved <= 0) return
+        const maxScroll = Math.max(0, panel.scrollHeight - panel.clientHeight)
+        const target = Math.min(saved, maxScroll)
+        if (Math.abs(panel.scrollTop - target) > 1) {
+            restoringScrollRef.current[rightTab] = Math.round(target)
+            panel.scrollTop = target
+        }
+    }, [rightTab, scrollTopsRef])
 
     useEffect(
         () => () => {
@@ -151,42 +230,21 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
     useEffect(() => {
         if (runResetSeq === lastResetSeqRef.current) return
         lastResetSeqRef.current = runResetSeq
-        setExpandedRest({})
-        setExpandedGateway({})
         setCardCopyState(null)
     }, [runResetSeq])
 
-    useEffect(() => {
-        if (consoleFocusSeq === lastConsoleFocusSeqRef.current) return
-        lastConsoleFocusSeqRef.current = consoleFocusSeq
-        setLogFilter("console")
-    }, [consoleFocusSeq])
-
-    useEffect(() => {
-        if (!focusRequest || focusRequest.seq === lastFocusSeqRef.current) return
-        lastFocusSeqRef.current = focusRequest.seq
-        if (focusRequest.destination === "logs") {
-            const matchingLog = telemetry.logs.find((entry) => entry.requestId === focusRequest.requestId)
-            setLogFilter((current) => {
-                if (matchingLog && (matchingLog.level === "debug" || matchingLog.level === "trace")) return "all"
-                if (current === "console") return "info"
-                if (current === "warn" && matchingLog && matchingLog.level === "info") return "info"
-                return current
-            })
-        }
-    }, [focusRequest, telemetry.logs])
-
     const focusedRequestId = focusRequest?.requestId ?? null
 
-    // Scroll highlighted #requestId row into view when cross-linking between Chat, Logs and REST
+    // Scroll highlighted #requestId row into view once per focus request (never replays on 2/3-pane layout toggle)
     useEffect(() => {
-        if (focusedRequestId === null) return
+        if (!focusRequest || focusRequest.seq === scrolledFocusSeqRef.current) return
         const targetMap = rightTab === "rest" ? restRowRefs.current : rightTab === "logs" ? logRowRefs.current : null
-        const node = targetMap?.get(focusedRequestId)
+        const node = targetMap?.get(focusRequest.requestId)
         if (node) {
+            scrolledFocusSeqRef.current = focusRequest.seq
             node.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "nearest" })
         }
-    }, [focusedRequestId, rightTab, still, logFilter])
+    }, [focusRequest, rightTab, still, logFilter, scrolledFocusSeqRef])
 
     const copyCardJson = useCallback(
         async (key: string, payload: string) => {
@@ -231,12 +289,14 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
     return (
         <>
             <div
+                ref={logsPanelRef}
                 className="pg-inspector-body"
                 role="tabpanel"
                 id={`${baseId}-panel-logs`}
                 aria-labelledby={`${baseId}-tab-logs`}
                 tabIndex={0}
                 hidden={rightTab !== "logs"}
+                onScroll={(event) => handlePanelScroll("logs", event.currentTarget.scrollTop)}
             >
                 {rightTab === "logs" && (
                     <>
@@ -255,7 +315,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                     className="pg-filter-btn"
                                     aria-pressed={logFilter === value}
                                     data-active={logFilter === value ? "true" : undefined}
-                                    onClick={() => setLogFilter(value)}
+                                    onClick={() => onSelectLogFilter(value)}
                                 >
                                     {label}
                                 </button>
@@ -263,10 +323,17 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                         </div>
                         <div className="pg-log-list">
                             {visibleLogs.map((item) => {
+                                const sdkAnimateFloor = Math.max(minAnimate.sdkLogs, filterFloor.sdkLogs)
+                                const consoleAnimateFloor = Math.max(minAnimate.consoleId, filterFloor.consoleId)
                                 if (item.kind === "console") {
                                     const entry = item.entry
                                     return (
-                                        <div key={`c-${entry.id}`} className="pg-log-row" data-level={entry.level}>
+                                        <div
+                                            key={`c-${entry.id}`}
+                                            className="pg-log-row"
+                                            data-level={entry.level}
+                                            data-animate={!still && entry.id >= consoleAnimateFloor ? "true" : undefined}
+                                        >
                                             <span className="pg-log-tag">console.{entry.level}</span>
                                             <pre className="pg-log-text">{entry.text}</pre>
                                         </div>
@@ -286,7 +353,15 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         }}
                                         className="pg-log-row"
                                         data-level={record.level}
+                                        data-animate={!still && index >= sdkAnimateFloor ? "true" : undefined}
                                         data-focused={isFocused ? "true" : undefined}
+                                        data-focus-pulse={
+                                            isFocused && activeFocusPulseSeq !== null
+                                                ? activeFocusPulseSeq % 2 === 0
+                                                    ? "b"
+                                                    : "a"
+                                                : undefined
+                                        }
                                     >
                                         <span className="pg-log-tag">
                                             {record.level} · {record.category}
@@ -347,17 +422,19 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
             </div>
 
             <div
+                ref={restPanelRef}
                 className="pg-inspector-body"
                 role="tabpanel"
                 id={`${baseId}-panel-rest`}
                 aria-labelledby={`${baseId}-tab-rest`}
                 tabIndex={0}
                 hidden={rightTab !== "rest"}
+                onScroll={(event) => handlePanelScroll("rest", event.currentTarget.scrollTop)}
             >
                 {rightTab === "rest" && (
                     <div className="pg-log-list">
                         {telemetry.requests.length === 0 ? (
-                            <p className="pg-empty">No REST requests sent yet. Send a command in the Channel tab</p>
+                            <p className="pg-empty">No REST requests sent yet. Send a command in # Channel</p>
                         ) : (
                             telemetry.requests.map((req: SandboxRestEntry) => {
                                 const tone = statusToneForCode(req.status)
@@ -379,7 +456,15 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                             }
                                         }}
                                         level={req.faultInjected || tone === "warn" ? "warn" : tone === "err" ? "error" : "info"}
+                                        animate={!still && req.index >= minAnimate.restIndex}
                                         isFocused={focusedRequestId !== null && req.requestId === focusedRequestId}
+                                        focusSeq={
+                                            focusedRequestId !== null &&
+                                            req.requestId === focusedRequestId &&
+                                            activeFocusPulseSeq !== null
+                                                ? activeFocusPulseSeq
+                                                : undefined
+                                        }
                                         header={
                                             <>
                                                 {req.requestId !== undefined ? (
@@ -408,7 +493,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         sections={sections}
                                         isOpen={Boolean(expandedRest[req.index])}
                                         copyStatus={cardCopyState?.key === cardKey ? cardCopyState.status : "idle"}
-                                        onToggle={() => setExpandedRest((prev) => ({ ...prev, [req.index]: !prev[req.index] }))}
+                                        onToggle={() => onToggleRestRow(req.index)}
                                         onCopy={() => void copyCardJson(cardKey, copyPayload)}
                                     />
                                 )
@@ -419,12 +504,14 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
             </div>
 
             <div
+                ref={gatewayPanelRef}
                 className="pg-inspector-body"
                 role="tabpanel"
                 id={`${baseId}-panel-gateway`}
                 aria-labelledby={`${baseId}-tab-gateway`}
                 tabIndex={0}
                 hidden={rightTab !== "gateway"}
+                onScroll={(event) => handlePanelScroll("gateway", event.currentTarget.scrollTop)}
             >
                 {rightTab === "gateway" && (
                     <div className="pg-log-list">
@@ -437,6 +524,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                     <WirePayloadCard
                                         key={frame.index}
                                         level="info"
+                                        animate={!still && frame.index >= minAnimate.gwIndex}
                                         header={
                                             <>
                                                 <span className="pg-log-tag">
@@ -449,7 +537,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         sections={frame.payload ? [{ content: frame.payload }] : []}
                                         isOpen={Boolean(expandedGateway[frame.index])}
                                         copyStatus={cardCopyState?.key === cardKey ? cardCopyState.status : "idle"}
-                                        onToggle={() => setExpandedGateway((prev) => ({ ...prev, [frame.index]: !prev[frame.index] }))}
+                                        onToggle={() => onToggleGatewayRow(frame.index)}
                                         onCopy={() => void copyCardJson(cardKey, frame.payload ?? "")}
                                     />
                                 )

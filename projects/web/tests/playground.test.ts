@@ -486,7 +486,7 @@ const bot = createTestBot({
                     if (res.isErr()) return
                 },
             },
-            deadline: { execute: ({ client }) => client.messages.send(bot.fixtures.ids.channel, "Slow", { timeoutMs: 25 }) },
+            deadline: { execute: ({ client }) => client.messages.send(bot.fixtures.ids.channel, "Slow", { timeoutMs: 120 }) },
         },
     },
 })
@@ -2294,6 +2294,9 @@ interface PlaygroundHarnessOptions {
         url: string,
         init?: unknown,
     ) => Promise<{ ok: boolean; status?: number; text: () => Promise<string> }>
+    readonly narrowMatches?: boolean
+    readonly wideMatches?: boolean
+    readonly storage?: Map<string, string>
 }
 
 function mountPlaygroundHarness(
@@ -2304,7 +2307,7 @@ function mountPlaygroundHarness(
     const hooks = createReactHooksHarness({ id: "pg-test" })
     const narrowListeners = new Set<() => void>()
     const narrowMedia = {
-        matches: true,
+        matches: options.narrowMatches ?? true,
         addEventListener: (event: string, listener: () => void) => {
             if (event === "change") narrowListeners.add(listener)
         },
@@ -2312,6 +2315,17 @@ function mountPlaygroundHarness(
             if (event === "change") narrowListeners.delete(listener)
         },
     }
+    const wideListeners = new Set<() => void>()
+    const wideMedia = {
+        matches: options.wideMatches ?? false,
+        addEventListener: (event: string, listener: () => void) => {
+            if (event === "change") wideListeners.add(listener)
+        },
+        removeEventListener: (event: string, listener: () => void) => {
+            if (event === "change") wideListeners.delete(listener)
+        },
+    }
+    const storage = options.storage ?? new Map<string, string>()
     const windowListeners = new Map<string, Set<(event: unknown) => void>>()
     const postedToSandbox: Record<string, unknown>[] = []
     const fetchedUrls: string[] = []
@@ -2325,11 +2339,18 @@ function mountPlaygroundHarness(
     const mockWindow = {
         location: { hash: "", origin: "https://fluxerly.dev", pathname: "/playground" },
         history: { replaceState() {} },
-        localStorage: { getItem: () => null, setItem() {} },
+        localStorage: {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => {
+                storage.set(key, value)
+            },
+        },
         matchMedia: (query: string) =>
             query === "(max-width: 1080px)"
                 ? narrowMedia
-                : { matches: false, addEventListener() {}, removeEventListener() {} },
+                : query.includes("1840px")
+                  ? wideMedia
+                  : { matches: false, addEventListener() {}, removeEventListener() {} },
         addEventListener: (event: string, listener: (event: unknown) => void) => {
             let set = windowListeners.get(event)
             if (!set) {
@@ -2423,6 +2444,12 @@ function mountPlaygroundHarness(
         return settle()
     }
 
+    const setWide = async (matches: boolean) => {
+        wideMedia.matches = matches
+        for (const listener of Array.from(wideListeners)) listener()
+        return settle()
+    }
+
     const fireTimers = async (delay?: number) => {
         for (const [id, entry] of Array.from(timers)) {
             if (delay !== undefined && entry.delay !== delay) continue
@@ -2436,9 +2463,11 @@ function mountPlaygroundHarness(
         settle,
         emitSandboxMessage,
         setNarrow,
+        setWide,
         fireTimers,
         postedToSandbox,
         fetchedUrls,
+        storage,
         getTree: () => tree,
         unmount: hooks.unmount,
     }
@@ -3222,5 +3251,217 @@ test("Playground clears sandboxTimedOut and runError on channel switch so Run st
         )
     } finally {
         harness.unmount()
+    }
+})
+
+test("Playground exposes dual 3-pane resizers with clamped bounds, persistence and preserved Inspector state", async () => {
+    const storage = new Map<string, string>()
+    const harness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0" },
+        { narrowMatches: false, wideMatches: true, storage },
+    )
+    const emptyTel = { logs: [], requests: [], gateway: [], counters: { rateLimitWaits: 0, resumes: 0 } }
+    try {
+        await harness.settle()
+
+        // Normal interactive boot keeps chat empty and surfaces the active preset guide in the empty stage
+        await harness.emitSandboxMessage({ type: "booted", bootMs: 12, sdkVersion: "0.1.0" })
+        const initialRun = harness.postedToSandbox.find((msg) => msg.type === "run")
+        assert.ok(initialRun && typeof initialRun.runId === "number")
+        await harness.emitSandboxMessage({
+            type: "runResult",
+            runId: initialRun.runId,
+            ok: true,
+            compileMs: 5,
+            runMs: 12,
+            interactive: true,
+            botName: "fluxerly-bot",
+            telemetry: {
+                ...emptyTel,
+                logs: [
+                    { level: "info", category: "gateway", code: "ready", message: "Connected", time: 1 },
+                    { level: "warn", category: "rest", code: "rate_limit", message: "Waiting", time: 2 },
+                ],
+                requests: [
+                    {
+                        index: 1,
+                        method: "POST",
+                        path: "/channels/c1/messages",
+                        matched: true,
+                        faultInjected: false,
+                        status: 200,
+                        requestId: 7,
+                        body: '{"content":"Pong!"}',
+                    },
+                ],
+                gateway: [{ index: 1, op: 0, opName: "DISPATCH", shardId: 0, summary: "READY", payload: '{"op":0}' }],
+            },
+        })
+        const chatList = findElement(
+            harness.getTree(),
+            (el) => typeof el.type === "function" && Array.isArray(el.props?.chat),
+        )
+        assert.ok(chatList, "Expected PlaygroundChatList element")
+        assert.equal((chatList.props!.chat as unknown[]).length, 0, "Normal interactive boot must keep chat empty")
+        assert.equal(
+            chatList.props!.presetGuide,
+            playgroundPresets[0]!.guide,
+            "Empty channel stage must receive the active preset guide",
+        )
+
+        // 3-pane mode exposes both vertical separators with keyboard resizing, clamping, End bound and aria-controls
+        const getSeparators = () =>
+            findElements(harness.getTree(), (el) => el.props?.role === "separator")
+        const [editorSep, inspectorSep] = getSeparators()
+        assert.ok(editorSep && inspectorSep, "Expected two separators in 3-pane wide mode")
+        assert.equal(inspectorSep.props?.["aria-orientation"], "vertical")
+        assert.equal(inspectorSep.props?.tabIndex, 0)
+        assert.ok(
+            typeof editorSep.props?.["aria-controls"] === "string" &&
+                String(editorSep.props["aria-controls"]).split(" ").length === 2,
+            "Editor separator must declare aria-controls for both adjacent panes",
+        )
+        assert.ok(
+            typeof inspectorSep.props?.["aria-controls"] === "string" &&
+                String(inspectorSep.props["aria-controls"]).split(" ").length === 2,
+            "Inspector separator must declare aria-controls for both adjacent panes",
+        )
+        assert.equal(editorSep.props?.["aria-valuenow"], 40)
+        assert.equal(inspectorSep.props?.["aria-valuenow"], 32)
+
+        const key = (k: string) => ({ key: k, preventDefault() {} })
+        ;(inspectorSep.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(key("ArrowLeft"))
+        await harness.settle()
+        assert.equal(getSeparators()[1]!.props?.["aria-valuenow"], 28)
+        assert.equal(storage.get("fluxerly.playground.split-wide-ins.v1"), "28")
+
+        // Clamp Channel pane at >= 22% when pressing ArrowLeft repeatedly
+        for (let step = 0; step < 5; step += 1) {
+            ;(getSeparators()[1]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(
+                key("ArrowLeft"),
+            )
+            await harness.settle()
+        }
+        assert.equal(getSeparators()[1]!.props?.["aria-valuenow"], 22)
+
+        // End jumps to the upper clamped bound (76 - 40 = 36%)
+        ;(getSeparators()[1]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(key("End"))
+        await harness.settle()
+        assert.equal(getSeparators()[1]!.props?.["aria-valuenow"], 36)
+
+        // Home resets Channel/Inspector handle cleanly to 32%
+        ;(getSeparators()[1]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(key("Home"))
+        await harness.settle()
+        assert.equal(getSeparators()[1]!.props?.["aria-valuenow"], 32)
+        assert.equal(storage.get("fluxerly.playground.split-wide-ins.v1"), "32")
+
+        // Switching 3 Panes -> 2 Panes -> 3 Panes preserves Inspector log filter and expanded wire rows
+        const getInspector = () =>
+            findElement(harness.getTree(), (el) => typeof el.props?.onSelectLogFilter === "function")
+        assert.ok(getInspector(), "Expected PlaygroundInspector element")
+        ;(getInspector()!.props!.onSelectLogFilter as (next: string) => void)("warn")
+        ;(getInspector()!.props!.onToggleRestRow as (index: number) => void)(1)
+        ;(getInspector()!.props!.onToggleGatewayRow as (index: number) => void)(1)
+        await harness.settle()
+        assert.equal(getInspector()!.props!.logFilter, "warn")
+        assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
+        assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
+
+        // Wide-screen users can switch to 2-pane mode, persist the choice, and switch back to 3-pane without losing Inspector state
+        const findLayoutButtons = () => {
+            const group = findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
+            return group ? findElements(group, (el) => el.type === "button") : []
+        }
+        const [twoBtn, threeBtn] = findLayoutButtons()
+        assert.ok(twoBtn && threeBtn, "Wide viewports must expose 2 Panes / 3 Panes layout switcher")
+        assert.equal(threeBtn.props?.["aria-pressed"], true)
+        assert.equal(twoBtn.props?.["aria-pressed"], false)
+        ;(twoBtn.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "2")
+        assert.equal(getSeparators().length, 1, "Choosing 2 Panes on wide screen must collapse to one separator")
+        assert.equal(getInspector()!.props!.logFilter, "warn", "Switching to 2 Panes must keep log filter")
+        assert.deepEqual(
+            structuredClone(getInspector()!.props!.minAnimate),
+            { sdkLogs: 2, consoleId: 1, restIndex: 2, gwIndex: 2 },
+            "Switching to 2 Panes must snap Inspector animation floors past existing entries",
+        )
+        assert.equal(
+            (getInspector()!.props!.expandedRest as Record<number, boolean>)[1],
+            true,
+            "Switching to 2 Panes must keep expanded REST rows",
+        )
+        assert.equal(
+            (getInspector()!.props!.expandedGateway as Record<number, boolean>)[1],
+            true,
+            "Switching to 2 Panes must keep expanded Gateway rows",
+        )
+        const [twoBtnAfter, threeBtnAfter] = findLayoutButtons()
+        assert.equal(twoBtnAfter!.props?.["aria-pressed"], true)
+        assert.equal(threeBtnAfter!.props?.["aria-pressed"], false)
+        ;(threeBtnAfter!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "3")
+        assert.equal(getSeparators().length, 2, "Choosing 3 Panes must restore both separators")
+        assert.equal(getInspector()!.props!.logFilter, "warn", "Switching back to 3 Panes must keep log filter")
+        assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
+        assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
+
+        // Switching to a narrow desktop viewport hides the layout toggle and keeps 2-pane 54% Home reset
+        await harness.setWide(false)
+        assert.equal(findLayoutButtons().length, 0, "Non-wide viewports must hide the 2/3 pane toggle")
+        const twoPaneSeps = getSeparators()
+        assert.equal(twoPaneSeps.length, 1, "2-pane mode must render exactly one separator")
+        ;(twoPaneSeps[0]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(
+            key("ArrowRight"),
+        )
+        await harness.settle()
+        assert.equal(getSeparators()[0]!.props?.["aria-valuenow"], 58)
+        ;(getSeparators()[0]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(key("Home"))
+        await harness.settle()
+        assert.equal(getSeparators()[0]!.props?.["aria-valuenow"], 54)
+    } finally {
+        harness.unmount()
+    }
+})
+
+test("wide-screen Playground restores saved 2-pane preference and ignores invalid stored layout/split values", async () => {
+    const savedTwo = new Map<string, string>([["fluxerly.playground.layout.v1", "2"]])
+    const harness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0" },
+        { narrowMatches: false, wideMatches: true, storage: savedTwo },
+    )
+    try {
+        await harness.settle()
+        const separators = findElements(harness.getTree(), (el) => el.props?.role === "separator")
+        assert.equal(separators.length, 1, "Saved 2-pane preference must mount with one separator")
+        const group = findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
+        const [twoBtn, threeBtn] = group ? findElements(group, (el) => el.type === "button") : []
+        assert.equal(twoBtn?.props?.["aria-pressed"], true)
+        assert.equal(threeBtn?.props?.["aria-pressed"], false)
+    } finally {
+        harness.unmount()
+    }
+
+    const corruptStorage = new Map<string, string>([
+        ["fluxerly.playground.layout.v1", "4"],
+        ["fluxerly.playground.split-wide.v1", "abc"],
+        ["fluxerly.playground.split-wide-ins.v1", "99"],
+    ])
+    const corruptHarness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0" },
+        { narrowMatches: false, wideMatches: true, storage: corruptStorage },
+    )
+    try {
+        await corruptHarness.settle()
+        const separators = findElements(corruptHarness.getTree(), (el) => el.props?.role === "separator")
+        assert.equal(separators.length, 2, "Invalid stored layout value must fall back to 3-pane default")
+        assert.equal(separators[0]!.props?.["aria-valuenow"], 40, "Invalid wide split must fall back to 40%")
+        assert.equal(separators[1]!.props?.["aria-valuenow"], 32, "Out-of-range mid split must fall back to 32%")
+    } finally {
+        corruptHarness.unmount()
     }
 })

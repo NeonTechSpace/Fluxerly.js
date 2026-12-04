@@ -21,7 +21,7 @@ import { guide, links } from "../../lib/links"
             </div>
         </div>
         <div class="scene" data-rise>
-            <FirstReplyScene client:visible />
+            <FirstReplyScene client:idle />
         </div>
     </div>
 </section>
@@ -45,6 +45,12 @@ import { guide, links } from "../../lib/links"
     .scene {
         grid-column: 1 / -1;
         margin-top: clamp(48px, 3.8vw, 72px);
+    }
+
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+        :global(html:not([data-still])) .first-reply {
+            scroll-margin-top: calc(var(--drowned-band, 0px) + clamp(20px, 2vw, 32px));
+        }
     }
 
     @media (max-width: 899px) {

@@ -38,8 +38,9 @@ html[data-still] .ref a.go-link {
     transition: none;
 }
 
-/* The feature pages: a slow ring of the page's own light turns behind its icon, painted once and only turned */
-html:not([data-still]) .feature-hero figure.hero-companion::before {
+/* The feature pages: a slow ring of the page's own light turns behind its icon, painted once and only turned.
+   Always mounted paused so Still -> Motion never replays the initial entrance fade */
+.feature-hero figure.hero-companion::before {
     content: "";
     position: absolute;
     inset: -22%;
@@ -48,13 +49,24 @@ html:not([data-still]) .feature-hero figure.hero-companion::before {
     background: conic-gradient(from 0deg, transparent 0 18%, color-mix(in srgb, var(--accent, var(--color-cyan)) 34%, transparent) 30%, transparent 46% 62%, color-mix(in srgb, var(--color-violet) 26%, transparent) 76%, transparent 90%);
     mask-image: radial-gradient(closest-side, transparent 58%, #000 72%, transparent 100%);
     pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--speed-slow) ease;
+    animation: halo-turn 26s linear infinite paused;
+}
+
+html:not([data-still]) .feature-hero figure.hero-companion::before {
+    opacity: 1;
+    animation-play-state: running;
+}
+
+html:not([data-still]) .feature-hero figure.hero-companion:not([data-settled])::before {
     animation:
-        halo-turn 26s linear infinite,
+        halo-turn 26s linear infinite running,
         halo-on 1400ms ease-out both;
 }
 
-/* A station's name catches the light once as the signal line reaches it */
-html:not([data-still]) .night section[data-reached] .section-title .hi {
+/* A station's name catches the light once as the signal line newly reaches it during Motion */
+html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
     background: linear-gradient(100deg, var(--accent, var(--color-cyan)) 40%, #fff 50%, var(--accent, var(--color-cyan)) 60%) 100% 0 / 300% 100%;
     -webkit-background-clip: text;
     background-clip: text;
@@ -73,32 +85,100 @@ html:not([data-still]) .night section[data-reached] .section-title .hi {
             animation-timing-function: linear;
             animation-fill-mode: both;
             animation-timeline: scroll(root);
-            animation-range: 0px 70vh;
+            animation-range: calc(18vh / var(--page-zoom, 1)) calc(34vh / var(--page-zoom, 1));
         }
 
-        html:not([data-still]) [data-hero] [data-conductor] {
+        /* Keep the page's h1 in the accessibility tree while hiding faded links and buttons from clicks and Tab */
+        html:not([data-still]) [data-hero] .stage > .copy :is(a, button) {
+            animation-name: hero-controls-hide;
+            animation-duration: auto;
+            animation-timing-function: linear;
+            animation-fill-mode: both;
+            animation-timeline: scroll(root);
+            animation-range: calc(18vh / var(--page-zoom, 1)) calc(34vh / var(--page-zoom, 1));
+        }
+
+        /* Once live WebGL owns the Conductor transform, hero-scene.ts applies the exact same scroll sink on
+           the main thread in lockstep with WebGL so the DOM Conductor and refraction twin never desync by a frame */
+        html:not([data-still]) [data-hero]:not([data-scene="live"]) [data-conductor] {
             animation-name: hero-conductor-sink;
             animation-duration: auto;
             animation-timing-function: linear;
             animation-fill-mode: both;
             animation-timeline: scroll(root);
-            animation-range: 0px 100vh;
+            animation-range: 0px calc(36vh / var(--page-zoom, 1));
         }
 
-        html:not([data-still]) [data-hero]::before {
+        html:not([data-still]) [data-hero] [data-waterline] {
+            animation-name: hero-waterline-submerge;
+            animation-duration: auto;
+            animation-timing-function: linear;
+            animation-fill-mode: both;
+            animation-timeline: scroll(root);
+            animation-range: calc(18vh / var(--page-zoom, 1)) calc(30vh / var(--page-zoom, 1));
+        }
+
+        /* Short laptops place the wordmark closer to the header, so fade begins earlier there */
+        @media (max-height: 860px) {
+            html:not([data-still]) [data-hero] .stage > .copy,
+            html:not([data-still]) [data-hero] .stage > .copy :is(a, button) {
+                animation-range: calc(15vh / var(--page-zoom, 1)) calc(30vh / var(--page-zoom, 1));
+            }
+
+            html:not([data-still]) [data-hero] [data-waterline] {
+                animation-range: calc(15vh / var(--page-zoom, 1)) calc(28vh / var(--page-zoom, 1));
+            }
+        }
+
+        /* Tall desktop displays (1080p+) set a lower eye line and horizon, keeping hero copy visible longer
+           while still finishing cleanly before the underwater wave rises across the hero */
+        @media (min-height: 940px) {
+            html:not([data-still]) [data-hero] .stage > .copy,
+            html:not([data-still]) [data-hero] .stage > .copy :is(a, button) {
+                animation-range: calc(22vh / var(--page-zoom, 1)) calc(36vh / var(--page-zoom, 1));
+            }
+
+            html:not([data-still]) [data-hero] [data-waterline] {
+                animation-range: calc(20vh / var(--page-zoom, 1)) calc(32vh / var(--page-zoom, 1));
+            }
+        }
+
+        /* 1440p and 4K displays keep the copy and waterline solid past 25% scroll and clear them before submersion */
+        @media (min-height: 1300px) {
+            html:not([data-still]) [data-hero] .stage > .copy,
+            html:not([data-still]) [data-hero] .stage > .copy :is(a, button) {
+                animation-range: calc(25vh / var(--page-zoom, 1)) calc(37vh / var(--page-zoom, 1));
+            }
+
+            html:not([data-still]) [data-hero] [data-waterline] {
+                animation-range: calc(22vh / var(--page-zoom, 1)) calc(34vh / var(--page-zoom, 1));
+            }
+        }
+
+        /* Once live WebGL owns the binary plunge animation, hero-scene.ts drives .copy and [data-waterline]
+           transform, opacity and hit-testing in lockstep so they never freeze in a half-faded state */
+        html:not([data-still]) [data-hero][data-scene="live"] .stage > .copy,
+        html:not([data-still]) [data-hero][data-scene="live"] .stage > .copy :is(a, button),
+        html:not([data-still]) [data-hero][data-scene="live"] [data-waterline] {
+            animation-name: none;
+        }
+
+        /* When live WebGL or its captured still frame is painted, Hero's 3D plunge shader handles the
+           waterline descent pixel-for-pixel without a CSS blackout overlay */
+        html:not([data-still]) [data-hero]:not([data-scene="live"]):not([data-scene="frame"]) [data-stage-pin]::before {
             content: "";
             position: absolute;
             inset: 0;
             z-index: 2;
             pointer-events: none;
-            background: radial-gradient(120% 90% at 70% 60%, rgb(5 8 32 / 0.2), #050820 78%);
+            background: radial-gradient(96% 66% at 62% 32%, rgb(70 227 239 / 0.08), rgb(4 11 26 / 0.32) 60%, rgb(3 9 22 / 0.68) 100%);
             opacity: 0;
             animation-name: hero-depth-close;
             animation-duration: auto;
             animation-timing-function: linear;
             animation-fill-mode: both;
             animation-timeline: scroll(root);
-            animation-range: 8vh 92vh;
+            animation-range: calc(28vh / var(--page-zoom, 1)) calc(50vh / var(--page-zoom, 1));
         }
     }
 
@@ -200,21 +280,101 @@ html:not([data-still]) .night section[data-reached] .section-title .hi {
 }
 
 @keyframes hero-words-leave {
-    to {
+    0% {
+        opacity: 1;
+        translate: 0 0;
+        pointer-events: auto;
+    }
+    99% {
         opacity: 0;
-        translate: 0 -9vh;
+        translate: 0 calc(-6.8vh / var(--page-zoom, 1));
+        pointer-events: auto;
+    }
+    100% {
+        opacity: 0;
+        translate: 0 calc(-7vh / var(--page-zoom, 1));
+        pointer-events: none;
+    }
+}
+
+@keyframes hero-words-fade {
+    0% {
+        opacity: 1;
+        pointer-events: auto;
+    }
+    99% {
+        opacity: 0;
+        pointer-events: auto;
+    }
+    100% {
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+
+@keyframes hero-controls-hide {
+    0%,
+    99% {
+        visibility: visible;
+        pointer-events: auto;
+    }
+    100% {
+        visibility: hidden;
+        pointer-events: none;
     }
 }
 
 @keyframes hero-conductor-sink {
+    from {
+        translate: 0 0;
+    }
     to {
-        translate: 0 15vh;
+        translate: 0 calc(3.6vh / var(--page-zoom, 1));
+    }
+}
+
+@keyframes hero-waterline-submerge {
+    0% {
+        opacity: 1;
+        translate: 0 0;
+        visibility: visible;
+        pointer-events: auto;
+    }
+    99% {
+        opacity: 0;
+        translate: 0 calc(-9.8vh / var(--page-zoom, 1));
+        visibility: visible;
+        pointer-events: auto;
+    }
+    100% {
+        opacity: 0;
+        translate: 0 calc(-10vh / var(--page-zoom, 1));
+        visibility: hidden;
+        pointer-events: none;
+    }
+}
+
+@keyframes hero-waterline-fade {
+    0% {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+    }
+    99% {
+        opacity: 0;
+        visibility: visible;
+        pointer-events: auto;
+    }
+    100% {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
     }
 }
 
 @keyframes hero-depth-close {
     to {
-        opacity: 1;
+        opacity: 0.24;
     }
 }
 

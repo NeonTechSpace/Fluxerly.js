@@ -325,7 +325,8 @@ const bubbles = columns.map((x, index) => ({
         }
     }
 
-    /* A beam is one picture of a soft wedge, turned about its point, which lies under the floor. Only the turn moves */
+    /* A beam is one picture of a soft wedge, turned about its point, which lies under the floor. Always attached
+       paused at its neutral midpoint rest pose so toggling Motion <-> Still freezes and resumes with zero snap */
     .beam {
         position: absolute;
         left: 50%;
@@ -336,6 +337,7 @@ const bubbles = columns.map((x, index) => ({
         transform: rotate(calc((var(--from) + var(--to)) / 2));
         transform-origin: 50% 100%;
         background-size: 100% 100%;
+        animation: beam-sway calc(var(--beat) * 2) ease-in-out infinite paused;
     }
 
     /* A bubble rests low in the light in the Still mode, and rises only while time runs */
@@ -386,10 +388,6 @@ const bubbles = columns.map((x, index) => ({
         will-change: transform, opacity;
     }
 
-    :global(html:not([data-still])) .beam {
-        animation: beam-sway var(--beat) ease-in-out infinite alternate paused;
-    }
-
     :global(html:not([data-still])) .beams[data-on] .beam {
         animation-play-state: running;
         will-change: transform, opacity;
@@ -432,11 +430,16 @@ const bubbles = columns.map((x, index) => ({
     }
 
     @keyframes beam-sway {
-        from {
-            opacity: 0.7;
+        0%,
+        100% {
+            opacity: 1;
+            transform: rotate(calc((var(--from) + var(--to)) / 2));
+        }
+        25% {
+            opacity: 0.78;
             transform: rotate(var(--from));
         }
-        to {
+        75% {
             opacity: 1;
             transform: rotate(var(--to));
         }
@@ -597,71 +600,71 @@ const bubbles = columns.map((x, index) => ({
         animation-range: entry 0% entry 100%;
     }
 
-    :global(html:not([data-still])) .afloat {
-        animation: ending-float 6.1s ease-in-out infinite alternate paused;
+    .afloat {
+        animation: ending-float 12.2s ease-in-out infinite paused;
     }
 
-    :global(html:not([data-still])) .cap {
-        animation: cap-fill 4.3s ease-in-out infinite alternate paused;
+    .cap {
+        animation: cap-fill 8.6s ease-in-out infinite paused;
     }
 
-    :global(html:not([data-still])) .conductor .fan {
+    .conductor .fan {
         animation: cap-fan-fill 3.1s ease-in-out infinite alternate paused;
     }
 
-    :global(html:not([data-still])) .conductor .fold {
+    .conductor .fold {
         animation: cap-fold-fill 3.7s ease-in-out infinite alternate paused;
     }
 
     /* The eyes rest on a place, then glide to the next in about a third of a second, starting and landing softly as the hero's do */
-    :global(html:not([data-still])) .alive[data-live] .looks {
+    .alive[data-live] .looks {
         animation: ending-look 11s cubic-bezier(0.45, 0, 0.2, 1) infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .eye {
+    .alive[data-live] .eye {
         animation: ending-blink 5.3s linear infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .brow {
+    .alive[data-live] .brow {
         animation: ending-brow 7.3s ease-in-out infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .brow-right {
+    .alive[data-live] .brow-right {
         animation-duration: 9.1s;
         animation-delay: -3s;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .cheek {
+    .alive[data-live] .cheek {
         animation: ending-cheek 4.7s ease-in-out infinite alternate paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .cheek-right {
+    .alive[data-live] .cheek-right {
         animation-duration: 5.9s;
         animation-direction: alternate-reverse;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .hole-flow {
+    .alive[data-live] .hole-flow {
         animation: ending-disk 4.9s ease-in-out infinite alternate paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .hole-violet {
+    .alive[data-live] .hole-violet {
         animation: ending-disk 6.3s ease-in-out infinite alternate-reverse paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .hole-ring {
+    .alive[data-live] .hole-ring {
         opacity: 1;
         animation: ending-spin 5.3s linear infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .charge {
+    .alive[data-live] .charge {
         animation: ending-charge-show 8s linear infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .charge-glow {
+    .alive[data-live] .charge-glow {
         animation: ending-charge-glow 8s ease-in-out infinite paused;
     }
 
-    :global(html:not([data-still])) .alive[data-live] .charge i {
+    .alive[data-live] .charge i {
         animation: ending-charge-run 8s cubic-bezier(0.3, 0.1, 0.4, 1) infinite paused;
     }
 
@@ -681,19 +684,27 @@ const bubbles = columns.map((x, index) => ({
     }
 
     @keyframes ending-float {
-        from {
+        0%,
+        100% {
+            transform: translate3d(0, 0, 0) rotate(0deg);
+        }
+        25% {
             transform: translate3d(0, 1.2%, 0) rotate(-1.4deg);
         }
-        to {
+        75% {
             transform: translate3d(0, -1.6%, 0) rotate(1.4deg);
         }
     }
 
     @keyframes cap-fill {
-        from {
-            transform: scale(1, 1) rotate(-0.8deg);
+        0%,
+        100% {
+            transform: scale(1, 1) rotate(0deg);
         }
-        to {
+        25% {
+            transform: scale(1.01, 1.02) rotate(-0.8deg);
+        }
+        75% {
             transform: scale(1.035, 1.075) rotate(1deg);
         }
     }

@@ -36,7 +36,7 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
             reveal()
             return
         }
-        const world = createWorld(hero)
+        const world = createWorld(hero, { still: true })
         if (!world) {
             // No WebGL: the CSS sky is the frame
             return
@@ -75,7 +75,8 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
             void paint()
         }, settleDelay)
     })
-    observer.observe(hero)
+    const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
+    observer.observe(stage)
     void paint()
 
     return {

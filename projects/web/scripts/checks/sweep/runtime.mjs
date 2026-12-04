@@ -419,6 +419,200 @@ export function registerPlaygroundPart(ctx) {
                         await context.close()
                     }
                 },
+                // Wide 3-pane checks: header alignment, inspector divider drag clamping, anchored 2/3-pane toggle and preserved Inspector state
+                async () => {
+                    const { context, page } = await openPage({ width: 1920, height: 1080 }, "immersive", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await settle(page)
+                        await page.waitForSelector(".pg-stage-prompt", { timeout: 20000 })
+
+                        // Verify Motion mode actually runs visible Playground animations and the flask + 10px orbital ring never overlap its title
+                        const motionLaunchpad = await page.evaluate(() => {
+                            const stage = document.querySelector(".pg-flask-stage")
+                            const flt = document.querySelector(".pg-flask-float")
+                            const title = document.querySelector(".pg-stage-title")
+                            const stageBox = stage?.getBoundingClientRect()
+                            const titleBox = title?.getBoundingClientRect()
+                            const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
+                            const ringBottom = stageBox ? stageBox.bottom + 10 * zoom : 0
+                            return {
+                                floatAnim: flt ? getComputedStyle(flt).animationName : "none",
+                                ringAnim: stage ? getComputedStyle(stage, "::after").animationName : "none",
+                                overlapPx:
+                                    stageBox && titleBox ? Math.round(ringBottom - titleBox.top) : 0,
+                            }
+                        })
+                        if (motionLaunchpad.floatAnim === "none" || motionLaunchpad.ringAnim === "none") {
+                            report(
+                                `wide /playground/ Motion launchpad animations inactive (float=${motionLaunchpad.floatAnim}, ring=${motionLaunchpad.ringAnim})`,
+                                "wide /playground/",
+                            )
+                        }
+                        if (motionLaunchpad.overlapPx > 1) {
+                            report(
+                                `wide /playground/ flask ring overlaps Try heading by ${motionLaunchpad.overlapPx}px`,
+                                "wide /playground/",
+                            )
+                        }
+
+                        const checkHeaders = () =>
+                            page.evaluate(() => {
+                                const heads = [
+                                    document.querySelector(".pg-editor-pane .pg-pane-head")?.getBoundingClientRect(),
+                                    document.querySelector(".pg-right-pane .pg-pane-head")?.getBoundingClientRect(),
+                                    document.querySelector(".pg-inspector-pane .pg-pane-head")?.getBoundingClientRect(),
+                                ]
+                                return {
+                                    heights: heads.map((h) => (h ? Math.round(h.height) : 0)),
+                                    overflow:
+                                        document.documentElement.scrollWidth >
+                                        document.documentElement.clientWidth + 1,
+                                    separators: document.querySelectorAll('.pg-split-handle[role="separator"]').length,
+                                }
+                            })
+
+                        const initial = await checkHeaders()
+                        if (initial.separators !== 2) {
+                            report(`wide /playground/ expected 2 separators, got ${initial.separators}`, "wide /playground/")
+                        }
+                        if (
+                            initial.heights.some((h) => h === 0) ||
+                            Math.max(...initial.heights) - Math.min(...initial.heights) > 2
+                        ) {
+                            report(
+                                `wide /playground/ 3-pane headers misaligned (${initial.heights.join("px / ")}px)`,
+                                "wide /playground/",
+                            )
+                        }
+                        if (initial.overflow) {
+                            report("wide /playground/ overflows horizontally", "wide /playground/")
+                        }
+
+                        // Drag Inspector divider far left: Editor must not shrink and Channel header must stay aligned below 420px
+                        const editorBefore = Number(
+                            await page.locator(".pg-split-handle-editor").getAttribute("aria-valuenow"),
+                        )
+                        const insHandle = page.locator(".pg-split-handle-inspector")
+                        const box = await insHandle.boundingBox()
+                        if (!box) {
+                            report("wide /playground/ missing inspector split handle box", "wide /playground/")
+                        } else {
+                            const cx = box.x + box.width / 2
+                            const cy = box.y + box.height / 2
+                            await page.mouse.move(cx, cy)
+                            await page.mouse.down()
+                            await page.mouse.move(200, cy, { steps: 6 })
+                            await page.mouse.up()
+                            await frames(page)
+                            const editorAfter = Number(
+                                await page.locator(".pg-split-handle-editor").getAttribute("aria-valuenow"),
+                            )
+                            const insAfter = Number(await insHandle.getAttribute("aria-valuenow"))
+                            const resizingAttr = await page.locator(".pg-split").getAttribute("data-resizing")
+                            if (editorAfter !== editorBefore) {
+                                report(
+                                    `dragging inspector divider altered editor width (${editorBefore}% -> ${editorAfter}%)`,
+                                    "wide /playground/",
+                                )
+                            }
+                            if (insAfter !== 22) {
+                                report(`inspector divider drag expected 22% clamp, got ${insAfter}%`, "wide /playground/")
+                            }
+                            if (resizingAttr !== null) {
+                                report(`split stayed in resizing state (${resizingAttr}) after pointerup`, "wide /playground/")
+                            }
+                            // Verify narrow Channel header (< 420px) stays aligned with Editor and Inspector headers
+                            const narrowHeaders = await checkHeaders()
+                            if (Math.max(...narrowHeaders.heights) - Math.min(...narrowHeaders.heights) > 2) {
+                                report(
+                                    `narrow 3-pane Channel header misaligned (${narrowHeaders.heights.join("px / ")}px)`,
+                                    "wide /playground/",
+                                )
+                            }
+                        }
+
+                        // Populate logs so the Logs panel scrolls to bottom, open Logs in 2 Panes too, and verify exact scrollTop & zero animation replays on 3 -> 2 -> 3
+                        await page.locator(".pg-filter-btn", { hasText: "All" }).click()
+                        for (let i = 0; i < 6; i++) {
+                            await page.locator(".pg-quick-chip", { hasText: "!ping" }).click()
+                            await page.waitForFunction(
+                                (expected) => document.querySelectorAll(".pg-msg-bot").length >= expected,
+                                i + 1,
+                                { timeout: 10000 },
+                            )
+                        }
+                        await frames(page)
+                        const scrolledBefore = await page.evaluate(() => {
+                            const panel = document.querySelector('[id$="-panel-logs"]')
+                            if (!panel) return 0
+                            panel.scrollTop = Math.max(0, panel.scrollHeight - panel.clientHeight)
+                            panel.dispatchEvent(new Event("scroll"))
+                            return Math.round(panel.scrollTop)
+                        })
+                        if (scrolledBefore <= 20) {
+                            report(
+                                `wide /playground/ Logs panel did not overflow enough to verify scroll preservation (${scrolledBefore}px)`,
+                                "wide /playground/",
+                            )
+                        }
+
+                        const twoBtn = page.locator('.pg-layout-switch button', { hasText: "2 Panes" })
+                        const threeBtn = page.locator('.pg-layout-switch button', { hasText: "3 Panes" })
+                        const beforeBtnBox = await twoBtn.boundingBox()
+                        await twoBtn.click()
+                        await frames(page)
+                        const afterBtnBox = await twoBtn.boundingBox()
+                        if (
+                            beforeBtnBox &&
+                            afterBtnBox &&
+                            Math.abs(beforeBtnBox.x - afterBtnBox.x) > 2
+                        ) {
+                            report(
+                                `layout toggle shifted horizontally on switch (${Math.round(beforeBtnBox.x)}px -> ${Math.round(afterBtnBox.x)}px)`,
+                                "wide /playground/",
+                            )
+                        }
+                        if ((await page.locator('.pg-split-handle[role="separator"]').count()) !== 1) {
+                            report("switching to 2 Panes on wide screen did not collapse to 1 separator", "wide /playground/")
+                        }
+                        // Open Logs while in wider 2-pane mode so clamped scrollTop is exercised before returning to 3-pane
+                        await page.locator('[id$="-tab-logs"]').click()
+                        await frames(page)
+                        await threeBtn.click()
+                        await frames(page)
+                        const afterReturn = await page.evaluate(() => {
+                            const panel = document.querySelector('[id$="-panel-logs"]')
+                            return {
+                                allPressed: [...document.querySelectorAll(".pg-filter-btn")]
+                                    .find((b) => b.textContent?.trim() === "All")
+                                    ?.getAttribute("aria-pressed"),
+                                scrollTop: panel ? Math.round(panel.scrollTop) : -1,
+                                reanimatedRows: document.querySelectorAll('[id$="-panel-logs"] .pg-log-row[data-animate="true"]').length,
+                            }
+                        })
+                        if (afterReturn.allPressed !== "true") {
+                            report(
+                                `Inspector All filter reset after 3 -> 2 -> 3 layout switch (aria-pressed=${afterReturn.allPressed})`,
+                                "wide /playground/",
+                            )
+                        }
+                        if (scrolledBefore > 20 && Math.abs(afterReturn.scrollTop - scrolledBefore) > 4) {
+                            report(
+                                `Inspector scrollTop drifted after 3 -> 2 (Logs open) -> 3 layout switch (${scrolledBefore}px -> ${afterReturn.scrollTop}px)`,
+                                "wide /playground/",
+                            )
+                        }
+                        if (afterReturn.reanimatedRows > 0) {
+                            report(
+                                `Inspector replayed ${afterReturn.reanimatedRows} row entrance animations after 3 -> 2 -> 3 switch`,
+                                "wide /playground/",
+                            )
+                        }
+                    } finally {
+                        await context.close()
+                    }
+                },
                 // Mobile 3-pane switcher check: single active pane at a time and zero horizontal overflow
                 async () => {
                     const { context, page } = await openPage({ width: 390, height: 844, touch: true }, "still", {
@@ -481,6 +675,54 @@ export function registerPlaygroundPart(ctx) {
                             report(
                                 `mobile switch back to Code failed (${JSON.stringify(backToCode)})`,
                                 "mobile /playground/",
+                            )
+                        }
+                    } finally {
+                        await context.close()
+                    }
+                },
+                // Still mode desktop check: painted whole flask must fit strictly inside its stage and never overlap Try heading, with all ambient motion stopped
+                async () => {
+                    const { context, page } = await openPage({ width: 1440, height: 900 }, "still", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await settle(page)
+                        await page.waitForSelector(".pg-stage-title", { timeout: 20000 })
+                        const stillCheck = await page.evaluate(() => {
+                            const stage = document.querySelector(".pg-flask-stage")
+                            const whole = document.querySelector(".pg-flask-whole")
+                            const flt = document.querySelector(".pg-flask-float")
+                            const wb = document.querySelector(".pg-workbench")
+                            const title = document.querySelector(".pg-stage-title")
+                            const stageBox = stage?.getBoundingClientRect()
+                            const wholeBox = whole?.getBoundingClientRect()
+                            const titleBox = title?.getBoundingClientRect()
+                            return {
+                                stageH: stageBox ? Math.round(stageBox.height) : 0,
+                                wholeH: wholeBox ? Math.round(wholeBox.height) : 0,
+                                wholeOverflowStagePx:
+                                    wholeBox && stageBox ? Math.round(wholeBox.bottom - stageBox.bottom) : 0,
+                                wholeOverlapTitlePx:
+                                    wholeBox && titleBox ? Math.round(wholeBox.bottom - titleBox.top) : 0,
+                                floatAnim: flt ? getComputedStyle(flt).animationName : "none",
+                                ringAnim: stage ? getComputedStyle(stage, "::after").animationName : "none",
+                                bezelAnim: wb ? getComputedStyle(wb, "::before").animationName : "none",
+                            }
+                        })
+                        if (stillCheck.wholeOverflowStagePx > 2 || stillCheck.wholeOverlapTitlePx > 1) {
+                            report(
+                                `Still /playground/ flask overflows stage or overlaps title (${JSON.stringify(stillCheck)})`,
+                                "still /playground/",
+                            )
+                        }
+                        if (
+                            stillCheck.floatAnim !== "none" ||
+                            stillCheck.ringAnim !== "none" ||
+                            stillCheck.bezelAnim !== "none"
+                        ) {
+                            report(
+                                `Still /playground/ left animations running (${JSON.stringify(stillCheck)})`,
+                                "still /playground/",
                             )
                         }
                     } finally {

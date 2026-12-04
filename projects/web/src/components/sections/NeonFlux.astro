@@ -30,17 +30,104 @@ type Message = { from: "you"; text: string } | { from: "bot"; text: string } | {
 
 const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: string; aside?: string; messages: Message[] }[] = [
     {
-        id: "role-picker",
-        tab: "Role Picker",
-        hint: "Claim roles on the website",
-        icon: "roles-tags",
+        id: "security",
+        tab: "Defense",
+        hint: "Anti-nuke, lockdown and staff rights",
+        icon: "guard-shield",
+        channel: "staff",
+        aside: "Bot-only staff rights let moderators act through NeonFlux without native server permissions, backed by per-right quotas, reversible channel lockdowns, DEFCON 1-3, jail role restore and alt-account guards",
+        messages: [
+            { from: "you", text: "!lockdown on Raid wave" },
+            {
+                from: "bot",
+                card: {
+                    title: "Server Lockdown Active",
+                    description: "Per-channel permission overwrites were saved so every locked channel restores cleanly when lockdown ends",
+                    fields: [
+                        ["Server Guard", "Native invites and member DMs paused, live Stage ended"],
+                        ["Active Layers", "Anti-nuke burst and collusion guard, DEFCON 1-3, alt-account check and probation"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        id: "mcp",
+        tab: "MCP v2",
+        hint: "Scoped AI dashboard control",
+        icon: "config-sliders",
         channel: "On the Website",
-        aside: "An optional alternative to reaction roles, which work in chat. Each has its own switch and starts off, so a server can use either or both",
+        aside: "Uses stateless MCP v2 (2026-07-28) with revocable per-server tokens. Message reads stay strictly read-only with allowlist or denylist channel filters, while anti-nuke, staff rights, lockdown, jail, moderation and alerts stay blocked over MCP",
         messages: [
             {
                 from: "page",
                 card: {
-                    title: "Pick one color",
+                    author: "MCP v2 (2026-07-28) at /api/mcp",
+                    title: "Scoped AI Dashboard Control",
+                    description: "Create revocable read-only or read-write tokens in the dashboard so AI tools can inspect settings, read allowed channels and forums, run health checks and apply revision-checked updates with full audit logs",
+                    fields: [
+                        ["Tools", "Overview, safety health check, channel and forum reads, config diffs and apply, audit log, backups"],
+                        ["Guardrails", "Hashed expiring tokens, dual bot and creator read checks, six security families hard-blocked"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        id: "verification",
+        tab: "Verification",
+        hint: "Motion puzzle and OAuth check",
+        icon: "permission-lock",
+        channel: "On the Website",
+        aside: "Guide the Spark combines Fluxer OAuth account binding, Turnstile validation and a live particle-current motion puzzle built to stop single-screenshot solvers, with mouse, touch, keyboard and staff review access",
+        messages: [
+            {
+                from: "page",
+                card: {
+                    author: "Guide the Spark",
+                    title: "Motion Web Verification",
+                    description: "New members bind their Fluxer account, pass Turnstile and steer through a live particle-current puzzle before receiving verified roles",
+                    fields: [
+                        ["Accessibility", "Supports mouse, touch and keyboard controls plus !verify review for staff fallback"],
+                        ["Protection", "Keyed-HMAC velocity guard paired with new-member probation and alt-account checks"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        id: "templates",
+        tab: "Templates",
+        hint: "46 config families and AES-256 backups",
+        icon: "data-database",
+        channel: "On the Website",
+        aside: "Move server setups safely without leaking member data. Templates strip PII across 46 config families, encrypted .nfb backups deliver privately by DM and members can inspect, export or delete their own records with !mydata",
+        messages: [
+            {
+                from: "page",
+                card: {
+                    title: "Portable Templates and Encrypted Backups",
+                    description: "Export zero-PII JSON templates with 4-tier role and channel auto-mapping, or create AES-256-GCM encrypted DM backups with item-level diff previews before restore",
+                    fields: [
+                        ["Templates", "46 config families, dry-run field diffs, drift tokens and live owner checks"],
+                        ["Recovery", "Resumable encrypted restore, open JSON server export and member DM !mydata privacy"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        id: "role-picker",
+        tab: "Role Picker",
+        hint: "Web roles and member portal",
+        icon: "roles-tags",
+        channel: "On the Website",
+        aside: "Part of the dedicated Member Portal alongside member profiles, showcases, live voice room controls and role-gated private cases. Servers can run the web role picker, reaction roles or both",
+        messages: [
+            {
+                from: "page",
+                card: {
+                    title: "Pick One Color",
                     description: "Members can claim and drop roles from the menus while the role picker is available",
                     options: [
                         { label: "Red" },
@@ -53,74 +140,21 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
         ],
     },
     {
-        id: "profiles",
-        tab: "Profiles",
-        hint: "Member profiles",
-        icon: "star-drop",
-        channel: "general",
-        messages: [
-            { from: "you", text: "!profile @Riley" },
-            {
-                from: "bot",
-                card: {
-                    title: "Riley",
-                    description: "Draws pixel towns and runs the Friday game night",
-                    links: ["https://riley.art/"],
-                    accent: "#ecc46e",
-                    fields: [
-                        ["Level", "Level 6, rank #7"],
-                        ["Birthday", "March 3"],
-                    ],
-                },
-            },
-        ],
-    },
-    {
-        id: "showcases",
-        tab: "Showcases",
-        hint: "Show what you made",
-        icon: "announce-megaphone",
-        channel: "showcase",
-        messages: [
-            {
-                from: "bot",
-                card: {
-                    author: "Riley",
-                    title: "Pocket Toolbox",
-                    description: "A little painted toolbox, made over one long weekend",
-                    picture: "toolbox",
-                },
-            },
-        ],
-    },
-    {
-        id: "help",
-        tab: "Help",
-        hint: "Catches a typo",
-        icon: "commands-key",
-        channel: "general",
-        messages: [
-            { from: "you", text: "!pign" },
-            { from: "bot", text: "Did you mean !ping? Send !help to list the commands you can use" },
-            { from: "you", text: "!ping" },
-            { from: "bot", text: "Pong!" },
-        ],
-    },
-    {
-        id: "moderation",
-        tab: "Moderation",
-        hint: "Records moderation cases",
-        icon: "guard-shield",
+        id: "audit",
+        tab: "Audit",
+        hint: "Six-source diffs and recovery inbox",
+        icon: "logs-scroll",
         channel: "staff",
+        aside: "A single timeline unifies Dashboard, Chat, MCP, Preset, Backup and System edits with secret redaction, while the Recovery Inbox tracks stalled or unconfirmed work across 24 sources without silently resending native actions",
         messages: [
-            { from: "you", text: "!mod warn @Sam Spamming links" },
+            { from: "you", text: "!health safety" },
             {
                 from: "bot",
                 card: {
-                    title: "Case #12: Warning of @Sam",
+                    title: "Server Safety and Recovery Audit",
                     fields: [
-                        ["Result", "Succeeded"],
-                        ["Member", "Notified by DM"],
+                        ["Permission Audit", "Checks role hierarchy traps, dangerous roles, verification bypasses and public security logs"],
+                        ["Case Privacy", "Moderation cases stay masked over the wire until verified staff unmask them, with every view logged"],
                     ],
                 },
             },
@@ -129,54 +163,65 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "tickets",
         tab: "Tickets",
-        hint: "Asks in private",
+        hint: "Help desk and private DM intake",
         icon: "support-lifebuoy",
         channel: "direct message",
+        aside: "Pairs private DM ticket intake with a Forum Help Desk featuring auto-created solved tags, saved !answer templates and one-command !escalate into a private ticket",
         messages: [
             { from: "bot", text: "Question 1 of 1: What do you need help with?" },
             { from: "you", text: "My role panel stopped working" },
             { from: "bot", text: "1 of 1 answered. Reply send to open a private ticket" },
         ],
     },
-    {
-        id: "mcp",
-        tab: "MCP v2 Access",
-        hint: "Control settings from AI tools",
-        icon: "config-sliders",
-        channel: "On the Website",
-        aside: "Uses the stateless MCP v2 (2026-07-28) protocol with per-server tokens. Message reading stays strictly read-only with whitelist or blacklist channel filters, and security controls such as anti-nuke, lockdown, moderation rules and private cases stay blocked over MCP",
-        messages: [
-            {
-                from: "page",
-                card: {
-                    author: "MCP v2 (2026-07-28) · /api/mcp",
-                    title: "Scoped AI Dashboard Control",
-                    description: "Create revocable read-only or read-write tokens in the dashboard so MCP v2 clients can inspect settings, read allowed channels and forum posts, run health checks and apply revision-checked updates with full audit logs",
-                    fields: [
-                        ["Tools", "Discovery, overview, health check, channel and message reads, config read and apply, audit log, backups"],
-                        ["Guardrails", "Stateless MCP v2, dual bot and creator read permissions, channel filters, security controls blocked"],
-                    ],
-                },
-            },
-        ],
-    },
 ]
 
 const stats = [
-    { value: "50+", label: "Built-In Commands" },
-    { value: "35+", label: "Features to Switch On" },
-    { value: "Open", label: "Source, Run It Yourself" },
+    { value: "60+", label: "Built-In Commands" },
+    { value: "35+", label: "Modular Features" },
+    { value: "Open", label: "Self-Hosted Source" },
 ]
 
 const groups: { title: string; text: string; icon: IconName }[] = [
-    { title: "Community", text: "Profiles, showcases, levels, events with reaction RSVPs, giveaways, boards, counters and reminders", icon: "star-drop" },
-    { title: "Roles", text: "A role picker or reaction roles, verification, newcomer roles, temporary roles and member list order", icon: "roles-tags" },
-    { title: "Moderation", text: "Cases, automatic rules, lockdown, anti-nuke, jail, bot-only staff rights, logs and alerts", icon: "guard-shield" },
-    { title: "Messages", text: "Announcements, greetings, Bluesky, X, YouTube and Twitch feeds, custom replies and cleanup", icon: "announce-megaphone" },
-    { title: "Support", text: "Tickets, forum help desk and suggestions", icon: "support-lifebuoy" },
-    { title: "Voice", text: "Temporary voice rooms and looking for a group", icon: "first-reply-radio" },
-    { title: "Setup", text: "Check NeonFlux, connect AI tools over MCP v2, apply presets, see analytics, edit structure and back up the server", icon: "config-sliders" },
-    { title: "Basics", text: "Ping, help, away status, prefix, command rules and reply style", icon: "commands-key" },
+    {
+        title: "Defense and Moderation",
+        text: "Burst and collusion anti-nuke, bot-only staff rights with quotas, reversible lockdowns, DEFCON 1-3, jail, alt-account guard, probation, automod, appeals and role-masked private cases",
+        icon: "guard-shield",
+    },
+    {
+        title: "Verification and Roles",
+        text: "Guide the Spark motion web verification, web role picker or reaction roles, newcomer checklists, temporary roles and member list order",
+        icon: "roles-tags",
+    },
+    {
+        title: "Templates and Backups",
+        text: "Zero-PII templates across 46 config families with auto-mapping diffs, AES-256-GCM encrypted DM backups, open JSON server export and member DM !mydata privacy",
+        icon: "data-database",
+    },
+    {
+        title: "MCP v2 and Operations",
+        text: "Stateless MCP v2 endpoint with scoped tokens, live permission and role-safety audits, 24-source recovery inbox, 6 setup presets and offline simulation",
+        icon: "config-sliders",
+    },
+    {
+        title: "Support and Community",
+        text: "Forum help desk with solved tags and ticket escalation, private DM tickets, suggestions, profiles, showcases, leveling, giveaways, events with RSVPs, boards, birthdays and reminders",
+        icon: "support-lifebuoy",
+    },
+    {
+        title: "Voice and Stages",
+        text: "Temporary voice room generators with reaction and web controls, looking-for-group lobbies and live Stage channel logging and lockdown controls",
+        icon: "first-reply-radio",
+    },
+    {
+        title: "Feeds and Messaging",
+        text: "YouTube, Twitch, Bluesky and X feeds, scheduled announcements, drafts, sticky messages, greetings, custom replies and bulk cleanup",
+        icon: "announce-megaphone",
+    },
+    {
+        title: "Logs and Analytics",
+        text: "Six-source audit timeline with secret redaction, 8-group channel log routing with micro-batching and privacy-first server analytics with zero user IDs",
+        icon: "logs-scroll",
+    },
 ]
 
 const proofs = [
@@ -362,13 +407,13 @@ const proofs = [
             }
             <li class="dashboard">
                 <img src={iconSrc("data-database", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
-                <h3>A Dashboard That Stays Live</h3>
-                <p>Forms follow live data with quick keyboard search, keep unsaved drafts during remote changes, offer member pages for roles, showcases, profiles and voice rooms, and record configuration changes in the audit log</p>
+                <h3>A Live Collaborative Dashboard</h3>
+                <p>Reactive forms with 3-way per-field auto-merge, live multi-manager presence, fuzzy keyboard search, a visual drag-and-drop server structure editor with conflict diffs and a member portal for roles, showcases, profiles, voice rooms and private cases</p>
             </li>
         </ul>
 
         <div class="closing" data-rise>
-            <p>NeonFlux is a real Fluxer bot using Fluxerly.js, and public joining is on hold until it is ready. The source is open today</p>
+            <p>NeonFlux is an open-source, self-hosted Fluxer bot built on Fluxerly.js, Effect and TypeScript. Inspect the code or run your own copy today</p>
             <a class="prose-link go-link" href={links.neonflux} target="_blank" rel="noopener">
                 NeonFlux on GitHub
                 <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
@@ -378,10 +423,28 @@ const proofs = [
 </section>
 
 <script>
-    // The channels: choosing a tab plays its exchange. The first one waits until it is really in view
+    import { getExperience, subscribeExperience } from "../../lib/experience"
+
+    // The channels: choosing a tab plays its exchange once in Motion. Toggling Still -> Motion never replays it
     for (const deck of document.querySelectorAll<HTMLElement>("[data-neonflux-deck]")) {
         const tabs = [...deck.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         const panels = [...deck.querySelectorAll<HTMLElement>('[role="tabpanel"]')]
+        let enterTimer = 0
+        const clearEnter = () => {
+            window.clearTimeout(enterTimer)
+            for (const panel of panels) panel.removeAttribute("data-enter")
+        }
+        const triggerEnter = (panel: HTMLElement | undefined) => {
+            clearEnter()
+            if (!panel || getExperience() === "still") return
+            panel.setAttribute("data-enter", "")
+            const count = panel.querySelectorAll(".message").length
+            enterTimer = window.setTimeout(() => panel.removeAttribute("data-enter"), count * 200 + 520)
+        }
+        subscribeExperience(() => {
+            clearEnter()
+            if (getExperience() === "still") delete deck.dataset.waiting
+        })
         const choose = (index: number) => {
             tabs.forEach((tab, at) => {
                 tab.setAttribute("aria-selected", String(at === index))
@@ -391,6 +454,7 @@ const proofs = [
                 panel.toggleAttribute("data-active", at === index)
                 panel.inert = at !== index
             })
+            triggerEnter(panels[index])
         }
         tabs.forEach((tab, index) => {
             tab.addEventListener("click", () => choose(index))
@@ -403,12 +467,13 @@ const proofs = [
                 tabs[next]?.focus()
             })
         })
-        deck.dataset.waiting = ""
+        if (getExperience() !== "still") deck.dataset.waiting = ""
         const seen = new IntersectionObserver(
             ([entry]) => {
                 if (!entry?.isIntersecting) return
                 seen.disconnect()
                 delete deck.dataset.waiting
+                triggerEnter(panels.find((panel) => panel.hasAttribute("data-active")))
             },
             { threshold: 0.3 },
         )
@@ -642,11 +707,11 @@ const proofs = [
         left: 0;
     }
 
-    :global(html:not([data-still])) .orbit {
+    .orbit {
         animation: nf-orbit 54s linear infinite paused;
     }
 
-    :global(html:not([data-still])) .orbit img {
+    .orbit img {
         animation: nf-orbit 54s linear infinite reverse paused;
     }
 
@@ -655,12 +720,12 @@ const proofs = [
         animation-play-state: running;
     }
 
-    /* Each message arrives in turn, whenever its channel is chosen */
+    /* Each message arrives in turn only when its channel enters in Motion, never replaying on Still -> Motion */
     :global(html:not([data-still])) .deck[data-waiting] .message {
         opacity: 0;
     }
 
-    :global(html:not([data-still])) .deck:not([data-waiting]) .panel[data-active] .message {
+    :global(html:not([data-still])) .deck:not([data-waiting]) .panel[data-active][data-enter] .message {
         animation: nf-message 380ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
         animation-delay: calc(var(--order) * 200ms + 60ms);
     }

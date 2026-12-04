@@ -510,7 +510,13 @@ const place = (x: number, y: number, size: number) =>
     .adrift {
         position: absolute;
         will-change: transform;
-        animation: lost-drift 11s ease-in-out infinite alternate;
+        animation: lost-drift 22s ease-in-out infinite paused;
+    }
+
+    .lost:not([data-still]) .adrift,
+    .lost:not([data-still]) .signpost,
+    .lost:not([data-still]) .adrift-pulse {
+        animation-play-state: running;
     }
 
     .adrift svg {
@@ -535,11 +541,12 @@ const place = (x: number, y: number, size: number) =>
         stroke-width: 1;
         transform-box: fill-box;
         transform-origin: center;
-        animation: lost-ripple 6.85s ease-out infinite;
+        animation: lost-ripple 6.85s ease-out infinite paused;
+        transition: opacity var(--speed-normal) ease;
     }
 
     .lost[data-still] .adrift-pulse {
-        display: none;
+        opacity: 0;
     }
 
     @keyframes lost-ripple {
@@ -569,10 +576,14 @@ const place = (x: number, y: number, size: number) =>
     }
 
     @keyframes lost-drift {
-        from {
+        0%,
+        100% {
+            transform: translateY(0);
+        }
+        25% {
             transform: translateY(-5px);
         }
-        to {
+        75% {
             transform: translateY(5px);
         }
     }
@@ -589,7 +600,7 @@ const place = (x: number, y: number, size: number) =>
         object-fit: contain;
         filter: drop-shadow(0 14px 20px rgb(0 0 0 / 0.55)) drop-shadow(0 0 16px rgb(236 196 110 / 0.18));
         will-change: transform;
-        animation: lost-float 6.5s ease-in-out infinite;
+        animation: lost-float 6.5s ease-in-out infinite paused;
     }
 
     @keyframes lost-float {
@@ -603,13 +614,12 @@ const place = (x: number, y: number, size: number) =>
     }
 
     /* Still: the same picture with time stopped */
-    .lost[data-still] .beads {
-        display: none;
+    .lost .beads {
+        transition: opacity var(--speed-normal) ease;
     }
 
-    .lost[data-still] .adrift,
-    .lost[data-still] .signpost {
-        animation: none;
+    .lost[data-still] .beads {
+        opacity: 0;
     }
 
     .lost[data-still] .way,

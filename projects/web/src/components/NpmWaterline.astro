@@ -132,7 +132,7 @@ const npmMark =
             delete menu.dataset.up
             delete menu.dataset.side
             lift(menu, false)
-            const hero = root.closest<HTMLElement>("[data-hero]")?.getBoundingClientRect()
+            const hero = (root.closest<HTMLElement>("[data-stage-pin]") ?? root.closest<HTMLElement>("[data-hero]"))?.getBoundingClientRect()
             const top = Math.max(0, hero?.top ?? 0)
             const bottom = Math.min(window.innerHeight, hero?.bottom ?? window.innerHeight)
             const width = document.documentElement.clientWidth
@@ -538,12 +538,29 @@ const npmMark =
         display: flex;
         align-items: flex-start;
         gap: 12px;
-        opacity: 0.22;
+        opacity: 0.3;
         transform: scaleY(-1);
-        filter: blur(1.6px) url(#still-ripple);
+        filter: blur(0.45px) url(#still-ripple);
         mask-image: linear-gradient(to top, #000 10%, transparent 90%);
         pointer-events: none;
         user-select: none;
+        transition: opacity var(--speed-fast) ease;
+    }
+
+    .row[data-still] .reflection,
+    :global(html[data-still]) .reflection {
+        transition: none;
+    }
+
+    /* Skip expensive live WebGL backdrop blur and SVG turbulence reflection while Hero is mid-glide
+       so re-entering the sky near the top never drops compositor frames */
+    :global(html[data-hero-gliding]) .chip {
+        backdrop-filter: none;
+    }
+
+    :global(html[data-hero-gliding]) .reflection {
+        opacity: 0;
+        filter: none;
     }
 
     .reflection .chip {

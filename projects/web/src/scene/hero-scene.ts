@@ -9,11 +9,11 @@ import { createFace, type Face, type FaceFrame } from "./face"
 import { createFaceLife, type FaceMood } from "./face-life"
 import { setHeroFaceMoving } from "./face-turn"
 import { lastArrival, quietAt } from "./rhythm"
-import { createWorld, restPose, type Pose } from "./world"
+import { createWorld, horizonViewportShare, restPose, type Pose } from "./world"
 import { hideFrame, showFrame, stillFrame } from "./still-frame"
 
 export interface HeroScene {
-    dispose(): void
+    dispose(immediate?: boolean): void
 }
 
 const bobPixels = 6
@@ -38,12 +38,19 @@ const parallaxY = 0.6
 // the hero width and half as tall, so the scene never sits still even when the pointer does
 const figureWidth = 0.006
 const figureSeconds = 40
-// Immersive scroll dip: as the hero scrolls away the viewer sinks toward the surface, the horizon
-// climbs by up to this share of the hero height and the camera loses up to this share of its height.
-// The climb starts gently, so the words and controls near the water still sit on it while they are in view
-const dipLift = 0.2
-const dipLiftCurve = 1.6
-const dipDrop = 0.55
+// Immersive scroll dip: as the hero scrolls away the viewer sinks smoothly toward the surface
+const dipDrop = 0.84
+// Smooth C1 cubic Hermite glide: deliberate downward dive (0.96-1.16s) and brisk, crisp upward
+// resurface (0.56-0.72s) with velocity-matched re-blending on reversals or momentum handoff
+const downMinDuration = 0.96
+const downMaxDuration = 1.16
+const downPixelsPerSecond = 860
+const upMinDuration = 0.56
+const upMaxDuration = 0.72
+const upPixelsPerSecond = 1480
+const dipFollowRate = 24
+const diveFollowRate = 24
+const scrollKeys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "])
 // The eyes' center in the conductor box, which eye contact is measured from
 const eyeX = 0.4837
 const eyeY = 0.5791
@@ -55,11 +62,13 @@ const headRadiusY = 0.47
 const dwellSeconds = 1
 const glanceReach = 1.9
 const glanceSeconds = 1.4
-// The mouth charges when a message reaches the conductor or a command is copied: how long the light takes to fill the waves,
-// how long it stays and how long it takes to sink back
-const chargeFill = 1.7
-const chargeHold = 0.9
-const chargeFade = 2.2
+// The mouth ignites the instant a ribbon pulse strikes the conductor's left edge (or a command is copied):
+// sharp responsive attack (~75ms), brisk wave sweep across the visor, glowing hold and graceful decay
+const chargeAttack = 0.075
+const chargeFill = 0.42
+const chargeHold = 0.55
+const chargeFade = 2.05
+const chargeTotal = chargeFill + chargeHold + chargeFade
 // How long the face takes to come alive once its parts are here, and how long the pointer rests before it looks around again
 const faceWake = 2.6
 const gazeRest = 3.5
@@ -78,7 +87,6 @@ const tau = Math.PI * 2
 type Ease = (p: number) => number
 const power2Out: Ease = (p) => 1 - (1 - p) * (1 - p)
 const power2InOut: Ease = (p) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2)
-const power3Out: Ease = (p) => 1 - (1 - p) ** 3
 
 interface TweenSlot {
     active: boolean
@@ -101,12 +109,19 @@ const smooth = (from: number, to: number, x: number) => {
 let conductorOwner: object | null = null
 
 export function createHeroScene(hero: HTMLElement): HeroScene | null {
+    const stagePin = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
+    const drownedProbe = hero.querySelector<HTMLElement>("[data-drowned-band]")
     const slot = hero.querySelector<HTMLElement>("[data-scene-slot]")
     const conductor = hero.querySelector<HTMLElement>("[data-conductor]")
+    const copyEl = hero.querySelector<HTMLElement>(".stage > .copy")
+    const copyControls = copyEl ? [...copyEl.querySelectorAll<HTMLElement>("a, button")] : []
+    const waterlineEl = hero.querySelector<HTMLElement>("[data-waterline]")
+    const headerEl = document.querySelector<HTMLElement>("[data-site-header]")
     const faceSlot = hero.querySelector<HTMLElement>("[data-face-slot]")
     const explore = hero.querySelector<HTMLElement>("[data-explore]")
     if (!slot || !conductor) return null
 
+    const supportsScrollTimeline = typeof CSS !== "undefined" && CSS.supports("animation-timeline", "scroll()")
     const world = createWorld(hero)
     if (!world) return null
     const canvas = world.canvas
@@ -136,9 +151,9 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     let pointerMoved = -1e9
 
     // `immerse` eases from 0 to 1 as the scene wakes, so the pointer response never jumps in
-    const state = { motion: 1, immerse: 0, glow: 0, px: 0, py: 0, dip: 0, opacity: 0 }
+    const state = { motion: 1, immerse: 0, glow: 0, px: 0, py: 0, dip: 0, sinkHold: 0, opacity: 0 }
     type TweenKey = keyof typeof state
-    const tweenKeys: readonly TweenKey[] = ["motion", "immerse", "glow", "px", "py", "dip", "opacity"]
+    const tweenKeys: readonly TweenKey[] = ["motion", "immerse", "glow", "px", "py", "dip", "sinkHold", "opacity"]
     const tweens: Record<TweenKey, TweenSlot> = {
         motion: makeSlot(),
         immerse: makeSlot(),
@@ -146,6 +161,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         px: makeSlot(),
         py: makeSlot(),
         dip: makeSlot(),
+        sinkHold: makeSlot(),
         opacity: makeSlot(),
     }
     let activeTweens = 0
@@ -164,11 +180,124 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     let rafId = 0
     let disposed = false
     let released = false
-    // Where the hero sits on the page, kept so pointer and scroll handlers never read layout. The scene
-    // measures in screen pixels, while transforms inside the zoomed page are in its own pixels
+    // Where the hero track and sticky stage sit on the page, cached so pointer and scroll handlers never read layout
     let heroLeft = 0
     let heroTop = 0
+    let heroHeight = window.innerHeight
+    let stageHeight = window.innerHeight
+    let runway = 0
+    let drownedBand = 0
+    let viewportHeight = window.innerHeight
     let zoom = 1
+    let lastConductorOpacity = ""
+    let lastCopyTransform = ""
+    let lastCopyOpacity = ""
+    let lastCopyHidden = false
+    let lastWaterlineOpacity = ""
+    let lastWaterlineHidden = false
+    let lastHeaderTransform = ""
+    let glideActive = false
+    let glidePos = 0
+    let glideVel = 0
+    let glideFrom = 0
+    let glideFromVel = 0
+    let glideTarget = 0
+    let glideStart = 0
+    let glideDuration = 1.05
+    let glideStartedAt = 0
+    let glideWriting = false
+    let glideWrittenY = 0
+    let lastScrollTime = -1
+    let lastScrollY = window.scrollY
+    let nativeScrollVel = 0
+    let smoothDiveView = 1
+    let diveViewReady = false
+
+    const cancelGlide = () => {
+        const wasActive = glideActive
+        glideActive = false
+        glideVel = 0
+        glideFromVel = 0
+        if (wasActive) {
+            delete document.documentElement.dataset.heroGliding
+            if (lastHeaderTransform !== "") {
+                lastHeaderTransform = ""
+                if (headerEl) headerEl.style.transform = ""
+            }
+            window.dispatchEvent(new Event("fluxerly:hero-glide"))
+        }
+    }
+
+    const startGlideTo = (nextTarget: number, now: number, resetGesture: boolean, overrideDuration?: number) => {
+        const currentY = glideActive ? glidePos : window.scrollY
+        const freshNativeVel = !glideActive && now - lastScrollTime < 0.09 ? nativeScrollVel : 0
+        const currentV = glideActive ? glideVel : freshNativeVel
+        const dist = Math.abs(nextTarget - currentY)
+        const goingDown = nextTarget > currentY
+        glideActive = true
+        document.documentElement.dataset.heroGliding = goingDown ? "down" : "up"
+        window.dispatchEvent(new Event("fluxerly:hero-glide"))
+        glidePos = currentY
+        glideFrom = currentY
+        glideTarget = nextTarget
+        glideStart = now
+        const baseDuration = goingDown
+            ? Math.max(downMinDuration, Math.min(downMaxDuration, dist / downPixelsPerSecond))
+            : Math.max(upMinDuration, Math.min(upMaxDuration, dist / upPixelsPerSecond))
+        glideDuration = overrideDuration !== undefined ? Math.min(baseDuration, overrideDuration) : baseDuration
+        // Clamp initial tangent well below 3 * dist / T so cubic Hermite stays strictly monotone with zero overshoot
+        const maxInitVel = Math.max(240, (dist / Math.max(0.2, glideDuration)) * 1.8)
+        glideFromVel = Math.max(-maxInitVel, Math.min(maxInitVel, currentV))
+        if (resetGesture) glideStartedAt = now
+        // Halt any in-flight native browser wheel smooth-scroll so compositor momentum never fights the glide
+        glideWrittenY = currentY
+        glideWriting = true
+        window.scrollTo({ top: currentY, behavior: "instant" })
+        glideWriting = false
+        pageY = window.scrollY
+        scheduleFrame()
+    }
+
+    const landingY = () => {
+        if (stageHeight < 420 || drownedBand < 80) return heroTop
+        return heroTop + Math.max(120, Math.round(stageHeight - drownedBand))
+    }
+
+    const setCopyTransform = (value: string) => {
+        if (value === lastCopyTransform) return
+        lastCopyTransform = value
+        if (copyEl) copyEl.style.transform = value
+        if (waterlineEl) waterlineEl.style.transform = value
+    }
+
+    const setCopyVisual = (opacity: string, hidden: boolean) => {
+        if (opacity !== lastCopyOpacity) {
+            lastCopyOpacity = opacity
+            if (copyEl) copyEl.style.opacity = opacity
+        }
+        if (hidden !== lastCopyHidden) {
+            lastCopyHidden = hidden
+            if (copyEl) copyEl.style.pointerEvents = hidden ? "none" : ""
+            for (const control of copyControls) {
+                control.style.visibility = hidden ? "hidden" : ""
+                control.style.pointerEvents = hidden ? "none" : ""
+            }
+        }
+    }
+
+    const setWaterlineVisual = (opacity: string, hidden: boolean) => {
+        if (opacity !== lastWaterlineOpacity) {
+            lastWaterlineOpacity = opacity
+            if (waterlineEl) waterlineEl.style.opacity = opacity
+        }
+        if (hidden !== lastWaterlineHidden) {
+            lastWaterlineHidden = hidden
+            if (waterlineEl) {
+                waterlineEl.style.visibility = hidden ? "hidden" : ""
+                waterlineEl.style.pointerEvents = hidden ? "none" : ""
+            }
+        }
+    }
 
     // The conductor notices a companion the pointer rests on
     let dwellIndex = -1
@@ -179,18 +308,54 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     // changed, would make the browser work out styles and layout early on every frame the sky renders
     let pageX = window.scrollX
     let pageY = window.scrollY
+    const stageViewportTop = () => heroTop + Math.min(runway, Math.max(0, pageY - heroTop)) - pageY
     const onPageScroll = () => {
+        const now = nowSeconds()
         pageX = window.scrollX
         pageY = window.scrollY
+        if (!glideActive) {
+            const dtScroll = lastScrollTime >= 0 ? now - lastScrollTime : 0
+            if (dtScroll > 0.002 && dtScroll < 0.14) {
+                const inst = (pageY - lastScrollY) / dtScroll
+                nativeScrollVel = Math.abs(inst) < 6000 ? inst : nativeScrollVel
+            } else {
+                nativeScrollVel = 0
+            }
+            lastScrollTime = now
+            lastScrollY = pageY
+        }
+        const cancelSlack = Math.max(72, Math.abs(glideVel) * 0.12)
+        if (glideActive && !glideWriting && now - glideStart > 0.12 && Math.abs(pageY - glideWrittenY) > cancelSlack) {
+            cancelGlide()
+        }
+        if (!glideActive && !disposed && !released && conductorOwner === owner && pageY <= heroTop + 4 && pose.lift > 1) {
+            state.dip = 0
+            smoothDiveView = 1
+            pose.lift = 0
+            conductor.style.transform = ""
+            setCopyTransform("")
+            setCopyVisual("", false)
+            setWaterlineVisual("", false)
+            if (lastConductorOpacity !== "") {
+                conductor.style.opacity = ""
+                lastConductorOpacity = ""
+            }
+        }
     }
     window.addEventListener("scroll", onPageScroll, { passive: true })
 
     const measurePage = () => {
-        const box = hero.getBoundingClientRect()
+        const heroBox = hero.getBoundingClientRect()
+        const stageBox = stagePin.getBoundingClientRect()
         onPageScroll()
-        heroLeft = box.left + pageX
-        heroTop = box.top + pageY
-        zoom = hero.offsetWidth > 0 ? box.width / hero.offsetWidth : 1
+        heroLeft = heroBox.left + pageX
+        heroTop = heroBox.top + pageY
+        heroHeight = heroBox.height
+        stageHeight = stageBox.height
+        runway = Math.max(0, heroHeight - stageHeight)
+        drownedBand = drownedProbe ? drownedProbe.getBoundingClientRect().height : 0
+        viewportHeight = window.innerHeight
+        zoom = stagePin.offsetWidth > 0 ? stageBox.width / stagePin.offsetWidth : 1
     }
 
     const pointer = { x: 0, y: 0, inside: false }
@@ -259,14 +424,70 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         activeTweens = 0
     }
 
+    const computeDip = (scrollTop: number, layout: NonNullable<typeof world.layout>) => {
+        if (layout.stacked) return 0
+        const land = landingY()
+        const span = Math.max(220, (land > heroTop + 80 ? land - heroTop : layout.height * 0.72) * 0.82)
+        const raw = Math.min(1, Math.max(0, (scrollTop - heroTop) / span))
+        // C2 smootherstep eliminates any velocity corner when dip settles at 1
+        return raw * raw * raw * (raw * (raw * 6 - 15) + 10)
+    }
+
+    const computeConductorSink = (layout: NonNullable<typeof world.layout>) => {
+        if (!supportsScrollTimeline || layout.stacked || !immersive) return 0
+        return 0.036 * Math.max(1, viewportHeight) * state.dip
+    }
+
     const tick = (time: number) => {
         const layout = world.layout
         if (!layout) return
         if (clockStart < 0) clockStart = time
         const t = time - clockStart
-        const dt = lastTickTime >= 0 ? Math.min(0.1, Math.max(0, t - lastTickTime)) : 0
+        const rawDt = lastTickTime >= 0 ? Math.min(0.25, Math.max(0, t - lastTickTime)) : 0
+        const dt = Math.min(0.1, rawDt)
         lastTickTime = t
         sceneTime = t
+        const glidingThisFrame = glideActive
+        let glideFinishedThisFrame = false
+        if (glideActive && !disposed && immersive && !layout.stacked) {
+            const u = glideDuration > 0 ? Math.min(1, Math.max(0, (time - glideStart) / glideDuration)) : 1
+            const u2 = u * u
+            const u3 = u2 * u
+            // C1 cubic Hermite spline: immediate soft launch from rest (zero dead-zone), lowest 1.5x peak speed
+            // across the waterline, zero landing jolt and seamless velocity continuity on mid-glide reversals
+            const h00 = 2 * u3 - 3 * u2 + 1
+            const h10 = u3 - 2 * u2 + u
+            const h01 = -2 * u3 + 3 * u2
+            const m0 = glideFromVel * glideDuration
+            glidePos = h00 * glideFrom + h10 * m0 + h01 * glideTarget
+            glideVel = ((6 * u2 - 6 * u) * glideFrom + (3 * u2 - 4 * u + 1) * m0 + (-6 * u2 + 6 * u) * glideTarget) / Math.max(0.001, glideDuration)
+            // Finish cleanly once within sub-pixel range instead of stair-stepping 1px/0px across the final frames
+            const done = u >= 1 || (u > 0.72 && Math.abs(glidePos - glideTarget) < 0.75)
+            const nextY = done ? Math.round(glideTarget) : glidePos
+            glideWrittenY = nextY
+            glideWriting = true
+            window.scrollTo({ top: nextY, behavior: "instant" })
+            glideWriting = false
+            pageY = window.scrollY
+            if (done) {
+                glidePos = nextY
+                glideFinishedThisFrame = true
+                cancelGlide()
+            }
+        } else if (glideActive) {
+            cancelGlide()
+        }
+        if (immersive && !disposed) {
+            // Drive dip from smooth floating-point glidePos during active glides to eliminate 1px integer scroll stepping
+            const dipScrollY = glidingThisFrame && !glideFinishedThisFrame ? glidePos : pageY
+            const targetDip = computeDip(dipScrollY, layout)
+            // Lock dip 1:1 to scrollY during the already-smooth Hermite glide so WebGL and DOM move in zero-lag sync
+            if (glidingThisFrame || dt <= 0 || Math.abs(targetDip - state.dip) > 0.55) {
+                state.dip = targetDip
+            } else {
+                state.dip += (targetDip - state.dip) * (1 - Math.exp(-dt * dipFollowRate))
+            }
+        }
         if (!disposed && dt > 0) {
             const parallaxStep = 1 - Math.exp(-dt * (pointer.inside ? parallaxFollowRate : parallaxReturnRate))
             state.px += (targetPx - state.px) * parallaxStep
@@ -279,81 +500,156 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         const rise = swayRise * Math.sin((tau * t) / swayRiseSeconds)
         const figureX = figureWidth * Math.sin((tau * t) / figureSeconds) * immerse * motion
         const figureY = figureWidth * 0.5 * Math.sin((2 * tau * t) / figureSeconds) * immerse * motion
-        const height = restHeight * (1 - state.py * parallaxY + rise * motion) * (1 - dipDrop * state.dip) - figureY * layout.width
+        const approach = smooth(0, 0.78, state.dip)
+        // Gentler camera lift (~0.24H) paired with C2 dip spreads the optical waterline crossing smoothly
+        const maxDiveLift = layout.stacked ? 0 : 0.24
+        const rawHeight = restHeight * (1 - state.py * parallaxY + rise * motion) * (1 - dipDrop * approach) - figureY * layout.width
+        // Keep the camera strictly above the water surface (y = 0) at every pointer position and viewport width
+        const height = Math.max(Math.max(8, restHeight * 0.14), rawHeight)
+        const stageTop = stageViewportTop()
+        const stageExit = Math.max(0, pageY - heroTop - runway)
+        const emergeSpan = Math.max(1, stageHeight - drownedBand)
         pose.time = t
         pose.bob = -bobPixels * 0.5 * (1 - Math.cos((tau * t) / bobSeconds)) * motion
         pose.breath = 1 + breathAmount * 0.5 * (1 - Math.cos((tau * t) / breathSeconds)) * motion
         pose.shiftX = (state.px * parallaxX + swayX * motion + figureX) * layout.width
         pose.shiftY = restHeight - height
-        pose.lift = dipLift * layout.height * state.dip ** dipLiftCurve
+        pose.lift = maxDiveLift * state.dip * layout.height
         pose.dip = state.dip
+        pose.scrollY = stageExit
+        pose.heroTop = stageTop
+        pose.emerge = !layout.stacked ? Math.min(1, Math.max(0, stageExit / emergeSpan)) : 0
+        const targetDiveView = horizonViewportShare(layout.horizon, pose.lift, pose.scrollY, layout.height)
+        if (!diveViewReady || glidingThisFrame || dt <= 0 || Math.abs(targetDiveView - smoothDiveView) > 0.65) {
+            smoothDiveView = targetDiveView
+            diveViewReady = true
+        } else {
+            smoothDiveView += (targetDiveView - smoothDiveView) * (1 - Math.exp(-dt * diveFollowRate))
+        }
+        pose.diveView = disposed ? 1 : smoothDiveView
+        pose.sink = computeConductorSink(layout) + state.sinkHold
         pose.drift = motion
         lean += ((leaning ? 1 : 0) - lean) * (1 - Math.exp(-dt * leanRate))
         const copied = Math.exp(-(t - copiedAt) / 0.45)
-        pose.glow = Math.max(state.glow, lean * 0.6 * motion, copied * 0.9 * motion)
+
+        // Synchronized mouth ignition: computed before world.render so both the live face waves and the
+        // water reflection's waves-glow texture light up on the exact same frame the ribbon light strikes
+        const sent = Math.max(lastArrival(t), copiedAt)
+        if (sent > chargeAt && t - sent < 0.25 && (sent === copiedAt || t - chargeAt > chargeTotal)) chargeAt = sent
+        const charged = t - chargeAt
+        const chargeRise = charged >= 0 ? 1 - (1 - Math.min(1, charged / chargeAttack)) ** 2 : 0
+        const charge = charged >= 0 ? 1 - (1 - Math.min(1, charged / chargeFill)) ** 2.2 : 0
+        const chargeOut = charged >= 0 ? 1 - smooth(chargeFill + chargeHold, chargeTotal, charged) : 0
+        const mouthCharge = chargeRise * chargeOut
+
+        const faceGlow = Math.max(state.glow, lean * 0.6 * motion, copied * 0.9 * motion)
+        pose.glow = Math.max(faceGlow, mouthCharge * 0.95 * motion)
+        const tilt = (swayDegrees * Math.sin((tau * t) / swayDegreesSeconds) + leanDegrees * state.px) * motion
+        pose.tilt = (tilt * Math.PI) / 180
         pose.notice = immerse * motion
         pose.pointerX = pointer.inside ? pointer.x - heroLeft + pageX : -1e5
-        pose.pointerY = pointer.inside ? pointer.y - heroTop + pageY : -1e5
+        pose.pointerY = pointer.inside ? pointer.y - stageTop : -1e5
+
+        // Render the living face right BEFORE world.render so its WebGL drawing buffer holds the exact current
+        // frame (blinking, cursor gaze, wave ignition) for both the water reflection and underwater Snell's Window
+        if (face && t >= faceFrom) {
+            const wake = smooth(0, faceWake, t - faceFrom) * motion
+            // Immersive: resting the pointer on a companion turns the conductor's eyes to it after a blink
+            if (immersive && pointer.inside && pose.diveView > 0.25 && world.under.index >= 0) {
+                if (world.under.index !== dwellIndex) {
+                    dwellIndex = world.under.index
+                    dwellSince = t
+                } else if (dwellSince >= 0 && t - dwellSince > dwellSeconds) {
+                    dwellSince = -1
+                    glanceUntil = t + glanceSeconds
+                    life.blink(t)
+                    look(heroLeft - pageX + world.under.x, stageTop + world.under.y, glanceReach)
+                }
+            } else {
+                dwellIndex = -1
+            }
+            if (glanceUntil >= 0 && t > glanceUntil) {
+                glanceUntil = -1
+                watchPointer()
+            }
+            // Eye contact while the pointer moves or a glance holds. Otherwise it looks around by itself
+            const contact = pointer.inside && (t - pointerMoved < gazeRest || glanceUntil >= 0)
+            faceMood.time = t
+            faceMood.wake = wake
+            faceMood.gaze = contact ? gazeTarget : null
+            faceMood.attention = state.glow
+            faceMood.joy = copied
+            faceMood.breath = 0.5 * (1 - Math.cos((tau * t) / breathSeconds))
+            faceMood.charge = mouthCharge
+            const faceState = life.update(faceMood)
+            faceFrame.time = t
+            faceFrame.wake = wake
+            faceFrame.state = faceState
+            faceFrame.glow = faceGlow
+            faceFrame.charge = charge
+            faceFrame.chargeLevel = mouthCharge * wake
+            faceFrame.viewX = state.px
+            faceFrame.viewY = state.py
+            face.render(faceFrame)
+            if (lastConductorOpacity !== "0") {
+                cap?.render(faceState.cap)
+                bow?.render(faceState.bow)
+            }
+        }
+
         world.render(pose)
 
         if (conductorOwner !== owner) return
-        // The camera follows the pointer, so the conductor drifts the other way
-        const y = pose.bob - pose.shiftY - pose.lift
-        const tilt = (swayDegrees * Math.sin((tau * t) / swayDegreesSeconds) + leanDegrees * state.px) * motion
+        // The camera follows the pointer, so the conductor drifts the other way; pose.sink carries the scroll-sink
+        // offset on the exact same frame as WebGL's twin so compositor scroll-timeline lag can never double the bowtie
+        const y = pose.bob - pose.shiftY - pose.lift + pose.sink
         conductor.style.transform = `translate3d(${(-pose.shiftX / zoom).toFixed(2)}px, ${(y / zoom).toFixed(2)}px, 0) rotate(${tilt.toFixed(3)}deg) scale(${pose.breath.toFixed(5)})`
 
-        if (!face || t < faceFrom) return
+        // Keep .copy and [data-waterline] on one GPU layer throughout the glide so releasing translate3d at y ~= 22px
+        // never triggers a mid-motion subpixel antialiasing snap right before landing at y = 0
+        const holdCopyLayer = glidingThisFrame && !glideFinishedThisFrame
+        const nextCopyTransform = !layout.stacked && (pose.lift > 0.05 || holdCopyLayer) ? `translate3d(0, ${(-pose.lift / zoom).toFixed(2)}px, 0)` : ""
+        setCopyTransform(nextCopyTransform)
 
-        const wake = smooth(0, faceWake, t - faceFrom) * motion
-
-        // A charge runs to its end before the next can start, so the light never jumps back to the left
-        const sent = Math.max(lastArrival(t), copiedAt)
-        if (sent > chargeAt && t - sent < 0.2 && t - chargeAt > chargeFill + chargeHold + chargeFade) chargeAt = sent
-        const charged = t - chargeAt
-        const charge = smooth(0, chargeFill, charged)
-        const chargeOut = 1 - smooth(chargeFill + chargeHold, chargeFill + chargeHold + chargeFade, charged)
-
-        // Immersive: resting the pointer on a companion turns the conductor's eyes to it after a blink
-        if (immersive && pointer.inside && world.under.index >= 0) {
-            if (world.under.index !== dwellIndex) {
-                dwellIndex = world.under.index
-                dwellSince = t
-            } else if (dwellSince >= 0 && t - dwellSince > dwellSeconds) {
-                dwellSince = -1
-                glanceUntil = t + glanceSeconds
-                life.blink(t)
-                look(heroLeft - pageX + world.under.x, heroTop - pageY + world.under.y, glanceReach)
+        // Move the attached Hero header in lockstep with the scrolling Hero top on the exact same rAF
+        if (headerEl && headerEl.hasAttribute("data-hero-attached")) {
+            const headerScroll = holdCopyLayer ? glidePos : pageY
+            const headerOffset = Math.min(110, Math.max(0, (headerScroll - heroTop) / zoom))
+            const nextHeaderTransform = `translate3d(0, ${(-headerOffset).toFixed(2)}px, 0)`
+            if (nextHeaderTransform !== lastHeaderTransform) {
+                lastHeaderTransform = nextHeaderTransform
+                headerEl.style.transform = nextHeaderTransform
             }
-        } else {
-            dwellIndex = -1
-        }
-        if (glanceUntil >= 0 && t > glanceUntil) {
-            glanceUntil = -1
-            watchPointer()
+        } else if (lastHeaderTransform !== "") {
+            lastHeaderTransform = ""
         }
 
-        // Eye contact while the pointer moves or a glance holds. Otherwise it looks around by itself
-        const contact = pointer.inside && (t - pointerMoved < gazeRest || glanceUntil >= 0)
-        // The cap fills with the body's breath and with the waves' charge, so it moves in time with both
-        faceMood.time = t
-        faceMood.wake = wake
-        faceMood.gaze = contact ? gazeTarget : null
-        faceMood.attention = state.glow
-        faceMood.joy = copied
-        faceMood.breath = 0.5 * (1 - Math.cos((tau * t) / breathSeconds))
-        faceMood.charge = charge * chargeOut
-        const faceState = life.update(faceMood)
-        faceFrame.time = t
-        faceFrame.wake = wake
-        faceFrame.state = faceState
-        faceFrame.glow = pose.glow
-        faceFrame.charge = charge
-        faceFrame.chargeLevel = Math.min(1, charged / 0.3) * chargeOut * wake
-        faceFrame.viewX = state.px
-        faceFrame.viewY = state.py
-        face.render(faceFrame)
-        cap?.render(faceState.cap)
-        bow?.render(faceState.bow)
+        if (!disposed && !layout.stacked && pose.diveView < 0.52) {
+            const cOp = smooth(0.3, 0.52, pose.diveView)
+            const cHidden = cOp <= 0.004
+            setCopyVisual(cHidden ? "0" : cOp.toFixed(3), cHidden)
+        } else {
+            setCopyVisual("", false)
+        }
+
+        if (!disposed && !layout.stacked && pose.diveView < 0.54) {
+            const wOp = smooth(0.32, 0.54, pose.diveView)
+            const wHidden = wOp <= 0.004
+            setWaterlineVisual(wHidden ? "0" : wOp.toFixed(3), wHidden)
+        } else {
+            setWaterlineVisual("", false)
+        }
+
+        // Dissolve the receding DOM Conductor gently before the midnight surface wave sweeps overhead
+        let nextOpacity = ""
+        if (!disposed && !layout.stacked && pose.diveView < 0.38) {
+            const op = smooth(0.22, 0.38, pose.diveView)
+            nextOpacity = op <= 0.004 ? "0" : op.toFixed(3)
+        }
+        if (nextOpacity !== lastConductorOpacity) {
+            conductor.style.opacity = nextOpacity
+            lastConductorOpacity = nextOpacity
+        }
     }
 
     const onFrame = () => {
@@ -403,7 +699,16 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             if (immersive) onScroll()
             start()
         } else {
+            cancelGlide()
             stop()
+            // Park the already-hidden DOM conductor back at its rest box while off-screen so instant
+            // jumps back to top (Home key or scrollTo(0)) never catch it shifted above the viewport
+            if (!disposed && conductorOwner === owner && pose.lift > 1 && lastConductorOpacity === "0") {
+                conductor.style.transform = ""
+                setCopyTransform("")
+                setCopyVisual("", false)
+                setWaterlineVisual("", false)
+            }
         }
     })
     viewObserver.observe(hero)
@@ -415,6 +720,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         face?.resize()
     })
     resizeObserver.observe(hero)
+    if (stagePin !== hero) resizeObserver.observe(stagePin)
 
     // Immersive only: pointer parallax, the waves highlight, the scroll dip and eye contact
     const followX = (to: number) => {
@@ -424,9 +730,12 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         targetPy = to
     }
     const followDip = (to: number) => {
-        if (tweens.dip.active && Math.abs(tweens.dip.to - to) < 1e-5) return
-        if (!tweens.dip.active && Math.abs(state.dip - to) < 1e-5) return
-        tweenTo("dip", to, 0.9, power3Out)
+        if (tweens.dip.active) {
+            tweens.dip.active = false
+            tweens.dip.onComplete = null
+            activeTweens--
+        }
+        state.dip = to
     }
     // Where eye contact wants the eyes, each from -1 to 1. The face's own quick move carries them there
     const gazeTarget = { x: 0, y: 0 }
@@ -442,8 +751,15 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     // A point of the conductor box in viewport pixels, where the conductor is right now
     const conductorPoint = (u: number, v: number) => {
         const box = world.layout!.conductor
-        pointScratch[0] = heroLeft - pageX + box.left + box.width * u - pose.shiftX
-        pointScratch[1] = heroTop - pageY + box.top + box.height * v + pose.bob - pose.shiftY - pose.lift
+        if (!world.layout!.stacked && pose.diveView <= 0.15) {
+            // Underwater: exact Snell-refracted screen coordinates of the Conductor inside the overhead canopy
+            const visibleH = Math.max(80, stageViewportTop() + stageHeight)
+            pointScratch[0] = heroLeft - pageX + world.layout!.width * 0.59 - pose.shiftX * 0.5
+            pointScratch[1] = visibleH * 0.32
+        } else {
+            pointScratch[0] = heroLeft - pageX + box.left + box.width * u - pose.shiftX
+            pointScratch[1] = stageViewportTop() + box.top + box.height * v + pose.bob + pose.sink - pose.shiftY - pose.lift
+        }
         return pointScratch
     }
 
@@ -498,12 +814,68 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         glanceUntil = -1
         watchPointer()
     }
+    const onWheel = (event: WheelEvent) => {
+        const layout = world.layout
+        if (!layout || layout.stacked || !supportsScrollTimeline || !immersive || disposed || released) return
+        if (event.ctrlKey || event.defaultPrevented) return
+        const deltaY = event.deltaMode === 1 ? event.deltaY * 36 : event.deltaMode === 2 ? event.deltaY * viewportHeight : event.deltaY
+        const deltaX = event.deltaMode === 1 ? event.deltaX * 36 : event.deltaMode === 2 ? event.deltaX * viewportHeight : event.deltaX
+        if (Math.abs(deltaY) < 1 || Math.abs(deltaX) > Math.abs(deltaY)) return
+        const land = landingY()
+        if (land <= heroTop + 80) return
+        const y = window.scrollY
+        pageY = y
+        const maxScroll = Math.max(land, document.documentElement.scrollHeight - viewportHeight)
+
+        const now = nowSeconds()
+        if (glideActive) {
+            if (deltaY > 0) {
+                if (glidePos >= land - 8) {
+                    cancelGlide()
+                    return
+                }
+                if (glideTarget < land) {
+                    startGlideTo(land, now, true)
+                } else if (now - glideStartedAt > 0.22 || glidePos > heroTop + (land - heroTop) * 0.55) {
+                    const extended = Math.min(maxScroll, glideTarget + deltaY)
+                    startGlideTo(extended, now, false, Math.max(0.45, Math.min(0.85, Math.abs(extended - glidePos) / 1100)))
+                }
+                event.preventDefault()
+            } else if (glidePos <= land + 48) {
+                if (glideTarget !== heroTop) {
+                    startGlideTo(heroTop, now, true)
+                } else if (now - glideStartedAt > 0.12) {
+                    // Extra upward wheel flicks gently brisken the remaining climb with smooth velocity continuity
+                    const remaining = Math.max(0.22, (glideStart + glideDuration - now) * 0.8)
+                    startGlideTo(heroTop, now, false, remaining)
+                }
+                event.preventDefault()
+            } else {
+                cancelGlide()
+            }
+            return
+        }
+
+        if (deltaY > 0 && y >= heroTop - 2 && y < land - 8) {
+            startGlideTo(land, now, true)
+            event.preventDefault()
+        } else if (deltaY < 0 && y > heroTop + 4 && y <= land + 48) {
+            startGlideTo(heroTop, now, true)
+            event.preventDefault()
+        }
+    }
+
+    const onGlideKey = (event: KeyboardEvent) => {
+        if (glideActive && scrollKeys.has(event.key)) cancelGlide()
+    }
+
     const onScroll = () => {
         const layout = world.layout
         // Out of view the sky does not render, so its dip waits until the hero comes back
         if (!layout || !inView) return
-        // The stacked layout keeps its water below the fold, so it does not sink
-        followDip(layout.stacked ? 0 : Math.min(1, Math.max(0, (window.scrollY - heroTop) / layout.height)))
+        pageX = window.scrollX
+        pageY = window.scrollY
+        // Keep the RAF loop ticking smoothly when scrolling; tick() glides state.dip and smoothDiveView
         if (pointer.inside) watchPointer()
     }
     const onExploreEnter = () => {
@@ -526,6 +898,9 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     const immersiveListeners: [EventTarget | null, string, EventListener][] = [
         [window, "pointermove", onPointerMove as EventListener],
         [window, "scroll", onScroll],
+        [window, "touchstart", cancelGlide],
+        [window, "pointerdown", cancelGlide],
+        [window, "keydown", onGlideKey as EventListener],
         [document.documentElement, "pointerleave", onPointerLeave],
         [explore, "pointerenter", onExploreEnter],
         [explore, "pointerleave", onExploreLeave],
@@ -541,13 +916,19 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             if (on) target?.addEventListener(type, listener, { passive: true })
             else target?.removeEventListener(type, listener)
         }
+        if (on) window.addEventListener("wheel", onWheel, { passive: false })
+        else {
+            window.removeEventListener("wheel", onWheel)
+            cancelGlide()
+        }
         tweenTo("immerse", on ? 1 : 0, 1.2, power2InOut)
         if (!on) {
             exploreHovered = false
             exploreFocused = false
             dwellIndex = -1
             onPointerLeave()
-            followDip(0)
+            // Preserve scrolled dip while dispose(false) eases it smoothly to 0 over 0.5s on Motion -> Still
+            if (!disposed) followDip(0)
             updateGlow()
         } else {
             onScroll()
@@ -569,6 +950,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             cancelAnimationFrame(rafId)
             rafId = 0
         }
+        cancelGlide()
         setImmersive(false)
         killAllTweens()
         document.removeEventListener("visibilitychange", onVisibility)
@@ -579,7 +961,12 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         listening.abort()
         if (conductorOwner === owner) {
             conductor.style.transform = ""
+            conductor.style.opacity = ""
             conductor.style.willChange = ""
+            lastConductorOpacity = ""
+            setCopyTransform("")
+            setCopyVisual("", false)
+            setWaterlineVisual("", false)
             conductorOwner = null
         }
         world.release()
@@ -650,6 +1037,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 pendingBow = null
                 faceSlot.append(made.canvas)
                 face = made
+                world.setFace(made.canvas)
                 setHeroFaceMoving(owner, running)
                 if (withCap) cap = madeCap
                 if (withBow) bow = madeBow
@@ -703,8 +1091,11 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         })
 
     return {
-        dispose() {
-            if (disposed) return
+        dispose(immediate = false) {
+            if (disposed) {
+                if (immediate && !released) release()
+                return
+            }
             disposed = true
             signalSkyReady()
             if (pendingFace && pendingFace !== face) {
@@ -719,10 +1110,14 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 pendingBow.release()
                 pendingBow = null
             }
+            const heldSink = world.layout ? computeConductorSink(world.layout) : 0
+            world.setFace(null)
+            cancelGlide()
             setImmersive(false)
             if (conductorOwner === owner) delete hero.dataset.scene
             if (!loaded) {
                 // Still loading. The load handler releases everything
+                if (immediate) release()
                 return
             }
             // Leave the rest frame under the canvas for Still, then put the live frame back
@@ -734,9 +1129,21 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 showFrame(frame, true)
                 if (conductorOwner === owner) hero.dataset.scene = "frame"
             }
-            if (document.hidden) {
+            if (immediate || document.hidden || !inView) {
                 release()
                 return
+            }
+            // Capture the scroll-sink offset before html[data-still] clears CSS hero-conductor-sink so the
+            // Conductor glides smoothly back to rest without jumping, and unmask immediately for the rest frame
+            state.sinkHold = heldSink
+            if (conductorOwner === owner) {
+                if (lastConductorOpacity !== "") {
+                    conductor.style.opacity = ""
+                    lastConductorOpacity = ""
+                }
+                const holdY = pose.bob - pose.shiftY - pose.lift + state.sinkHold
+                const tilt = (swayDegrees * Math.sin((tau * sceneTime) / swayDegreesSeconds) + leanDegrees * state.px) * state.motion
+                conductor.style.transform = `translate3d(${(-pose.shiftX / zoom).toFixed(2)}px, ${(holdY / zoom).toFixed(2)}px, 0) rotate(${tilt.toFixed(3)}deg) scale(${pose.breath.toFixed(5)})`
             }
             // Settle the conductor and the companions back to rest while the canvas fades out over the frame
             tweenTo("motion", 0, 0.5, power2Out)
@@ -745,6 +1152,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             tweenTo("px", 0, 0.5, power2Out)
             tweenTo("py", 0, 0.5, power2Out)
             tweenTo("dip", 0, 0.5, power2Out)
+            tweenTo("sinkHold", 0, 0.5, power2Out)
             tweenTo("opacity", 0, 0.5, power2Out, release)
         },
     }

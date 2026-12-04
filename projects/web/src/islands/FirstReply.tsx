@@ -94,6 +94,7 @@ export default function FirstReply() {
     } | null>(null)
     const [run, setRun] = useState(0)
     const [still, setStill] = useState(false)
+    const [minAnimateId, setMinAnimateId] = useState(0)
     const [pm, setPm] = useState<PackageManager>("npm")
 
     const rootRef = useRef<HTMLDivElement>(null)
@@ -116,6 +117,8 @@ export default function FirstReply() {
         const update = () => {
             const now = isStill()
             setStill(now)
+            // Freeze already-rendered messages so toggling Still -> Motion never blinks or replays old chat bubbles
+            setMinAnimateId(nextId.current)
             // A line still drawn from a run in motion goes away once time stands still
             if (now) {
                 setSignal("off")
@@ -300,13 +303,13 @@ export default function FirstReply() {
                     <ol className="fr-log" ref={logRef} aria-live="polite" aria-label="Messages">
                         {messages.length === 0 && <li className="fr-empty">Press Send to post the message in this channel</li>}
                         {messages.map((message) => (
-                            <li key={message.id} className={`fr-bubble fr-${message.from}`}>
+                            <li key={message.id} className={`fr-bubble fr-${message.from}`} data-enter={message.id >= minAnimateId ? "" : undefined}>
                                 <span className="fr-author">{message.from === "you" ? "You" : "starter bot"}</span>
                                 <span className="fr-text">{message.text}</span>
                             </li>
                         ))}
                         {typing && (
-                            <li className="fr-bubble fr-bot fr-typing" aria-label="starter bot is typing">
+                            <li className="fr-bubble fr-bot fr-typing" data-enter="" aria-label="starter bot is typing">
                                 <span className="fr-author">starter bot</span>
                                 <span className="fr-text fr-dots">
                                     <i />

@@ -17,6 +17,7 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 <Site {title} {description} plainFooter graph={featurePageGraph({ title: "Fluxerly SDK Sandbox", description, path: "/playground/" })}>
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
+            <div class="pg-ambient-aurora" aria-hidden="true"></div>
             <div class="playground-shell">
                 <PlaygroundIsland client:load stableVersion={stableVersion} nightlyVersion={nightlyVersion} />
 
@@ -46,18 +47,96 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
         --frame-inline: max(var(--pg-pad), calc((100% - var(--frame)) / 2 + var(--pg-pad)));
     }
 
-    :global(.space:has(.playground-page)) {
-        padding-bottom: 16px;
-    }
-
-    /* Keep ambient Near particles behind the full-width sandbox shell so bokeh dots never overlap editor gutters or borders */
-    :global(.space:has(.playground-page) > .near) {
-        z-index: 1;
-    }
-
     .playground-page {
-        padding-top: 76px;
-        padding-bottom: 16px;
+        position: relative;
+        padding-top: 84px;
+        padding-bottom: 28px;
+    }
+
+    /* Calm cosmic backdrop framing the floating workbench with two slow GPU-compositor aurora drapes */
+    .pg-ambient-aurora {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        overflow: hidden;
+        pointer-events: none;
+        background-image: radial-gradient(64% 48% at 50% 10%, rgb(70 227 239 / 0.08), transparent 72%);
+        mask-image: radial-gradient(88% 76% at 50% 42%, #000 32%, rgb(0 0 0 / 0.42) 72%, transparent 100%);
+    }
+
+    .pg-ambient-aurora::before,
+    .pg-ambient-aurora::after {
+        content: "";
+        position: absolute;
+        border-radius: 50%;
+        pointer-events: none;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+
+    .pg-ambient-aurora::before {
+        left: -10vw;
+        top: 6vh;
+        width: 58vw;
+        height: 68vh;
+        background: radial-gradient(
+            closest-side,
+            rgb(113 82 214 / 0.28),
+            rgb(165 124 255 / 0.14) 44%,
+            rgb(13 17 49 / 0.08) 72%,
+            transparent 100%
+        );
+    }
+
+    .pg-ambient-aurora::after {
+        right: -10vw;
+        bottom: -14vh;
+        width: 60vw;
+        height: 68vh;
+        background: radial-gradient(
+            closest-side,
+            rgb(70 227 239 / 0.22),
+            rgb(127 176 255 / 0.12) 42%,
+            rgb(165 124 255 / 0.08) 70%,
+            transparent 100%
+        );
+    }
+
+    :global(html:not([data-still])) :global(.space:not([data-still])) .pg-ambient-aurora::before {
+        will-change: transform;
+        animation: pg-aurora-west 16s ease-in-out infinite;
+    }
+
+    :global(html:not([data-still])) :global(.space:not([data-still])) .pg-ambient-aurora::after {
+        will-change: transform;
+        animation: pg-aurora-east 20s ease-in-out infinite;
+    }
+
+    :global(html[data-still]) .pg-ambient-aurora::before,
+    :global(html[data-still]) .pg-ambient-aurora::after,
+    :global(.space[data-still]) .pg-ambient-aurora::before,
+    :global(.space[data-still]) .pg-ambient-aurora::after {
+        animation: none;
+        will-change: auto;
+    }
+
+    @keyframes pg-aurora-west {
+        0%,
+        100% {
+            transform: translate3d(0, 0, 0) scale(1);
+        }
+        50% {
+            transform: translate3d(7vw, -5vh, 0) scale(1.1);
+        }
+    }
+
+    @keyframes pg-aurora-east {
+        0%,
+        100% {
+            transform: translate3d(0, 0, 0) scale(1);
+        }
+        50% {
+            transform: translate3d(-7vw, 5vh, 0) scale(1.09);
+        }
     }
 
     .playground-shell {
@@ -65,12 +144,18 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
         z-index: 5;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
-        gap: 10px;
-        max-width: 1720px;
+        gap: 12px;
+        max-width: 1580px;
         margin-inline: auto;
         padding-inline: var(--pg-pad, clamp(16px, 2vw, 32px));
         box-sizing: border-box;
         width: 100%;
+    }
+
+    @media (min-width: 1840px) and (min-aspect-ratio: 4/5) {
+        .playground-shell {
+            max-width: min(1860px, calc(100% - 96px));
+        }
     }
 
     @media (max-width: 1440px), (max-height: 740px) {
@@ -126,5 +211,62 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
         display: flex;
         flex-wrap: wrap;
         gap: 16px 28px;
+    }
+</style>
+
+<style is:global>
+    /* Deep cosmic studio canvas: frames the floating glass workbench with stars, aurora drapes and rising motes */
+    .night.space:has(.playground-page) {
+        padding-bottom: 24px;
+        background: linear-gradient(180deg, #02040e 0%, #04061c 48%, #03051a 100%);
+    }
+
+    .night.space:has(.playground-page)::before,
+    .night.space:has(.playground-page) > .near {
+        display: none;
+    }
+
+    .night.space:has(.playground-page) > .field {
+        z-index: 1;
+        opacity: 0.92;
+    }
+
+    .night.space:has(.playground-page):not([data-still]) .motes {
+        z-index: 2;
+        opacity: 0.9;
+    }
+
+    /* Tune mote travel height and speed for the 1-screen Playground so rising starlight stays visible in the margins */
+    .night.space:has(.playground-page) .mote {
+        width: calc(var(--s) * 1.35);
+        height: calc(var(--s) * 1.35);
+        box-shadow: 0 0 10px 2px rgb(70 227 239 / 0.45);
+        animation-name: pg-mote-rise;
+        animation-duration: calc(var(--d) * 0.42);
+    }
+
+    .night.space:has(.playground-page) .mote:nth-child(even) {
+        background: rgb(200 180 255 / 0.9);
+        box-shadow: 0 0 10px 2px rgb(165 124 255 / 0.42);
+    }
+
+    @keyframes pg-mote-rise {
+        0% {
+            transform: translate3d(0, 0, 0);
+            opacity: 0;
+        }
+        14% {
+            opacity: 0.78;
+        }
+        52% {
+            transform: translate3d(var(--sway), -560px, 0);
+        }
+        86% {
+            opacity: 0.45;
+        }
+        100% {
+            transform: translate3d(0, -1120px, 0);
+            opacity: 0;
+        }
     }
 </style>

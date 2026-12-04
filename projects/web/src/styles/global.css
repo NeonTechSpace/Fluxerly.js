@@ -120,6 +120,28 @@
    readable without browser zoom. Checked in Chromium, the only target until the site is ready */
 :root {
     --page-zoom: 1;
+    --dive-runway: 0px;
+    --drowned-band: 0px;
+}
+
+/* Wide Motion screens with scroll-timeline support frame a calm overhead drowned-ocean band above Your First Reply.
+   Still mode and stacked layouts keep 0px */
+@supports (animation-timeline: scroll()) {
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+        html:not([data-still]) {
+            --drowned-band: clamp(
+                calc(180px / var(--page-zoom, 1)),
+                calc(26svh / var(--page-zoom, 1)),
+                calc(420px / var(--page-zoom, 1))
+            );
+        }
+    }
+
+    @media (min-width: 900px) and (min-height: 481px) and (max-height: 760px) and (min-aspect-ratio: 4/5) {
+        html:not([data-still]) {
+            --drowned-band: calc(18svh / var(--page-zoom, 1));
+        }
+    }
 }
 
 @media (min-width: 2400px) {
@@ -576,8 +598,11 @@ section[data-accent="violet"] {
 .field {
     position: absolute;
     /* The top is a fixed reach above the space, not a share of its height: a share would move the field as the
-       space takes its final height, which counts as a layout shift */
-    inset: -20vh 0 -20%;
+       space takes its final height, which counts as a layout shift. Night keeps its far field viewport-sticky
+       so FAQ glides never resize or re-rasterize a full-page starfield */
+    top: -20vh;
+    inset-inline: 0;
+    height: calc(120% + 20vh);
     z-index: -2;
     pointer-events: none;
     will-change: transform;
@@ -625,19 +650,23 @@ section[data-accent="violet"] {
     background-size: 1300px 1000px;
     opacity: 0.7;
     animation-name: field-depth, field-twinkle;
-    animation-duration: auto, 9s;
+    animation-duration: auto, 18s;
     animation-timing-function: linear, ease-in-out;
     animation-iteration-count: 1, infinite;
-    animation-direction: normal, alternate;
+    animation-direction: normal, normal;
     animation-timeline: scroll(root), auto;
     animation-range: 0px var(--follow), normal;
 }
 
 @keyframes field-twinkle {
-    from {
+    0%,
+    100% {
+        opacity: 0.7;
+    }
+    25% {
         opacity: 0.55;
     }
-    to {
+    75% {
         opacity: 0.8;
     }
 }
@@ -658,7 +687,7 @@ section[data-accent="violet"] {
     }
 
     .field-near {
-        animation: field-twinkle 9s ease-in-out infinite alternate;
+        animation: field-twinkle 18s ease-in-out infinite;
     }
 
     .motes {

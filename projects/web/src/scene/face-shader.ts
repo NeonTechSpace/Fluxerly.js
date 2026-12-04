@@ -391,30 +391,34 @@ export const faceShader = {
                 color = over(color, part(uBrows, browsBox, browAt1, -0.25) * step(faceSplit, browAt1.x));
             }
 
-            // The waves keep their painted shape. They are the conductor's charge: light fills each stroke from left to right, as a
-            // battery fills, stays a moment and sinks back. It only ever brightens what is painted, its pale ribbons the most, and
-            // the lower stroke fills a beat behind. While it fills, its front glows brighter still, so the light is seen to travel
+            // The waves keep their painted shape. They are the conductor's charge: the instant a ribbon message strikes
+            // the silhouette, light ignites across the strokes and sweeps briskly left to right, holds in a warm-cyan
+            // glow and sinks smoothly back. Only brightens what is painted, with zero change when uCharge.y is zero
             if (inBox(wavesBox, p)) {
                 vec4 wavesSample = part(uWaves, wavesBox, p, -0.25);
                 vec4 stroke1 = wavesSample * step(wavesSplit, p.y);
                 vec4 stroke0 = wavesSample * step(p.y, wavesSplit);
                 float along = (p.x - 878.0) / 270.0;
-                float front0 = along - (uCharge.x * 1.5 - 0.25);
-                float front1 = along - ((uCharge.x - 0.06) * 1.5 - 0.25);
-                float filled0 = smoothstep(0.14, -0.14, front0);
-                float filled1 = smoothstep(0.14, -0.14, front1);
-                float running = 1.0 - smoothstep(0.8, 1.0, uCharge.x);
-                float edge0 = exp(-front0 * front0 / 0.012) * running;
-                float edge1 = exp(-front1 * front1 / 0.012) * running;
-                stroke0.rgb *= 1.0 + filled0 * uCharge.y * (0.85 + 1.2 * smoothstep(0.5, 0.92, stroke0.r / max(stroke0.a, 0.01)));
-                stroke1.rgb *= 1.0 + filled1 * uCharge.y * (0.85 + 1.2 * smoothstep(0.5, 0.92, stroke1.r / max(stroke1.a, 0.01)));
-                stroke0.rgb += vec3(0.55, 0.93, 1.0) * stroke0.a * edge0 * uCharge.y * 0.45;
-                stroke1.rgb += vec3(0.55, 0.93, 1.0) * stroke1.a * edge1 * uCharge.y * 0.45;
-                // Their soft light, which breathes, answers the pointer and rises with the charge: the strokes' own shape a little out of
-                // focus, so it glows along each line and never fills the space between them. Baked smooth, and ending in an oval well before the
-                // edge of its picture. The strokes cover most of it, so the charge lights the strokes themselves the most
+                float front0 = along - (uCharge.x * 1.32 - 0.04);
+                float front1 = along - ((uCharge.x - 0.05) * 1.32 - 0.04);
+                float filled0 = smoothstep(0.18, -0.14, front0);
+                float filled1 = smoothstep(0.18, -0.14, front1);
+                float strike = 1.0 - smoothstep(0.0, 0.62, uCharge.x);
+                float running = 1.0 - smoothstep(0.82, 1.0, uCharge.x);
+                float edge0 = exp(-front0 * front0 / 0.020) * running;
+                float edge1 = exp(-front1 * front1 / 0.020) * running;
+                float lit0 = max(filled0, strike * 0.42);
+                float lit1 = max(filled1, strike * 0.34);
+                stroke0.rgb *= 1.0 + lit0 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke0.r / max(stroke0.a, 0.01)));
+                stroke1.rgb *= 1.0 + lit1 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke1.r / max(stroke1.a, 0.01)));
+                vec3 pulseTone = mix(vec3(0.52, 0.94, 1.0), vec3(0.84, 0.99, 1.0), strike * 0.55);
+                stroke0.rgb += pulseTone * stroke0.a * (edge0 * 0.62 + strike * 0.24) * uCharge.y;
+                stroke1.rgb += pulseTone * stroke1.a * (edge1 * 0.62 + strike * 0.24) * uCharge.y;
+                // Their soft light, which breathes, answers the pointer and rises immediately with the charge: the strokes' own shape
+                // a little out of focus, glowing along each line and ending in an oval well before the edge of its picture
                 float waveLight = part(uWavesLight, wavesBox, p, 0.0).a * smoothstep(1.0, 0.55, length((p - vec2(1013.0, 1198.0)) / vec2(180.0, 155.0)));
-                color.rgb += cyan * waveLight * (uGlow * 0.65 + (0.07 + 0.04 * sin(t * 0.85)) * wake + (filled0 * 0.9 + edge0 * 0.45) * uCharge.y);
+                vec3 glowTone = mix(cyan, vec3(0.72, 0.98, 1.0), strike * 0.38 * uCharge.y);
+                color.rgb += glowTone * waveLight * (uGlow * 0.65 + (0.07 + 0.04 * sin(t * 0.85)) * wake + (lit0 * 1.08 + edge0 * 0.55) * uCharge.y);
                 color = over(over(color, stroke1), stroke0);
             }
 

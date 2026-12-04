@@ -11,6 +11,7 @@ import {
     AdditiveBlending,
     BufferAttribute,
     BufferGeometry,
+    CanvasTexture,
     DoubleSide,
     LinearFilter,
     LinearMipmapLinearFilter,
@@ -33,7 +34,7 @@ import {
     WebGLRenderer,
     WebGLRenderTarget,
 } from "three"
-import { mascotArt } from "../lib/art"
+import { faceArt, mascotArt } from "../lib/art"
 import { createStars } from "../lib/stars"
 import { createCompanions, type PointerView, type Under } from "./companions"
 import { buildDome } from "./dome"
@@ -41,7 +42,7 @@ import { createDust } from "./dust"
 import { findHeroParts, measureHero, type HeroLayout } from "./layout"
 import { placePulses, ringSeconds, sinceArrival } from "./pulses"
 import { createShootingStar } from "./shooting-star"
-import { domeShader, skyShader, starShader, twinShader, veilShader, waterShader } from "./shaders"
+import { domeShader, skyShader, starShader, submergeShader, twinShader, veilShader, waterShader } from "./shaders"
 import { frameKey, scenePixelRatio } from "./still-frame"
 
 export interface Pose {
@@ -57,6 +58,18 @@ export interface Pose {
     lift: number
     // How far the viewer has sunk toward the surface, from 0 to 1
     dip: number
+    // Stage-local vertical exit offset in CSS pixels (0 while pinned on sticky runway, > 0 once unpinned)
+    scrollY: number
+    // Viewport Y of the sticky stage top edge (0 while pinned, negative as it glides upward into the drowned band)
+    heroTop: number
+    // Normalized 0 -> 1 progress from pinned full-screen underwater settle to landed drowned overhead band
+    emerge: number
+    // Smoothed viewport-relative distance from the top edge down to the glowing horizon line
+    diveView: number
+    // DOM conductor scroll-timeline vertical sink in viewport pixels so twin stays locked to it
+    sink: number
+    // Conductor sway/lean roll angle in radians so twin matches the DOM conductor pixel-for-pixel
+    tilt: number
     // Highlight on the twin's waves
     glow: number
     // How much of their slow drift the companions show, 0 at rest
@@ -68,7 +81,7 @@ export interface Pose {
 }
 
 // The pose the Still frame shows and the live scene starts from
-export const restPose: Readonly<Pose> = { time: 0, bob: 0, breath: 1, shiftX: 0, shiftY: 0, lift: 0, dip: 0, glow: 0, drift: 0, notice: 0, pointerX: 0, pointerY: 0 }
+export const restPose: Readonly<Pose> = { time: 0, bob: 0, breath: 1, shiftX: 0, shiftY: 0, lift: 0, dip: 0, scrollY: 0, heroTop: 0, emerge: 0, diveView: 1, sink: 0, tilt: 0, glow: 0, drift: 0, notice: 0, pointerX: 0, pointerY: 0 }
 
 export interface World {
     readonly canvas: HTMLCanvasElement
@@ -80,6 +93,8 @@ export interface World {
     // Brings the multi-part icons' parts, for the live scene alone
     loadParts(): Promise<void>
     relayout(): boolean
+    // Binds the live face canvas so the water reflection and underwater Snell's Window share blinking and gaze
+    setFace(faceCanvas: HTMLCanvasElement | null): void
     render(pose: Readonly<Pose>): void
     // Copies the last rendered frame into a 2D canvas
     capture(frame: HTMLCanvasElement): void
@@ -98,14 +113,7 @@ const veilRatio = 3.6
 const midRatio = 1.5
 const nearRatio = 0.69
 // Reflection render target size relative to the canvas
-const reflectionScale = 0.5
-// The dome glint: each pane shines for about a second inside a longer soft pulse, so two
-// neighbors often overlap. One sweep takes ten seconds, then a short rest. The first sweep
-// waits a moment, so the rest pose shows no glint
-const glintCycle = 11.5
-const glintSweep = 10
-const glintPulse = 1.8
-const glintDelay = 1
+const reflectionScale = 0.75
 // The ring a message leaves on the water under the conductor: its radius as shares of the conductor
 // width as it starts and as it fades
 const ringFrom = 0.12
@@ -117,11 +125,32 @@ const ringTo = 1.3
 const artAspect = 16 / 9
 const artConductor = 0.74
 
-// Layers: the twin is seen only by the reflection camera, the stars and the dome only by the main camera
+// Layers: the twin is seen only by the reflection camera, the stars and the dome only by the main camera,
+// and the underwater submerge pass sits on its own layer so full-dive frames render only it without touching
+// any per-mesh visibility flags owned by companions.place() or shootingStar.update()
 const twinLayer = 1
 const skyLayer = 2
+const submergeLayer = 3
 
-export function createWorld(hero: HTMLElement): World | null {
+const smoothstep = (edge0: number, edge1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+    return t * t * (3 - 2 * t)
+}
+
+// Viewport-relative distance from the top edge down to the real glowing horizon line:
+// > 0.28 = strictly above water, 0.28 -> -0.02 = smooth 3-click optical submersion, <= -0.02 = fully submerged
+export function horizonViewportShare(horizon: number, lift: number, scrollY: number, height: number) {
+    return (horizon - lift - scrollY) / Math.max(1, height)
+}
+
+export interface WorldOptions {
+    // Still mode captures a single rest frame at dip = 0 and never enters the underwater dive,
+    // so it skips allocating the refraction render target and compiling the submerge shader
+    readonly still?: boolean
+}
+
+export function createWorld(hero: HTMLElement, options: WorldOptions = {}): World | null {
+    const stillOnly = Boolean(options.still)
     const parts = findHeroParts(hero)
     if (!parts) return null
 
@@ -188,9 +217,9 @@ export function createWorld(hero: HTMLElement): World | null {
             uHorizon: { value: 0 },
             uFadeTop: { value: 0 },
             uFadeBottom: { value: 0 },
-            uGlintTime: { value: 0 },
-            uGlintStep: { value: 1 },
-            uGlintPulse: { value: glintPulse },
+            uTime: { value: 0 },
+            uPulseAlong: { value: pulseAlong },
+            uPulseStrength: { value: pulseStrength },
         },
         transparent: true,
         blending: AdditiveBlending,
@@ -224,10 +253,26 @@ export function createWorld(hero: HTMLElement): World | null {
     veil.frustumCulled = false
     scene.add(veil)
 
-    // The conductor twin is only visible to the reflection camera
+    // The conductor twin renders into the planar water reflection and underwater Snell's Window refraction
+    const faceRect = new Vector4(
+        faceArt.slot.left / mascotArt.width,
+        1 - (faceArt.slot.top + faceArt.slot.height) / mascotArt.height,
+        faceArt.slot.width / mascotArt.width,
+        faceArt.slot.height / mascotArt.height,
+    )
+    let faceCanvas: HTMLCanvasElement | null = null
+    let faceTexture: CanvasTexture | null = null
     const twinMaterial = new ShaderMaterial({
         ...twinShader,
-        uniforms: { uMap: { value: null }, uWaves: { value: null }, uGlow: { value: 0 } },
+        uniforms: {
+            uMap: { value: null },
+            uWaves: { value: null },
+            uFace: { value: null },
+            uFaceRect: { value: faceRect },
+            uHasFace: { value: 0 },
+            uGlow: { value: 0 },
+            uAlpha: { value: 1 },
+        },
         transparent: true,
         blending: NormalBlending,
         premultipliedAlpha: true,
@@ -282,9 +327,61 @@ export function createWorld(hero: HTMLElement): World | null {
     water.frustumCulled = false
     scene.add(water)
 
+    // Dedicated power-of-two mipmapped target for underwater looking-up refraction:
+    // 1024x512 (~4x fewer pixels than reflectionTarget) with hardware mipmaps for silky, zero-ghosting
+    // optical water blur from the very first pixel of the dive (skipped in Still mode)
+    const refractionTarget = stillOnly
+        ? null
+        : new WebGLRenderTarget(1024, 512, {
+              type: UnsignedByteType,
+              minFilter: LinearMipmapLinearFilter,
+              magFilter: LinearFilter,
+              generateMipmaps: true,
+              depthBuffer: false,
+              stencilBuffer: false,
+              samples: 0,
+          })
+
+    // Full-screen 3D underwater plunge pass (hidden at rest scrollY = 0 for zero idle overhead).
+    // Renders organic wave-broken submersion, mipmap-blurred Snell's Window refraction of the live above-water world,
+    // silky Total Internal Reflection wave undersides, downwelling surface light rays and seamless handoff into Night
+    const submergeMaterial = stillOnly
+        ? null
+        : new ShaderMaterial({
+              name: submergeShader.name,
+              uniforms: UniformsUtils.clone(submergeShader.uniforms),
+              vertexShader: submergeShader.vertexShader,
+              fragmentShader: submergeShader.fragmentShader,
+              transparent: true,
+              blending: NormalBlending,
+              depthTest: false,
+              depthWrite: false,
+          })
+    const submergeUniforms = submergeMaterial?.uniforms ?? null
+    if (submergeUniforms && refractionTarget) {
+        submergeUniforms.tAbove!.value = refractionTarget.texture
+        submergeUniforms.uSize!.value = size
+        submergeUniforms.uRing!.value = ring
+    }
+    const submergeMesh = submergeMaterial ? new Mesh(plane, submergeMaterial) : null
+    if (submergeMesh) {
+        submergeMesh.layers.set(submergeLayer)
+        submergeMesh.renderOrder = 10
+        submergeMesh.frustumCulled = false
+        submergeMesh.visible = false
+        scene.add(submergeMesh)
+    }
+
     const reflectionCamera = new PerspectiveCamera()
     reflectionCamera.layers.set(0)
     reflectionCamera.layers.enable(twinLayer)
+    const refractionCamera = stillOnly ? null : new PerspectiveCamera()
+    if (refractionCamera) {
+        // Refract the full above-water sky, companions and floating Conductor twin into Snell's Window
+        refractionCamera.layers.set(0)
+        refractionCamera.layers.enable(skyLayer)
+        refractionCamera.layers.enable(twinLayer)
+    }
     camera.layers.set(0)
     camera.layers.enable(skyLayer)
 
@@ -301,18 +398,23 @@ export function createWorld(hero: HTMLElement): World | null {
     const q = new Vector4()
 
     let layout: HeroLayout | null = null
+    let refractionWarmed = false
+    let mainScissorHeight = 0
     let restHeight = 0
     let focal = 1
     let twinX = 0
     let twinY = 0
     let lift = 0
-    let pulseEnd = 0
+    let pulseHitPixel = 0
     let key = ""
     let textures: Texture[] = []
     let released = false
 
     water.onBeforeRender = (activeRenderer, activeScene, activeCamera) => {
         if (!layout) return
+        // Once waterBreak reaches 0.84 (diveView <= 0.16), planar mirror weight is 0 so skip the reflection pass
+        // completely (making reflectionTarget and refractionTarget 100% mutually exclusive with zero double-pass spike)
+        if ((waterUniforms.uSubmerge!.value as number) >= 0.84) return
         // Only the band from the bottom of the screen up to the horizon (plus ripple, ring and blur margin) is sampled
         const waterShare = Math.max(0, 1 - (layout.horizon - lift) / layout.height)
         if (waterShare <= 0) return
@@ -367,6 +469,7 @@ export function createWorld(hero: HTMLElement): World | null {
         reflectionTarget.scissorTest = true
 
         water.visible = false
+        if (mainScissorHeight > 0) activeRenderer.setScissorTest(false)
         const currentRenderTarget = activeRenderer.getRenderTarget()
         const currentXrEnabled = activeRenderer.xr.enabled
         const currentShadowAutoUpdate = activeRenderer.shadowMap.autoUpdate
@@ -378,6 +481,10 @@ export function createWorld(hero: HTMLElement): World | null {
         activeRenderer.xr.enabled = currentXrEnabled
         activeRenderer.shadowMap.autoUpdate = currentShadowAutoUpdate
         activeRenderer.setRenderTarget(currentRenderTarget)
+        if (mainScissorHeight > 0) {
+            activeRenderer.setScissorTest(true)
+            activeRenderer.setScissor(0, 0, layout.width, mainScissorHeight)
+        }
         water.visible = true
     }
 
@@ -400,7 +507,7 @@ export function createWorld(hero: HTMLElement): World | null {
 
     const placeBackdrop = (mesh: Mesh, ratio: number, next: HeroLayout) => {
         const depth = focal * ratio
-        const top = restHeight + (next.horizon + next.height * 0.1) * ratio
+        const top = restHeight + (next.horizon + next.height * 0.36) * ratio
         // Stop just under the water plane (y = 0) so the sky and veil do not shade hidden underwater pixels
         const bottom = -1
         mesh.position.set(0, (top + bottom) / 2, -depth)
@@ -452,7 +559,6 @@ export function createWorld(hero: HTMLElement): World | null {
             const built = buildDome({ width, height, horizon, fadeBottom })
             dome.geometry.dispose()
             dome.geometry = built.geometry
-            domeMaterial.uniforms.uGlintStep!.value = (glintSweep - glintPulse) / Math.max(1, built.glintPanes - 1)
         }
         dome.position.set(0, restHeight, -starDepth)
         dome.scale.set(starRatio, starRatio, 1)
@@ -464,8 +570,8 @@ export function createWorld(hero: HTMLElement): World | null {
         const box = next.conductor
         twinX = box.left + box.width / 2 - width / 2
         twinY = restHeight + horizon - (box.top + box.height / 2)
-        // Messages run until the ribbon passes behind the conductor's near side
-        pulseEnd = (box.left + box.width * 0.08) / width
+        // Exact hero CSS pixel X where the ribbon bead strikes the conductor's left silhouette bezel
+        pulseHitPixel = box.left + box.width * 0.035
 
         companions.place(next, focal, restHeight)
         dust.place(next, focal, restHeight, pixelRatio)
@@ -480,15 +586,101 @@ export function createWorld(hero: HTMLElement): World | null {
         ;(waterUniforms.uTexel!.value as Vector2).set(1 / targetWidth, 1 / targetHeight)
         waterUniforms.uPixelRatio!.value = pixelRatio
         waterUniforms.uFocal!.value = focal
+        if (submergeUniforms) {
+            submergeUniforms.uPixelRatio!.value = pixelRatio
+            submergeUniforms.uFocal!.value = focal
+            submergeUniforms.uSkyHorizon!.value = horizon
+            submergeUniforms.uRestHeight!.value = restHeight
+            submergeUniforms.uConductorX!.value = (next.conductor.left + next.conductor.width / 2) / width
+        }
+        if (!refractionWarmed && refractionTarget && refractionCamera) {
+            refractionWarmed = true
+            const dustWasVisible = dust.points.visible
+            const starWasVisible = shootingStar.mesh.visible
+            const submergeWasVisible = submergeMesh?.visible ?? false
+            water.visible = false
+            dust.points.visible = false
+            shootingStar.mesh.visible = false
+            if (submergeMesh) submergeMesh.visible = false
+            twin.position.set(twinX, twinY, -focal)
+            twin.rotation.z = 0
+            twin.scale.set(box.width, box.height, 1)
+            twinMaterial.uniforms.uAlpha!.value = 1
+            refractionCamera.position.set(0, restHeight, 0)
+            refractionCamera.lookAt(0, restHeight, -1)
+            refractionCamera.far = camera.far
+            refractionCamera.updateMatrixWorld()
+            const near = camera.near
+            refractionCamera.projectionMatrix.makePerspective(
+                (-width / 2 / focal) * near,
+                (width / 2 / focal) * near,
+                (horizon / focal) * near,
+                (-(height - horizon) / focal) * near,
+                near,
+                camera.far,
+            )
+            const currentRenderTarget = renderer.getRenderTarget()
+            renderer.setRenderTarget(refractionTarget)
+            if (renderer.autoClear === false) renderer.clear()
+            renderer.render(scene, refractionCamera)
+            renderer.setRenderTarget(currentRenderTarget)
+            // Execute a 1x1 scissored pre-warm draw of submergeMesh so ANGLE/D3D11/Vulkan/SwiftShader
+            // compiles and caches the full underwater fragment PSO before hero-ready instead of stalling
+            // on the first downward dive when diveView crosses 0.42
+            if (submergeMesh && submergeUniforms) {
+                submergeMesh.visible = true
+                submergeUniforms.uTime!.value = 0.01
+                submergeUniforms.uHorizon!.value = horizon
+                submergeUniforms.uDip!.value = 1
+                submergeUniforms.uDiveView!.value = -0.1
+                submergeUniforms.uScrollY!.value = 0
+                submergeUniforms.uHeroTop!.value = 0
+                submergeUniforms.uEmerge!.value = 0.5
+                submergeUniforms.uShiftX!.value = 0
+                renderer.setScissorTest(true)
+                renderer.setScissor(Math.floor(width * 0.58), Math.floor(height * 0.8), 1, 1)
+                camera.layers.set(submergeLayer)
+                renderer.render(scene, camera)
+                renderer.setScissorTest(false)
+                camera.layers.set(0)
+                camera.layers.enable(skyLayer)
+            }
+            water.visible = true
+            dust.points.visible = dustWasVisible
+            shootingStar.mesh.visible = starWasVisible
+            if (submergeMesh) submergeMesh.visible = submergeWasVisible
+        }
         return true
+    }
+
+    const setFace = (next: HTMLCanvasElement | null) => {
+        if (next === faceCanvas) return
+        faceTexture?.dispose()
+        faceTexture = null
+        faceCanvas = next
+        if (next) {
+            const tex = new CanvasTexture(next)
+            tex.minFilter = LinearFilter
+            tex.magFilter = LinearFilter
+            tex.generateMipmaps = false
+            tex.premultiplyAlpha = false
+            faceTexture = tex
+            twinMaterial.uniforms.uFace!.value = tex
+        } else {
+            twinMaterial.uniforms.uFace!.value = null
+            twinMaterial.uniforms.uHasFace!.value = 0
+        }
     }
 
     const render = (pose: Readonly<Pose>) => {
         if (!layout || released) return
         const box = layout.conductor
         if (pose.lift !== lift) project(layout, pose.lift)
-        camera.position.set(pose.shiftX, restHeight - pose.shiftY, 0)
-        twin.position.set(twinX, twinY - pose.bob, -focal)
+        // Keep the camera strictly above the water plane (y = 0) so planar reflection and front-facing water
+        // never back-face cull into a black void on wide monitors or low pointer positions
+        camera.position.set(pose.shiftX, Math.max(2, restHeight - pose.shiftY), 0)
+        twin.position.set(twinX, twinY - pose.bob - pose.sink, -focal)
+        twin.rotation.z = -pose.tilt
         twin.scale.set(box.width * pose.breath, box.height * pose.breath, 1)
         twinMaterial.uniforms.uGlow!.value = pose.glow
         pointer.x = pose.pointerX
@@ -497,13 +689,16 @@ export function createWorld(hero: HTMLElement): World | null {
         companions.update(pose.time, pose.drift, pose.dip, pointer, camera)
         dust.update(pose.time)
         shootingStar.update(pose.time)
-        placePulses(pose.time, pulseEnd, pulseAlong, pulseStrength)
-        // A message that has just reached the conductor spreads one ring on the water under it
+        // Compensate the ribbon hit point for camera parallax difference between conductor (1x) and veil (1/veilRatio)
+        // so the pulse bead always meets the mascot's exact visible left edge at arrivalTime(n) on any viewport
+        const hitEnd = (pulseHitPixel - pose.shiftX * (1 - 1 / veilRatio)) / layout.width
+        placePulses(pose.time, hitEnd, pulseAlong, pulseStrength)
+        // A message that has just reached the conductor spreads one ring on the water right underneath it
         const since = sinceArrival(pose.time)
         if (since >= 0 && since < ringSeconds) {
             const p = since / ringSeconds
             const radius = box.width * (ringFrom + (ringTo - ringFrom) * (1 - (1 - p) ** 2.2))
-            ring.set(twinX, -focal, radius, (1 - p) ** 1.6 * Math.min(1, p / 0.06))
+            ring.set(twinX, -focal, radius, (1 - p) ** 1.6 * Math.min(1, p / 0.035))
         } else {
             ring.w = 0
         }
@@ -512,8 +707,96 @@ export function createWorld(hero: HTMLElement): World | null {
         starMaterial.uniforms.uTime!.value = pose.time
         waterUniforms.uTime!.value = pose.time
         waterUniforms.uDip!.value = pose.dip
-        domeMaterial.uniforms.uGlintTime!.value = (((pose.time - glintDelay) % glintCycle) + glintCycle) % glintCycle
-        renderer.render(scene, camera)
+        domeMaterial.uniforms.uTime!.value = pose.time
+
+        const currentHorizon = layout.horizon - pose.lift
+        const diveView = pose.diveView
+        const waterBreak = layout.stacked ? 0 : 1 - smoothstep(0.12, 0.42, diveView)
+        waterUniforms.uSubmerge!.value = waterBreak
+        const showSubmerge = Boolean(refractionTarget && submergeMesh && submergeUniforms && refractionCamera) && !layout.stacked && diveView < 0.42
+        // Snell's Window (snellReveal) stays 0 above diveView 0.16, so skip refractionTarget + mipmaps there;
+        // reflectionTarget is skipped below 0.16, guaranteeing the two off-screen targets never run on the same frame
+        const needRefraction = showSubmerge && diveView < 0.16
+        // Once diveView passes 0.08, submergeMesh is 100% opaque across every visible Hero pixel
+        // (crestLift reaches 1 by 0.14 and waterAlpha reaches 1 well before 0.08)
+        const fullSubmerge = showSubmerge && diveView <= 0.08
+        const liveFace = Boolean(faceTexture && faceCanvas && pose.drift > 0 && faceCanvas.width > 0 && faceCanvas.height > 0)
+        twinMaterial.uniforms.uHasFace!.value = liveFace ? 1 : 0
+        if (liveFace && faceTexture && (needRefraction || (!fullSubmerge && waterBreak < 0.84))) {
+            faceTexture.needsUpdate = true
+        }
+
+        if (showSubmerge && refractionTarget && submergeMesh && submergeUniforms && refractionCamera) {
+            if (needRefraction) {
+                const dustWasVisible = dust.points.visible
+                const starWasVisible = shootingStar.mesh.visible
+                const savedTwinY = twin.position.y
+                water.visible = false
+                dust.points.visible = false
+                shootingStar.mesh.visible = false
+                // Full-width rest framing of the sky, dome, aurora, companions and floating Conductor twin
+                // so underwater Snell's Window (1.333 IOR) preserves natural un-squished Conductor proportions
+                twin.position.y = twinY - pose.bob
+                twinMaterial.uniforms.uAlpha!.value = 1
+                refractionCamera.position.set(pose.shiftX, restHeight, 0)
+                refractionCamera.lookAt(pose.shiftX, restHeight, -1)
+                refractionCamera.far = camera.far
+                refractionCamera.updateMatrixWorld()
+                const near = camera.near
+                refractionCamera.projectionMatrix.makePerspective(
+                    (-layout.width / 2 / focal) * near,
+                    (layout.width / 2 / focal) * near,
+                    (layout.horizon / focal) * near,
+                    (-(layout.height - layout.horizon) / focal) * near,
+                    near,
+                    camera.far,
+                )
+                const currentRenderTarget = renderer.getRenderTarget()
+                renderer.setRenderTarget(refractionTarget)
+                if (renderer.autoClear === false) renderer.clear()
+                renderer.render(scene, refractionCamera)
+                renderer.setRenderTarget(currentRenderTarget)
+                twin.position.y = savedTwinY
+                water.visible = true
+                dust.points.visible = dustWasVisible
+                shootingStar.mesh.visible = starWasVisible
+            }
+            submergeMesh.visible = true
+            submergeUniforms.uTime!.value = pose.time
+            submergeUniforms.uHorizon!.value = currentHorizon
+            submergeUniforms.uDip!.value = pose.dip
+            submergeUniforms.uDiveView!.value = diveView
+            submergeUniforms.uScrollY!.value = pose.scrollY
+            submergeUniforms.uHeroTop!.value = pose.heroTop
+            submergeUniforms.uEmerge!.value = pose.emerge
+            submergeUniforms.uShiftX!.value = pose.shiftX
+        } else if (submergeMesh) {
+            submergeMesh.visible = false
+        }
+
+        // Scissor the default framebuffer strictly to the visible viewport rows (+16px margin) whenever part of
+        // Hero is scrolled above the top edge so hidden off-screen rows skip sky, water and submerge fragment work
+        const scissorBand = pose.heroTop < -20
+        if (scissorBand) {
+            mainScissorHeight = Math.max(1, Math.min(layout.height, Math.ceil(layout.height + pose.heroTop) + 16))
+            renderer.setScissorTest(true)
+            renderer.setScissor(0, 0, layout.width, mainScissorHeight)
+        }
+        if (fullSubmerge) {
+            camera.layers.set(submergeLayer)
+            renderer.render(scene, camera)
+            camera.layers.set(0)
+            camera.layers.enable(skyLayer)
+        } else {
+            camera.layers.set(0)
+            camera.layers.enable(skyLayer)
+            if (showSubmerge) camera.layers.enable(submergeLayer)
+            renderer.render(scene, camera)
+        }
+        if (scissorBand) {
+            renderer.setScissorTest(false)
+            mainScissorHeight = 0
+        }
     }
 
     const load = async () => {
@@ -545,17 +828,31 @@ export function createWorld(hero: HTMLElement): World | null {
             const slug = img.dataset.skyIcon
             if (slug) heroIcons.set(slug, img)
         }
-        const companionsLoading = companions.load(loader, hero.clientHeight, scenePixelRatio(), heroIcons)
+        const companionsLoading = companions.load(loader, parts.stage.clientHeight, scenePixelRatio(), heroIcons)
         // Companions take their places from where the words end, so wait for the real fonts
         const fonts = document.fonts?.ready.catch(() => {})
         // Compile shaders without triggering noisy KHR_parallel_shader_compile warnings when the extension is absent
         const parallelCompile = Boolean(renderer.getContext().getExtension("KHR_parallel_shader_compile"))
         water.visible = false
+        if (submergeMesh) submergeMesh.visible = false
         renderer.setRenderTarget(reflectionTarget)
         const reflected = parallelCompile ? renderer.compileAsync(scene, reflectionCamera) : (renderer.compile(scene, reflectionCamera), Promise.resolve())
+        let refracted: Promise<unknown> = Promise.resolve()
+        if (refractionTarget && refractionCamera) {
+            renderer.setRenderTarget(refractionTarget)
+            refracted = parallelCompile ? renderer.compileAsync(scene, refractionCamera) : (renderer.compile(scene, refractionCamera), Promise.resolve())
+        }
         water.visible = true
+        if (submergeMesh) {
+            submergeMesh.visible = true
+            camera.layers.enable(submergeLayer)
+        }
         renderer.setRenderTarget(null)
         const direct = parallelCompile ? renderer.compileAsync(scene, camera) : (renderer.compile(scene, camera), Promise.resolve())
+        if (submergeMesh) {
+            submergeMesh.visible = false
+            camera.layers.disable(submergeLayer)
+        }
         const [map, waves] = await loading
         textures = [map, waves]
         if (released) {
@@ -574,7 +871,7 @@ export function createWorld(hero: HTMLElement): World | null {
         if (released) throw new Error("released")
         // Upload now, so the first live frame does not stall on it
         for (const texture of [...textures, ...companionTextures]) renderer.initTexture(texture)
-        await Promise.all([reflected, direct, fonts])
+        await Promise.all([reflected, refracted, direct, fonts])
         if (released) throw new Error("released")
     }
 
@@ -596,6 +893,9 @@ export function createWorld(hero: HTMLElement): World | null {
         released = true
         for (const texture of textures) texture.dispose()
         textures = []
+        faceTexture?.dispose()
+        faceTexture = null
+        faceCanvas = null
         plane.dispose()
         starGeometry.dispose()
         dome.geometry.dispose()
@@ -608,7 +908,9 @@ export function createWorld(hero: HTMLElement): World | null {
         dust.dispose()
         shootingStar.dispose()
         reflectionTarget.dispose()
+        refractionTarget?.dispose()
         waterMaterial.dispose()
+        submergeMaterial?.dispose()
         renderer.dispose()
         renderer.forceContextLoss()
         canvas.remove()
@@ -623,6 +925,7 @@ export function createWorld(hero: HTMLElement): World | null {
         loadParts: () => companions.loadParts(new TextureLoader()),
         load,
         relayout,
+        setFace,
         render,
         capture,
         release,
