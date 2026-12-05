@@ -108,10 +108,13 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         }
         const inHeroDiveZone = (y: number) => cachedWideDive && y < cachedDiveLimit
         // Keyboard focus inside the header, or an open menu or popover, keeps it shown. The focus a mouse click leaves on a
-        // button doesn't. Tracked via focusin/focusout and MutationObserver so scrolling runs zero querySelector calls
-        let focusVisibleHeld = header.querySelector(":focus-visible") !== null
+        // button doesn't. Uses O(1) activeElement containment and MutationObserver so scrolling runs zero querySelector calls
         let expandedHeld = header.querySelector('[aria-expanded="true"]') !== null
-        const isHeld = () => focusVisibleHeld || expandedHeld
+        const isHeld = () => {
+            if (expandedHeld) return true
+            const active = document.activeElement
+            return active instanceof Element && header.contains(active) && active.matches(":focus-visible")
+        }
 
         const setAttached = (on: boolean, initialY?: number) => {
             if (on !== attached) {
@@ -202,19 +205,23 @@ const current = Astro.url.pathname.replace(/\/$/, "")
                     hidden = false
                     travel = 0
                 } else if (inHeroDiveZone(y)) {
-                    // Inside the Hero dive zone: snap hidden immediately if jumping past headerBand so the bar never
-                    // slides slowly across Fluxerly.js or the Conductor during programmatic/scrollbar jumps
-                    const snapHide = !hidden && (attached || Math.abs(delta) > headerBand)
-                    setAttached(false)
-                    hidden = true
-                    travel = 0
-                    if (snapHide && getExperience() !== "still") {
-                        header.toggleAttribute("data-instant", true)
-                        render(y, gliding)
-                        requestAnimationFrame(() =>
-                            requestAnimationFrame(() => header.toggleAttribute("data-instant", getExperience() === "still")),
-                        )
-                        return
+                    // Inside the Hero dive zone: keep a fresh or reloaded header visible until scrolling moves, then
+                    // snap hidden when crossing headerBand so the bar never drifts across Fluxerly.js or the Conductor
+                    if (delta !== 0 || hidden) {
+                        const snapHide = !hidden && (attached || Math.abs(delta) > headerBand)
+                        setAttached(false)
+                        hidden = true
+                        travel = 0
+                        if (snapHide && getExperience() !== "still") {
+                            header.toggleAttribute("data-instant", true)
+                            render(y, gliding)
+                            requestAnimationFrame(() =>
+                                requestAnimationFrame(() => header.toggleAttribute("data-instant", getExperience() === "still")),
+                            )
+                            return
+                        }
+                    } else {
+                        setAttached(false)
                     }
                 } else {
                     setAttached(false)
@@ -272,6 +279,17 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             },
             { passive: true },
         )
+        window.addEventListener(
+            "keydown",
+            (event) => {
+                // Programmatic jumps back to the top set scrollY synchronously before the scroll event fires,
+                // so unhide synchronously before Tab resolves its focus target to keep keyboard focus in the header
+                if (event.key === "Tab" && hidden && window.scrollY <= (cachedWideDive ? cachedHeaderBand : threshold)) {
+                    update()
+                }
+            },
+            { capture: true },
+        )
         window.addEventListener("fluxerly:hero-glide", update)
         window.addEventListener("resize", onLayoutChange, { passive: true })
         stackedMedia.addEventListener("change", onLayoutChange)
@@ -280,13 +298,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             ro.observe(heroEl)
             ro.observe(header)
         }
-        header.addEventListener("focusin", (event) => {
-            focusVisibleHeld = event.target instanceof Element && event.target.matches(":focus-visible")
-            if (focusVisibleHeld) show()
-        })
-        header.addEventListener("focusout", () => {
-            focusVisibleHeld = false
-        })
+        header.addEventListener("focusin", show)
         new MutationObserver(() => {
             expandedHeld = header.querySelector('[aria-expanded="true"]') !== null
             if (expandedHeld) show()
