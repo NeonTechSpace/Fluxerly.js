@@ -12,7 +12,6 @@ export const Opcode = Object.freeze({
     identify: 2,
     presenceUpdate: 3,
     voiceStateUpdate: 4,
-    voiceServerPing: 5,
     resume: 6,
     reconnect: 7,
     requestGuildMembers: 8,
@@ -33,7 +32,6 @@ const opcodeNames = new Map<number, string>([
     [Opcode.identify, "IDENTIFY"],
     [Opcode.presenceUpdate, "PRESENCE_UPDATE"],
     [Opcode.voiceStateUpdate, "VOICE_STATE_UPDATE"],
-    [Opcode.voiceServerPing, "VOICE_SERVER_PING"],
     [Opcode.resume, "RESUME"],
     [Opcode.reconnect, "RECONNECT"],
     [Opcode.requestGuildMembers, "REQUEST_GUILD_MEMBERS"],
@@ -45,8 +43,8 @@ const opcodeNames = new Map<number, string>([
     [Opcode.memberSubscriptions, "MEMBER_SUBSCRIPTIONS"],
     [Opcode.requestGuildCounts, "REQUEST_GUILD_COUNTS"],
     [Opcode.requestChannelMemberCounts, "REQUEST_CHANNEL_MEMBER_COUNTS"],
-    // Fluxer's gateway defines opcode 28 RequestForumUnreads (fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam:44, 68
-    // at 66cede64). It is bot-accessible without session flags, silently rate-limited at 5 per 5,000 ms, accepts up to 40
+    // Fluxer's gateway defines opcode 28 RequestForumUnreads (fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam:42
+    // at b975baa5). It is bot-accessible without session flags, silently rate-limited at 5 per 5,000 ms, accepts up to 40
     // unique thread IDs and returns FORUM_UNREADS with counts capped at 25 (session/server.gleam:609-618,
     // gateway/rate_limit.gleam:108-112, config/settings.gleam:606, guild/requests/forum_unreads.gleam:31-33)
     [Opcode.requestForumUnreads, "REQUEST_FORUM_UNREADS"],
@@ -60,8 +58,11 @@ export function opcodeName(op: number): string | null {
 /**
  * Opcodes an application may not send through gateway.send.
  * Heartbeat, Identify and Resume belong to the session the SDK manages, and a second Identify or an out-of-band
- * Resume would replace or end it. Server-only opcodes and the reserved Voice Server Ping close the connection with 4001
- * or 4003, which the SDK treats as permanent, so they are rejected locally instead
+ * Resume would replace or end it. Server-only opcodes and opcode 5 close the connection with 4001 or 4003, which the
+ * SDK treats as permanent, so they are rejected locally instead.
+ * Upstream disagreement: fluxer_docs/src/content/docs/gateway/opcodes-and-close-codes.md still lists opcode 5 as
+ * reserved Voice Server Ping, while fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam removed VoiceServerPing in
+ * ae05776b so opcode 5 decodes as Unknown and still closes with 4001
  */
 export const reservedClientOpcodes: ReadonlySet<number> = new Set([
     Opcode.heartbeat,
@@ -73,7 +74,7 @@ export const reservedClientOpcodes: ReadonlySet<number> = new Set([
     Opcode.hello,
     Opcode.heartbeatAck,
     Opcode.gatewayError,
-    Opcode.voiceServerPing,
+    5,
 ])
 
 /**

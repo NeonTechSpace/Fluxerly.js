@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "99c155e35dae71810de02e044bc0975c861f3af0",
+        "commit": "b975baa542feffd84049b2ee8e4766254aab79f5",
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "0c56c206586e60f74898071b3559e88eecaab357fd549282fbb8d03372f84b67"
+        "sha256": "8650e0f3d974b0bc2b8bd97220daf78f46a870adca0599c1b5bc3fac9e7be8d4"
     },
     "factsSha256": "1c5dc749b0029fa05b6eb765898ff9d04da7b040e5705b09579e05c263caaa21",
     "schemas": {

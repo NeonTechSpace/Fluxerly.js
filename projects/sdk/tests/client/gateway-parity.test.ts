@@ -323,12 +323,15 @@ describe("MESSAGE_REACTION_ADD_MANY per-entry member decoding and cache intake",
 })
 
 describe("gateway opcode table parity", () => {
-    test("defines voiceStateUpdate (4) and voiceSignal (13) with log names and keeps them sendable", () => {
+    test("defines voiceStateUpdate (4) and voiceSignal (13) with log names, keeps them sendable and blocks dropped opcode 5", () => {
         expect(Opcode.voiceStateUpdate).toBe(4)
         expect(Opcode.voiceSignal).toBe(13)
         expect(opcodeName(Opcode.voiceStateUpdate)).toBe("VOICE_STATE_UPDATE")
         expect(opcodeName(Opcode.voiceSignal)).toBe("VOICE_SIGNAL")
         expect(opcodeName(28)).toBe("REQUEST_FORUM_UNREADS")
+        expect(Object.values(Opcode)).not.toContain(5)
+        expect(opcodeName(5)).toBeNull()
+        expect(reservedClientOpcodes.has(5)).toBe(true)
         expect(reservedClientOpcodes.has(Opcode.voiceStateUpdate)).toBe(false)
         expect(reservedClientOpcodes.has(Opcode.voiceSignal)).toBe(false)
     })

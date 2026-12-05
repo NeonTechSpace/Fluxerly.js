@@ -24,7 +24,7 @@ import { maxClientPayloadBytes, Opcode } from "./protocol/gateway.js"
 import { guildShardId } from "./sharding.js"
 import { validateForumUnreadsRequest } from "./thread-events.js"
 
-/** Upstream Fluxer opcode 14 Lazy Request limits (fluxerapp/fluxer@99c155e35dae) */
+/** Upstream Fluxer opcode 14 Lazy Request limits (fluxerapp/fluxer@b975baa542fe) */
 const maxSubscriptionChannelsPerGuild = 50
 const maxSubscriptionRangesPerChannel = 10
 const maxSubscriptionRangeEnd = 100_000

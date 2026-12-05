@@ -121,6 +121,12 @@ export function verifyGatewaySources(files, sdk) {
     let stage = "opcodes"
     try {
         // 1. Opcodes: gateway/opcode.gleam
+        const typeBody = extractBlock(files.opcode, /pub type Opcode\s*\{([\s\S]*?)\n\}/, "opcode type")
+        const typeVariants = [...typeBody.matchAll(/^\s*([A-Za-z0-9_]+)\s*$/gm)]
+            .map((match) => match[1])
+            .filter((variant) => variant !== "Unknown")
+        assert.ok(typeVariants.length > 0, "No upstream opcode variants parsed from opcode.gleam")
+
         const fromIntBody = extractBlock(
             files.opcode,
             /pub fn from_int\([^)]*\)\s*->\s*Opcode\s*\{([\s\S]*?)\n\}/,
@@ -131,20 +137,7 @@ export function verifyGatewaySources(files, sdk) {
             upstreamOpcodes.set(Number.parseInt(match[1], 10), match[2])
         }
         assert.ok(upstreamOpcodes.size > 0, "No upstream opcodes parsed from opcode.gleam")
-
-        const toIntBody = extractBlock(
-            files.opcode,
-            /pub fn to_int\([^)]*\)\s*->\s*Result\(Int,\s*Nil\)\s*\{([\s\S]*?)\n\}/,
-            "opcode to_int",
-        )
-        const reverseOpcodes = new Map()
-        for (const match of toIntBody.matchAll(/^\s*([A-Za-z0-9_]+)\s*->\s*Ok\((\d+)\)\s*$/gm)) {
-            reverseOpcodes.set(Number.parseInt(match[2], 10), match[1])
-        }
-        assert.deepEqual(
-            [...upstreamOpcodes.entries()].sort((a, b) => a[0] - b[0]),
-            [...reverseOpcodes.entries()].sort((a, b) => a[0] - b[0]),
-        )
+        assert.deepEqual([...upstreamOpcodes.values()].sort(), [...typeVariants].sort())
 
         const sdkOpcodeNumbers = Object.values(sdk.Opcode).sort((a, b) => a - b)
         const upstreamOpcodeNumbers = [...upstreamOpcodes.keys()].sort((a, b) => a - b)

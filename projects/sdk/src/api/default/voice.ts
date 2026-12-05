@@ -290,10 +290,13 @@ export interface Voice {
     /**
      * Update the bot's own stage voice state in a community over HTTP to raise or lower a hand, accept or decline an
      * invite to speak, or move between the audience and speakers.
-     * Setting `suppress` to false requires MuteMembers on the stage channel, and setting a non-null
-     * `requestToSpeakTimestamp` requires RequestToSpeak.
+     * With MuteMembers on the stage channel, `suppress: false` makes the bot a speaker. Without MuteMembers,
+     * `suppress: false` accepts an open invite and changes nothing otherwise. Setting a non-null
+     * `requestToSpeakTimestamp` requires RequestToSpeak and a live stage to raise a hand, or declines an open invite on
+     * a live stage.
      * Fails with `GuildOperationError` for invalid input, missing permissions, `stageChannelRequired`,
-     * `userNotInStage`, `stageSpeakersFull`, `stageRequestQueueFull` or `requestToSpeakTimestampInvalid`.
+     * `unknownStageInstance`, `userNotInStage`, `stageSpeakersFull`, `stageRequestQueueFull` or
+     * `requestToSpeakTimestampInvalid`.
      * Rejects `auditReason` and does not write to the voice-state cache
      */
     updateSelfState(
@@ -303,8 +306,8 @@ export interface Voice {
     ): ResultAsync<void, GuildOperationFailure | CancelledError | ConfigurationError>
 
     /**
-     * Update another member's stage voice state in a community over HTTP to invite them to speak, promote a bot to
-     * speaker, or move a speaker to the audience.
+     * Update another member's stage voice state in a community over HTTP to invite them to speak (with or without a
+     * raised hand), promote a bot to speaker, move a speaker to the audience, or dismiss a raised hand or open invite.
      * Fluxer requires MuteMembers on the stage channel.
      * Fails with `GuildOperationError` for invalid input, missing permissions, `stageChannelRequired`,
      * `userNotInStage`, `stageSpeakersFull` or `unknownResource`.

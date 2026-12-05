@@ -100,11 +100,11 @@ export interface StageInstanceDeleteOptions extends AuditedRequestOptions {
 export interface StageCounts {
     /** Decimal stage channel ID */
     readonly channelId: string
-    /** Rounded count of members in the stage audience */
+    /** Count of members in the stage audience */
     readonly listenerCount: number
     /** Count of speakers in the stage */
     readonly speakerCount: number
-    /** Rounded count of audience members with a raised hand */
+    /** Count of audience members with a raised hand */
     readonly requestCount: number
     /** Whether speakers can share video, which is false while participants exceed Guild.maxStageVideoChannelUsers */
     readonly videoEnabled: boolean
@@ -160,10 +160,12 @@ export interface VoiceJoinQueued {
 export interface SelfVoiceStateUpdate {
     /** Decimal ID of the stage channel the bot is connected to */
     readonly channelId: string
-    /** True to move to the audience, false to become a speaker. Setting false requires MuteMembers on the stage */
+    /** True to move to the audience, decline an open invite or lower a raised hand. False to become a speaker with
+     * MuteMembers, or to accept an open invite without MuteMembers
+     */
     readonly suppress?: boolean
-    /** ISO 8601 timestamp with timezone offset (up to 7 days in the future) to raise a hand, requiring RequestToSpeak,
-     * or null to lower a hand or accept an invite to speak
+    /** ISO 8601 timestamp with timezone offset (up to 7 days in the future) to raise a hand (requiring RequestToSpeak
+     * and a live stage) or decline an open invite on a live stage, or null to lower a hand or accept an invite to speak
      */
     readonly requestToSpeakTimestamp?: string | null
 }
@@ -177,6 +179,8 @@ export interface SelfVoiceStateUpdate {
 export interface UserVoiceStateUpdate {
     /** Decimal ID of the stage channel the member is connected to */
     readonly channelId: string
-    /** False to invite the member to speak or promote a bot to speaker, true to move the speaker to the audience */
+    /** False to invite the member to speak (with or without a raised hand) or promote a bot to speaker, true to move a
+     * speaker to the audience or dismiss a raised hand or open invite
+     */
     readonly suppress?: boolean
 }

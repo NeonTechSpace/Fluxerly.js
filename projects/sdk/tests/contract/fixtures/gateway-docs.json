@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "99c155e35dae71810de02e044bc0975c861f3af0",
+        "commit": "b975baa542feffd84049b2ee8e4766254aab79f5",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "5edebab1b88eb89536a87f6a276ba8189cd10700750099c039266179f8c9f817"
+        "sha256": "f5fe46b540d1a3894c05fa7310ce238fbb23735e2eb278904ef784efef7a0d11"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1780,7 +1780,7 @@
             "file": "events.md",
             "anchor": "stage-audience-list-update",
             "scope": "Member list subscription",
-            "prose": "The audience list of a stage that the session subscribed to with `stage_audience` in Lazy Request changed. Fluxer sends it at most once a second for each session. The list has stage moderators in the audience first, then invited members, then raised hands from the oldest, and then everyone else in the order they joined.",
+            "prose": "The audience list of a stage that the session subscribed to with `stage_audience` in Lazy Request changed. Fluxer sends the first one as soon as the session subscribes to a window, and later ones at most once a second for each session. The list has stage moderators in the audience first, then raised hands and invites from the oldest, and then everyone else in the order they joined. An invite to a member with a raised hand keeps the time of the raised hand.",
             "fields": [
                 {
                     "name": "guild_id",
@@ -1819,7 +1819,7 @@
             "file": "events.md",
             "anchor": "stage-counts-update",
             "scope": "Channel visibility",
-            "prose": "The counts of a stage channel changed. A stage channel has counts while it has a live stage or people in the audience, so counts also come for a stage that hasn't started yet. Active sessions that can view the channel and have the `STAGE_CHANNELS` flag receive it at most every 2 seconds, or every 10 seconds in a large guild, and only when a rounded value changed. A passive session gets the counts in Passive Updates. The payload is a stage count object with `guild_id` added.",
+            "prose": "The counts of a stage channel changed. A stage channel has counts while it has a live stage or people in the audience, so counts also come for a stage that hasn't started yet. Active sessions that can view the channel and have the `STAGE_CHANNELS` flag receive it at most every 2 seconds, or every 10 seconds in a large guild, and only when a value changed. A passive session gets the counts in Passive Updates. The payload is a stage count object with `guild_id` added.",
             "payload": { "object": "stage-count-object" },
             "fields": []
         },
@@ -2421,7 +2421,7 @@
                     "name": "listener_count",
                     "optional": true,
                     "type": "integer",
-                    "description": "The rounded audience size of a stage channel, as in Stage Counts Update",
+                    "description": "The audience size of a stage channel, as in Stage Counts Update",
                     "shape": { "kind": "integer" }
                 }
             ]
@@ -2923,22 +2923,60 @@
             "file": "events.md",
             "fields": [
                 {
-                    "name": "voice_state",
+                    "name": "user_id",
                     "optional": false,
-                    "type": "voice state object",
-                    "description": "The audience member's voice state",
-                    "shape": { "kind": "ref", "object": "voice-state-object" }
+                    "type": "snowflake",
+                    "description": "The audience member",
+                    "shape": { "kind": "snowflake" }
                 },
                 {
-                    "name": "member",
+                    "name": "connection_id",
                     "optional": false,
-                    "type": "guild member object",
-                    "description": "The audience member",
-                    "shape": {
-                        "kind": "rest",
-                        "name": "guild member",
-                        "link": "/http-api/guild-members/#guild-member-object"
-                    }
+                    "type": "string",
+                    "description": "The member's voice connection",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "suppress",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "`false` while the member has an open invite to speak, as in the stage roles",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "request_to_speak_timestamp",
+                    "optional": true,
+                    "type": "ISO8601 timestamp",
+                    "description": "When the member raised a hand or was invited, left out otherwise",
+                    "shape": { "kind": "timestamp" }
+                },
+                {
+                    "name": "moderator",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` for a stage moderator, left out otherwise",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "user",
+                    "optional": false,
+                    "type": "object",
+                    "description": "The `username`, `discriminator`, `global_name`, `avatar`, `avatar_color`, `bot` and `flags` fields of the partial user, each left out when it is null, 0 or false. It is empty when the member isn't cached",
+                    "shape": { "kind": "object" }
+                },
+                {
+                    "name": "nick",
+                    "optional": true,
+                    "type": "string",
+                    "description": "The member's nickname in the guild",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "avatar",
+                    "optional": true,
+                    "type": "string",
+                    "description": "The member's guild avatar hash",
+                    "shape": { "kind": "string" }
                 }
             ]
         },
@@ -2950,36 +2988,22 @@
                     "name": "op",
                     "optional": false,
                     "type": "string",
-                    "description": "`SYNC`, `INSERT`, `UPDATE` or `DELETE`",
+                    "description": "Always `SYNC`",
                     "shape": { "kind": "string" }
                 },
                 {
                     "name": "range",
-                    "optional": true,
+                    "optional": false,
                     "type": "array[integer]",
-                    "description": "The inclusive `[start, end]` range a `SYNC` replaces",
+                    "description": "The inclusive `[start, end]` range the items replace",
                     "shape": { "kind": "array", "item": { "kind": "integer" } }
                 },
                 {
                     "name": "items",
-                    "optional": true,
+                    "optional": false,
                     "type": "array[stage audience list item object]",
-                    "description": "The items of a `SYNC`",
+                    "description": "The items of the range, fewer than the range when the list is shorter",
                     "shape": { "kind": "array", "item": { "kind": "ref", "object": "stage-audience-list-item-object" } }
-                },
-                {
-                    "name": "index",
-                    "optional": true,
-                    "type": "integer",
-                    "description": "The position an `INSERT`, `UPDATE` or `DELETE` applies to",
-                    "shape": { "kind": "integer" }
-                },
-                {
-                    "name": "item",
-                    "optional": true,
-                    "type": "stage audience list item object",
-                    "description": "The item of an `INSERT` or `UPDATE`",
-                    "shape": { "kind": "ref", "object": "stage-audience-list-item-object" }
                 }
             ]
         },

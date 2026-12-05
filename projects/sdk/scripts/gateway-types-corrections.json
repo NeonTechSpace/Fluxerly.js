@@ -149,6 +149,79 @@
                 "fluxer_api/src/api/user/UserMappers.ts:345-353"
             ],
             "optional": ["expires_at", "emoji_id"]
+        },
+        {
+            "object": "stage-audience-list-item-object",
+            "reason": "The document lists the stage audience item's user fields in prose, so the generated type fell back to an untyped record",
+            "evidence": ["fluxer_gateway/src/fluxer_gateway/voice/stage/audience_list.gleam:335-391"],
+            "replaceFields": [
+                {
+                    "name": "user",
+                    "optional": false,
+                    "description": "The `username`, `discriminator`, `global_name`, `avatar`, `avatar_color`, `bot` and `flags` fields of the partial user, each left out when it is null, 0 or false. It is empty when the member isn't cached",
+                    "shape": {
+                        "kind": "struct",
+                        "fields": [
+                            {
+                                "name": "username",
+                                "optional": true,
+                                "description": "The username, omitted when uncached",
+                                "shape": {
+                                    "kind": "string"
+                                }
+                            },
+                            {
+                                "name": "discriminator",
+                                "optional": true,
+                                "description": "The four-digit discriminator, omitted when uncached",
+                                "shape": {
+                                    "kind": "string"
+                                }
+                            },
+                            {
+                                "name": "global_name",
+                                "optional": true,
+                                "description": "The display name, omitted when null or uncached",
+                                "shape": {
+                                    "kind": "string"
+                                }
+                            },
+                            {
+                                "name": "avatar",
+                                "optional": true,
+                                "description": "The avatar hash, omitted when null or uncached",
+                                "shape": {
+                                    "kind": "string"
+                                }
+                            },
+                            {
+                                "name": "avatar_color",
+                                "optional": true,
+                                "description": "The 24-bit RGB colour taken from the avatar, omitted when null, 0 or uncached",
+                                "shape": {
+                                    "kind": "integer"
+                                }
+                            },
+                            {
+                                "name": "bot",
+                                "optional": true,
+                                "description": "Always true for a bot account, omitted when false or uncached",
+                                "shape": {
+                                    "kind": "true"
+                                }
+                            },
+                            {
+                                "name": "flags",
+                                "optional": true,
+                                "description": "Public user flags, omitted when 0 or uncached",
+                                "shape": {
+                                    "kind": "integer"
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
         }
     ],
     "events": [
