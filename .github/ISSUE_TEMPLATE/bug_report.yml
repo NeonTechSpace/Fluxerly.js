@@ -159,7 +159,7 @@ body:
     id: models-used
     attributes:
       label: Models used
-      description: Required without general vouch status, optional for vouched contributors and maintainers. Use one line per main model from the [allowed model list](https://github.com/NeonTechSpace/Fluxerly.js/blob/main/.github/contribution-policy.json), with its exact version and harness. Do not list subagents. Write None if no model was used
+      description: Required without general vouch status, optional for vouched contributors and maintainers. Write None if no model was used. Otherwise list one main model per line from the [allowed model list](https://github.com/NeonTechSpace/Fluxerly.js/blob/main/.github/contribution-policy.json), with its exact version and harness. Do not list subagents
       placeholder: "- Model: (model id) | Harness: (harness)"
     validations:
       required: false

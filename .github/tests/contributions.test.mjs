@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { GitHubError, linkedIssues, parseCommand, parseModels, runContributionEvent } from "../scripts/contributions.mjs"
 
@@ -709,6 +710,8 @@ test("model declarations need visible, filled lines, and a reasoning level is op
     )
     assert.deepEqual(parseModels("### Models used\n\nNone"), { models: [] })
     assert.deepEqual(parseModels(models("- None")), { models: [] })
+    assert.equal(parseModels(models("None"), { allowNone: false }).error, "none not allowed")
+    assert.equal(parseModels(models("- None"), { allowNone: false }).error, "none not allowed")
     for (const [body, error] of [
         ["## Change\n\nText", "missing"],
         ["### Models used\n\n_No response_\n\n### Prose attribution", "missing"],
@@ -725,9 +728,12 @@ test("model declarations need visible, filled lines, and a reasoning level is op
     }
 })
 
-test("an unvouched PR's own event closes a missing, malformed, or unlisted model declaration", async () => {
+test("an unvouched PR's own event closes a missing, malformed, none, or unlisted model declaration", async () => {
     for (const section of [
         "",
+        models("None"),
+        models("- None"),
+        models("- Model: None | Harness: none"),
         models("- Model: (model id) | Harness: (harness)"),
         models(allowedLine, "- Model: unlisted-model | Harness: example-cli"),
     ]) {
@@ -740,6 +746,7 @@ test("an unvouched PR's own event closes a missing, malformed, or unlisted model
         assert.equal(comments.length, 1)
         assert.ok(comments[0].body.startsWith(modelMarker))
         assert.ok(comments[0].body.includes("/docs/CONTRIBUTING.md#disclose-models-used"))
+        assert.ok(!comments[0].body.includes("or write `None` if no model was used"))
         // Reopening without a correction closes again without repeating the explanation
         f.state.pr.state = "open"
         await f.check({ event: prEvent("reopened") })
@@ -756,10 +763,95 @@ test("allowed models match by id, name, or alias regardless of case and separato
         assert.equal(f.state.pr.state, "open", declared)
         assert.deepEqual(modelComments(f.state, 81), [])
     }
-    const f = fixture()
-    grantedPr(f, models("None"))
-    await f.check({ event: prEvent("synchronize") })
-    assert.equal(f.state.pr.state, "open")
+})
+
+test("unvouched PRs disallow None while issues allow None, including automatic reopening", async () => {
+    for (const declaration of ["None", "- None"]) {
+        const prFixture = fixture()
+        grantedPr(prFixture, models(declaration))
+        await prFixture.check({ event: prEvent("synchronize") })
+        assert.equal(prFixture.state.pr.state, "closed", declaration)
+        assert.equal(modelComments(prFixture.state, 81).length, 1)
+
+        const issueFixture = fixture()
+        authoredIssue(issueFixture, `### Problem\n\nText\n\n### Models used\n\n${declaration}`)
+        await issueEvent(issueFixture, "opened")
+        assert.equal(issueFixture.state.issues.get(50).state, "open", declaration)
+        assert.deepEqual(issueFixture.state.writes, [])
+    }
+
+    // Editing a closed PR to None does not reopen it
+    const closedPr = fixture()
+    grantedPr(closedPr, "")
+    await closedPr.check({ event: prEvent("opened") })
+    assert.equal(closedPr.state.pr.state, "closed")
+    closedPr.state.pr.body = `Issue: #42\n\n${models("None")}`
+    const prWrites = closedPr.state.writes.length
+    await closedPr.check({ event: prEvent("edited") })
+    assert.equal(closedPr.state.pr.state, "closed")
+    assert.equal(closedPr.state.writes.length, prWrites)
+
+    // Editing a closed issue to None reopens it
+    const closedIssue = fixture()
+    authoredIssue(closedIssue, "")
+    await issueEvent(closedIssue, "opened")
+    assert.equal(closedIssue.state.issues.get(50).state, "closed")
+    closedIssue.state.issues.get(50).body = "### Problem\n\nText\n\n### Models used\n\nNone"
+    await issueEvent(closedIssue, "edited")
+    assert.equal(closedIssue.state.issues.get(50).state, "open")
+})
+
+test("repository contribution policy enforces the four allowed models and disallows None on PRs", async () => {
+    const policy = JSON.parse(readFileSync(new URL("../contribution-policy.json", import.meta.url), "utf8"))
+    assert.deepEqual(
+        policy.allowedModels.map((entry) => entry.id),
+        ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-neon"],
+    )
+
+    for (const allowed of [
+        "claude-fable-5-2",
+        "Claude Fable 5.2",
+        "Fable 5.2",
+        "claude-opus-5-5",
+        "Claude Opus 5.5",
+        "Opus 5.5",
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+        "Sonnet 5.5",
+        "gemini-4-neon",
+        "Gemini 4 Neon",
+        "Gemini Neon",
+        "Neon 4",
+    ]) {
+        const f = fixture()
+        f.state.policy = clone(policy)
+        grantedPr(f, models(`- Model: ${allowed} | Harness: example-cli`))
+        await f.check({ event: prEvent("opened") })
+        assert.equal(f.state.pr.state, "open", allowed)
+        authoredIssue(f, `### Models used\n\n- Model: ${allowed} | Harness: example-cli`)
+        await issueEvent(f, "opened")
+        assert.equal(f.state.issues.get(50).state, "open", allowed)
+    }
+
+    for (const disallowed of ["gpt-6.2-sol", "GPT-6.2 Sol", "claude-haiku-5-5"]) {
+        const f = fixture()
+        f.state.policy = clone(policy)
+        grantedPr(f, models(`- Model: ${disallowed} | Harness: example-cli`))
+        await f.check({ event: prEvent("opened") })
+        assert.equal(f.state.pr.state, "closed", disallowed)
+        authoredIssue(f, `### Models used\n\n- Model: ${disallowed} | Harness: example-cli`)
+        await issueEvent(f, "opened")
+        assert.equal(f.state.issues.get(50).state, "closed", disallowed)
+    }
+
+    const noneCase = fixture()
+    noneCase.state.policy = clone(policy)
+    grantedPr(noneCase, models("None"))
+    await noneCase.check({ event: prEvent("opened") })
+    assert.equal(noneCase.state.pr.state, "closed")
+    authoredIssue(noneCase, "### Models used\n\nNone")
+    await issueEvent(noneCase, "opened")
+    assert.equal(noneCase.state.issues.get(50).state, "open")
 })
 
 test("a replaced model keeps passing through its allowedUntil date and fails after it", async () => {

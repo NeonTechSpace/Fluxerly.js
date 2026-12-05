@@ -76,10 +76,12 @@ item open, reopen it and add the label
 
 The `allowedModels` array in [the contribution policy](/.github/contribution-policy.json)
 lists the main models accepted from contributors without general vouch status.
-Each entry has an `id`, a display `name`, optional `aliases`, and an optional
-`allowedUntil` date in `YYYY-MM-DD` form. A declared model matches the `id`,
-the `name`, or an alias. Matching ignores case and treats spaces, underscores,
-and hyphens alike
+PRs must declare at least one model from this list and cannot use `None`. Only
+issues and discussions may say no model was used, so the check accepts `None`
+only on issues. Each entry has an `id`, a display `name`, optional `aliases`,
+and an optional `allowedUntil` date in `YYYY-MM-DD` form. A declared model
+matches the `id`, the `name`, or an alias. Matching ignores case and treats
+spaces, underscores, and hyphens alike
 
 Change the list through a reviewed PR. When replacing a model, set
 `allowedUntil` on the old entry instead of removing it at once, so open work

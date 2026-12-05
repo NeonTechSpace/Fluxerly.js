@@ -92,7 +92,7 @@ body:
     id: prose-attribution
     attributes:
       label: Model-written prose note
-      description: Required when this discussion contains model-written prose. Use the first line for text a model wrote on its own, or the second line for text the author edited, with the actual values. Only human-written text is exempt, even if a model posts it
+      description: Required when this discussion contains model-written prose. Leave blank if no model was used. Use the first line for text a model wrote on its own, or the second line for text the author edited, with the actual values. Only human-written text is exempt, even if a model posts it
       placeholder: |
         > [!NOTE]
         > Sent by (model) on behalf of (username)

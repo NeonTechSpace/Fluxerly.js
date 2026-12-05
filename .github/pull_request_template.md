@@ -1,8 +1,10 @@
 <!--
-Contributor policy: /docs/CONTRIBUTING.md
+Contributor guide: /docs/CONTRIBUTING.md
 
-Model-written prose must include one of these notes outside this comment,
-replacing the placeholders with actual values
+Before opening this PR:
+1. Permission is required: General vouch status, or a maintainer grant on a linked open issue (set Issue: #123 below)
+2. Allowed model required without general vouch status: List at least one main model from /.github/contribution-policy.json under "Models used" (writing None is not allowed for PRs)
+3. Model-written text needs one of these notes outside this comment, with the real values:
 
 Text a model wrote on its own:
 
@@ -14,8 +16,8 @@ Text the author edited:
 > [!NOTE]
 > Reviewed by author, aided by (model)
 
-Only human-written text does not require a note, even when a model posts it.
-Model use is disclosed in "Models used" as described there
+Only human-written text needs no note, even when a model posts it.
+PRs still need "Models used" where that rule applies
 -->
 
 ## Problem
@@ -100,9 +102,10 @@ Remove this section if there is nothing additional to flag
 
 <!--
 Required without general vouch status, optional for vouched contributors and maintainers
-Use one line per main model from /.github/contribution-policy.json, with its
-exact version and harness
-Do not list subagents. If no model was used, replace the line with None
+PRs must use at least one main model from /.github/contribution-policy.json
+A model does not have to write the code, only check the impact of the change and what else needs to change with it
+Do not write None here. Saying no model was used is allowed only for issues and discussions
+Use one line per main model with its exact version and harness. Do not list subagents
 -->
 
 - Model: (model id) | Harness: (harness)

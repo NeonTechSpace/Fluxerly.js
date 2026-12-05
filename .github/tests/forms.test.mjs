@@ -86,12 +86,15 @@ test("issue forms and the PR template produce the section the model check reads"
         assert.equal(field.validations.required, false)
         assert.equal(parseModels(`### ${field.attributes.label}\n\n${field.attributes.placeholder}`).error, "malformed")
         assert.equal(parseModels(`### ${field.attributes.label}\n\n${line}`).models.length, 1)
+        assert.deepEqual(parseModels(`### ${field.attributes.label}\n\nNone`, { allowNone: true }), { models: [] })
     }
     const template = read(".github/pull_request_template.md")
-    assert.equal(parseModels(template).error, "malformed")
+    assert.equal(parseModels(template, { allowNone: false }).error, "malformed")
     const filled = template.replace("- Model: (model id) | Harness: (harness)", line)
     assert.notEqual(filled, template)
-    assert.equal(parseModels(filled).models.length, 1)
+    assert.equal(parseModels(filled, { allowNone: false }).models.length, 1)
+    const nonePr = template.replace("- Model: (model id) | Harness: (harness)", "None")
+    assert.equal(parseModels(nonePr, { allowNone: false }).error, "none not allowed")
 })
 
 test("issue routing reserves feature ideas and usage questions for the planned categories", () => {

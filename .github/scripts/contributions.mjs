@@ -202,7 +202,7 @@ export function linkedIssues(body) {
 }
 
 // Reads "## Models used" in PR bodies and "### Models used" in issue form output
-export function parseModels(body) {
+export function parseModels(body, { allowNone = true } = {}) {
     const lines = visibleLines(body)
     const start = lines.findIndex((line) => /^ {0,3}#{2,3}[ \t]+Models used[ \t]*$/i.test(line))
     if (start < 0) return { error: "missing" }
@@ -212,7 +212,9 @@ export function parseModels(body) {
         if (line.trim() && line.trim() !== "_No response_") section.push(line.trim())
     }
     if (section.length === 0) return { error: "missing" }
-    if (section.length === 1 && /^(?:[-*+][ \t]+)?None$/i.test(section[0])) return { models: [] }
+    if (section.length === 1 && /^(?:[-*+][ \t]+)?None$/i.test(section[0])) {
+        return allowNone ? { models: [] } : { error: "none not allowed" }
+    }
     const models = []
     for (const line of section) {
         // A reasoning level isn't required, and one that's written anyway is ignored
@@ -231,10 +233,11 @@ function hasOverride(item) {
     return Array.isArray(item.labels) && item.labels.some((label) => label?.name === overrideLabel)
 }
 
-function modelProblem(item, policy, trusted, today) {
+function modelProblem(item, policy, trusted, today, { allowNone = true } = {}) {
     if (trusted || hasOverride(item)) return undefined
-    const parsed = parseModels(item.body)
+    const parsed = parseModels(item.body, { allowNone })
     if (parsed.error) return parsed.error
+    if (!allowNone && parsed.models.length === 0) return "none not allowed"
     const accepted = policy.allowedModels
         .filter((model) => !model.allowedUntil || model.allowedUntil >= today)
         .flatMap((model) => [model.id, model.name, ...(model.aliases ?? [])].map(normalizeModel))
@@ -242,7 +245,10 @@ function modelProblem(item, policy, trusted, today) {
 }
 
 function modelComment(kind) {
-    return `${modelMarker}\nThis ${kind} needs a "Models used" section, because its author does not have general vouch status. The section is missing or malformed, or names a model that is not in the allowed model list\n\nUse one line per main model in the form \`- Model: (model id) | Harness: (harness)\`, or write \`None\` if no model was used. Edit the ${kind} to correct the section, and it reopens automatically\n\nSee [disclose models used](https://github.com/${repository}/blob/main/docs/CONTRIBUTING.md#disclose-models-used)`
+    if (kind === "PR") {
+        return `${modelMarker}\nThis PR needs a valid "Models used" section, because its author does not have general vouch status. The section is missing, malformed, says \`None\`, or names a model that is not in the allowed model list\n\nPRs must use at least one main model from the allowed model list, at minimum to check how the change affects connected parts of the project (a model does not have to write the code). Writing \`None\` is allowed only for issues and discussions. Use one line per main model in the form \`- Model: (model id) | Harness: (harness)\`. Edit the PR to correct the section, and it reopens automatically\n\nSee [disclose models used](https://github.com/${repository}/blob/main/docs/CONTRIBUTING.md#disclose-models-used)`
+    }
+    return `${modelMarker}\nThis ${kind} needs a valid "Models used" section, because its author does not have general vouch status. The section is missing or malformed, or names a model that is not in the allowed model list\n\nUse one line per main model in the form \`- Model: (model id) | Harness: (harness)\`, or write \`None\` if no model was used. Edit the ${kind} to correct the section, and it reopens automatically\n\nSee [disclose models used](https://github.com/${repository}/blob/main/docs/CONTRIBUTING.md#disclose-models-used)`
 }
 
 function generallyTrusted(user, policy, trust) {
@@ -347,7 +353,7 @@ async function closeWithComment(api, number, body, path, closure, policy, dryRun
 function prProblem(pr, decision, policy, models, today) {
     if (hasOverride(pr)) return undefined
     if (!decision.allowed) return "permission"
-    return models ? modelProblem(pr, policy, decision.trusted, today) : undefined
+    return models ? modelProblem(pr, policy, decision.trusted, today, { allowNone: false }) : undefined
 }
 
 // Models are checked only for the PR's own events, so a model list change cannot close existing work
@@ -404,7 +410,7 @@ async function reopenCorrected(api, number, pullRequest, dryRun, log, today) {
         const pr = await api.request("GET", `${base}/pulls/${number}`)
         if (pr.state !== "closed" || pr.merged_at) return false
         if (prProblem(pr, await decide(api, pr, policy, trust), policy, true, today)) return false
-    } else if (modelProblem(issue, policy, generallyTrusted(issue.user, policy, trust), today)) {
+    } else if (modelProblem(issue, policy, generallyTrusted(issue.user, policy, trust), today, { allowNone: true })) {
         return false
     }
     const kind = pullRequest ? "PR" : "Issue"
@@ -427,14 +433,14 @@ async function checkIssue(api, number, dryRun, log, today) {
     const issue = await api.request("GET", `${base}/issues/${number}`)
     verifyIssue(issue, number)
     if (issue.pull_request || issue.state !== "open") return false
-    if (!modelProblem(issue, policy, generallyTrusted(issue.user, policy, trust), today)) return false
+    if (!modelProblem(issue, policy, generallyTrusted(issue.user, policy, trust), today, { allowNone: true })) return false
     // Re-evaluate immediately before a closure if the body, labels or trusted revision changed
     const latest = await api.request("GET", `${base}/issues/${number}`)
     verifyIssue(latest, number)
     const current = await loadPolicy(api)
     if (!current.policy.enabled || latest.pull_request || latest.state !== "open") return false
     const trusted = generallyTrusted(latest.user, current.policy, current.trust)
-    const problem = modelProblem(latest, current.policy, trusted, today)
+    const problem = modelProblem(latest, current.policy, trusted, today, { allowNone: true })
     if (!problem) return false
     log(`Issue #${number}: models used ${problem}`)
     await closeWithComment(
