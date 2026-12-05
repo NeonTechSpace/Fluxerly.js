@@ -452,10 +452,17 @@ const place = (b: ArtBox) =>
         will-change: transform;
     }
 
-    /* Promote the sky copy and waterline bar at the start of a Hero glide so waking them near the top
-       never triggers a mid-flight layer promotion hitch */
-    :global(html[data-hero-gliding]) .stage > .copy,
-    :global(html[data-hero-gliding]) [data-waterline] {
+    /* Keep the sky copy and waterline bar on warm compositor layers on wide Motion viewports (and during glides)
+       so waking them or releasing translate3d at rest never triggers a layer drop or font-AA snap */
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+        :global(html:not([data-still])) .stage > .copy,
+        :global(html:not([data-still])) .stage > :global([data-waterline]) {
+            will-change: transform, opacity;
+        }
+    }
+
+    .hero[data-gliding] .stage > .copy,
+    .hero[data-gliding] .stage > :global([data-waterline]) {
         will-change: transform, opacity;
     }
 

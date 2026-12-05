@@ -14,31 +14,6 @@ const dither = /* glsl */ `
     }
 `
 
-// Smooth value noise and its sum over four octaves. Needs hash12 from the dither block
-const noise = /* glsl */ `
-    float valueNoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-            mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
-            mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x),
-            u.y
-        );
-    }
-
-    float fbm(vec2 p) {
-        float sum = 0.0;
-        float amp = 0.5;
-        for (int i = 0; i < 4; i++) {
-            sum += amp * valueNoise(p);
-            p = p * 2.03 + vec2(17.1, 9.2);
-            amp *= 0.5;
-        }
-        return sum;
-    }
-`
-
 // Maps a world point on a backdrop layer back to the hero pixel it covers when the camera rests
 const restPixel = /* glsl */ `
     uniform float uHalfWidth;
@@ -73,6 +48,28 @@ const waveCall = (angle: number, wavelength: number, strength: number, phase: nu
     return `waveSlope(p, t, vec2(${f(dirX * k)}, ${f(dirY * k)}), vec2(${f(dirX * strength)}, ${f(dirY * strength)}), ${f(invLen)}, ${f(speed)}, ${phase.toFixed(1)}, footprint)`
 }
 
+// Precomputes dimensionless domain-warped liquid-glass wave constants for submergeShader's 3D ocean ceiling.
+// Angles stay within |angle| <= 0.30 rad and combine with horizontal ribbon anisotropy so every wave vanishing
+// point stays well off-screen and echoes waterShader's wide horizontal midnight-glass swells
+const uwWaveCall = (
+    angle: number,
+    wavelength: number,
+    slopeAmp: number,
+    sharpness: number,
+    warp: number,
+    speed: number,
+    phase: number,
+    fadeLo: number,
+    fadeHi: number,
+) => {
+    const dirX = Math.sin(angle)
+    const dirY = Math.cos(angle)
+    const k = 6.2831853 / wavelength
+    const invLen = 1 / wavelength
+    const f = (value: number) => value.toFixed(6)
+    return `addOceanWave(p, t, dPdX, dPdY, vec2(${f(dirX)}, ${f(dirY)}), ${f(k)}, ${f(invLen)}, ${f(slopeAmp)}, ${f(sharpness)}, ${f(warp)}, ${f(speed)}, ${phase.toFixed(2)}, ${fadeLo.toFixed(2)}, ${fadeHi.toFixed(2)}, slopeAcc, curvAcc);`
+}
+
 // The far void and the horizon key light. Nothing here moves with the camera
 export const skyShader = {
     vertexShader: backdropVertex,
@@ -80,21 +77,26 @@ export const skyShader = {
         uniform vec2 uSize;
         uniform float uHorizon;
         uniform float uTime;
+        uniform float uHairlineFade;
+        uniform sampler2D uNoise;
         varying vec2 vPixel;
 
         ${dither}
-        ${noise}
+
+        float sq(float x) {
+            return x * x;
+        }
 
         void main() {
             vec2 p = vPixel / uSize;
-            float toHorizon = clamp(vPixel.y / uHorizon, 0.0, 1.0);
+            float toHorizon = clamp(vPixel.y / max(uHorizon, 1.0), 0.0, 1.0);
 
             // A near black void that turns deep navy only close to the horizon
             vec3 color = mix(vec3(0.008, 0.016, 0.047), vec3(0.016, 0.02, 0.102), smoothstep(0.4, 1.0, toHorizon));
 
             // Key light: crisp horizon glow, condensed aurora rim and luminous specular waterline
             float above = max(uHorizon - vPixel.y, 0.0) / uSize.y;
-            float spread = 0.3 + 0.7 * exp(-pow((p.x - 0.62) / 0.5, 2.0));
+            float spread = 0.3 + 0.7 * exp(-sq((p.x - 0.62) / 0.5));
             float breathe = 1.0 + 0.07 * sin(uTime * 0.45);
             float glow = 0.30 * exp(-above / 0.0065) + 0.11 * exp(-above / 0.025) + 0.022 * exp(-above / 0.10);
             vec3 light = mix(vec3(0.275, 0.89, 0.937), vec3(0.86, 0.99, 1.0), 0.45 * exp(-above / 0.003));
@@ -104,8 +106,11 @@ export const skyShader = {
             float rimBand = smoothstep(0.002, 0.006, lift) * (1.0 - smoothstep(0.012, 0.024, lift));
             if (rimBand > 0.01) {
                 vec2 q = vec2(vPixel.x / (uSize.y * 0.30) + uTime * 0.014, lift * 78.0);
-                vec2 bendBy = vec2(fbm(q * 0.65 + vec2(3.1, uTime * 0.038)), fbm(q * 0.5 + vec2(7.7, -uTime * 0.03)));
-                float wisps = smoothstep(0.46, 0.80, fbm(q + (bendBy - 0.5) * vec2(1.4, 0.9)));
+                vec2 bendBy = vec2(
+                    texture2D(uNoise, (q * 0.65 + vec2(3.1, uTime * 0.038)) / 16.0).r,
+                    texture2D(uNoise, (q * 0.5 + vec2(7.7, -uTime * 0.03)) / 16.0).g
+                );
+                float wisps = smoothstep(0.46, 0.80, texture2D(uNoise, (q + (bendBy - 0.5) * vec2(1.4, 0.9)) / 16.0).b);
                 float violetShare = clamp(smoothstep(0.08, 0.36, abs(p.x - 0.62)) + smoothstep(0.009, 0.022, lift) * 0.45, 0.0, 1.0);
                 vec3 tint = mix(vec3(0.32, 0.92, 0.98), vec3(0.66, 0.48, 1.0), violetShare);
                 color += tint * rimBand * (0.0075 + 0.25 * wisps) * (0.55 + 0.45 * spread);
@@ -114,14 +119,14 @@ export const skyShader = {
             float hairline = exp(-above / 0.0018);
             float edgeViolet = smoothstep(0.12, 0.46, abs(p.x - 0.62));
             vec3 hairlineTint = mix(vec3(0.84, 0.99, 1.0), vec3(0.65, 0.50, 1.0), edgeViolet * 0.84);
-            float hairlineSpread = 0.26 + 0.74 * exp(-pow((p.x - 0.62) / 0.42, 2.0));
-            color += hairlineTint * hairline * hairlineSpread * 0.82 * breathe;
+            float hairlineSpread = 0.26 + 0.74 * exp(-sq((p.x - 0.62) / 0.42));
+            color += hairlineTint * hairline * hairlineSpread * 0.82 * breathe * uHairlineFade;
 
             // Jewel-like specular horizon crest right where the Conductor's light kisses the glassy sea
             float crest = exp(-above / 0.00095);
-            float crestFocus = exp(-pow((p.x - 0.62) / 0.24, 2.0));
-            float waterLineEcho = exp(-pow((p.x - 0.22) / 0.26, 2.0)) * 0.26;
-            color += vec3(0.88, 0.99, 1.0) * crest * (crestFocus * 0.42 + waterLineEcho * 0.35) * breathe;
+            float crestFocus = exp(-sq((p.x - 0.62) / 0.24));
+            float waterLineEcho = exp(-sq((p.x - 0.22) / 0.26)) * 0.26;
+            color += vec3(0.88, 0.99, 1.0) * crest * (crestFocus * 0.42 + waterLineEcho * 0.35) * breathe * uHairlineFade;
 
             gl_FragColor = vec4(dithered(color), 1.0);
         }
@@ -141,10 +146,10 @@ export const veilShader = {
         // Messages on the thread: where each one is as a share of the hero width, and how bright
         uniform vec3 uPulseAlong;
         uniform vec3 uPulseStrength;
+        uniform sampler2D uNoise;
         varying vec2 vPixel;
 
         ${dither}
-        ${noise}
 
         // Same falloff as a CSS radial gradient that fades to transparent at the given stop
         float cssBlob(vec2 pixel, vec2 center, vec2 radius, float stop) {
@@ -193,9 +198,9 @@ export const veilShader = {
             float hazeMask = 0.06 * cssBlob(art, vec2(0.2, 0.58), vec2(0.32, 0.3), 0.75);
             if (nebulaMask > 0.0 || hazeMask > 0.0) {
                 float drift = uTime * 0.004;
-                float cloudA = fbm(vPixel / 260.0 + vec2(drift, 0.0));
+                float cloudA = texture2D(uNoise, (vPixel / 260.0 + vec2(drift, 0.0)) / 16.0).r;
                 if (nebulaMask > 0.0) {
-                    float cloudB = fbm(vPixel / 90.0 - vec2(drift * 0.6, drift * 0.3));
+                    float cloudB = texture2D(uNoise, (vPixel / 90.0 - vec2(drift * 0.6, drift * 0.3)) / 16.0).g;
                     float cloud = 0.2 + 1.4 * cloudA + 0.6 * (cloudB - 0.5);
                     vec3 violet = mix(vec3(0.647, 0.486, 1.0), vec3(0.36, 0.42, 0.95), clamp(cloudB, 0.0, 1.0));
                     color += violet * clamp(nebulaMask * cloud, 0.0, 0.6) * 0.42;
@@ -646,6 +651,7 @@ export const waterShader = {
         uSize: { value: null },
         uPixelRatio: { value: 1 },
         uHorizon: { value: 0 },
+        uWaterBand: { value: 1 },
         uFocal: { value: 1 },
         uTexel: { value: null },
         uDip: { value: 0 },
@@ -670,6 +676,7 @@ export const waterShader = {
         uniform vec2 uSize;
         uniform float uPixelRatio;
         uniform float uHorizon;
+        uniform float uWaterBand;
         uniform float uFocal;
         uniform vec2 uTexel;
         // How far the viewer has sunk toward the surface, from 0 to 1
@@ -686,6 +693,10 @@ export const waterShader = {
 
         const vec3 cyan = vec3(0.275, 0.89, 0.937);
         const float keyX = 0.62;
+
+        float sq(float x) {
+            return x * x;
+        }
 
         // One directional wave's slope. Waves shorter than about two pixels fade out so the far water does not shimmer
         vec2 waveSlope(vec2 p, float t, vec2 dirK, vec2 dirAmp, float invLen, float speed, float phase, float footprint) {
@@ -715,7 +726,7 @@ export const waterShader = {
         void main() {
             vec2 pixel = vec2(gl_FragCoord.x, uSize.y * uPixelRatio - gl_FragCoord.y) / uPixelRatio;
             float below = max(pixel.y - uHorizon, 0.0);
-            float depth = clamp(below / (uSize.y - uHorizon), 0.0, 1.0);
+            float depth = clamp(below / max(uWaterBand, 1.0), 0.0, 1.0);
             float px = pixel.x / uSize.x;
             float footprint = length(fwidth(vWorld.xz));
 
@@ -735,33 +746,35 @@ export const waterShader = {
                 ring = 2.33 * (x * exp(-x * x) + 0.5 * inner * exp(-inner * inner)) * uRing.w;
             }
 
-            // Reflection: projected lookup, nudged by ripples, swells and the ring, softened with a 5-tap bilinear Gaussian blur.
-            // As the viewer breaks through the waterline (uSubmerge), ripples widen and dissolve the crisp upside-down mirror
-            // into luminous cyan-violet water ribbons so the underwater Snell's Window emerges with zero double-exposure ghosting
-            float surfBreak = smoothstep(0.0, 0.92, uSubmerge);
-            vec2 bend = ripple + swell * 0.6;
-            float rippleSpread = mix(0.038, 0.095, smoothstep(0.16, 0.84, depth)) + surfBreak * 0.14;
-            vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + ring * 0.02);
-            float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth)) + surfBreak * 2.8;
-            vec2 step1 = vec2(0.0, uTexel.y * 2.251735 * blurScale);
-            vec2 step2 = vec2(0.0, uTexel.y * 5.270798 * blurScale);
-            vec3 reflection = texture2D(tDiffuse, uv).rgb * 0.204164
-                + (texture2D(tDiffuse, uv + step1).rgb + texture2D(tDiffuse, uv - step1).rgb) * 0.304005
-                + (texture2D(tDiffuse, uv + step2).rgb + texture2D(tDiffuse, uv - step2).rgb) * 0.093913;
-
             // Physical Fresnel reflection: mirrors brightly at grazing angles near the horizon, then dissolves
             // organically along moving wave troughs and crests into translucent dark ocean depth (zero hard cutoff)
+            float surfBreak = smoothstep(0.0, 0.92, uSubmerge);
             float waveBreak = ripple.y * 1.7 + swell.y * 1.2;
             float reflEnvelope = 1.0 - smoothstep(0.24, 0.84, depth + waveBreak * 0.26);
-            float mirror = mix(0.68, 0.24, pow(depth, 0.7)) * reflEnvelope;
+            float mirror = mix(0.68, 0.24, pow(max(depth, 0.0001), 0.7)) * reflEnvelope;
             // Sinking toward the waterline strengthens grazing mirror only near the horizon; steep lower water turns clearer
             float dipGrazing = (1.0 - smoothstep(0.18, 0.58, depth)) * uDip * 0.45;
             mirror = clamp(mirror + (0.86 - mirror) * dipGrazing, 0.0, 0.90);
-            mirror *= 1.0 - smoothstep(0.0, 0.84, uSubmerge);
+            mirror *= 1.0 - smoothstep(0.0, 0.78, uSubmerge);
+
+            // Reflection: projected lookup, nudged by ripples, swells and the ring, softened with a 5-tap bilinear Gaussian blur.
+            // Skip all 5 texture taps completely in deep water or post-break where Fresnel mirror weight is zero
+            vec3 reflection = vec3(0.0);
+            if (mirror > 0.001) {
+                vec2 bend = ripple + swell * 0.6;
+                float rippleSpread = mix(0.038, 0.095, smoothstep(0.16, 0.84, depth)) + surfBreak * 0.14;
+                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + ring * 0.02);
+                float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth)) + surfBreak * 2.8;
+                vec2 step1 = vec2(0.0, uTexel.y * 2.251735 * blurScale);
+                vec2 step2 = vec2(0.0, uTexel.y * 5.270798 * blurScale);
+                reflection = texture2D(tDiffuse, uv).rgb * 0.204164
+                    + (texture2D(tDiffuse, uv + step1).rgb + texture2D(tDiffuse, uv - step1).rgb) * 0.304005
+                    + (texture2D(tDiffuse, uv + step2).rgb + texture2D(tDiffuse, uv - step2).rgb) * 0.093913;
+            }
 
             // Shared dark midnight ocean handoff matched pixel-for-pixel with Night.astro's top ocean water
             // (rgb(4 7 23) outer flanks -> rgb(6 12 34) center under Conductor) for zero seam and deep dark contrast
-            float shallowKey = exp(-pow((px - keyX) / 0.44, 2.0));
+            float shallowKey = exp(-sq((px - keyX) / 0.44));
             vec3 shallowOcean = mix(vec3(0.01569, 0.02745, 0.09020), vec3(0.02353, 0.04706, 0.13333), shallowKey);
             vec3 pelagicBody = mix(vec3(0.010, 0.028, 0.082), vec3(0.018, 0.058, 0.138), shallowKey);
             vec3 deep = mix(vec3(0.014, 0.044, 0.118), shallowOcean, smoothstep(0.0, 0.84, depth));
@@ -769,16 +782,18 @@ export const waterShader = {
             vec3 color = deep * (1.0 - mirror * 0.48) + reflection * vec3(0.9, 0.94, 1.0) * mirror;
 
             // Swells: the flank that tips toward the horizon catches its light, so broad bands drift past
-            float spread = 0.35 + 0.65 * exp(-pow((px - keyX) / 0.42, 2.0));
+            float spread = 0.35 + 0.65 * exp(-sq((px - keyX) / 0.42));
             float band = clamp(swell.y * 22.0, -1.0, 1.0);
             float reach = smoothstep(0.0, 0.05, depth) * (1.0 - smoothstep(0.32, 0.92, depth));
-            color += vec3(0.16, 0.42, 0.62) * max(band, 0.0) * reach * spread * 0.24;
-            color *= 1.0 - 0.14 * max(-band, 0.0) * reach;
+            float swellKeep = 1.0 - smoothstep(0.35, 1.0, uSubmerge) * 0.72;
+            color += vec3(0.16, 0.42, 0.62) * max(band, 0.0) * reach * spread * 0.24 * swellKeep;
+            color *= 1.0 - 0.14 * max(-band, 0.0) * reach * swellKeep;
 
             // Crisp grazing Fresnel bands catching the aurora ribbon and waterline specular echo,
             // melting completely into liquid ocean swells before the viewer passes underwater
-            float horizonSoften = mix(1.0, 0.0, smoothstep(0.15, 0.92, uSubmerge));
-            float fresnel = pow(1.0 - depth, 3.0);
+            float horizonSoften = 1.0 - smoothstep(0.18, 0.95, uSubmerge);
+            float invDepth = 1.0 - depth;
+            float fresnel = invDepth * invDepth * invDepth;
             float edgeViolet = smoothstep(0.14, 0.48, abs(px - keyX));
             vec3 auroraRef = mix(vec3(0.32, 0.92, 0.98), vec3(0.65, 0.50, 1.0), edgeViolet * 0.76);
             float waveCatch = smoothstep(-0.025, 0.045, swell.y + ripple.y * 0.55);
@@ -792,13 +807,14 @@ export const waterShader = {
             vec2 need = vec2((pixel.x - keyX * uSize.x) * 0.5, below * 0.3) / uFocal;
             vec2 miss = (slope - need) / 0.036;
             float glitter = exp(-dot(miss, miss));
-            float column = exp(-pow((px - keyX) / (0.05 + 0.16 * depth), 2.0));
+            float column = exp(-sq((px - keyX) / (0.05 + 0.16 * depth)));
             float closeBy = exp(-depth / 0.32);
-            color += cyan * column * closeBy * 0.06;
-            color += vec3(0.62, 0.95, 1.0) * glitter * column * exp(-depth / 0.48) * 0.6;
+            float glitterFade = 1.0 - smoothstep(0.10, 0.80, uSubmerge);
+            color += cyan * column * closeBy * 0.06 * glitterFade;
+            color += vec3(0.62, 0.95, 1.0) * glitter * column * exp(-depth / 0.48) * 0.6 * glitterFade;
 
             // Sparse soft glints along the far water, each fading in and out on its own slow beat
-            if (depth < 0.16) {
+            if (depth < 0.16 && glitterFade > 0.005) {
                 vec2 cellSize = vec2(15.0, 2.6 + below * 0.06);
                 vec2 cell = vec2(pixel.x, below) / cellSize;
                 vec2 id = floor(cell);
@@ -808,7 +824,7 @@ export const waterShader = {
                     float beat = 0.5 + 0.5 * sin(uTime * (0.34 + seed * 0.6) + seed * 60.0);
                     float spot = exp(-(f.x * f.x * 14.0 + f.y * f.y * 10.0));
                     float sparkle = spot * beat * beat * beat * (1.0 - smoothstep(0.02, 0.16, depth)) * (0.3 + 0.7 * spread);
-                    color += vec3(0.7, 0.96, 1.0) * sparkle * 0.5;
+                    color += vec3(0.7, 0.96, 1.0) * sparkle * 0.5 * glitterFade;
                 }
             }
 
@@ -816,17 +832,27 @@ export const waterShader = {
             color += vec3(0.55, 0.93, 1.0) * max(ring, 0.0) * 0.52;
             color *= 1.0 - 0.3 * max(-ring, 0.0);
 
-            // Smooth handoff into Night's dark midnight ocean column (rgb(4 7 23) -> rgb(6 12 34))
+            // Smooth handoff into Night's dark midnight ocean column (rgb(4 7 23) -> rgb(6 12 34)),
+            // keeping live ocean swells alive right up to the dive crossing so scroll-up never shows a dead void
             color = mix(color, shallowOcean, smoothstep(0.72, 0.98, depth));
+            if (uSubmerge > 0.55) {
+                float subBreathe = 1.0 + 0.055 * sin(uTime * 0.45);
+                float subScatter = exp(-below / max(13.0, uSize.y * 0.015)) * 0.72
+                    + exp(-below / max(38.0, uSize.y * 0.044)) * 0.28;
+                vec3 subMistTint = mix(vec3(0.08, 0.34, 0.54), vec3(0.24, 0.18, 0.58), edgeViolet * 0.76);
+                vec3 crossOcean = shallowOcean + subMistTint * (0.20 + 0.34 * spread) * subScatter * subBreathe;
+                color = mix(color, crossOcean, smoothstep(0.55, 1.0, uSubmerge));
+            }
 
             gl_FragColor = vec4(dithered(color), 1.0);
         }
     `,
 }
 
-// Midnight underwater looking-up canopy inside Hero's existing Three.js scene (zero second WebGL context).
-// Traces a 3D underwater camera through a domain-warped ocean ceiling with Snell's Law refraction (IOR 1.333),
-// dielectric Fresnel reflection, 3D contact ripple rings and a seamless handoff into Night above Your First Reply.
+// Photorealistic midnight underwater ocean ceiling inside Hero's existing Three.js scene (zero second WebGL context).
+// Continues the exact above-water horizon at dive = 0.42 (sub = 0), then plunges beneath an infinite domain-warped
+// trochoidal liquid ceiling with physical Snell's Window refraction, analytical plano-convex wave caustics,
+// liquid-mercury Total Internal Reflection, Beer-Lambert depth fog, volumetric light shafts and sparse bokeh motes
 export const submergeShader = {
     name: "FluxerlySubmerge",
     uniforms: {
@@ -834,17 +860,21 @@ export const submergeShader = {
         uTime: { value: 0 },
         uSize: { value: null },
         uPixelRatio: { value: 1 },
-        uHorizon: { value: 0 },
         uSkyHorizon: { value: 0 },
-        uRestHeight: { value: 80 },
-        uFocal: { value: 1 },
-        uDip: { value: 0 },
-        uDiveView: { value: 1 },
-        uScrollY: { value: 0 },
+        uSkyFrustumH: { value: 1 },
+        uSkyPadBot: { value: 0 },
+        uHorScreenY: { value: 0 },
+        uLandHorY: { value: 240 },
+        uDive: { value: 0 },
+        uShowSky: { value: 0 },
         uHeroTop: { value: 0 },
-        uEmerge: { value: 0 },
         uShiftX: { value: 0 },
         uConductorX: { value: 0.72 },
+        uInvScaleY1: { value: 0.44 },
+        uInvScaleXBot1: { value: 0.74 },
+        uRimPx1: { value: 14 },
+        uKArch: { value: 0.045 },
+        uPitchTilt: { value: 0.14 },
         uRing: { value: null },
     },
     vertexShader: /* glsl */ `
@@ -857,256 +887,508 @@ export const submergeShader = {
         uniform float uTime;
         uniform vec2 uSize;
         uniform float uPixelRatio;
-        uniform float uHorizon;
         uniform float uSkyHorizon;
-        uniform float uRestHeight;
-        uniform float uFocal;
-        uniform float uDip;
-        uniform float uDiveView;
-        uniform float uScrollY;
+        uniform float uSkyFrustumH;
+        uniform float uSkyPadBot;
+        uniform float uHorScreenY;
+        uniform float uLandHorY;
+        uniform float uDive;
+        uniform float uShowSky;
         uniform float uHeroTop;
-        uniform float uEmerge;
         uniform float uShiftX;
         uniform float uConductorX;
+        uniform float uInvScaleY1;
+        uniform float uInvScaleXBot1;
+        uniform float uRimPx1;
+        uniform float uKArch;
+        uniform float uPitchTilt;
         uniform vec4 uRing;
 
         ${dither}
 
         const float keyX = 0.62;
+        const vec3 cyan = vec3(0.275, 0.89, 0.937);
 
-        // Strictly constant-speed periodic directional waves (100% time-stationary forever)
-        vec2 waveSlope(vec2 p, float t, vec2 dirK, vec2 dirAmp, float invLen, float speed, float phase, float footprint) {
-            float fade = 1.0 - smoothstep(0.18, 0.46, footprint * invLen);
-            return dirAmp * (fade * cos(dot(dirK, p) + t * speed + phase));
+        float sq(float x) {
+            return x * x;
         }
 
-        // Organic wind-driven liquid ocean surface seen from underneath: domain-warped sweeping swells
-        // and elongated ripples with clustered wave directions so crests flow as liquid silk, never a dot grid
-        vec2 uwOceanSlope(vec2 p, float t, float footprint) {
-            p += vec2(
-                98.0 * sin(p.y * 0.0023 + t * 0.24) + 54.0 * cos(p.x * 0.0018 - t * 0.19 + 1.3),
-                98.0 * cos(p.x * 0.0020 - t * 0.21 + 0.7) + 54.0 * sin(p.y * 0.0021 + t * 0.20 + 2.6)
-            );
-            // Primary directional ocean wave train (clustered angles create real elongated water ripples)
-            vec2 slope = ${waveCall(0.11, 53.0, 0.014, 0.7)};
-            slope += ${waveCall(-0.26, 89.0, 0.018, 2.5)};
-            slope += ${waveCall(0.32, 149.0, 0.021, 4.3)};
-            slope += ${waveCall(-0.14, 241.0, 0.022, 1.4)};
-            slope += ${waveCall(0.22, 409.0, 0.021, 3.1)};
-            slope += ${waveCall(-0.38, 683.0, 0.018, 0.4)};
-            // Gentle oblique cross-swells break long crests organically without forming checkerboard peaks
-            p += vec2(
-                42.0 * cos(p.y * 0.0041 - t * 0.28 + 0.5),
-                42.0 * sin(p.x * 0.0037 + t * 0.25 + 1.9)
-            );
-            slope += ${waveCall(0.68, 193.0, 0.011, 5.0)};
-            slope += ${waveCall(-0.74, 337.0, 0.011, 2.2)};
-            return slope;
+        // One band-limited exponential trochoidal ocean wave with iterative Gerstner-style domain warping,
+        // exact directional Nyquist filtering (DPR-invariant, zero fwidth seam) and exact analytical Laplacian curvature
+        void addOceanWave(
+            inout vec2 p,
+            float t,
+            vec2 dPdX,
+            vec2 dPdY,
+            vec2 dir,
+            float k,
+            float invLen,
+            float slopeAmp,
+            float sharpness,
+            float warp,
+            float speed,
+            float phase,
+            float fadeLo,
+            float fadeHi,
+            inout vec2 slopeAcc,
+            inout float curvAcc
+        ) {
+            float dirFootprint = abs(dot(dir, dPdX)) + abs(dot(dir, dPdY));
+            float fade = 1.0 - smoothstep(fadeLo, fadeHi, dirFootprint * invLen);
+            if (fade <= 0.001) return;
+            float ph = dot(dir, p) * k + t * speed + phase;
+            float s = sin(ph);
+            float c = cos(ph);
+            float w = exp(sharpness * (s - 1.0));
+            float dw = sharpness * c * w;
+            float d2w = sharpness * (sharpness * c * c - s) * w;
+            float amp = slopeAmp * fade;
+            slopeAcc += dir * (amp * dw);
+            curvAcc += amp * d2w;
+            p -= dir * (dw * warp * fade);
         }
 
-        // Hardware mipmap-filtered optical water refraction with clean color fidelity (no rainbow fringe)
-        vec3 sampleRefractedSky(vec2 uv, vec2 disp, float mipBias) {
-            vec2 pR = uv + disp * 0.98;
-            vec2 pG = uv + disp * 1.00;
-            vec2 pB = uv + disp * 1.02;
-            float inFrame = smoothstep(0.008, 0.055, pG.x) * (1.0 - smoothstep(0.945, 0.992, pG.x))
-                * smoothstep(0.015, 0.075, pG.y) * (1.0 - smoothstep(0.945, 0.992, pG.y));
-            vec3 zenith = vec3(0.008, 0.020, 0.058);
-            if (inFrame <= 0.001) return zenith;
-            vec3 sampled = vec3(
-                texture2D(tAbove, clamp(pR, vec2(0.005), vec2(0.995)), mipBias).r,
-                texture2D(tAbove, clamp(pG, vec2(0.005), vec2(0.995)), mipBias).g,
-                texture2D(tAbove, clamp(pB, vec2(0.005), vec2(0.995)), mipBias).b
-            );
-            return mix(zenith, sampled, inFrame);
+        // 3-tier Hero-aligned horizontal liquid-glass ocean surface: broad swells + domain-warped mid waves + capillary ripples.
+        // Separates smooth refraction slope (preserves typography legibility) from full-spectrum glossy surface normal
+        void evalOcean(
+            vec2 pIn,
+            float t,
+            vec2 dPdX,
+            vec2 dPdY,
+            out vec2 refractSlope,
+            out vec2 shadingSlope,
+            out float focusCurv
+        ) {
+            vec2 p = pIn;
+            vec2 slopeAcc = vec2(0.0);
+            float curvAcc = 0.0;
+
+            // Tier 1: Broad rolling horizontal midnight-glass swells
+            ${uwWaveCall(0.09, 4.9, 0.25, 0.84, 0.14, 0.44, 0.4, 0.11, 0.28)}
+            ${uwWaveCall(-0.19, 3.2, 0.23, 0.8, 0.11, 0.58, 2.1, 0.11, 0.28)}
+            ${uwWaveCall(0.28, 2.1, 0.21, 0.76, 0.08, -0.38, 4.35, 0.12, 0.3)}
+            vec2 swellSlope = slopeAcc;
+
+            // Tier 2: Domain-warped mid-scale liquid ribbons (organic glassy pockets and caustic webs)
+            slopeAcc = vec2(0.0);
+            ${uwWaveCall(-0.3, 1.38, 0.19, 0.74, 0.06, 0.78, 1.15, 0.13, 0.32)}
+            ${uwWaveCall(0.21, 0.9, 0.17, 0.7, 0.03, 0.96, 3.6, 0.14, 0.34)}
+            ${uwWaveCall(-0.13, 0.6, 0.14, 0.66, 0.0, -0.66, 5.45, 0.15, 0.36)}
+            vec2 midSlope = slopeAcc;
+
+            // Tier 3: Delicate capillary ripples (silky wet-glass overhead detail, cleanly band-limited before horizon)
+            slopeAcc = vec2(0.0);
+            ${uwWaveCall(0.26, 0.39, 0.11, 0.62, 0.0, 1.28, 2.75, 0.16, 0.36)}
+            ${uwWaveCall(-0.23, 0.26, 0.085, 0.58, 0.0, -1.08, 0.95, 0.16, 0.36)}
+            vec2 capSlope = slopeAcc;
+
+            refractSlope = swellSlope + midSlope * 0.32;
+            shadingSlope = swellSlope + midSlope + capSlope;
+            // Water (n = 1.333) bulging convexly into air (crest, d2h < 0) is a converging plano-convex optical lens
+            focusCurv = -curvAcc;
         }
 
-        // Whisper-subtle moonlit downwelling water shaft descending from the overhead surface
+        // Full-bleed optical refraction lookup with subtle underwater spectral chromatic dispersion (n_B > n_R)
+        vec3 sampleRefractedSky(vec2 uv, vec2 disp, float minV) {
+            vec2 lo = vec2(0.002, minV);
+            vec2 hi = vec2(0.998, 0.998);
+            if (dot(disp, disp) < 1e-7) {
+                return texture2D(tAbove, clamp(uv, lo, hi)).rgb;
+            }
+            vec2 pR = clamp(uv + disp * 0.91, lo, hi);
+            vec2 pG = clamp(uv + disp * 1.00, lo, hi);
+            vec2 pB = clamp(uv + disp * 1.10, lo, hi);
+            return vec3(
+                texture2D(tAbove, pR).r,
+                texture2D(tAbove, pG).g,
+                texture2D(tAbove, pB).b
+            );
+        }
+
+        // Soft volumetric crepuscular light shafts descending from overhead wave troughs into midnight depth
         float lightShaft(float px, float yNorm, float originX, float tilt, float halfWidth, float swayPhase) {
-            float sway = 0.016 * sin(uTime * 0.19 + swayPhase);
+            float sway = 0.022 * sin(uTime * 0.24 + swayPhase);
+            float shimmer = 0.78 + 0.22 * sin(uTime * 0.52 + swayPhase * 1.9);
             float centerX = originX + yNorm * (tilt + sway);
-            float width = halfWidth * (1.0 + yNorm * 0.80);
-            float across = exp(-pow((px - centerX) / width, 2.0));
-            float along = smoothstep(0.02, 0.24, yNorm) * (1.0 - smoothstep(0.56, 0.96, yNorm));
-            return across * along;
+            float width = halfWidth * (1.0 + yNorm * 1.15);
+            return exp(-sq((px - centerX) / width)) * shimmer;
+        }
+
+        // Sparse, soft out-of-focus bokeh marine-snow / plankton motes drifting in the underwater current
+        float marineMoteLayer(vec2 pixel, float cellPx, vec2 drift, float seedOff) {
+            vec2 p = (pixel + drift) / cellPx;
+            vec2 id = floor(p);
+            float r1 = hash12(id + seedOff);
+            if (r1 < 0.91) return 0.0;
+            vec2 jitter = vec2(hash12(id + seedOff + 13.7), hash12(id + seedOff + 29.3)) - 0.5;
+            vec2 sway = vec2(
+                sin(uTime * (0.42 + r1 * 0.35) + r1 * 41.0),
+                cos(uTime * (0.31 + r1 * 0.28) + r1 * 27.0)
+            ) * 0.14;
+            vec2 f = fract(p) - 0.5 - jitter * 0.56 - sway;
+            float radius = mix(0.055, 0.112, hash12(id + seedOff + 47.1));
+            float d2 = dot(f, f) / (radius * radius);
+            float pulse = 0.45 + 0.55 * sin(uTime * (0.55 + r1 * 0.70) + r1 * 63.0);
+            return exp(-d2 * 2.5) * pulse;
         }
 
         void main() {
             vec2 pixel = vec2(gl_FragCoord.x, uSize.y * uPixelRatio - gl_FragCoord.y) / uPixelRatio;
+            float screenY = pixel.y + uHeroTop;
+            // Skip fragments strictly above the top of the viewport (64px margin protects scroll commits)
+            if (screenY < -64.0) {
+                gl_FragColor = vec4(0.01569, 0.02745, 0.09020, 1.0);
+                return;
+            }
+            if (uShowSky < 0.5 && screenY < uHorScreenY - 6.0) discard;
             float px = pixel.x / uSize.x;
 
-            // Broad, velvety optical immersion across the waterline crossing (uDiveView: +0.42 -> +0.02)
-            float immerse = smoothstep(0.42, 0.02, uDiveView);
-            if (immerse <= 0.002) discard;
-
-            // Shared dark midnight ocean matched pixel-for-pixel with Night.astro at y = 0
-            // (rgb(4 7 23) flanks -> rgb(6 12 34) center under Conductor) for zero horizontal seam
-            float keyFalloff = exp(-pow((px - keyX) / 0.44, 2.0));
-            float edgeViolet = smoothstep(0.16, 0.50, abs(px - keyX));
+            // Shared midnight ocean base matched pixel-for-pixel with waterShader and Night.astro
+            float keyFalloff = exp(-sq((px - keyX) / 0.44));
+            float edgeViolet = smoothstep(0.14, 0.48, abs(px - keyX));
             vec3 shallowOcean = mix(vec3(0.01569, 0.02745, 0.09020), vec3(0.02353, 0.04706, 0.13333), keyFalloff);
-            vec3 horizonHaze = mix(vec3(0.010, 0.024, 0.068), vec3(0.016, 0.046, 0.112), keyFalloff);
+            vec3 auroraRef = mix(vec3(0.32, 0.92, 0.98), vec3(0.65, 0.50, 1.0), edgeViolet * 0.76);
 
-            // True 3D underwater camera positioned below and slightly forward of the waterline, pitched
-            // upward toward the overhead ocean ceiling. Every pixel traces E -> H (y = 0) -> exact Snell
-            // refraction (IOR 1.333) -> sky plane (z = -uFocal), producing a genuine curved Snell's Window
-            // arc, natural upward-looking Conductor proportions and a 3D contact ring directly under his bow
             float visibleH = max(1.0, uSize.y + uHeroTop);
-            float screenY = pixel.y + uHeroTop;
-            float emerge = smoothstep(0.0, 1.0, uEmerge);
-            float uwDepth = uFocal * mix(0.54, 0.58, emerge);
-            float zEye = -uFocal * mix(0.34, 0.36, emerge);
-            float bandFit = clamp(visibleH / max(1.0, uSize.y * 0.26), 0.65, 1.0);
-            float uwFocal = uFocal * mix(0.64, 0.45 * bandFit, emerge);
-            float pitch = mix(0.80285, 0.91106, emerge); // 46.0 deg -> 52.2 deg upward pitch
-            float cp = cos(pitch);
-            float sp = sin(pitch);
-            float centerY = visibleH * mix(0.42, 0.50, emerge);
+            // Single-act continuous submersion across uDive = 0.0 -> 1.0 (zero mid-dive split, zero Z-pullback)
+            float tDive = clamp(uDive, 0.0, 1.0);
+            float optSub = smoothstep(0.14, 0.64, tDive);
+            float rimMist = smoothstep(0.16, 0.38, tDive);
+            float spread = 0.35 + 0.65 * exp(-sq((px - keyX) / 0.42));
+            float breathe = 1.0 + 0.055 * sin(uTime * 0.45);
 
-            vec3 camRay = normalize(vec3((pixel.x - uSize.x * 0.5) / uwFocal, (centerY - screenY) / uwFocal, -1.0));
-            // Rotate camera ray upward by +pitch around X so the view looks up at the y = 0 water ceiling
-            vec3 rayDir = vec3(camRay.x, camRay.y * cp - camRay.z * sp, camRay.y * sp + camRay.z * cp);
+            // Organic swell-modulated underwater horizon silhouette (0px at rest and handoff for exact 0.0px lock)
+            float horWave = sin(px * 7.5 + uTime * 0.44) * 0.52
+                + sin(px * 15.5 + uTime * 0.62 + 1.7) * 0.30
+                + sin(px * 27.0 - uTime * 0.46 + 3.9) * 0.18;
+            float horUndul = horWave * clamp(uSize.y * 0.0028, 1.8, 4.0) * smoothstep(0.20, 0.50, tDive);
+            float uwHorizonY = uHorScreenY + horUndul;
+            float aboveHor = uwHorizonY - screenY;
 
-            // Organic midnight surface wave sweeps completely off the top edge (0.34 -> 0.14) BEFORE
-            // Snell's Window opens so above-water ribbons never double-expose over the underwater scene
-            float crestLift = smoothstep(0.34, 0.14, uDiveView);
-            float surfaceCeiling = mix(uHorizon - 6.0, uScrollY - 150.0, crestLift);
-            float ceilingWave = 16.0 * sin(px * 3.4 + uTime * 0.40) + 9.0 * cos(px * 7.2 - uTime * 0.54);
-            float belowSurface = smoothstep(-28.0, 96.0, pixel.y - (surfaceCeiling + ceilingWave));
-            float waterAlpha = smoothstep(0.0, 0.52, immerse);
-            float subAlpha = clamp(belowSurface * waterAlpha, 0.0, 1.0);
-            if (subAlpha <= 0.002) discard;
+            // In Phase 1 dry air (uShowSky < 0.5), leave everything above uwHorizonY completely untouched
+            // so the real crisp live WebGL sky and real DOM UI render directly with zero shift or flattening
+            if (uShowSky < 0.5 && aboveHor > 2.5) discard;
 
-            // Snell's Window blooms calmly from the deep dark underwater canopy once the wave clears overhead
-            float snellReveal = smoothstep(0.16, -0.08, uDiveView);
+            // Snell perspective starts smoothly ONLY once the rising water actually arrives at uwHorizonY (tDive >= 0.195),
+            // so dry-air UI never flattens or shifts vertically before the water reaches it
+            float snellLin = clamp((tDive - 0.195) / 0.805, 0.0, 1.0);
+            float snellT = mix(snellLin, snellLin * snellLin * (3.0 - 2.0 * snellLin), 0.35);
 
-            vec3 uwColor = shallowOcean;
-            if (rayDir.y > 0.004) {
-                float tHit = uwDepth / rayDir.y;
-                vec2 hitXZ = vec2(uShiftX, zEye) + rayDir.xz * tHit;
-                float footprint = clamp(tHit / max(0.08, uwFocal * rayDir.y) * 1.10, 1.5, 360.0);
-                vec2 slope = uwOceanSlope(hitXZ, uTime, footprint);
+            // Phase 1 lower rising meniscus: Hero water plane rises strictly UPWARD to uwHorizonY (tDive = 0.00 -> 0.24)
+            float botProg = clamp(tDive / 0.24, 0.0, 1.0);
+            float botEase = botProg * botProg * (3.0 - 2.0 * botProg);
+            float botWave = sin(px * 6.4 + uTime * 0.56 - tDive * 5.2) * 0.50
+                + sin(px * 13.8 - uTime * 0.74 + tDive * 6.8 + 1.4) * 0.32
+                + sin(px * 24.5 + uTime * 0.92 + 3.1) * 0.18;
+            float botSineRaw = sin(botProg * 3.14159265);
+            float botSine = botSineRaw * botSineRaw;
+            float botAmp = clamp(uSize.y * 0.008, 5.0, 11.0) * botSine;
+            float waterBotY = mix(visibleH, uwHorizonY, botEase) + botWave * botAmp;
 
-                // Expanding 3D contact ripple ring on y = 0 directly underneath the Conductor at (twinX, -uFocal)
-                float ring = 0.0;
-                if (uRing.w > 0.0) {
-                    vec2 ringDelta = hitXZ - uRing.xy;
-                    float away = length(ringDelta);
-                    float width = max(18.0 + uRing.z * 0.12, footprint * 1.3);
-                    float rx = (away - uRing.z) / width;
-                    float rInner = (away - uRing.z * 0.62) / (width * 0.8);
-                    ring = 2.33 * (rx * exp(-rx * rx) + 0.5 * rInner * exp(-rInner * rInner)) * uRing.w;
-                    vec2 radial = ringDelta / max(away, 1.0);
-                    slope += radial * (ring * 0.052);
+            // Phase 2 upper advancing wave front: the same liquid surface continues UPWARD across the sky (tDive = 0.20 -> 0.64)
+            float topProg = clamp((tDive - 0.20) / 0.44, 0.0, 1.0);
+            float topEase = mix(topProg, topProg * topProg * (3.0 - 2.0 * topProg), 0.35);
+            float topExitY = -clamp(uSize.y * 0.08, 72.0, 112.0);
+            float topWave = sin(px * 5.8 - uTime * 0.62 + tDive * 5.5) * 0.50
+                + sin(px * 12.6 + uTime * 0.84 - tDive * 7.2 + 2.1) * 0.32
+                + sin(px * 22.0 - uTime * 1.05 + 4.4) * 0.18;
+            float topSine = sin(topProg * 3.14159265);
+            float topAmp = clamp(uSize.y * 0.013, 8.0, 18.0) * topSine;
+            float waterTopY = mix(uwHorizonY + 18.0, topExitY, topEase) + topWave * topAmp;
+            float topFeather = mix(26.0, 62.0, topSine);
+            float topSub = smoothstep(waterTopY - topFeather, waterTopY + topFeather * 0.38, screenY)
+                * smoothstep(0.0, 0.09, topProg);
+
+            // Shared volumetric underwater twilight mist anchored strictly to uwHorizonY (never detached to waterBotY)
+            vec3 mistTint = mix(vec3(0.08, 0.34, 0.54), vec3(0.24, 0.18, 0.58), edgeViolet * 0.76);
+            vec3 horizonMist = shallowOcean + mistTint * (0.20 + 0.34 * spread) * breathe;
+
+            vec3 ceilColor = shallowOcean;
+            if (uShowSky > 0.5 && aboveHor > -3.0) {
+                float abovePos = max(aboveHor, 0.55);
+                // Clamp ceilH floor at uLandHorY so scrolling past Your First Reply off the top edge keeps
+                // wave parallax, Snell angle, ring radius and fog locked instead of zipping sideways
+                float ceilH = max(1.0, max(uLandHorY, uwHorizonY));
+                float ceilShare = clamp(abovePos / ceilH, 0.0, 1.0);
+                // Solid liquid ocean behind the rising wave front; pure crisp dry air ahead of it
+                float optLocal = topSub;
+
+                // True 3D underwater depth projection anchored to uLandHorY: as depthFrac grows (0.45 -> 1.00),
+                // every fixed world wave crest unfolds strictly UPWARD out of the horizon with smooth screen period
+                float fWater1 = max(uLandHorY * 2.85, uSize.x * 0.30);
+                float dxPx = pixel.x - uSize.x * 0.5;
+                float aFloor1 = uLandHorY * 0.28;
+                float depthProg = clamp((tDive - 0.18) / 0.82, 0.0, 1.0);
+                float depthFrac = mix(0.45, 1.0, depthProg);
+                float aFloor = aFloor1 * depthFrac;
+                float aEff = abovePos + aFloor;
+                float invA = depthFrac / aEff;
+                float shiftW = (uShiftX / max(1.0, uLandHorY)) * 0.32 * depthFrac;
+                float wScale1 = 2.35;
+                vec2 pWater = vec2(dxPx * invA + shiftW, -fWater1 * invA) * wScale1;
+                vec2 dPdX = vec2(invA, 0.0) * wScale1;
+                vec2 dPdY = vec2(dxPx * invA / aEff, -fWater1 * invA / aEff) * wScale1;
+
+                vec2 refractSlope = vec2(0.0);
+                vec2 activeSlope = vec2(0.0);
+                float activeCurv = 0.0;
+                if (optLocal > 0.001) {
+                    const vec2 waveAniso = vec2(0.58, 1.15);
+                    const vec2 waveSlopeScale = vec2(0.80, 1.15);
+                    vec2 shadingSlope;
+                    float focusCurv;
+                    evalOcean(pWater * waveAniso, uTime, dPdX * waveAniso, dPdY * waveAniso, refractSlope, shadingSlope, focusCurv);
+                    refractSlope *= waveSlopeScale * optLocal;
+                    activeSlope = shadingSlope * (waveSlopeScale * optLocal);
+                    activeCurv = focusCurv * (waveSlopeScale.y * optLocal);
                 }
 
-                // Exact water -> air Snell refraction (n = 1.333) with living surface wave normal perturbation
-                vec3 Nrefr = normalize(vec3(slope.x * 0.30, -1.0, slope.y * 0.30));
-                float cosI = clamp(dot(-rayDir, Nrefr), 0.0, 1.0);
-                const float eta = 1.333;
-                float sin2T = eta * eta * max(0.0, 1.0 - cosI * cosI);
-
-                float trans = 0.0;
-                vec3 refractedColor = horizonHaze;
-                if (sin2T < 0.999 && snellReveal > 0.002) {
-                    float cosT = sqrt(1.0 - sin2T);
-                    // Exact dielectric Fresnel reflectance (smoothly reaches 1.0 at the 48.6 deg critical angle)
-                    float rs = (eta * cosI - cosT) / max(0.001, eta * cosI + cosT);
-                    float rp = (cosI - eta * cosT) / max(0.001, cosI + eta * cosT);
-                    float fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
-                    // Soften the razor critical-angle edge slightly so individual ripples shimmer organically
-                    float criticalSoft = smoothstep(0.0, 0.16, cosT);
-                    trans = (1.0 - fresnel) * criticalSoft * snellReveal;
-
-                    if (trans > 0.002) {
-                        // Exact refracted 3D ray in air: H + tAir * airRay intersected with the Conductor plane z = -uFocal
-                        vec3 airRay = eta * rayDir + (eta * cosI - cosT) * Nrefr;
-                        float tAir = (-uFocal - hitXZ.y) / min(-0.04, airRay.z);
-                        if (tAir > 0.0 && airRay.y > 0.0) {
-                            float skyX = hitXZ.x + tAir * airRay.x;
-                            float skyY = tAir * airRay.y;
-                            float skyPixelY = uSkyHorizon - (skyY - uRestHeight);
-                            vec2 baseUv = vec2(0.5 + (skyX - uShiftX) / uSize.x, 1.0 - skyPixelY / uSize.y);
-                            vec2 disp = slope * vec2(0.012, 0.015);
-                            float mipBias = mix(1.15, 0.16, smoothstep(0.06, 0.48, cosT));
-                            vec3 refractedSky = sampleRefractedSky(baseUv, disp, mipBias);
-                            float skyCone = exp(-pow((px - uConductorX) / 0.56, 2.0));
-                            refractedColor = refractedSky * vec3(0.78, 0.93, 1.04) * 0.98
-                                + vec3(0.009, 0.036, 0.084) * (0.28 + 0.72 * skyCone);
-                        } else {
-                            trans = 0.0;
-                        }
-                    }
+                // Expanding 3D contact ripple ring centered directly beneath the Conductor's bowtie on the water ceiling
+                float ringSig = 0.0;
+                float ringCrest = 0.0;
+                if (uRing.w > 0.0 && optLocal > 0.001) {
+                    float sXRing = mix(1.0, uInvScaleXBot1, snellT);
+                    float ringDxPx = ((uConductorX - 0.5) * uSize.x - uShiftX) * sXRing;
+                    float ringDxNorm = ringDxPx / max(uSize.x * 0.5, 1.0);
+                    float ringRim = (uRimPx1 + uKArch * uLandHorY * ringDxNorm * ringDxNorm) * snellT;
+                    float ringAnchorY = max(6.0, ringRim + uLandHorY * 0.010 * snellT);
+                    float aRing = ringAnchorY + aFloor;
+                    float invARing = depthFrac / aRing;
+                    vec2 pRingC = vec2(ringDxPx * invARing + shiftW, -fWater1 * invARing) * wScale1;
+                    vec2 toRing = pWater - pRingC;
+                    float away = length(toRing);
+                    vec2 rDir = away > 1e-4 ? toRing / away : vec2(0.0, 1.0);
+                    float ringR = (uRing.z * sXRing * invARing) * wScale1;
+                    float ringW = max(0.22 + ringR * 0.11, length(dPdY) * 2.2);
+                    float rx = (away - ringR) / ringW;
+                    float rInner = (away - ringR * 0.60) / (ringW * 0.80);
+                    float ringFade = smoothstep(0.008, 0.055, ceilShare) * uRing.w * optLocal;
+                    ringSig = 2.33 * (rx * exp(-rx * rx) + 0.50 * rInner * exp(-rInner * rInner)) * ringFade;
+                    float rxCrest = (away - ringR) / (ringW * 0.92);
+                    float rInnerCrest = (away - ringR * 0.60) / (ringW * 0.74);
+                    ringCrest = (exp(-rxCrest * rxCrest) + 0.45 * exp(-rInnerCrest * rInnerCrest)) * ringFade;
+                    refractSlope += rDir * (ringSig * 0.55);
+                    activeSlope += rDir * (ringSig * 0.62);
+                    activeCurv += ringCrest * 0.95;
                 }
 
-                // Silky 3D overhead liquid-mercury Total Internal Reflection swells & elongated surface ripples
-                vec3 Nlit = normalize(vec3(slope.x * 2.1, -1.0, slope.y * 2.1));
-                vec3 keyDir = normalize(vec3((uConductorX - px) * 0.72, -0.44, -0.62));
-                float facetLight = max(0.0, dot(Nlit, keyDir));
-                float broadSilk = pow(facetLight, 2.8);
-                float rippleSpec = pow(facetLight, 10.0);
-                float crestGlint = pow(facetLight, 26.0);
-                float waveRelief = clamp(slope.y * 14.0 + slope.x * 3.5, -1.0, 1.0);
-                float ridge = smoothstep(0.08, 0.78, waveRelief);
-                float grazing = pow(1.0 - cosI, 2.0);
+                // Single-act continuous Snell look-up perspective (zero Z-pullback, full Hero intact):
+                // gentle rimOffset lifts npm install + Conductor bowtie cleanly clear of horizon fog while
+                // 3D look-up keystone converges the upper sky organically above the closer waterline
+                float dxNorm = dxPx / max(uSize.x * 0.5, 1.0);
+                float rimOffset = (uRimPx1 + uKArch * uLandHorY * dxNorm * dxNorm) * snellT;
+                float aSnell = aboveHor - rimOffset;
+                float sY = mix(1.0, uInvScaleY1, snellT);
+                float heroAboveHor = aSnell / max(sY, 0.001);
+                float hNorm = clamp(heroAboveHor / max(uSkyHorizon, 1.0), 0.0, 1.0);
+                float sX1 = uInvScaleXBot1 / (1.0 + uPitchTilt * hNorm);
+                float sX = mix(1.0, sX1, snellT);
+                float baseU = 0.5 + (px - 0.5) / max(sX, 0.001);
+                float baseV = (heroAboveHor + uSkyPadBot) / max(1.0, uSkyFrustumH);
+                float minV = mix(uSkyPadBot, uSkyPadBot - 4.0, optLocal) / max(1.0, uSkyFrustumH);
 
-                vec3 tirColor = mix(vec3(0.011, 0.023, 0.072), vec3(0.019, 0.050, 0.128), 0.28 + 0.72 * keyFalloff);
-                tirColor += vec3(0.06, 0.24, 0.44) * ridge * (0.28 + 0.72 * keyFalloff) * 0.42;
-                tirColor *= 1.0 - 0.18 * max(-waveRelief, 0.0);
-                tirColor += vec3(0.13, 0.42, 0.64) * broadSilk * (0.26 + 0.74 * keyFalloff) * 0.26;
-                tirColor += vec3(0.30, 0.20, 0.72) * broadSilk * edgeViolet * 0.16;
+                // Subtle optical lens deflection along the advancing wave front + smooth liquid refraction behind it
+                float dTop = screenY - waterTopY;
+                float crestBand = exp(-sq(dTop / max(16.0, topFeather * 0.45))) * topSine;
+                vec2 meniscusDisp = vec2(cos(px * 6.0 + uTime * 0.7) * 0.0014, -0.0062 * (1.0 + 0.30 * topWave)) * crestBand;
+                float dispEnv = mix(0.18, 0.85, smoothstep(0.08, 0.58, ceilShare));
+                vec2 disp = vec2(refractSlope.x * 0.011, refractSlope.y * 0.018) * dispEnv + meniscusDisp;
+                vec3 rawHero = sampleRefractedSky(vec2(baseU, baseV), disp, minV);
 
-                vec3 surfaceColor = mix(tirColor, refractedColor, trans);
+                // Clean night void on outer flanks in dry air above waterTopY; glossy obsidian TIR flanks once submerged
+                float uSample = baseU + disp.x;
+                float vSample = baseV + disp.y;
+                float insideX = smoothstep(-0.075, 0.035, uSample) * smoothstep(-0.075, 0.035, 1.0 - uSample);
+                float insideBot = smoothstep(minV - 0.024, minV + 0.010, vSample);
+                float inHero = mix(1.0, insideX * insideBot, smoothstep(0.195, 0.28, tDive));
 
-                // Keep elongated liquid ripples catching moonlight across BOTH TIR flanks and Snell's Window
-                float rippleVis = mix(1.0, 0.42, trans);
-                surfaceColor += vec3(0.09, 0.35, 0.56) * ridge * (0.28 + 0.72 * keyFalloff) * 0.20 * rippleVis;
-                surfaceColor *= 1.0 - 0.09 * max(-waveRelief, 0.0) * trans;
-                surfaceColor += vec3(0.26, 0.74, 0.94) * rippleSpec * (0.24 + 0.76 * keyFalloff) * (0.18 + 0.34 * grazing);
-                surfaceColor += vec3(0.58, 0.94, 1.00) * crestGlint * (0.22 + 0.78 * keyFalloff) * (0.28 + 0.36 * grazing);
+                // Physical Snell's Window: entire above-water Hero (aSnell >= 0) refracts inside the 41.4-deg cone;
+                // TIR frames the lower ocean rim (aSnell < 0), outer flanks and wave flanks tilted past critical angle
+                float snellShare = clamp(aSnell / max(ceilH - rimOffset, 1.0), 0.0, 1.0);
+                float rimFrac = clamp(abovePos / max(rimOffset, 1.0), 0.0, 1.0);
+                float snellElev = aSnell >= 0.0
+                    ? mix(0.76, 1.24, pow(max(snellShare, 0.0001), 0.68))
+                    : mix(0.36, 0.76, rimFrac);
+                vec3 Vsnell = normalize(vec3(dxNorm * 0.26 * cos(snellElev), sin(snellElev), -cos(snellElev)));
+                vec3 Nu = normalize(vec3(-activeSlope.x, 1.0, -activeSlope.y));
 
-                // Delicate backlit liquid-glass rim along the curved Snell's Window arc
-                float snellRim = 4.0 * trans * (1.0 - trans);
-                surfaceColor += mix(vec3(0.22, 0.78, 0.96), vec3(0.46, 0.36, 0.94), edgeViolet * 0.55)
-                    * snellRim * (0.09 + 0.18 * ridge) * (0.32 + 0.68 * keyFalloff);
+                float cosI = clamp(dot(Vsnell, Nu), 0.0, 1.0);
+                float sin2T = 1.7778 * (1.0 - cosI * cosI);
+                float tirRaw = smoothstep(0.84, 1.18, sin2T);
+                float f1 = 1.0 - cosI;
+                float f2 = f1 * f1;
+                float fresnelAir = 0.03 + 0.97 * f2 * f2 * f1;
+                float reflectance = clamp(max(fresnelAir, tirRaw * 0.72), 0.04, 0.76);
 
-                // Expanding 3D contact ripple ring catches overhead moonlight right underneath the Conductor
-                surfaceColor += vec3(0.54, 0.94, 1.0) * max(ring, 0.0) * 0.58;
-                surfaceColor *= 1.0 - 0.22 * max(-ring, 0.0);
+                // Distance along the receding ceiling plane -> Beer-Lambert red-first spectral water absorption
+                float tHit = fWater1 * invA;
+                vec3 beerTrans = exp(-vec3(0.056, 0.020, 0.009) * tHit);
 
-                float distNorm = tHit / (uFocal * 2.60);
-                float horizonFog = smoothstep(0.0, 0.09, rayDir.y);
-                vec3 waterTransmit = exp(-distNorm * vec3(1.15, 0.56, 0.34)) * horizonFog;
-                uwColor = mix(horizonHaze, surfaceColor, waterTransmit);
-            } else {
-                float downT = clamp((screenY - visibleH * 0.62) / max(1.0, visibleH * 0.38), 0.0, 1.0);
-                uwColor = mix(horizonHaze, shallowOcean, smoothstep(0.0, 0.90, downT));
+                // Optical caustic lensing (wave crests focus overhead light, troughs shade deeper) + fine caustic filaments
+                float causticLens = 1.0 + clamp(activeCurv * 0.38, -0.16, 0.32);
+                float causticFil = smoothstep(0.10, 0.62, activeCurv);
+                float causticPeak = causticFil * causticFil;
+
+                vec3 heroWater = rawHero * mix(vec3(1.0), beerTrans * vec3(0.93, 0.98, 1.04), optLocal) * causticLens;
+                heroWater += vec3(0.005, 0.020, 0.050) * (0.35 + 0.65 * keyFalloff) * optLocal;
+
+                // Silky obsidian-indigo liquid-mercury underwater TIR reflection
+                vec3 R = reflect(Vsnell, -Nu);
+                float rDown = max(-R.y, 0.0);
+                float rHorRim = exp(-rDown * 7.6);
+                float rMid = exp(-rDown * 3.0);
+                float tirKey = 0.42 + 0.58 * exp(-sq((px + R.x * 0.16 - keyX) / 0.52));
+                vec3 tirAbyss = mix(vec3(0.006, 0.016, 0.052), vec3(0.014, 0.040, 0.108), keyFalloff);
+                vec3 tirMidCol = mix(vec3(0.05, 0.26, 0.48), vec3(0.22, 0.16, 0.54), edgeViolet * 0.72);
+                vec3 tirColor = tirAbyss
+                    + tirMidCol * rMid * (0.18 + 0.26 * tirKey)
+                    + auroraRef * rHorRim * (0.18 + 0.30 * tirKey);
+
+                // Preserve readability of every Hero element (wordmark, CTA pills, npm install and Conductor bowtie)
+                float heroLuma = max(rawHero.r, max(rawHero.g, rawHero.b));
+                float heroCore = smoothstep(0.14, 0.62, heroLuma);
+                float inRefl = reflectance * mix(1.0, 0.44, heroCore) * optLocal;
+                vec3 drySkyEdge = mix(vec3(0.008, 0.016, 0.047), vec3(0.016, 0.020, 0.102), smoothstep(0.4, 1.0, 1.0 - ceilShare));
+                vec3 outerCol = mix(drySkyEdge, tirColor, optLocal);
+                float flankRefl = max(mix(0.92, 0.76, optLocal), inRefl);
+                vec3 inColor = mix(heroWater, tirColor, inRefl);
+                vec3 color = mix(mix(heroWater, outerCol, flankRefl), inColor, inHero);
+
+                // Shared waterShader ribbon contrast: wave flanks tipping toward the aurora horizon catch its sheen
+                float horFace = -activeSlope.y;
+                float swellBand = clamp(horFace * 3.2, -1.0, 1.0);
+                color *= 1.0 - 0.16 * max(-swellBand, 0.0) * mix(1.0, 0.35, heroCore) * optLocal;
+                float horRimGrace = pow(max(1.0 - ceilShare, 0.0001), 2.2);
+                float ribbonCatch = smoothstep(0.03, 0.24, horFace);
+                color += auroraRef * ribbonCatch * (0.036 + 0.125 * horRimGrace) * spread * mix(1.0, 0.34, heroCore) * optLocal;
+
+                // Dual-source glossy wet-glass specular across the submerged ceiling
+                vec3 Vspec = normalize(vec3(-dxNorm * 0.20, mix(0.32, 0.76, ceilShare), 0.68));
+                vec3 L1 = normalize(vec3(0.24 - (px - keyX) * 0.36, 0.76, -0.58));
+                vec3 L2 = normalize(vec3(-0.26 - (px - 0.25) * 0.32, 0.74, -0.60));
+                vec3 H1 = normalize(L1 + Vspec);
+                vec3 H2 = normalize(L2 + Vspec);
+                float ndh1 = max(dot(Nu, H1), 0.0);
+                float ndh2 = max(dot(Nu, H2), 0.0);
+                float a1 = ndh1 * ndh1;
+                float a1_4 = a1 * a1;
+                float a1_8 = a1_4 * a1_4;
+                float a1_16 = a1_8 * a1_8;
+                float a1_32 = a1_16 * a1_16;
+                float specBroad1 = a1_32;
+                float specCrisp1 = a1_32 * a1_32 * a1_16 * a1_8 * a1_4;
+                float a2 = ndh2 * ndh2;
+                float a2_4 = a2 * a2;
+                float a2_8 = a2_4 * a2_4;
+                float a2_16 = a2_8 * a2_8;
+                float a2_32 = a2_16 * a2_16;
+                float specBroad2 = a2_32;
+                float specCrisp2 = a2_32 * a2_32 * a2_16 * a2_4;
+                float slopeRelief = smoothstep(0.04, 0.26, length(activeSlope));
+                float wL1 = 0.45 + 0.55 * exp(-sq((px - keyX) / 0.48));
+                float wL2 = 0.38 + 0.62 * exp(-sq((px - 0.25) / 0.46));
+                float broadKeep = mix(1.0, 0.42, heroCore);
+                float crispKeep = mix(1.0, 0.72, heroCore);
+                float specEnv = mix(0.65, 1.0, smoothstep(0.08, 0.45, ceilShare));
+                vec3 specCol2 = mix(vec3(0.46, 0.58, 1.0), vec3(0.65, 0.50, 1.0), edgeViolet * 0.72);
+
+                vec3 specGlass = vec3(0.32, 0.90, 0.98) * (specBroad1 * 0.048 * broadKeep + specCrisp1 * 0.28 * crispKeep) * wL1
+                    + specCol2 * (specBroad2 * 0.036 * broadKeep + specCrisp2 * 0.19 * crispKeep) * wL2;
+                color += specGlass * (0.25 + 0.75 * slopeRelief) * specEnv * optLocal;
+
+                // Delicate glowing caustic ribbons dancing along converging wave crests across the submerged ceiling
+                vec3 causticCol = mix(vec3(0.32, 0.90, 0.98), vec3(0.62, 0.48, 1.0), edgeViolet * 0.74);
+                float causticVis = (0.38 + 0.62 * spread) * smoothstep(0.05, 0.24, ceilShare) * mix(1.0, 0.38, heroCore);
+                color += causticCol * (causticFil * 0.048 + causticPeak * 0.13) * causticVis * optLocal;
+
+                // Whisper-subtle dark-glass meniscus sheen on the rising wave front (never bisects typography with bright haze)
+                if (topSine > 0.001) {
+                    float crestSpec = exp(-sq((dTop - 4.0) / max(8.0, topFeather * 0.24))) * topSine;
+                    float crestTrough = exp(-sq((dTop + 14.0) / max(14.0, topFeather * 0.42))) * topSine;
+                    color *= 1.0 - 0.10 * crestTrough * mix(1.0, 0.28, heroCore);
+                    color += mix(auroraRef, vec3(0.76, 0.97, 1.0), 0.32 * spread) * crestSpec * (0.05 + 0.06 * spread) * mix(1.0, 0.32, heroCore);
+                }
+
+                // Expanding contact ring's luminous cyan crest and darkened trailing trough (underwater match to waterShader)
+                if (abs(ringSig) > 0.002 || ringCrest > 0.002) {
+                    float crestHi = max(ringSig, 0.0) * 0.65 + ringCrest * 0.35;
+                    float ringHeroSoft = mix(1.0, 0.62, heroCore);
+                    color *= 1.0 - 0.24 * max(-ringSig, 0.0) * ringHeroSoft;
+                    color += vec3(0.45, 0.91, 1.0) * crestHi * 0.42 * ringHeroSoft;
+                }
+
+                // Continuous horizon fog dissolves the far receding rim cleanly into horizonMist (tighter while emerging)
+                float distFog = 1.0 - exp(-max(tHit - 5.2, 0.0) * 0.052);
+                float horFogPx = mix(10.0, max(12.0, uLandHorY * 0.056), smoothstep(0.16, 0.65, tDive));
+                float horFog = 1.0 - smoothstep(0.0, horFogPx, abovePos);
+                float totalFog = clamp(max(distFog * mix(0.75, 0.24, inHero) * optLocal, horFog * horFog * rimMist), 0.0, 1.0);
+                ceilColor = mix(color, horizonMist, totalFog);
             }
 
-            // Whisper-subtle moonlit underwater depth shafts (never cloudy diagonal fog)
-            float yNorm = clamp(screenY / max(1.0, visibleH), 0.0, 1.0);
-            float rayFade = smoothstep(0.08, 0.55, immerse) * mix(1.0, 0.55, emerge);
-            if (rayFade > 0.002) {
-                float rays = lightShaft(px, yNorm, 0.55, -0.07, 0.085, 0.4) * 0.75
-                    + lightShaft(px, yNorm, 0.63, 0.05, 0.095, 2.1) * 0.65
-                    + lightShaft(px, yNorm, 0.36, -0.10, 0.075, 3.8) * 0.38;
-                uwColor += vec3(0.20, 0.56, 0.78) * rays * rayFade * 0.062;
+            // Below uwHorizonY: pure deep midnight ocean below waterBotY + horizon twilight scatter anchored strictly to uwHorizonY
+            vec3 pelagicColor = shallowOcean;
+            if (aboveHor < 3.0) {
+                float belowHor = max(screenY - uwHorizonY, 0.0);
+                float mistDecay = exp(-belowHor / max(13.0, uSize.y * 0.015)) * 0.72
+                    + exp(-belowHor / max(38.0, uSize.y * 0.044)) * 0.28;
+                float subBand = smoothstep(0.0, 10.0, belowHor) * exp(-belowHor / max(26.0, uSize.y * 0.030));
+                float subWave = 0.5 + 0.5 * sin(belowHor * 0.22 - uTime * 0.58 + sin(px * 7.5 + uTime * 0.34) * 1.15);
+                pelagicColor = mix(shallowOcean, horizonMist, mistDecay * rimMist)
+                    + auroraRef * (subWave * subWave * 0.042 * subBand * spread * breathe * optSub);
             }
 
-            // Soft sunlit aqua surface shimmer while the horizon dissolves out the top edge
-            float crestGlowVis = crestLift * (1.0 - crestLift) * 4.0;
-            if (crestGlowVis > 0.005) {
-                float dCrest = pixel.y - (surfaceCeiling + ceilingWave + 28.0);
-                float softCrest = exp(-pow(dCrest / 44.0, 2.0));
-                vec3 crestTint = mix(vec3(0.18, 0.70, 0.92), vec3(0.46, 0.36, 0.90), edgeViolet * 0.55);
-                uwColor += crestTint * softCrest * (0.35 + 0.65 * keyFalloff) * crestGlowVis * 0.22;
+            vec3 uwColor = mix(pelagicColor, ceilColor, smoothstep(-2.5, 2.5, aboveHor));
+
+            // Soft volumetric twilight bloom straddling the single undulating horizon once water crosses it
+            float distToHor = abs(aboveHor);
+            float softHorGlow = exp(-distToHor / max(5.5, uSize.y * 0.0065)) * 0.16
+                + exp(-distToHor / max(24.0, uSize.y * 0.028)) * 0.075;
+            vec3 horGlowCol = mix(vec3(0.32, 0.90, 0.98), vec3(0.62, 0.48, 1.0), edgeViolet * 0.76);
+            uwColor += horGlowCol * softHorGlow * (0.40 + 0.60 * spread) * breathe * rimMist;
+
+            // Keep underwater light shafts and marine motes strictly inside the water/underwater region (zero bleed into dry sky)
+            float inWaterMask = smoothstep(waterTopY - 24.0, waterTopY + 32.0, screenY);
+
+            // Volumetric underwater crepuscular light shafts descending from wave troughs into pelagic depth
+            float yNorm = clamp(screenY / max(uSize.y, 1.0), 0.0, 1.0);
+            float rayFade = optSub * mix(1.0, 0.74, tDive) * inWaterMask;
+            float shaftAlong = smoothstep(0.0, 0.16, yNorm) * (1.0 - smoothstep(0.48, 0.94, yNorm));
+            if (rayFade > 0.002 && shaftAlong > 0.001) {
+                float rays = lightShaft(px, yNorm, 0.66, -0.055, 0.095, 0.4) * 0.72
+                    + lightShaft(px, yNorm, 0.25, 0.045, 0.100, 2.1) * 0.54
+                    + lightShaft(px, yNorm, 0.48, -0.015, 0.075, 4.0) * 0.36;
+                vec3 rayCol = mix(vec3(0.16, 0.58, 0.82), vec3(0.32, 0.34, 0.78), edgeViolet * 0.55);
+                uwColor += rayCol * rays * shaftAlong * rayFade * 0.135;
+            }
+
+            // Sparse, soft out-of-focus bokeh marine-snow motes drifting in the underwater current
+            if (optSub > 0.08 && inWaterMask > 0.01) {
+                float moteBand = exp(-max(screenY - uwHorizonY, 0.0) / max(75.0, uSize.y * 0.11));
+                if (moteBand > 0.005) {
+                    float m1 = marineMoteLayer(pixel, 76.0, vec2(-uTime * 6.5, uTime * 3.8), 19.0);
+                    float m2 = marineMoteLayer(pixel, 118.0, vec2(uTime * 4.2, uTime * 2.4), 53.0);
+                    float motes = (m1 * 0.65 + m2 * 0.50) * moteBand;
+                    vec3 moteCol = mix(vec3(0.45, 0.90, 0.98), vec3(0.64, 0.56, 0.98), edgeViolet * 0.60);
+                    uwColor += moteCol * motes * 0.20 * optSub * inWaterMask;
+                }
             }
 
             // Adaptive bottom feather guarantees a bit-exact handoff into Night.astro's shallowOcean at pixel.y = uSize.y
-            // while keeping the lower Snell's Window boundary and contact ring cleanly visible
-            float feather = clamp(visibleH * 0.22, 40.0, 96.0);
-            uwColor = mix(uwColor, shallowOcean, smoothstep(uSize.y - feather, uSize.y - 4.0, pixel.y));
+            float feather = clamp((visibleH - max(0.0, uwHorizonY)) * 0.72, 22.0, 64.0);
+            uwColor = mix(uwColor, shallowOcean, smoothstep(uSize.y - feather, uSize.y - 2.0, pixel.y));
 
-            gl_FragColor = vec4(dithered(uwColor), subAlpha);
+            // Above uwHorizonY renders opaque ONLY once uShowSky >= 0.5 (water crossing); in Phase 1 dry air,
+            // pixels above uwHorizonY stay 0 alpha so real WebGL sky + real DOM UI shine through untouched
+            float meniscusFeather = mix(24.0, 44.0, botProg);
+            float underMeniscus = smoothstep(waterBotY - meniscusFeather, waterBotY + meniscusFeather * 0.55, screenY);
+            float handoffFinish = smoothstep(0.19, 0.24, tDive);
+            float belowAlpha = max(underMeniscus, handoffFinish);
+            float waterExists = smoothstep(uHorScreenY - 0.5, uHorScreenY + 2.5, screenY);
+            float skyMask = smoothstep(-2.5, 2.5, aboveHor);
+            float outAlpha = uShowSky > 0.5
+                ? mix(1.0, belowAlpha, waterExists * (1.0 - skyMask))
+                : belowAlpha * waterExists * (1.0 - skyMask);
+            gl_FragColor = vec4(dithered(uwColor), outAlpha);
         }
     `,
 }

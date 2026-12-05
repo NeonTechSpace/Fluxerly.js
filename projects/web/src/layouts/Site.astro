@@ -30,6 +30,7 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
         <Seo title={title} description={description} noindex={noindex} graph={graph} />
         <link rel="alternate" type="text/plain" href="/llms.txt" title="Fluxerly.js docs index for AI tools" />
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
+        {Astro.url.pathname === "/" && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
         <PageTransitions />
         <!-- The homepage's first frame waits for the whole hero, so a reload never shows the header alone, with the conductor gone,
              before the hero arrives. Browsers without this link, such as Firefox, keep the page unseen until the hero's end instead,

@@ -38,6 +38,38 @@ export const stackedQuery = "(max-width: 899px), (max-height: 480px), (max-aspec
 // Hero.astro's CSS sky has the same media query
 export const uprightPhoneQuery = "(max-width: 599px) and (orientation: portrait)"
 
+export const UW_HORIZON_SHARE = 0.85
+export const UW_RIM_FRAC = 0.08
+export const UW_K_ARCH = 0.04
+export const UW_PITCH_TILT = 0.14
+
+export interface UnderwaterFrame {
+    landHorY: number
+    rimPx1: number
+    invScaleY1: number
+    invScaleXBot1: number
+}
+
+// Single-act continuous underwater Snell framing shared by world.ts, submergeShader and conductorPoint.
+// Keeps the full Hero (Fluxerly.js, tagline, subline, CTA pills, npm install bar and Conductor through its cap star)
+// intact inside the overhead ocean ceiling with zero mid-dive split, zero Z-pullback and strictly monotonic travel
+export function underwaterFrame(layout: HeroLayout, drownedBand: number): UnderwaterFrame {
+    const band = drownedBand > 20 ? drownedBand : layout.height * 0.25
+    const landHorY = band * UW_HORIZON_SHARE
+    const rimPx1 = landHorY * UW_RIM_FRAC
+    const padTop = Math.max(6, Math.min(12, landHorY * 0.035))
+    // Fit the Conductor's gold cap star + visor + bowtie AND Fluxerly.js wordmark cleanly inside landHorY
+    const capStarTop = layout.conductor.top + layout.conductor.height * 0.18
+    const hStar = Math.max(1, layout.horizon - capStarTop)
+    const hTitle = Math.max(1, layout.horizon - layout.title.top)
+    const hFit = Math.max(hStar, hTitle * 1.16)
+    const avail = Math.max(24, landHorY - padTop - rimPx1)
+    const invScaleY1 = Math.min(0.48, Math.max(0.32, avail / hFit))
+    // Keep expansive full-width presence while preserving natural ~1.72:1 Snell proportions on shorter viewports
+    const invScaleXBot1 = Math.max(0.56, Math.min(0.78, invScaleY1 * 1.72))
+    return { landHorY, rimPx1, invScaleY1, invScaleXBot1 }
+}
+
 export function findHeroParts(hero: HTMLElement): HeroParts | null {
     const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
     const horizon = hero.querySelector<HTMLElement>("[data-horizon]")

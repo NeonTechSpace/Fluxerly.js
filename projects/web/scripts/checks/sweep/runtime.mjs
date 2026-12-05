@@ -415,6 +415,141 @@ export function registerPlaygroundPart(ctx) {
                         if (afterReset !== 54) {
                             report(`desktop split Home reset expected 54%, got ${afterReset}%`, "desktop /playground/")
                         }
+
+                        // Verify desktop 1-pane / 2-pane switcher, zero horizontal shift, pane switching, inline fault strip and preserved filter
+                        const layoutBtns = page.locator(".pg-layout-switch button")
+                        const layoutBtnCount = await layoutBtns.count()
+                        if (layoutBtnCount !== 2) {
+                            report(
+                                `desktop /playground/ expected 2 layout buttons (1 Pane / 2 Panes), got ${layoutBtnCount}`,
+                                "desktop /playground/",
+                            )
+                        }
+                        await page.locator(".pg-filter-btn", { hasText: "All" }).click()
+                        await frames(page)
+                        const desktopOneBtn = page.locator(".pg-layout-switch button", { hasText: "1 Pane" })
+                        const desktopTwoBtn = page.locator(".pg-layout-switch button", { hasText: "2 Panes" })
+                        const readDesktopPaneState = () =>
+                            page.evaluate(() => {
+                                const faultStrip = document.querySelector(".pg-fault-strip")
+                                return {
+                                    wbHeight: Math.round(
+                                        document.querySelector(".pg-workbench")?.getBoundingClientRect().height ?? 0,
+                                    ),
+                                    switcherVisible:
+                                        (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect()
+                                            .height ?? 0) > 0,
+                                    separators: document.querySelectorAll('.pg-split-handle[role="separator"]').length,
+                                    editorVisible:
+                                        (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ??
+                                            0) > 0,
+                                    rightVisible:
+                                        (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) >
+                                        0,
+                                    faultStripVisible: Boolean(
+                                        faultStrip &&
+                                            getComputedStyle(faultStrip).display !== "none" &&
+                                            faultStrip.getBoundingClientRect().width > 0,
+                                    ),
+                                    allPressed: [...document.querySelectorAll(".pg-filter-btn")]
+                                        .find((b) => b.textContent?.trim() === "All")
+                                        ?.getAttribute("aria-pressed"),
+                                    overflow:
+                                        document.documentElement.scrollWidth >
+                                        document.documentElement.clientWidth + 1,
+                                }
+                            })
+
+                        const beforeDesktopOneBox = await desktopOneBtn.boundingBox()
+                        const beforeDesktopState = await readDesktopPaneState()
+                        await desktopOneBtn.click()
+                        await frames(page)
+                        const afterDesktopOneBox = await desktopOneBtn.boundingBox()
+                        if (
+                            beforeDesktopOneBox &&
+                            afterDesktopOneBox &&
+                            Math.abs(beforeDesktopOneBox.x - afterDesktopOneBox.x) > 2
+                        ) {
+                            report(
+                                `desktop 1-pane toggle shifted horizontally (${Math.round(beforeDesktopOneBox.x)}px -> ${Math.round(afterDesktopOneBox.x)}px)`,
+                                "desktop /playground/",
+                            )
+                        }
+                        const desktopOneCode = await readDesktopPaneState()
+                        if (
+                            !desktopOneCode.switcherVisible ||
+                            desktopOneCode.separators !== 0 ||
+                            !desktopOneCode.editorVisible ||
+                            desktopOneCode.rightVisible ||
+                            desktopOneCode.overflow ||
+                            Math.abs(desktopOneCode.wbHeight - beforeDesktopState.wbHeight) > 2
+                        ) {
+                            report(
+                                `desktop 1-pane Code state wrong (${JSON.stringify({ beforeWbH: beforeDesktopState.wbHeight, ...desktopOneCode })})`,
+                                "desktop /playground/",
+                            )
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Channel" }).click()
+                        await frames(page)
+                        const desktopOneChannel = await readDesktopPaneState()
+                        if (
+                            desktopOneChannel.editorVisible ||
+                            !desktopOneChannel.rightVisible ||
+                            !desktopOneChannel.faultStripVisible ||
+                            desktopOneChannel.overflow
+                        ) {
+                            report(
+                                `desktop 1-pane Channel state wrong (${JSON.stringify(desktopOneChannel)})`,
+                                "desktop /playground/",
+                            )
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Inspector" }).click()
+                        await frames(page)
+                        const desktopOneInspector = await readDesktopPaneState()
+                        if (
+                            desktopOneInspector.editorVisible ||
+                            !desktopOneInspector.rightVisible ||
+                            desktopOneInspector.allPressed !== "true" ||
+                            desktopOneInspector.overflow
+                        ) {
+                            report(
+                                `desktop 1-pane Inspector state wrong (${JSON.stringify(desktopOneInspector)})`,
+                                "desktop /playground/",
+                            )
+                        }
+
+                        await page.locator(".pg-mobile-seg", { hasText: "Code" }).click()
+                        await frames(page)
+                        const beforeDesktopTwoBox = await desktopTwoBtn.boundingBox()
+                        await desktopTwoBtn.click()
+                        await frames(page)
+                        const afterDesktopTwoBox = await desktopTwoBtn.boundingBox()
+                        if (
+                            beforeDesktopTwoBox &&
+                            afterDesktopTwoBox &&
+                            Math.abs(beforeDesktopTwoBox.x - afterDesktopTwoBox.x) > 2
+                        ) {
+                            report(
+                                `desktop return to 2 Panes shifted horizontally (${Math.round(beforeDesktopTwoBox.x)}px -> ${Math.round(afterDesktopTwoBox.x)}px)`,
+                                "desktop /playground/",
+                            )
+                        }
+                        const desktopBackTwo = await readDesktopPaneState()
+                        if (
+                            desktopBackTwo.switcherVisible ||
+                            desktopBackTwo.separators !== 1 ||
+                            !desktopBackTwo.editorVisible ||
+                            !desktopBackTwo.rightVisible ||
+                            desktopBackTwo.allPressed !== "true" ||
+                            desktopBackTwo.overflow
+                        ) {
+                            report(
+                                `desktop return to 2 Panes state wrong (${JSON.stringify(desktopBackTwo)})`,
+                                "desktop /playground/",
+                            )
+                        }
                     } finally {
                         await context.close()
                     }
@@ -557,8 +692,16 @@ export function registerPlaygroundPart(ctx) {
                             )
                         }
 
-                        const twoBtn = page.locator('.pg-layout-switch button', { hasText: "2 Panes" })
-                        const threeBtn = page.locator('.pg-layout-switch button', { hasText: "3 Panes" })
+                        const wideLayoutCount = await page.locator(".pg-layout-switch button").count()
+                        if (wideLayoutCount !== 3) {
+                            report(
+                                `wide /playground/ expected 3 layout buttons (1/2/3 Panes), got ${wideLayoutCount}`,
+                                "wide /playground/",
+                            )
+                        }
+                        const oneBtn = page.locator(".pg-layout-switch button", { hasText: "1 Pane" })
+                        const twoBtn = page.locator(".pg-layout-switch button", { hasText: "2 Panes" })
+                        const threeBtn = page.locator(".pg-layout-switch button", { hasText: "3 Panes" })
                         const beforeBtnBox = await twoBtn.boundingBox()
                         await twoBtn.click()
                         await frames(page)
@@ -576,14 +719,120 @@ export function registerPlaygroundPart(ctx) {
                         if ((await page.locator('.pg-split-handle[role="separator"]').count()) !== 1) {
                             report("switching to 2 Panes on wide screen did not collapse to 1 separator", "wide /playground/")
                         }
-                        // Open Logs while in wider 2-pane mode so clamped scrollTop is exercised before returning to 3-pane
+                        // Open Logs while in wider 2-pane mode so clamped scrollTop is exercised before testing 1-pane and returning to 3-pane
                         await page.locator('[id$="-tab-logs"]').click()
                         await frames(page)
+
+                        const readWideSingleState = () =>
+                            page.evaluate(() => {
+                                const faultStrip = document.querySelector(".pg-fault-strip")
+                                return {
+                                    switcherVisible:
+                                        (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect()
+                                            .height ?? 0) > 0,
+                                    separators: document.querySelectorAll('.pg-split-handle[role="separator"]').length,
+                                    editorVisible:
+                                        (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ??
+                                            0) > 0,
+                                    rightVisible:
+                                        (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) >
+                                        0,
+                                    faultStripVisible: Boolean(
+                                        faultStrip &&
+                                            getComputedStyle(faultStrip).display !== "none" &&
+                                            faultStrip.getBoundingClientRect().width > 0,
+                                    ),
+                                    allPressed: [...document.querySelectorAll(".pg-filter-btn")]
+                                        .find((b) => b.textContent?.trim() === "All")
+                                        ?.getAttribute("aria-pressed"),
+                                    reanimatedRows: document.querySelectorAll(
+                                        '[id$="-panel-logs"] .pg-log-row[data-animate="true"]',
+                                    ).length,
+                                    overflow:
+                                        document.documentElement.scrollWidth >
+                                        document.documentElement.clientWidth + 1,
+                                }
+                            })
+
+                        // 2 -> 1: verify anchored toggle, pane switcher, inline fault strip and preserved Inspector filter
+                        const beforeOneBox = await oneBtn.boundingBox()
+                        await oneBtn.click()
+                        await frames(page)
+                        const afterOneBox = await oneBtn.boundingBox()
+                        if (beforeOneBox && afterOneBox && Math.abs(beforeOneBox.x - afterOneBox.x) > 2) {
+                            report(
+                                `wide 1-pane toggle shifted horizontally (${Math.round(beforeOneBox.x)}px -> ${Math.round(afterOneBox.x)}px)`,
+                                "wide /playground/",
+                            )
+                        }
+                        const wideOneCode = await readWideSingleState()
+                        if (
+                            !wideOneCode.switcherVisible ||
+                            wideOneCode.separators !== 0 ||
+                            !wideOneCode.editorVisible ||
+                            wideOneCode.rightVisible ||
+                            wideOneCode.overflow
+                        ) {
+                            report(
+                                `wide 1-pane Code state wrong (${JSON.stringify(wideOneCode)})`,
+                                "wide /playground/",
+                            )
+                        }
+                        await page.locator(".pg-mobile-seg", { hasText: "Channel" }).click()
+                        await frames(page)
+                        const wideOneChannel = await readWideSingleState()
+                        if (
+                            wideOneChannel.editorVisible ||
+                            !wideOneChannel.rightVisible ||
+                            !wideOneChannel.faultStripVisible ||
+                            wideOneChannel.overflow
+                        ) {
+                            report(
+                                `wide 1-pane Channel state wrong (${JSON.stringify(wideOneChannel)})`,
+                                "wide /playground/",
+                            )
+                        }
+                        await page.locator(".pg-mobile-seg", { hasText: "Inspector" }).click()
+                        await frames(page)
+                        const wideOneInspector = await readWideSingleState()
+                        if (
+                            wideOneInspector.editorVisible ||
+                            !wideOneInspector.rightVisible ||
+                            wideOneInspector.allPressed !== "true" ||
+                            wideOneInspector.reanimatedRows > 0 ||
+                            wideOneInspector.overflow
+                        ) {
+                            report(
+                                `wide 1-pane Inspector state wrong (${JSON.stringify(wideOneInspector)})`,
+                                "wide /playground/",
+                            )
+                        }
+
+                        // 1 -> 2 -> 3: verify anchored return, restored separators, filter, scrollTop and zero animation replays
+                        const beforeBackTwoBox = await twoBtn.boundingBox()
+                        await twoBtn.click()
+                        await frames(page)
+                        const afterBackTwoBox = await twoBtn.boundingBox()
+                        if (
+                            beforeBackTwoBox &&
+                            afterBackTwoBox &&
+                            Math.abs(beforeBackTwoBox.x - afterBackTwoBox.x) > 2
+                        ) {
+                            report(
+                                `wide 1 -> 2 toggle shifted horizontally (${Math.round(beforeBackTwoBox.x)}px -> ${Math.round(afterBackTwoBox.x)}px)`,
+                                "wide /playground/",
+                            )
+                        }
+                        if ((await page.locator('.pg-split-handle[role="separator"]').count()) !== 1) {
+                            report("returning from 1 Pane to 2 Panes did not restore 1 separator", "wide /playground/")
+                        }
+
                         await threeBtn.click()
                         await frames(page)
                         const afterReturn = await page.evaluate(() => {
                             const panel = document.querySelector('[id$="-panel-logs"]')
                             return {
+                                separators: document.querySelectorAll('.pg-split-handle[role="separator"]').length,
                                 allPressed: [...document.querySelectorAll(".pg-filter-btn")]
                                     .find((b) => b.textContent?.trim() === "All")
                                     ?.getAttribute("aria-pressed"),
@@ -591,21 +840,27 @@ export function registerPlaygroundPart(ctx) {
                                 reanimatedRows: document.querySelectorAll('[id$="-panel-logs"] .pg-log-row[data-animate="true"]').length,
                             }
                         })
+                        if (afterReturn.separators !== 2) {
+                            report(
+                                `returning to 3 Panes expected 2 separators, got ${afterReturn.separators}`,
+                                "wide /playground/",
+                            )
+                        }
                         if (afterReturn.allPressed !== "true") {
                             report(
-                                `Inspector All filter reset after 3 -> 2 -> 3 layout switch (aria-pressed=${afterReturn.allPressed})`,
+                                `Inspector All filter reset after 3 -> 2 -> 1 -> 2 -> 3 layout switch (aria-pressed=${afterReturn.allPressed})`,
                                 "wide /playground/",
                             )
                         }
                         if (scrolledBefore > 20 && Math.abs(afterReturn.scrollTop - scrolledBefore) > 4) {
                             report(
-                                `Inspector scrollTop drifted after 3 -> 2 (Logs open) -> 3 layout switch (${scrolledBefore}px -> ${afterReturn.scrollTop}px)`,
+                                `Inspector scrollTop drifted after 3 -> 2 -> 1 -> 2 -> 3 layout switch (${scrolledBefore}px -> ${afterReturn.scrollTop}px)`,
                                 "wide /playground/",
                             )
                         }
                         if (afterReturn.reanimatedRows > 0) {
                             report(
-                                `Inspector replayed ${afterReturn.reanimatedRows} row entrance animations after 3 -> 2 -> 3 switch`,
+                                `Inspector replayed ${afterReturn.reanimatedRows} row entrance animations after 3 -> 2 -> 1 -> 2 -> 3 switch`,
                                 "wide /playground/",
                             )
                         }
@@ -623,24 +878,32 @@ export function registerPlaygroundPart(ctx) {
                         await settle(page)
 
                         const readMobileState = () =>
-                            page.evaluate(() => ({
-                                switcherVisible:
-                                    (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect().height ??
-                                        0) > 0,
-                                handleHidden:
-                                    getComputedStyle(document.querySelector(".pg-split-handle")).display === "none",
-                                editorVisible:
-                                    (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ?? 0) > 0,
-                                rightVisible:
-                                    (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) > 0,
-                                overflow:
-                                    document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-                            }))
+                            page.evaluate(() => {
+                                const h = document.querySelector(".pg-split-handle")
+                                const sw = document.querySelector(".pg-layout-switch")
+                                return {
+                                    switcherVisible:
+                                        (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect()
+                                            .height ?? 0) > 0,
+                                    handleHidden: !h || getComputedStyle(h).display === "none",
+                                    layoutSwitchHidden: !sw || getComputedStyle(sw).display === "none",
+                                    editorVisible:
+                                        (document.querySelector(".pg-editor-pane")?.getBoundingClientRect().width ??
+                                            0) > 0,
+                                    rightVisible:
+                                        (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) >
+                                        0,
+                                    overflow:
+                                        document.documentElement.scrollWidth >
+                                        document.documentElement.clientWidth + 1,
+                                }
+                            })
 
                         const initial = await readMobileState()
                         if (
                             !initial.switcherVisible ||
                             !initial.handleHidden ||
+                            !initial.layoutSwitchHidden ||
                             !initial.editorVisible ||
                             initial.rightVisible ||
                             initial.overflow

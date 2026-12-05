@@ -714,7 +714,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
     border-color: rgb(236 196 110 / 0.6);
 }
 
-/* Mobile 3-pane switcher (Code | Channel | Inspector), docked cleanly inside the terminal on <= 1080px */
+/* Single-pane switcher (Code | Channel | Inspector), docked inside the workbench in 1-pane mode and on <= 1080px */
 .pg-mobile-switcher {
     display: none;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -746,6 +746,16 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
         color var(--speed-fast) ease,
         background-color var(--speed-fast) ease,
         border-color var(--speed-fast) ease;
+}
+
+.pg-mobile-seg:hover:not([aria-pressed="true"]) {
+    color: var(--color-ink);
+    background: rgb(160 190 255 / 0.08);
+}
+
+.pg-mobile-seg:focus-visible {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: -2px;
 }
 
 .pg-mobile-seg[aria-pressed="true"] {
@@ -788,7 +798,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
     cursor: not-allowed;
 }
 
-/* Main split workspace: 2-pane below 1840px, 3-pane workbench with dual resizers (Code | # Channel | Live Inspector) on wide screens */
+/* Main split workspace: 1-pane switcher, 2-pane split or 3-pane workbench with dual resizers on wide screens */
 .pg-split {
     display: grid;
     grid-template-columns: minmax(0, var(--pg-split-left, 54%)) 10px minmax(0, 1fr);
@@ -800,6 +810,35 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
 
 .pg-split[data-layout="tri"] {
     grid-template-columns: minmax(0, var(--pg-split-wide, 40%)) 10px minmax(0, var(--pg-split-mid, 32%)) 10px minmax(0, 1fr);
+}
+
+.pg-workbench[data-layout="single"] .pg-mobile-switcher {
+    display: grid;
+}
+
+.pg-split[data-layout="single"] {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.pg-split[data-layout="single"] .pg-split-handle {
+    display: none;
+}
+
+.pg-split[data-layout="single"][data-mobile-pane="code"] > .pg-right-pane {
+    display: none;
+}
+
+.pg-split[data-layout="single"][data-mobile-pane="channel"] > .pg-editor-pane,
+.pg-split[data-layout="single"][data-mobile-pane="inspector"] > .pg-editor-pane {
+    display: none;
+}
+
+.pg-split[data-layout="single"][data-mobile-pane="channel"] .pg-vtab:not(.pg-vtab-channel) {
+    display: none;
+}
+
+.pg-split[data-layout="single"][data-mobile-pane="inspector"] .pg-vtab-channel {
+    display: none;
 }
 
 .pg-split[data-resizing] {
@@ -1054,6 +1093,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
 .pg-right-pane,
 .pg-inspector-pane {
     height: clamp(440px, calc(100dvh / var(--page-zoom, 1) - 228px), 940px);
+}
+
+/* Keep total desktop workbench height identical when 1-pane mode mounts the 55px pane switcher */
+:where(.pg-split[data-layout="single"]) > .pg-pane {
+    height: clamp(385px, calc(100dvh / var(--page-zoom, 1) - 283px), 885px);
 }
 
 .pg-inspector-head .pg-view-tabs {
@@ -3894,6 +3938,10 @@ html[data-still] .pg .pg-flask-parts {
         height: clamp(360px, calc(100svh - 182px), 560px);
     }
 
+    :where(.pg-split[data-layout="single"]) > .pg-pane {
+        height: clamp(305px, calc(100svh - 237px), 505px);
+    }
+
     .pg-gateway-stage {
         gap: 10px;
         padding: 12px 8px;
@@ -3907,6 +3955,10 @@ html[data-still] .pg .pg-flask-parts {
 
 /* Mobile <= 1080px: 3-pane switcher shows one full-height pane at a time, eliminating vertical ping-pong */
 @media (max-width: 1080px) {
+    .pg-layout-switch {
+        display: none;
+    }
+
     .pg-mobile-switcher {
         display: grid;
     }

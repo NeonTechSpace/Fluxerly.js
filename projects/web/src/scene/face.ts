@@ -8,7 +8,7 @@ import type { FaceState } from "./face-life"
 import { faceDustCount, faceShader, fillFaceDust } from "./face-shader"
 
 // The picture's sharpest size: past this a phone's screen spends its memory on detail nobody can see
-const maxPixelRatio = 2
+const maxPixelRatio = 1.5
 const mistSpeed = (Math.PI * 2) / 90
 
 export interface FaceFrame {

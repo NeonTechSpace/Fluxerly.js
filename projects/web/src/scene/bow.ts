@@ -42,6 +42,7 @@ export function createBow(conductor: HTMLElement, mascot: HTMLImageElement): Bow
     // The painted conductor's file the copy is drawn from, and the latest drawing asked for, so an older one that finishes late is dropped
     let drawn = ""
     let asked = 0
+    let lastTransform = ""
 
     // Decoded whole. A window that grows or turns while a picture loads can pick a larger file, which turns its decode down, so it waits
     // for that file instead, and only a file that fails fails
@@ -122,7 +123,11 @@ export function createBow(conductor: HTMLElement, mascot: HTMLImageElement): Bow
             follow()
         },
         render(part) {
-            bow.style.transform = `scale(${part.scaleX.toFixed(5)}, ${part.scaleY.toFixed(5)}) rotate(${part.turn.toFixed(5)}rad)`
+            const next = `scale(${part.scaleX.toFixed(5)}, ${part.scaleY.toFixed(5)}) rotate(${part.turn.toFixed(5)}rad)`
+            if (next !== lastTransform) {
+                lastTransform = next
+                bow.style.transform = next
+            }
         },
         release() {
             released = true

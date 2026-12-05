@@ -51,6 +51,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
 
 <script>
     import { getExperience, subscribeExperience } from "../lib/experience"
+    import { stackedQuery } from "../scene/layout"
 
     const header = document.querySelector<HTMLElement>("[data-site-header]")
     if (header) watchHeader(header)
@@ -78,47 +79,96 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         let frame = 0
         // CSS pixels needed to clear the 76px header plus its 28px backdrop fade completely off-screen
         const offscreenPx = 110
+        const heroEl = document.querySelector<HTMLElement>("[data-hero]")
+        const drownedProbe = heroEl?.querySelector<HTMLElement>("[data-drowned-band]") ?? null
+        let tuckingUntil = 0
 
         // At the very top of the page the header always shows
         const inTopArea = (y: number) => y <= threshold
+        const supportsDiveTimeline = typeof CSS !== "undefined" && CSS.supports("animation-timeline", "scroll()")
+        const stackedMedia = window.matchMedia(stackedQuery)
+        let cachedZoom = 1
+        let cachedHeaderBand = 80
+        let cachedDiveLimit = 0
+        let cachedWideDive = false
+
+        // Read header, hero and zoom geometry only on init, resize and experience switches so scroll never forces layout
+        const measure = () => {
+            cachedZoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
+            // Attached transparent header has ::before opacity 0, so its visible height is header.offsetHeight alone;
+            // scaling by cachedZoom keeps 3200px+ (zoom 1.5) seamless while staying under 100px at 1440/1920/2560
+            cachedHeaderBand = Math.min(82, (header.offsetHeight || 76) + 4) * cachedZoom
+            cachedWideDive = Boolean(heroEl && supportsDiveTimeline && getExperience() !== "still" && !stackedMedia.matches)
+            if (heroEl && cachedWideDive) {
+                const drownedPx = drownedProbe ? drownedProbe.getBoundingClientRect().height : 0
+                cachedDiveLimit = drownedPx > 20 ? heroEl.offsetHeight * cachedZoom - drownedPx + 24 : heroEl.offsetHeight * cachedZoom * 0.78
+            } else {
+                cachedDiveLimit = 0
+            }
+        }
+        const inHeroDiveZone = (y: number) => cachedWideDive && y < cachedDiveLimit
         // Keyboard focus inside the header, or an open menu or popover, keeps it shown. The focus a mouse click leaves on a
-        // button doesn't
-        const isHeld = () => header.querySelector(':focus-visible, [aria-expanded="true"]') !== null
+        // button doesn't. Tracked via focusin/focusout and MutationObserver so scrolling runs zero querySelector calls
+        let focusVisibleHeld = header.querySelector(":focus-visible") !== null
+        let expandedHeld = header.querySelector('[aria-expanded="true"]') !== null
+        const isHeld = () => focusVisibleHeld || expandedHeld
 
         const setAttached = (on: boolean, initialY?: number) => {
-            if (on === attached) return
-            attached = on
-            header.toggleAttribute("data-hero-attached", on)
+            if (on !== attached) {
+                attached = on
+                header.toggleAttribute("data-hero-attached", on)
+            }
             if (on) {
-                if (initialY !== undefined) header.style.transform = `translate3d(0, ${(-Math.min(offscreenPx, Math.max(0, initialY))).toFixed(2)}px, 0)`
-            } else {
+                if (initialY !== undefined) {
+                    const clamped = Math.min(offscreenPx, Math.max(0, initialY))
+                    const next = `translate3d(0, ${(clamped > 0.005 ? -clamped : 0).toFixed(2)}px, 0)`
+                    if (header.style.transform !== next) header.style.transform = next
+                }
+            } else if (header.style.transform !== "") {
                 header.style.transform = ""
             }
         }
 
         // Drawn from the position already read, so the attributes are written without reading the page's layout
         // back in between
+        let lastRenderedHidden: boolean | null = null
+        let lastRenderedOverContent: boolean | null = null
         const render = (y: number, gliding = false) => {
-            header.toggleAttribute("data-hidden", hidden)
-            header.toggleAttribute("data-over-content", !gliding && !attached && y > 8)
+            const overContent = !gliding && !attached && y > 8
+            if (hidden !== lastRenderedHidden) {
+                lastRenderedHidden = hidden
+                header.toggleAttribute("data-hidden", hidden)
+            }
+            if (overContent !== lastRenderedOverContent) {
+                lastRenderedOverContent = overContent
+                header.toggleAttribute("data-over-content", overContent)
+            }
         }
 
         const update = () => {
-            frame = 0
+            if (frame) {
+                cancelAnimationFrame(frame)
+                frame = 0
+            }
             const y = window.scrollY
             const delta = y - lastY
             lastY = y
             const glideDir = document.documentElement.dataset.heroGliding ?? ""
             const gliding = glideDir.length > 0
+            const headerBand = cachedHeaderBand
+            const zoom = cachedZoom
             if (isHeld()) {
+                tuckingUntil = 0
                 setAttached(false)
                 hidden = false
                 travel = 0
             } else if (glideDir === "down") {
+                tuckingUntil = 0
                 // Ride the transparent header up off the top edge 1:1 with the Hero sky, then park it
                 // as data-hidden once completely off-screen so it leaves the Tab order below the fold
-                if (y < offscreenPx * 1.6 && (!hidden || attached)) {
-                    setAttached(true, y)
+                if (y < headerBand * 1.35 && (!hidden || attached)) {
+                    // Only seed transform on initial attach so hero-scene.ts keeps driving float glidePos
+                    setAttached(true, attached ? undefined : y / zoom)
                     hidden = false
                 } else {
                     setAttached(false)
@@ -127,18 +177,55 @@ const current = Astro.url.pathname.replace(/\/$/, "")
                 travel = 0
             } else if (glideDir === "up") {
                 // Pre-attach the transparent header off-screen while already hidden so it is ready on the
-                // GPU long before the top arrives and scrolls right back into view locked 1:1 to the Hero sky
+                // GPU long before the top arrives; if a sticky dark header was visible, let its 220ms tuck
+                // finish before attaching so it never teleports off-screen in 1 frame
+                const nowMs = performance.now()
                 if (attached) {
                     hidden = false
-                } else if (hidden || y <= offscreenPx * 1.6) {
-                    setAttached(true, Math.max(y, offscreenPx))
+                } else if (hidden && nowMs >= tuckingUntil) {
+                    setAttached(true, Math.max(y / zoom, offscreenPx))
+                    hidden = false
+                } else if (y <= headerBand * 1.4) {
+                    tuckingUntil = 0
+                    setAttached(true, y / zoom)
                     hidden = false
                 } else {
-                    // Entering from deeper down the page with a visible sticky bar: tuck it away first
+                    if (!hidden) tuckingUntil = nowMs + 240
                     hidden = true
                 }
                 travel = 0
+            } else if (cachedWideDive) {
+                tuckingUntil = 0
+                if (y < headerBand) {
+                    // Keep the transparent header locked 1:1 to the Hero sky on scrollbar drags, wheel, or touch
+                    setAttached(true, y / zoom)
+                    hidden = false
+                    travel = 0
+                } else if (inHeroDiveZone(y)) {
+                    // Inside the Hero dive zone: snap hidden immediately if jumping past headerBand so the bar never
+                    // slides slowly across Fluxerly.js or the Conductor during programmatic/scrollbar jumps
+                    const snapHide = !hidden && (attached || Math.abs(delta) > headerBand)
+                    setAttached(false)
+                    hidden = true
+                    travel = 0
+                    if (snapHide && getExperience() !== "still") {
+                        header.toggleAttribute("data-instant", true)
+                        render(y, gliding)
+                        requestAnimationFrame(() =>
+                            requestAnimationFrame(() => header.toggleAttribute("data-instant", getExperience() === "still")),
+                        )
+                        return
+                    }
+                } else {
+                    setAttached(false)
+                    if (delta !== 0) {
+                        travel = Math.sign(delta) === Math.sign(travel) ? travel + delta : delta
+                        if (travel > threshold) hidden = true
+                        else if (travel < -threshold) hidden = false
+                    }
+                }
             } else {
+                tuckingUntil = 0
                 setAttached(false)
                 if (inTopArea(y)) {
                     hidden = false
@@ -161,21 +248,57 @@ const current = Astro.url.pathname.replace(/\/$/, "")
             render(lastY)
         }
 
+        const onLayoutChange = () => {
+            measure()
+            update()
+        }
         window.addEventListener(
             "scroll",
             () => {
+                const y = window.scrollY
+                // Restore a hidden header on the same tick when jumping back to the top so keyboard Tab never skips it
+                if (hidden && y <= (cachedWideDive ? cachedHeaderBand : threshold)) {
+                    update()
+                    return
+                }
+                // Hero glide drives headerEl.style.transform directly: skip per-frame rAFs except across the hide boundary
+                const glideDir = document.documentElement.dataset.heroGliding ?? ""
+                if (glideDir === "down") {
+                    if (y < cachedHeaderBand * 1.35 || hidden || isHeld()) return
+                } else if (glideDir === "up" && attached && !hidden) {
+                    return
+                }
                 if (!frame) frame = requestAnimationFrame(update)
             },
             { passive: true },
         )
         window.addEventListener("fluxerly:hero-glide", update)
-        header.addEventListener("focusin", show)
-        new MutationObserver(show).observe(header, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] })
+        window.addEventListener("resize", onLayoutChange, { passive: true })
+        stackedMedia.addEventListener("change", onLayoutChange)
+        if (heroEl && typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(onLayoutChange)
+            ro.observe(heroEl)
+            ro.observe(header)
+        }
+        header.addEventListener("focusin", (event) => {
+            focusVisibleHeld = event.target instanceof Element && event.target.matches(":focus-visible")
+            if (focusVisibleHeld) show()
+        })
+        header.addEventListener("focusout", () => {
+            focusVisibleHeld = false
+        })
+        new MutationObserver(() => {
+            expandedHeld = header.querySelector('[aria-expanded="true"]') !== null
+            if (expandedHeld) show()
+        }).observe(header, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] })
 
-        const applyMotion = () => header.toggleAttribute("data-instant", getExperience() === "still")
+        const applyMotion = () => {
+            header.toggleAttribute("data-instant", getExperience() === "still")
+            measure()
+            update()
+        }
         applyMotion()
         subscribeExperience(applyMotion)
-        render(lastY)
     }
 </script>
 

@@ -2418,16 +2418,23 @@ function mountPlaygroundHarness(
     const Playground = mod.default
     let tree: unknown
 
-    const attachIframeRef = (rendered: unknown) => {
+    const chatLogNode = { scrollTop: 0, scrollHeight: 480 }
+
+    const attachDomRefs = (rendered: unknown) => {
         const iframe = findElement(rendered, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
         const iframeRef = (iframe?.props?.ref ?? iframe?.ref) as { current: unknown } | undefined
         if (iframeRef && typeof iframeRef === "object" && !iframeRef.current) {
             iframeRef.current = { contentWindow: sandboxWindow }
         }
+        const chatLog = findElement(rendered, (el) => el.type === "div" && el.props?.className === "pg-chat-log")
+        const chatLogRef = (chatLog?.props?.ref ?? chatLog?.ref) as { current: unknown } | undefined
+        if (chatLogRef && typeof chatLogRef === "object" && !chatLogRef.current) {
+            chatLogRef.current = chatLogNode
+        }
     }
 
     const settle = async () => {
-        tree = await hooks.settle(() => Playground(props), attachIframeRef)
+        tree = await hooks.settle(() => Playground(props), attachDomRefs)
         return tree
     }
 
@@ -2468,6 +2475,7 @@ function mountPlaygroundHarness(
         postedToSandbox,
         fetchedUrls,
         storage,
+        chatLogNode,
         getTree: () => tree,
         unmount: hooks.unmount,
     }
@@ -2776,8 +2784,12 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         await harness.settle()
         await harness.setNarrow(true)
         assert.equal(getMobilePane(), "channel")
-        assert.equal(getTab("channel").props?.["aria-selected"], true)
-        assert.equal(getTab("channel").props?.tabIndex, 0)
+        assert.equal(getTab("channel"), undefined)
+        assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-channel-heading"))
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-channel-view")?.props?.hidden,
+            false,
+        )
 
         // Code pane remains selected across resize even if desktop tab changes
         ;(getMobileButtons()[0]!.props!.onClick as () => void)()
@@ -2790,7 +2802,7 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         assert.equal(getMobilePane(), "code")
 
         // 3. Switching SDK release channel clears any stale armedFault banner immediately
-        ;(getTab("channel").props!.onClick as () => void)()
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
         await harness.settle()
         const fault429Btn = findElements(
             harness.getTree(),
@@ -3356,9 +3368,13 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
         assert.equal(getSeparators()[1]!.props?.["aria-valuenow"], 32)
         assert.equal(storage.get("fluxerly.playground.split-wide-ins.v1"), "32")
 
-        // Switching 3 Panes -> 2 Panes -> 3 Panes preserves Inspector log filter and expanded wire rows
+        // Switching 3 Panes -> 2 Panes -> 1 Pane -> 2 Panes -> 3 Panes preserves Inspector log filter and expanded wire rows
         const getInspector = () =>
             findElement(harness.getTree(), (el) => typeof el.props?.onSelectLogFilter === "function")
+        const getWorkbench = () => findElement(harness.getTree(), (el) => el.props?.className === "pg-workbench")
+        const getSplit = () => findElement(harness.getTree(), (el) => el.props?.className === "pg-split")
+        const getMobileButtons = () =>
+            findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-mobile-seg")
         assert.ok(getInspector(), "Expected PlaygroundInspector element")
         ;(getInspector()!.props!.onSelectLogFilter as (next: string) => void)("warn")
         ;(getInspector()!.props!.onToggleRestRow as (index: number) => void)(1)
@@ -3368,19 +3384,26 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
         assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
         assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
 
-        // Wide-screen users can switch to 2-pane mode, persist the choice, and switch back to 3-pane without losing Inspector state
+        // Wide-screen users can switch 3 -> 2 -> 1 -> 2 -> 3, persist choices, and keep Inspector state intact
         const findLayoutButtons = () => {
             const group = findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
             return group ? findElements(group, (el) => el.type === "button") : []
         }
-        const [twoBtn, threeBtn] = findLayoutButtons()
-        assert.ok(twoBtn && threeBtn, "Wide viewports must expose 2 Panes / 3 Panes layout switcher")
-        assert.equal(threeBtn.props?.["aria-pressed"], true)
+        const [oneBtn, twoBtn, threeBtn] = findLayoutButtons()
+        assert.ok(oneBtn && twoBtn && threeBtn, "Wide viewports must expose 1 Pane / 2 Panes / 3 Panes layout switcher")
+        assert.equal(oneBtn.props?.["aria-pressed"], false)
         assert.equal(twoBtn.props?.["aria-pressed"], false)
+        assert.equal(threeBtn.props?.["aria-pressed"], true)
+        assert.equal(getWorkbench()?.props?.["data-layout"], "tri")
+        assert.equal(getSplit()?.props?.["data-layout"], "tri")
+
+        // 3 -> 2
         ;(twoBtn.props!.onClick as () => void)()
         await harness.settle()
         assert.equal(storage.get("fluxerly.playground.layout.v1"), "2")
         assert.equal(getSeparators().length, 1, "Choosing 2 Panes on wide screen must collapse to one separator")
+        assert.equal(getWorkbench()?.props?.["data-layout"], undefined)
+        assert.equal(getSplit()?.props?.["data-layout"], undefined)
         assert.equal(getInspector()!.props!.logFilter, "warn", "Switching to 2 Panes must keep log filter")
         assert.deepEqual(
             structuredClone(getInspector()!.props!.minAnimate),
@@ -3397,20 +3420,102 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
             true,
             "Switching to 2 Panes must keep expanded Gateway rows",
         )
-        const [twoBtnAfter, threeBtnAfter] = findLayoutButtons()
-        assert.equal(twoBtnAfter!.props?.["aria-pressed"], true)
-        assert.equal(threeBtnAfter!.props?.["aria-pressed"], false)
-        ;(threeBtnAfter!.props!.onClick as () => void)()
+        const [oneBtnAfterTwo, twoBtnAfterTwo, threeBtnAfterTwo] = findLayoutButtons()
+        assert.equal(oneBtnAfterTwo!.props?.["aria-pressed"], false)
+        assert.equal(twoBtnAfterTwo!.props?.["aria-pressed"], true)
+        assert.equal(threeBtnAfterTwo!.props?.["aria-pressed"], false)
+
+        // 2 -> 1
+        ;(oneBtnAfterTwo!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "1")
+        assert.equal(getSeparators().length, 0, "Choosing 1 Pane must remove all split separators")
+        assert.equal(getWorkbench()?.props?.["data-layout"], "single")
+        assert.equal(getSplit()?.props?.["data-layout"], "single")
+        assert.equal(
+            findElement(harness.getTree(), (el) => el.props?.className === "pg-mobile-switcher")?.props?.["aria-label"],
+            "Workspace Panes",
+        )
+        const [oneBtnAfterOne, twoBtnAfterOne, threeBtnAfterOne] = findLayoutButtons()
+        assert.equal(oneBtnAfterOne!.props?.["aria-pressed"], true)
+        assert.equal(twoBtnAfterOne!.props?.["aria-pressed"], false)
+        assert.equal(threeBtnAfterOne!.props?.["aria-pressed"], false)
+        assert.equal(getInspector()!.props!.logFilter, "warn", "Switching to 1 Pane must keep log filter")
+        assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
+        assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
+
+        // Desktop 1-pane supports Code / Channel / Inspector switching and jumpToRequest targeting Inspector
+        assert.equal(getSplit()?.props?.["data-mobile-pane"], "code")
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getSplit()?.props?.["data-mobile-pane"], "channel")
+        ;(getMobileButtons()[2]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getSplit()?.props?.["data-mobile-pane"], "inspector")
+        assert.equal(getInspector()!.props!.logFilter, "warn")
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getSplit()?.props?.["data-mobile-pane"], "channel")
+        const chatInSingle = findElement(
+            harness.getTree(),
+            (el) => typeof el.type === "function" && Array.isArray(el.props?.chat),
+        )
+        assert.ok(chatInSingle, "Expected PlaygroundChatList in desktop 1-pane mode")
+        ;(chatInSingle.props!.onJumpToRequest as (requestId: number, destination: "rest" | "logs") => void)(7, "rest")
+        await harness.settle()
+        assert.equal(
+            getSplit()?.props?.["data-mobile-pane"],
+            "inspector",
+            "jumpToRequest in desktop 1-pane must switch to the Inspector pane",
+        )
+        assert.equal(getInspector()!.props!.rightTab, "rest")
+        ;(getMobileButtons()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(getSplit()?.props?.["data-mobile-pane"], "code")
+
+        // 1 -> 2
+        ;(twoBtnAfterOne!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "2")
+        assert.equal(getSeparators().length, 1, "Returning from 1 Pane to 2 Panes must restore one separator")
+        assert.equal(getWorkbench()?.props?.["data-layout"], undefined)
+        assert.equal(getSplit()?.props?.["data-layout"], undefined)
+        assert.equal(getInspector()!.props!.logFilter, "warn")
+        assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
+        assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
+
+        // 2 -> 3
+        const [, , threeBtnBack] = findLayoutButtons()
+        ;(threeBtnBack!.props!.onClick as () => void)()
         await harness.settle()
         assert.equal(storage.get("fluxerly.playground.layout.v1"), "3")
         assert.equal(getSeparators().length, 2, "Choosing 3 Panes must restore both separators")
+        assert.equal(getWorkbench()?.props?.["data-layout"], "tri")
+        assert.equal(getSplit()?.props?.["data-layout"], "tri")
         assert.equal(getInspector()!.props!.logFilter, "warn", "Switching back to 3 Panes must keep log filter")
         assert.equal((getInspector()!.props!.expandedRest as Record<number, boolean>)[1], true)
         assert.equal((getInspector()!.props!.expandedGateway as Record<number, boolean>)[1], true)
 
-        // Switching to a narrow desktop viewport hides the layout toggle and keeps 2-pane 54% Home reset
+        // Medium desktop viewport (!narrow && !wide) shows 1 Pane / 2 Panes, defaults 3 -> 2, and keeps 54% Home reset
         await harness.setWide(false)
-        assert.equal(findLayoutButtons().length, 0, "Non-wide viewports must hide the 2/3 pane toggle")
+        const mediumButtons = findLayoutButtons()
+        assert.equal(mediumButtons.length, 2, "Medium desktop viewports must expose 1 Pane and 2 Panes")
+        assert.equal(mediumButtons[0]!.props?.["aria-pressed"], false)
+        assert.equal(mediumButtons[1]!.props?.["aria-pressed"], true)
+        assert.equal(getSeparators().length, 1, "2-pane mode must render exactly one separator")
+        // Explicitly clicking 2 Panes on medium desktop persists "2" cleanly without disturbing the 2-pane split
+        ;(mediumButtons[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "2")
+        assert.equal(getSeparators().length, 1)
+        // Medium desktop can also switch to 1 Pane and back to 2 Panes
+        ;(findLayoutButtons()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "1")
+        assert.equal(getSeparators().length, 0)
+        ;(findLayoutButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(storage.get("fluxerly.playground.layout.v1"), "2")
         const twoPaneSeps = getSeparators()
         assert.equal(twoPaneSeps.length, 1, "2-pane mode must render exactly one separator")
         ;(twoPaneSeps[0]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(
@@ -3421,12 +3526,44 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
         ;(getSeparators()[0]!.props!.onKeyDown as (event: { key: string; preventDefault(): void }) => void)(key("Home"))
         await harness.settle()
         assert.equal(getSeparators()[0]!.props?.["aria-valuenow"], 54)
+
+        // Narrow mobile viewport hides the layout toggle and collapses to single-pane without separators
+        await harness.setNarrow(true)
+        assert.equal(findLayoutButtons().length, 0, "Narrow viewports must hide the layout switcher")
+        assert.equal(getSeparators().length, 0, "Narrow viewports must not mount split separators")
+        assert.equal(getSplit()?.props?.["data-layout"], "single")
     } finally {
         harness.unmount()
     }
 })
 
-test("wide-screen Playground restores saved 2-pane preference and ignores invalid stored layout/split values", async () => {
+test("Playground restores saved 1-pane and 2-pane preferences and ignores invalid stored layout/split values", async () => {
+    const savedOne = new Map<string, string>([["fluxerly.playground.layout.v1", "1"]])
+    const oneHarness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        { stableVersion: "0.1.0" },
+        { narrowMatches: false, wideMatches: false, storage: savedOne },
+    )
+    try {
+        await oneHarness.settle()
+        const separators = findElements(oneHarness.getTree(), (el) => el.props?.role === "separator")
+        assert.equal(separators.length, 0, "Saved 1-pane preference must mount with zero separators")
+        assert.equal(
+            findElement(oneHarness.getTree(), (el) => el.props?.className === "pg-workbench")?.props?.["data-layout"],
+            "single",
+        )
+        assert.equal(
+            findElement(oneHarness.getTree(), (el) => el.props?.className === "pg-split")?.props?.["data-layout"],
+            "single",
+        )
+        const group = findElement(oneHarness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
+        const [oneBtn, twoBtn] = group ? findElements(group, (el) => el.type === "button") : []
+        assert.equal(oneBtn?.props?.["aria-pressed"], true)
+        assert.equal(twoBtn?.props?.["aria-pressed"], false)
+    } finally {
+        oneHarness.unmount()
+    }
+
     const savedTwo = new Map<string, string>([["fluxerly.playground.layout.v1", "2"]])
     const harness = mountPlaygroundHarness(
         await bundlePlaygroundCjs(),
@@ -3438,7 +3575,8 @@ test("wide-screen Playground restores saved 2-pane preference and ignores invali
         const separators = findElements(harness.getTree(), (el) => el.props?.role === "separator")
         assert.equal(separators.length, 1, "Saved 2-pane preference must mount with one separator")
         const group = findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
-        const [twoBtn, threeBtn] = group ? findElements(group, (el) => el.type === "button") : []
+        const [oneBtn, twoBtn, threeBtn] = group ? findElements(group, (el) => el.type === "button") : []
+        assert.equal(oneBtn?.props?.["aria-pressed"], false)
         assert.equal(twoBtn?.props?.["aria-pressed"], true)
         assert.equal(threeBtn?.props?.["aria-pressed"], false)
     } finally {
@@ -3463,5 +3601,281 @@ test("wide-screen Playground restores saved 2-pane preference and ignores invali
         assert.equal(separators[1]!.props?.["aria-valuenow"], 32, "Out-of-range mid split must fall back to 32%")
     } finally {
         corruptHarness.unmount()
+    }
+})
+
+test("Playground uses non-interactive 1-pane Channel heading, accurate directional copy, and restores chat scrollTop across pane and tab switches", async () => {
+    const storage = new Map<string, string>([["fluxerly.playground.layout.v1", "1"]])
+    const [playgroundCjs, renderersCjs] = await Promise.all([
+        bundlePlaygroundCjs(),
+        bundleIslandCjs(join(webRoot, "src/islands/PlaygroundRenderers.tsx")),
+    ])
+    const harness = mountPlaygroundHarness(
+        playgroundCjs,
+        { stableVersion: "0.1.0" },
+        { narrowMatches: false, wideMatches: false, storage },
+    )
+    const emptyTel = { logs: [], requests: [], gateway: [], counters: { rateLimitWaits: 0, resumes: 0 } }
+
+    const extractText = (node: unknown): string => {
+        if (typeof node === "string" || typeof node === "number") return String(node)
+        if (Array.isArray(node)) return node.map(extractText).join("")
+        if (node && typeof node === "object" && "props" in node) {
+            return extractText((node as { props?: { children?: unknown } }).props?.children)
+        }
+        return ""
+    }
+
+    const renderChatListStageTip = (chatListProps: Record<string, unknown>) => {
+        const listHooks = createReactHooksHarness({ id: "pg-chat-list", runEffects: false })
+        const renderersMod = loadIslandModule<{ PlaygroundChatList: (p: Record<string, unknown>) => unknown }>(
+            renderersCjs,
+            {
+                resolveFrom: import.meta.url,
+                mocks: { react: listHooks.react },
+            },
+        )
+        const rendered = listHooks.render(() => renderersMod.PlaygroundChatList(chatListProps))
+        const tip = findElement(rendered, (el) => el.type === "p" && el.props?.className === "pg-stage-tip")
+        assert.ok(tip, "Expected .pg-stage-tip in empty PlaygroundChatList stage")
+        return extractText(tip)
+    }
+
+    try {
+        await harness.settle()
+        await harness.emitSandboxMessage({ type: "booted", bootMs: 10, sdkVersion: "0.1.0" })
+        const initialRun = harness.postedToSandbox.find((msg) => msg.type === "run")
+        assert.ok(initialRun && typeof initialRun.runId === "number")
+        await harness.emitSandboxMessage({
+            type: "runResult",
+            runId: initialRun.runId,
+            ok: true,
+            compileMs: 1,
+            runMs: 2,
+            interactive: true,
+            botName: "fluxerly-bot",
+            telemetry: emptyTel,
+        })
+
+        const getMobileButtons = () =>
+            findElements(harness.getTree(), (el) => el.type === "button" && el.props?.className === "pg-mobile-seg")
+        const getLayoutButtons = () => {
+            const group = findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Workspace Layout")
+            return group ? findElements(group, (el) => el.type === "button") : []
+        }
+        const getRightHead = () =>
+            findElement(harness.getTree(), (el) => el.type === "header" && el.props?.className === "pg-pane-head pg-right-head")!
+        const getRightHeadTabs = () => findElements(getRightHead(), (el) => el.props?.role === "tab")
+        const getChatList = () =>
+            findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))!
+        const getChatLog = () =>
+            findElement(harness.getTree(), (el) => el.type === "div" && el.props?.className === "pg-chat-log")!
+        const getChannelView = () =>
+            findElement(harness.getTree(), (el) => el.type === "div" && el.props?.className === "pg-channel-view")!
+
+        // 1-Pane Channel: non-interactive # Channel heading, no tablist/lone tab, and "in Code" empty-stage copy
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        const singleChannelHeading = findElement(getRightHead(), (el) => el.props?.className === "pg-channel-heading")
+        assert.ok(singleChannelHeading, "1-Pane Channel header must render non-interactive .pg-channel-heading")
+        assert.equal(extractText(singleChannelHeading), "#Channel")
+        assert.equal(getRightHeadTabs().length, 0, "1-Pane Channel header must not render a lone role=tab")
+        assert.equal(
+            findElement(getRightHead(), (el) => el.props?.role === "tablist"),
+            undefined,
+            "1-Pane Channel header must not render an inert role=tablist",
+        )
+        assert.equal(getChannelView().props?.role, undefined, "1-Pane Channel view must not carry a dangling tabpanel role")
+        assert.equal(getChannelView().props?.["aria-labelledby"], undefined)
+        assert.equal(getChatList().props!.singlePane, true)
+        const singlePaneTip = renderChatListStageTip(getChatList().props!)
+        assert.match(singlePaneTip, /\bin Code\b/)
+        assert.doesNotMatch(singlePaneTip, /\bon the left\b/)
+
+        // 1-Pane Inspector: keeps interactive Logs / REST / WS tablist without a hidden Channel tab
+        ;(getMobileButtons()[2]!.props!.onClick as () => void)()
+        await harness.settle()
+        const singleInspectorTabs = getRightHeadTabs()
+        assert.deepEqual(
+            singleInspectorTabs.map((tab) => tab.props?.id),
+            ["pg-test-tab-logs", "pg-test-tab-rest", "pg-test-tab-gateway"],
+        )
+
+        // Return to 1-Pane Channel, send a message, scroll up, and verify scrollTop restores after Code and Inspector round-trips
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        const sendAndReply = async (content: string, replyId: string, nextScrollHeight: number) => {
+            const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")!
+            ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: content } })
+            await harness.settle()
+            const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")!
+            ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
+            await harness.settle()
+            const say = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "say")
+            assert.ok(say && typeof say.requestId === "number")
+            harness.chatLogNode.scrollHeight = nextScrollHeight
+            await harness.emitSandboxMessage({
+                type: "sayResult",
+                requestId: say.requestId,
+                ok: true,
+                durationMs: 3,
+                replies: [
+                    {
+                        id: replyId,
+                        channelId: "c1",
+                        author: "fluxerly-bot",
+                        content: `Reply to ${content}`,
+                        embeds: [],
+                        reactions: [],
+                    },
+                ],
+                edits: [],
+                deletedIds: [],
+                reactions: {},
+                armedFault: null,
+                telemetry: emptyTel,
+            })
+        }
+
+        await sendAndReply("!ping", "m1", 480)
+        assert.equal(harness.chatLogNode.scrollTop, 480, "New bot reply must auto-scroll to the bottom")
+
+        // User scrolls up to 140 while visible
+        harness.chatLogNode.scrollTop = 140
+        ;(getChatLog().props!.onScroll as (event: { currentTarget: { scrollTop: number } }) => void)({
+            currentTarget: harness.chatLogNode,
+        })
+
+        // 1-Pane Channel -> Code -> Channel (simulating browser display:none scrollTop reset to 0)
+        ;(getMobileButtons()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        harness.chatLogNode.scrollTop = 0
+        ;(getChatLog().props!.onScroll as (event: { currentTarget: { scrollTop: number } }) => void)({
+            currentTarget: harness.chatLogNode,
+        })
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            harness.chatLogNode.scrollTop,
+            140,
+            "1-Pane Channel -> Code -> Channel must restore saved chat scrollTop",
+        )
+
+        // 1-Pane Channel -> Inspector -> Channel
+        harness.chatLogNode.scrollTop = 210
+        ;(getChatLog().props!.onScroll as (event: { currentTarget: { scrollTop: number } }) => void)({
+            currentTarget: harness.chatLogNode,
+        })
+        ;(getMobileButtons()[2]!.props!.onClick as () => void)()
+        await harness.settle()
+        harness.chatLogNode.scrollTop = 0
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            harness.chatLogNode.scrollTop,
+            210,
+            "1-Pane Channel -> Inspector -> Channel must restore saved chat scrollTop",
+        )
+
+        // New bot reply arriving while hidden in 1-Pane Code scrolls to the bottom when returning to Channel
+        const input = findElement(harness.getTree(), (el) => el.type === "input" && el.props?.className === "pg-input")!
+        ;(input.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value: "!late" } })
+        await harness.settle()
+        const form = findElement(harness.getTree(), (el) => el.type === "form" && el.props?.className === "pg-composer")!
+        ;(form.props!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} })
+        await harness.settle()
+        const lateSay = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "say")
+        assert.ok(lateSay && typeof lateSay.requestId === "number")
+        ;(getMobileButtons()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        harness.chatLogNode.scrollTop = 0
+        harness.chatLogNode.scrollHeight = 640
+        await harness.emitSandboxMessage({
+            type: "sayResult",
+            requestId: lateSay.requestId,
+            ok: true,
+            durationMs: 3,
+            replies: [
+                {
+                    id: "m-late",
+                    channelId: "c1",
+                    author: "fluxerly-bot",
+                    content: "Reply while hidden",
+                    embeds: [],
+                    reactions: [],
+                },
+            ],
+            edits: [],
+            deletedIds: [],
+            reactions: {},
+            armedFault: null,
+            telemetry: emptyTel,
+        })
+        ;(getMobileButtons()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            harness.chatLogNode.scrollTop,
+            640,
+            "Returning to Channel after a new reply arrived while hidden must scroll to the bottom",
+        )
+
+        // Switch to 2-Pane mode: interactive 4-tab bar with # Channel tab and "on the left" empty-stage copy
+        const [, twoBtn] = getLayoutButtons()
+        ;(twoBtn!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.deepEqual(
+            getRightHeadTabs().map((tab) => tab.props?.id),
+            ["pg-test-tab-channel", "pg-test-tab-logs", "pg-test-tab-rest", "pg-test-tab-gateway"],
+        )
+        assert.equal(getRightHeadTabs()[0]!.props?.["aria-selected"], true)
+        assert.equal(getRightHeadTabs()[0]!.props?.tabIndex, 0)
+        assert.equal(getChannelView().props?.role, "tabpanel")
+        assert.equal(getChannelView().props?.["aria-labelledby"], "pg-test-tab-channel")
+        assert.equal(getChatList().props!.singlePane, false)
+        const twoPaneTip = renderChatListStageTip({ ...getChatList().props!, chat: [] })
+        assert.match(twoPaneTip, /\bon the left\b/)
+        assert.doesNotMatch(twoPaneTip, /\bin Code\b/)
+
+        // 2-Pane Channel -> Logs -> Channel restores chat scrollTop
+        harness.chatLogNode.scrollTop = 175
+        ;(getChatLog().props!.onScroll as (event: { currentTarget: { scrollTop: number } }) => void)({
+            currentTarget: harness.chatLogNode,
+        })
+        ;(getRightHeadTabs()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        harness.chatLogNode.scrollTop = 0
+        ;(getChatLog().props!.onScroll as (event: { currentTarget: { scrollTop: number } }) => void)({
+            currentTarget: harness.chatLogNode,
+        })
+        ;(getRightHeadTabs()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            harness.chatLogNode.scrollTop,
+            175,
+            "2-Pane Channel -> Logs -> Channel must restore saved chat scrollTop",
+        )
+
+        // Clear Chat resets stored scrollTop so a subsequent reply round-trip restores bottom instead of stale 175
+        const clearBtn = findElement(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.["aria-label"] === "Clear Chat",
+        )
+        assert.ok(clearBtn, "Expected Clear Chat button")
+        ;(clearBtn.props!.onClick as () => void)()
+        await harness.settle()
+        await sendAndReply("!ping", "m2", 520)
+        assert.equal(harness.chatLogNode.scrollTop, 520)
+        ;(getRightHeadTabs()[1]!.props!.onClick as () => void)()
+        await harness.settle()
+        harness.chatLogNode.scrollTop = 0
+        ;(getRightHeadTabs()[0]!.props!.onClick as () => void)()
+        await harness.settle()
+        assert.equal(
+            harness.chatLogNode.scrollTop,
+            520,
+            "Returning after Clear Chat + new message without manual scroll must restore the bottom offset",
+        )
+    } finally {
+        harness.unmount()
     }
 })

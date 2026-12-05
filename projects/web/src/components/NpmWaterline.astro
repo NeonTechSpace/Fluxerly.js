@@ -105,8 +105,16 @@ const npmMark =
             menu.style.top = `${box.bottom + 4}px`
             menu.style.right = `${document.documentElement.clientWidth - box.right}px`
         }
+        let liftedMenu: HTMLElement | null = null
+        const onLiftedScroll = () => {
+            if (liftedMenu && isLifted(liftedMenu)) placeLifted(liftedMenu)
+        }
         const lift = (menu: HTMLElement, lifted: boolean) => {
             if (!lifted) {
+                if (liftedMenu === menu) {
+                    liftedMenu = null
+                    window.removeEventListener("scroll", onLiftedScroll)
+                }
                 if (isLifted(menu)) menu.hidePopover()
                 menu.removeAttribute("popover")
                 menu.style.removeProperty("top")
@@ -116,6 +124,10 @@ const npmMark =
             menu.popover = "manual"
             menu.showPopover()
             placeLifted(menu)
+            if (liftedMenu !== menu) {
+                liftedMenu = menu
+                window.addEventListener("scroll", onLiftedScroll, { passive: true })
+            }
             const below = menu.getBoundingClientRect().bottom - window.innerHeight
             if (below > 0) window.scrollBy({ top: below + 8, behavior: "instant" })
         }
@@ -153,14 +165,6 @@ const npmMark =
             else if (canLift) lift(menu, true)
             else menu.dataset.up = ""
         }
-        window.addEventListener(
-            "scroll",
-            () => {
-                const menu = root.querySelector<HTMLElement>("[data-menu]")
-                if (menu && isLifted(menu)) placeLifted(menu)
-            },
-            { passive: true },
-        )
 
         const render = () => {
             const manager = packageManagers.find((item) => item.id === pm) ?? packageManagers[0]
@@ -314,14 +318,13 @@ const npmMark =
         padding: 0 6px 0 18px;
         background:
             linear-gradient(180deg, rgb(255 255 255 / 0.07), rgb(255 255 255 / 0) 55%),
-            rgb(5 7 28 / 0.88);
+            rgb(5 7 28 / 0.92);
         border: 1px solid rgb(170 200 255 / 0.44);
         border-radius: var(--corner-medium);
         corner-shape: squircle;
         box-shadow:
             inset 0 1px 0 rgb(255 255 255 / 0.12),
             0 14px 34px -20px rgb(0 0 0 / 0.9);
-        backdrop-filter: blur(12px);
     }
 
     code {
@@ -435,14 +438,13 @@ const npmMark =
         padding: 0 8px;
         background:
             linear-gradient(180deg, rgb(255 255 255 / 0.06), rgb(255 255 255 / 0) 55%),
-            rgb(5 7 28 / 0.9);
+            rgb(5 7 28 / 0.92);
         border: 1px solid rgb(170 200 255 / 0.26);
         border-radius: var(--corner-medium);
         corner-shape: squircle;
         box-shadow:
             inset 0 1px 0 rgb(255 255 255 / 0.1),
             0 14px 34px -20px rgb(0 0 0 / 0.9);
-        backdrop-filter: blur(12px);
         transition:
             opacity var(--speed-fast) ease,
             transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
@@ -539,32 +541,12 @@ const npmMark =
         align-items: flex-start;
         gap: 12px;
         opacity: 0.3;
-        transform: scaleY(-1);
+        transform: translateZ(0) scaleY(-1);
+        will-change: opacity;
         filter: blur(0.45px) url(#still-ripple);
         mask-image: linear-gradient(to top, #000 10%, transparent 90%);
         pointer-events: none;
         user-select: none;
-        transition: opacity var(--speed-fast) ease;
-    }
-
-    .row[data-still] .reflection,
-    :global(html[data-still]) .reflection {
-        transition: none;
-    }
-
-    /* Skip expensive live WebGL backdrop blur and SVG turbulence reflection while Hero is mid-glide
-       so re-entering the sky near the top never drops compositor frames */
-    :global(html[data-hero-gliding]) .chip {
-        backdrop-filter: none;
-    }
-
-    :global(html[data-hero-gliding]) .reflection {
-        opacity: 0;
-        filter: none;
-    }
-
-    .reflection .chip {
-        backdrop-filter: none;
     }
 
     /* The options reach 44 px for a finger, without growing on screen */

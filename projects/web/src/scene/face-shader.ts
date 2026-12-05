@@ -193,7 +193,6 @@ export const faceShader = {
             vec2 fromHole = p - hole;
             float radius = length(fromHole);
             vec2 outward = fromHole / max(radius, 1.0);
-            float holeAngle = atan(fromHole.y, fromHole.x);
 
             // The viewer's place moves the depths against each other: far space the most, as through a window
             vec2 view = uView * wake;
@@ -241,94 +240,101 @@ export const faceShader = {
             }
             #endif
 
-            // The disk's plane: flat coordinates around its center
-            vec2 flat2 = diskInvTurn * (p - diskCenter);
-            flat2.y /= diskFlat;
-            float diskRadius = length(flat2);
-            float diskAngle = atan(flat2.y, flat2.x);
-            float diskLog = log(max(diskRadius, 8.0));
-            float hotFlow = clumps(diskAngle, diskLog, 2.6);
-            float side = 0.5 + 0.5 * cos(diskAngle - 3.4);
-            vec3 hotColor = mix(violet, cyan, side);
+            // Black hole disk, lens, arms, ring and dust sit strictly below p.y = 1336; skip ~63% of visor pixels above it
+            if (p.y > 1310.0) {
+                float holeAngle = atan(fromHole.y, fromHole.x);
 
-            // The far side of the disk, behind the void. It passes round from the near side and lights up as it comes
-            float farSide = smoothstep(14.0, -30.0, flat2.y);
-            float annulus = smoothstep(104.0, 126.0, diskRadius) * smoothstep(232.0, 168.0, diskRadius);
-            color.rgb += hotColor * farSide * annulus * (0.14 + 0.85 * hotFlow) * wake;
+                // The disk's plane: flat coordinates around its center
+                vec2 flat2 = diskInvTurn * (p - diskCenter);
+                flat2.y /= diskFlat;
+                float diskRadius = length(flat2);
+                float diskAngle = atan(flat2.y, flat2.x);
+                float diskLog = log(max(diskRadius, 8.0));
+                float hotFlow = clumps(diskAngle, diskLog, 2.6);
+                float side = 0.5 + 0.5 * cos(diskAngle - 3.4);
+                vec3 hotColor = mix(violet, cyan, side);
 
-            // And its light bent up and over the top of the void, the sign of a black hole. A hair off the ring, thickest on top
-            float over_top = smoothstep(0.35, -0.75, outward.y);
-            float arc = smoothstep(11.0 + 5.0 * over_top, 0.0, abs(radius - (horizon + 9.0 + 7.0 * over_top + 1.6 * sin(holeAngle * 7.0 + t * 1.2))));
-            float arcFlow = 0.42 + 0.58 * clumps(holeAngle, 0.0, 2.8);
-            color.rgb += mix(violet, cyan, 0.5 - 0.5 * outward.x) * arc * over_top * arcFlow * 0.95 * wake;
+                // The far side of the disk, behind the void. It passes round from the near side and lights up as it comes
+                float farSide = smoothstep(14.0, -30.0, flat2.y);
+                float annulus = smoothstep(104.0, 126.0, diskRadius) * smoothstep(232.0, 168.0, diskRadius);
+                color.rgb += hotColor * farSide * annulus * (0.14 + 0.85 * hotFlow) * wake;
 
-            // The far arm and the lens as painted
-            vec2 tailAt = p;
-            float tailRight = smoothstep(150.0, 400.0, fromHole.x);
-            tailAt.y += tailRight * (6.0 * sin(fromHole.x * 0.021 + t * 1.5) + 2.4 * sin(fromHole.x * 0.05 + t * 2.4)) * wake;
-            bool inTailBox = inBox(holeBox, tailAt);
-            if (inTailBox) {
-                color = over(color, part(uLens, holeBox, tailAt, -0.25));
-            }
+                // And its light bent up and over the top of the void, the sign of a black hole. A hair off the ring, thickest on top
+                float over_top = smoothstep(0.35, -0.75, outward.y);
+                float arc = smoothstep(11.0 + 5.0 * over_top, 0.0, abs(radius - (horizon + 9.0 + 7.0 * over_top + 1.6 * sin(holeAngle * 7.0 + t * 1.2))));
+                float arcFlow = 0.42 + 0.58 * clumps(holeAngle, 0.0, 2.8);
+                color.rgb += mix(violet, cyan, 0.5 - 0.5 * outward.x) * arc * over_top * arcFlow * 0.95 * wake;
 
-            // Inside the horizon: the last light winds down into the middle and never comes out
-            if (radius < horizon) {
-                color.rgb *= mix(1.0, 0.42, smoothstep(horizon - 1.0, horizon - 9.0, radius) * wake);
-                float depth = smoothstep(horizon - 2.0, horizon - 22.0, radius) * smoothstep(6.0, 34.0, radius);
-                float veil = clumps(holeAngle, log(max(radius, 4.0)) * 1.3, 0.95);
-                color.rgb += mix(vec3(0.1, 0.34, 0.72), vec3(0.34, 0.2, 0.74), side) * veil * depth * 0.3 * wake;
-                color.rgb *= 1.0 - 0.75 * smoothstep(46.0, 8.0, radius) * wake;
-            }
-
-            // The ring: a hairline that burns, brightest on the side coming toward the viewer, with a bright knot that goes round
-            float ring = smoothstep(7.5, 0.5, abs(radius - (horizon + 1.5)));
-            float approaching = 0.32 + 0.68 * smoothstep(0.6, -0.8, outward.x);
-            float knot = pow(0.5 + 0.5 * cos(holeAngle + t * 1.9), 10.0) + 0.6 * pow(0.5 + 0.5 * cos(holeAngle * 2.0 - t * 1.1 + 1.0), 14.0);
-            color.rgb += mix(vec3(0.5, 0.42, 1.0), vec3(0.82, 1.0, 1.0), approaching) * ring * (0.08 + approaching * 0.24 + knot * 0.6) * wake;
-            // A soft breath of light around it
-            color.rgb += cyan * smoothstep(horizon + 46.0, horizon + 3.0, radius) * step(horizon, radius) * (0.045 + 0.03 * sin(t * 0.9)) * wake;
-
-            // The disk and the teal arm, whose free end ripples as it comes. Hot matter runs through what is painted
-            vec2 flowAt = p;
-            float tailLeft = smoothstep(120.0, 400.0, -fromHole.x);
-            flowAt.y += tailLeft * (9.0 * sin(fromHole.x * 0.017 + t * 1.25) + 3.2 * sin(fromHole.x * 0.043 + t * 2.1)) * wake;
-            if (inBox(holeBox, flowAt)) {
-                vec4 flow = part(uFlow, holeBox, flowAt, -0.25);
-                // Round the hole it winds with the disk. Out on the arm it runs along the arm toward the hole, in long soft swells
-                float armFlow = 0.5 + 0.5 * sin(fromHole.x * 0.021 - t * 2.1 + 1.8 * sin(fromHole.y * 0.024 + t * 0.47));
-                float through = mix(hotFlow, armFlow * armFlow, tailLeft);
-                flow.rgb *= 1.0 + (0.72 * through - 0.2) * wake;
-                flow.rgb += flow.a * vec3(0.5, 0.9, 1.0) * pow(through, 3.0) * 0.32 * wake;
-                color = over(color, flow);
-            }
-
-            // The near side of the disk, coming round from behind the void and crossing in front of its lower part
-            float nearSide = smoothstep(-14.0, 30.0, flat2.y);
-            float nearBand = smoothstep(90.0, 108.0, diskRadius) * smoothstep(214.0, 150.0, diskRadius);
-            color.rgb += hotColor * nearSide * nearBand * hotFlow * hotFlow * 0.8 * wake;
-
-            // The near violet arm, its light running in toward the hole
-            if (inTailBox) {
-                vec4 near = part(uViolet, holeBox, tailAt, -0.25);
-                float violetFlow = 0.5 + 0.5 * sin(fromHole.x * 0.034 + t * 3.1 + 2.0 * sin(fromHole.y * 0.05 + t * 0.6));
-                near.rgb *= 1.0 + (0.42 * violetFlow - 0.12) * wake;
-                near.rgb += near.a * vec3(0.8, 0.66, 1.0) * pow(violetFlow, 4.0) * 0.2 * wake;
-                color = over(color, near);
-            }
-
-            // Dust spiraling down, each speck faster as it nears the horizon. It goes out there, or passes behind the void
-            if (wake > 0.0 && abs(flat2.x) < 290.0 && abs(flat2.y) < 290.0) {
-                vec3 dust = vec3(0.0);
-                for (int i = 0; i < ${faceDustCount}; i++) {
-                    vec4 meta = uDustMeta[i];
-                    if (meta.w <= 0.0) continue;
-                    vec2 delta = p - uDustPos[i];
-                    float dist2 = dot(delta, delta);
-                    if (dist2 < meta.w * meta.w) {
-                        dust += meta.rgb * smoothstep(meta.w, meta.w * 0.2, sqrt(dist2));
-                    }
+                // The far arm and the lens as painted
+                vec2 tailAt = p;
+                float tailRight = smoothstep(150.0, 400.0, fromHole.x);
+                tailAt.y += tailRight * (6.0 * sin(fromHole.x * 0.021 + t * 1.5) + 2.4 * sin(fromHole.x * 0.05 + t * 2.4)) * wake;
+                bool inTailBox = inBox(holeBox, tailAt);
+                if (inTailBox) {
+                    color = over(color, part(uLens, holeBox, tailAt, -0.25));
                 }
-                color.rgb += dust * 1.35 * wake;
+
+                // Inside the horizon: the last light winds down into the middle and never comes out
+                if (radius < horizon) {
+                    color.rgb *= mix(1.0, 0.42, smoothstep(horizon - 1.0, horizon - 9.0, radius) * wake);
+                    float depth = smoothstep(horizon - 2.0, horizon - 22.0, radius) * smoothstep(6.0, 34.0, radius);
+                    float veil = clumps(holeAngle, log(max(radius, 4.0)) * 1.3, 0.95);
+                    color.rgb += mix(vec3(0.1, 0.34, 0.72), vec3(0.34, 0.2, 0.74), side) * veil * depth * 0.3 * wake;
+                    color.rgb *= 1.0 - 0.75 * smoothstep(46.0, 8.0, radius) * wake;
+                }
+
+                // The ring: a hairline that burns, brightest on the side coming toward the viewer, with a bright knot that goes round
+                float ring = smoothstep(7.5, 0.5, abs(radius - (horizon + 1.5)));
+                if (ring > 0.001) {
+                    float approaching = 0.32 + 0.68 * smoothstep(0.6, -0.8, outward.x);
+                    float knot = pow(0.5 + 0.5 * cos(holeAngle + t * 1.9), 10.0) + 0.6 * pow(0.5 + 0.5 * cos(holeAngle * 2.0 - t * 1.1 + 1.0), 14.0);
+                    color.rgb += mix(vec3(0.5, 0.42, 1.0), vec3(0.82, 1.0, 1.0), approaching) * ring * (0.08 + approaching * 0.24 + knot * 0.6) * wake;
+                }
+                // A soft breath of light around it
+                color.rgb += cyan * smoothstep(horizon + 46.0, horizon + 3.0, radius) * step(horizon, radius) * (0.045 + 0.03 * sin(t * 0.9)) * wake;
+
+                // The disk and the teal arm, whose free end ripples as it comes. Hot matter runs through what is painted
+                vec2 flowAt = p;
+                float tailLeft = smoothstep(120.0, 400.0, -fromHole.x);
+                flowAt.y += tailLeft * (9.0 * sin(fromHole.x * 0.017 + t * 1.25) + 3.2 * sin(fromHole.x * 0.043 + t * 2.1)) * wake;
+                if (inBox(holeBox, flowAt)) {
+                    vec4 flow = part(uFlow, holeBox, flowAt, -0.25);
+                    // Round the hole it winds with the disk. Out on the arm it runs along the arm toward the hole, in long soft swells
+                    float armFlow = 0.5 + 0.5 * sin(fromHole.x * 0.021 - t * 2.1 + 1.8 * sin(fromHole.y * 0.024 + t * 0.47));
+                    float through = mix(hotFlow, armFlow * armFlow, tailLeft);
+                    flow.rgb *= 1.0 + (0.72 * through - 0.2) * wake;
+                    flow.rgb += flow.a * vec3(0.5, 0.9, 1.0) * pow(through, 3.0) * 0.32 * wake;
+                    color = over(color, flow);
+                }
+
+                // The near side of the disk, coming round from behind the void and crossing in front of its lower part
+                float nearSide = smoothstep(-14.0, 30.0, flat2.y);
+                float nearBand = smoothstep(90.0, 108.0, diskRadius) * smoothstep(214.0, 150.0, diskRadius);
+                color.rgb += hotColor * nearSide * nearBand * hotFlow * hotFlow * 0.8 * wake;
+
+                // The near violet arm, its light running in toward the hole
+                if (inTailBox) {
+                    vec4 near = part(uViolet, holeBox, tailAt, -0.25);
+                    float violetFlow = 0.5 + 0.5 * sin(fromHole.x * 0.034 + t * 3.1 + 2.0 * sin(fromHole.y * 0.05 + t * 0.6));
+                    near.rgb *= 1.0 + (0.42 * violetFlow - 0.12) * wake;
+                    near.rgb += near.a * vec3(0.8, 0.66, 1.0) * pow(violetFlow, 4.0) * 0.2 * wake;
+                    color = over(color, near);
+                }
+
+                // Dust spiraling down, each speck faster as it nears the horizon. It goes out there, or passes behind the void
+                if (wake > 0.0 && abs(flat2.x) < 290.0 && abs(flat2.y) < 290.0) {
+                    vec3 dust = vec3(0.0);
+                    for (int i = 0; i < ${faceDustCount}; i++) {
+                        vec4 meta = uDustMeta[i];
+                        if (meta.w <= 0.0) continue;
+                        vec2 delta = p - uDustPos[i];
+                        float dist2 = dot(delta, delta);
+                        if (dist2 < meta.w * meta.w) {
+                            dust += meta.rgb * smoothstep(meta.w, meta.w * 0.2, sqrt(dist2));
+                        }
+                    }
+                    color.rgb += dust * 1.35 * wake;
+                }
             }
 
             #ifndef HOLE_ONLY
@@ -398,27 +404,29 @@ export const faceShader = {
                 vec4 wavesSample = part(uWaves, wavesBox, p, -0.25);
                 vec4 stroke1 = wavesSample * step(wavesSplit, p.y);
                 vec4 stroke0 = wavesSample * step(p.y, wavesSplit);
-                float along = (p.x - 878.0) / 270.0;
-                float front0 = along - (uCharge.x * 1.32 - 0.04);
-                float front1 = along - ((uCharge.x - 0.05) * 1.32 - 0.04);
-                float filled0 = smoothstep(0.18, -0.14, front0);
-                float filled1 = smoothstep(0.18, -0.14, front1);
-                float strike = 1.0 - smoothstep(0.0, 0.62, uCharge.x);
-                float running = 1.0 - smoothstep(0.82, 1.0, uCharge.x);
-                float edge0 = exp(-front0 * front0 / 0.020) * running;
-                float edge1 = exp(-front1 * front1 / 0.020) * running;
-                float lit0 = max(filled0, strike * 0.42);
-                float lit1 = max(filled1, strike * 0.34);
-                stroke0.rgb *= 1.0 + lit0 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke0.r / max(stroke0.a, 0.01)));
-                stroke1.rgb *= 1.0 + lit1 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke1.r / max(stroke1.a, 0.01)));
-                vec3 pulseTone = mix(vec3(0.52, 0.94, 1.0), vec3(0.84, 0.99, 1.0), strike * 0.55);
-                stroke0.rgb += pulseTone * stroke0.a * (edge0 * 0.62 + strike * 0.24) * uCharge.y;
-                stroke1.rgb += pulseTone * stroke1.a * (edge1 * 0.62 + strike * 0.24) * uCharge.y;
-                // Their soft light, which breathes, answers the pointer and rises immediately with the charge: the strokes' own shape
-                // a little out of focus, glowing along each line and ending in an oval well before the edge of its picture
                 float waveLight = part(uWavesLight, wavesBox, p, 0.0).a * smoothstep(1.0, 0.55, length((p - vec2(1013.0, 1198.0)) / vec2(180.0, 155.0)));
-                vec3 glowTone = mix(cyan, vec3(0.72, 0.98, 1.0), strike * 0.38 * uCharge.y);
-                color.rgb += glowTone * waveLight * (uGlow * 0.65 + (0.07 + 0.04 * sin(t * 0.85)) * wake + (lit0 * 1.08 + edge0 * 0.55) * uCharge.y);
+                if (uCharge.y > 0.001) {
+                    float along = (p.x - 878.0) / 270.0;
+                    float front0 = along - (uCharge.x * 1.32 - 0.04);
+                    float front1 = along - ((uCharge.x - 0.05) * 1.32 - 0.04);
+                    float filled0 = smoothstep(0.18, -0.14, front0);
+                    float filled1 = smoothstep(0.18, -0.14, front1);
+                    float strike = 1.0 - smoothstep(0.0, 0.62, uCharge.x);
+                    float running = 1.0 - smoothstep(0.82, 1.0, uCharge.x);
+                    float edge0 = exp(-front0 * front0 / 0.020) * running;
+                    float edge1 = exp(-front1 * front1 / 0.020) * running;
+                    float lit0 = max(filled0, strike * 0.42);
+                    float lit1 = max(filled1, strike * 0.34);
+                    stroke0.rgb *= 1.0 + lit0 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke0.r / max(stroke0.a, 0.01)));
+                    stroke1.rgb *= 1.0 + lit1 * uCharge.y * (0.95 + 1.25 * smoothstep(0.5, 0.92, stroke1.r / max(stroke1.a, 0.01)));
+                    vec3 pulseTone = mix(vec3(0.52, 0.94, 1.0), vec3(0.84, 0.99, 1.0), strike * 0.55);
+                    stroke0.rgb += pulseTone * stroke0.a * (edge0 * 0.62 + strike * 0.24) * uCharge.y;
+                    stroke1.rgb += pulseTone * stroke1.a * (edge1 * 0.62 + strike * 0.24) * uCharge.y;
+                    vec3 glowTone = mix(cyan, vec3(0.72, 0.98, 1.0), strike * 0.38 * uCharge.y);
+                    color.rgb += glowTone * waveLight * (uGlow * 0.65 + (0.07 + 0.04 * sin(t * 0.85)) * wake + (lit0 * 1.08 + edge0 * 0.55) * uCharge.y);
+                } else {
+                    color.rgb += cyan * waveLight * (uGlow * 0.65 + (0.07 + 0.04 * sin(t * 0.85)) * wake);
+                }
                 color = over(over(color, stroke1), stroke0);
             }
 

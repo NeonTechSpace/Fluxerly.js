@@ -190,20 +190,60 @@ export default function FirstReply() {
             return
         }
         // The reply rides back along the same line, so the return path is the same curve reversed
-        setPath({ out: wavePath(x1, y1, x2, y2), home: wavePath(x2, y2, x1, y1), x1, x2, y1, y: y2 })
+        setPath((prev) => {
+            if (
+                prev &&
+                Math.abs(prev.x1 - x1) < 0.25 &&
+                Math.abs(prev.y1 - y1) < 0.25 &&
+                Math.abs(prev.x2 - x2) < 0.25 &&
+                Math.abs(prev.y - y2) < 0.25
+            ) {
+                return prev
+            }
+            return { out: wavePath(x1, y1, x2, y2), home: wavePath(x2, y2, x1, y1), x1, x2, y1, y: y2 }
+        })
     }, [targetLine])
 
     useLayoutEffect(() => {
-        measure()
         const root = rootRef.current
         if (!root) return
-        const observer = new ResizeObserver(measure)
+        let frame = 0
+        let cancelled = false
+        const sizes = new Map<Element, string>()
+        const schedule = () => {
+            if (cancelled || frame) return
+            frame = window.requestAnimationFrame(() => {
+                frame = 0
+                if (!cancelled) measure()
+            })
+        }
+        // Coalesce mount measurement onto the next frame instead of forcing synchronous layout during hydration
+        schedule()
+        const observer = new ResizeObserver((entries) => {
+            let changed = false
+            for (const entry of entries) {
+                const width = Math.round(entry.contentRect.width * 2)
+                const height = Math.round(entry.contentRect.height * 2)
+                const key = `${width}x${height}`
+                const prev = sizes.get(entry.target)
+                sizes.set(entry.target, key)
+                // Initial observation records the starting box already covered by the mount schedule
+                if (prev !== undefined && prev !== key) changed = true
+            }
+            if (changed) schedule()
+        })
         observer.observe(root)
         // The code panel can re-wrap a long comment without changing the grid's height
         if (preRef.current) observer.observe(preRef.current)
         if (windowRef.current) observer.observe(windowRef.current)
-        void document.fonts?.ready.then(measure)
-        return () => observer.disconnect()
+        if (document.fonts && document.fonts.status !== "loaded") {
+            void document.fonts.ready.then(schedule)
+        }
+        return () => {
+            cancelled = true
+            if (frame) window.cancelAnimationFrame(frame)
+            observer.disconnect()
+        }
     }, [measure])
 
     const send = () => {

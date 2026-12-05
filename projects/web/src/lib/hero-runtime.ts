@@ -164,6 +164,7 @@ function driveScene(
             disposingScene?.dispose(true)
             disposingScene = null
             scene = module.createHeroScene(hero)
+            if (!scene) window.dispatchEvent(new Event("fluxerly:hero-ready"))
         } catch {
             sceneModule = null
         }

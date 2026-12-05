@@ -13,7 +13,6 @@
 
 import { LinearFilter, LinearMipmapLinearFilter, Mesh, NormalBlending, ShaderMaterial, Texture, Vector3, type Camera, type PlaneGeometry, type TextureLoader } from "three"
 import { iconSrc, type IconName } from "../lib/art.ts"
-import iconParts from "../lib/icon-parts.json" with { type: "json" }
 import { looks, specs, type CompanionDepth, type Spec } from "./companion-specs.ts"
 import { stackedQuery, type HeroLayout } from "./layout.ts"
 import { companionShader } from "./shaders.ts"
@@ -90,7 +89,7 @@ const partMaterial = (look: { haze: number; opacity: number }) =>
 
 export interface Companions {
     // Brings the multi-part icons' parts so the page keeps moving while they land. Only the live scene does
-    loadParts(loader: TextureLoader): Promise<void>
+    loadParts(loader: TextureLoader, onAddMesh?: (mesh: Mesh) => void, onInitTexture?: (texture: Texture) => void): Promise<void>
     readonly under: Readonly<Under>
     load(loader: TextureLoader, heroHeight: number, pixelRatio: number, heroIcons?: ReadonlyMap<string, HTMLImageElement>): Promise<Texture[]>
     place(layout: HeroLayout, focal: number, restHeight: number): void
@@ -117,20 +116,10 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
         mesh.frustumCulled = false
         return { spec, mesh, ratio: ratios[spec.depth], x: 0, y: 0, z: 0, unit: 1, height: 0, rest: spec.phase.map(Math.sin) as Companion["rest"], attention: 0, lean: 0 }
     })
-    // Each multi-part icon's parts, made now so they share the scene's programs and hidden until their pictures are all here
-    const partsOf = items.map((item) => {
-        const look = looks[item.spec.depth]
-        const specs = ((iconParts as Partial<Record<IconName, { pieces: PartSpec[] }>>)[item.spec.slug]?.pieces ?? []) as PartSpec[]
-        return specs.map((spec, order) => {
-            const mesh = new Mesh(plane, partMaterial(look))
-            mesh.layers.set(layers[item.spec.depth])
-            mesh.renderOrder = look.renderOrder + (order + 1) * 0.001
-            mesh.frustumCulled = false
-            mesh.visible = false
-            return { spec, mesh }
-        })
-    })
+    // Multi-part icon pieces are lazy-loaded after hero-ready so icon-parts.json stays off the initial critical bundle
+    const partsOf: { spec: PartSpec; mesh: Mesh<PlaneGeometry, ShaderMaterial> }[][] = items.map(() => [])
     const partsFrom = items.map(() => Infinity)
+    let partsRequested = false
     // The icons' load held back on a stacked layout, and the last placing to repeat once they arrive
     let waiting: (() => Promise<unknown>) | null = null
     let lastPlace: (() => void) | null = null
@@ -142,9 +131,36 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
     let heroWidth = 1
     let heroHeight = 1
     let lastTime = 0
+    const uploadQueue: (() => void)[] = []
+    let uploadRaf = 0
+
+    const flushUploads = () => {
+        uploadRaf = 0
+        if (disposed) {
+            while (uploadQueue.length > 0) uploadQueue.shift()!()
+            return
+        }
+        for (let count = 0; count < 2 && uploadQueue.length > 0; count++) {
+            uploadQueue.shift()!()
+        }
+        if (uploadQueue.length > 0) uploadRaf = requestAnimationFrame(flushUploads)
+    }
+
+    const enqueueUpload = (task: () => void) =>
+        new Promise<void>((resolve) => {
+            if (disposed) {
+                resolve()
+                return
+            }
+            uploadQueue.push(() => {
+                if (!disposed) task()
+                resolve()
+            })
+            if (!uploadRaf) uploadRaf = requestAnimationFrame(flushUploads)
+        })
 
     return {
-        meshes: [...items.map((item) => item.mesh), ...partsOf.flat().map((part) => part.mesh)],
+        meshes: items.map((item) => item.mesh),
         under,
 
         async load(loader, heroHeight, pixelRatio, heroIcons) {
@@ -192,8 +208,8 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             )
         },
 
-        async loadParts(loader) {
-            if (disposed) return
+        async loadParts(loader, onAddMesh, onInitTexture) {
+            if (disposed || partsRequested) return
             // On a screen with no room for them now, the icons and their parts come if it ever has room, such as a window widened
             const query = window.matchMedia(stackedQuery)
             if (query.matches) {
@@ -206,7 +222,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                     // A failed icon leaves the icons unplaced, so they can stay hidden, while failed parts leave them whole
                     void whole?.().then(
                         () =>
-                            this.loadParts(loader).catch((reason: unknown) => {
+                            this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
                                 if (!disposed) console.warn("The sky's icons stay whole:", reason)
                             }),
                         (reason: unknown) => {
@@ -222,21 +238,46 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 }
                 return
             }
+            partsRequested = true
+            const { default: iconParts } = await import("../lib/icon-parts.json")
+            if (disposed) return
             await Promise.all(
-                partsOf.map(async (parts, index) => {
-                    if (!parts.length) return
-                    const textures = await Promise.all(parts.map((part) => loader.loadAsync(part.spec.src)))
+                items.map(async (item, index) => {
+                    const partSpecs = ((iconParts as Partial<Record<IconName, { pieces: PartSpec[] }>>)[item.spec.slug]?.pieces ?? []) as PartSpec[]
+                    if (!partSpecs.length) return
+                    const textures = await Promise.all(partSpecs.map((spec) => loader.loadAsync(spec.src)))
                     if (disposed) {
                         for (const texture of textures) texture.dispose()
                         return
                     }
-                    textures.forEach((texture, order) => {
+                    const look = looks[item.spec.depth]
+                    const created = partSpecs.map((spec, order) => {
+                        const texture = textures[order]!
                         texture.premultiplyAlpha = true
                         texture.minFilter = LinearMipmapLinearFilter
                         texture.magFilter = LinearFilter
                         texture.generateMipmaps = true
-                        parts[order]!.mesh.material.uniforms.uMap!.value = texture
+                        const mesh = new Mesh(plane, partMaterial(look))
+                        mesh.layers.set(layers[item.spec.depth])
+                        mesh.renderOrder = look.renderOrder + (order + 1) * 0.001
+                        mesh.frustumCulled = false
+                        mesh.visible = false
+                        mesh.material.uniforms.uMap!.value = texture
+                        return { spec, mesh }
                     })
+                    if (onInitTexture) {
+                        await Promise.all(textures.map((texture) => enqueueUpload(() => onInitTexture(texture))))
+                    }
+                    if (disposed) {
+                        for (const { mesh } of created) {
+                            const texture = mesh.material.uniforms.uMap!.value as Texture | null
+                            texture?.dispose()
+                            mesh.material.dispose()
+                        }
+                        return
+                    }
+                    for (const { mesh } of created) onAddMesh?.(mesh)
+                    partsOf[index] = created
                     partsFrom[index] = lastTime
                 }),
             )
@@ -317,43 +358,48 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 const live = time >= partsFrom[i]! && item.mesh.visible
                 item.mesh.material.visible = !live || parts.length === 0
                 if (parts.length) {
-                    const age = Math.min(1, Math.max(0, (time - partsFrom[i]!) / partsWake))
-                    const wake = age * age * (3 - 2 * age) * drift
-                    const angle = item.mesh.rotation.z
-                    const cos = Math.cos(angle)
-                    const sin = Math.sin(angle)
-                    // The picture's long side is the square the parts were placed in
-                    const side = Math.max(item.mesh.scale.x, item.mesh.scale.y)
-                    for (const part of parts) {
-                        part.mesh.visible = live
-                        if (!live) continue
-                        const { spec } = part
-                        const uniforms = part.mesh.material.uniforms
-                        uniforms.uLift!.value = item.mesh.material.uniforms.uLift.value
-                        const centerX = spec.left + spec.width / 2 - 0.5
-                        const centerY = 0.5 - spec.top - spec.height / 2
-                        let localX = centerX * side
-                        let localY = centerY * side
-                        let turn = 0
-                        const move = spec.move
-                        if (move && move.kind === "sway") {
-                            const wave = Math.sin((turns / move.seconds) % tau) * wake
-                            turn = -move.turn * wave * degrees
-                            const aroundX = (move.aroundX - 0.5) * side
-                            const aroundY = (0.5 - move.aroundY) * side
-                            const c = Math.cos(turn)
-                            const s = Math.sin(turn)
-                            const fromX = localX - aroundX
-                            const fromY = localY - aroundY
-                            localX = aroundX + fromX * c - fromY * s + move.x * side * wave
-                            localY = aroundY + fromX * s + fromY * c - move.y * side * wave
-                        } else if (move && move.kind === "pulse") {
-                            const wave = 0.5 - 0.5 * Math.cos((turns / move.seconds) % tau)
-                            uniforms.uOpacity!.value = looks[item.spec.depth].opacity * (1 - 0.7 * wave * wake)
+                    if (!live) {
+                        if (parts[0]!.mesh.visible) {
+                            for (const part of parts) part.mesh.visible = false
                         }
-                        part.mesh.position.set(item.mesh.position.x + localX * cos - localY * sin, item.mesh.position.y + localX * sin + localY * cos, item.mesh.position.z)
-                        part.mesh.rotation.z = angle + turn
-                        part.mesh.scale.set(spec.width * side, spec.height * side, 1)
+                    } else {
+                        const age = Math.min(1, Math.max(0, (time - partsFrom[i]!) / partsWake))
+                        const wake = age * age * (3 - 2 * age) * drift
+                        const angle = item.mesh.rotation.z
+                        const cos = Math.cos(angle)
+                        const sin = Math.sin(angle)
+                        // The picture's long side is the square the parts were placed in
+                        const side = Math.max(item.mesh.scale.x, item.mesh.scale.y)
+                        for (const part of parts) {
+                            part.mesh.visible = true
+                            const { spec } = part
+                            const uniforms = part.mesh.material.uniforms
+                            uniforms.uLift!.value = item.mesh.material.uniforms.uLift.value
+                            const centerX = spec.left + spec.width / 2 - 0.5
+                            const centerY = 0.5 - spec.top - spec.height / 2
+                            let localX = centerX * side
+                            let localY = centerY * side
+                            let turn = 0
+                            const move = spec.move
+                            if (move && move.kind === "sway") {
+                                const wave = Math.sin((turns / move.seconds) % tau) * wake
+                                turn = -move.turn * wave * degrees
+                                const aroundX = (move.aroundX - 0.5) * side
+                                const aroundY = (0.5 - move.aroundY) * side
+                                const c = Math.cos(turn)
+                                const s = Math.sin(turn)
+                                const fromX = localX - aroundX
+                                const fromY = localY - aroundY
+                                localX = aroundX + fromX * c - fromY * s + move.x * side * wave
+                                localY = aroundY + fromX * s + fromY * c - move.y * side * wave
+                            } else if (move && move.kind === "pulse") {
+                                const wave = 0.5 - 0.5 * Math.cos((turns / move.seconds) % tau)
+                                uniforms.uOpacity!.value = looks[item.spec.depth].opacity * (1 - 0.7 * wave * wake)
+                            }
+                            part.mesh.position.set(item.mesh.position.x + localX * cos - localY * sin, item.mesh.position.y + localX * sin + localY * cos, item.mesh.position.z)
+                            part.mesh.rotation.z = angle + turn
+                            part.mesh.scale.set(spec.width * side, spec.height * side, 1)
+                        }
                     }
                 }
             }
@@ -361,6 +407,11 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
 
         dispose() {
             disposed = true
+            if (uploadRaf) {
+                cancelAnimationFrame(uploadRaf)
+                uploadRaf = 0
+            }
+            while (uploadQueue.length > 0) uploadQueue.shift()!()
             stopWaiting?.()
             waiting = null
             lastPlace = null

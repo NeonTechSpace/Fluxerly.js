@@ -410,6 +410,7 @@ export interface PlaygroundChatListProps {
     readonly interactive: boolean
     readonly running: boolean
     readonly still: boolean
+    readonly singlePane?: boolean
     readonly bootState: "loading" | "ready" | "error"
     readonly bootError: string | null
     readonly runError: SandboxErrorPayload | null
@@ -436,6 +437,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
     interactive,
     running,
     still,
+    singlePane = false,
     bootState,
     bootError,
     runError,
@@ -635,7 +637,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                     )}
                     {presetFilename && (
                         <p className="pg-stage-tip">
-                            Edit <code>{presetFilename}</code> on the left to reload live
+                            Edit <code>{presetFilename}</code> {singlePane ? "in Code" : "on the left"} to reload live
                         </p>
                     )}
                 </div>

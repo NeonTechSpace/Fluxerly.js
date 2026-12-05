@@ -74,12 +74,12 @@ import "./playground.css"
 
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
+type PanePref = "1" | "2" | "3"
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 type SignalPulseKind = "boot" | "run" | "send" | "reply" | "retry" | "fault" | "resume" | "error"
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
 const inspectorTabs: readonly InspectorTab[] = ["logs", "rest", "gateway"]
-const channelOnlyTabs: readonly RightTab[] = ["channel"]
 const wideTriPaneQuery = "(min-width: 1840px) and (min-aspect-ratio: 4/5)"
 const layoutStorageKey = "fluxerly.playground.layout.v1"
 const splitStorageKey = "fluxerly.playground.split.v1"
@@ -225,8 +225,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const [arrivalSettled, setArrivalSettled] = useState(false)
     const [narrowViewport, setNarrowViewport] = useState(false)
     const [wideViewport, setWideViewport] = useState(false)
-    const [widePanePref, setWidePanePref] = useState<"2" | "3">("3")
-    const wideTriPane = wideViewport && widePanePref === "3"
+    const [panePref, setPanePref] = useState<PanePref>("3")
+    const effectivePanes: 1 | 2 | 3 =
+        narrowViewport || panePref === "1" ? 1 : wideViewport && panePref === "3" ? 3 : 2
+    const singlePane = effectivePanes === 1
+    const wideTriPane = effectivePanes === 3
     const [sdkChannel, setSdkChannel] = useState<TsChannel>("stable")
     const [runtimeReloadSeq, setRuntimeReloadSeq] = useState(0)
     const [nightlyInfoOpen, setNightlyInfoOpen] = useState(false)
@@ -363,6 +366,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const chatLogRef = useRef<HTMLDivElement>(null)
     const chatInputRef = useRef<HTMLInputElement>(null)
     const lastScrolledChatIdRef = useRef(0)
+    const chatScrollTopRef = useRef<number | null>(null)
+    const wasChannelVisibleRef = useRef(true)
     const tabRefs = useRef<Partial<Record<RightTab, HTMLButtonElement | null>>>({})
     const sentHistoryRef = useRef<string[]>([])
     const historyIndexRef = useRef(-1)
@@ -375,8 +380,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const rightTabRef = useRef(rightTab)
     const mobilePaneRef = useRef(mobilePane)
     const narrowViewportRef = useRef(narrowViewport)
+    const wideViewportRef = useRef(wideViewport)
+    const singlePaneRef = useRef(singlePane)
     const wideTriPaneRef = useRef(wideTriPane)
-    const widePanePrefRef = useRef(widePanePref)
+    const panePrefRef = useRef(panePref)
     const splitPctRef = useRef(splitPct)
     const wideSplitPctRef = useRef(wideSplitPct)
     const wideMidPctRef = useRef(wideMidPct)
@@ -406,8 +413,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     inspectorTabRef.current = inspectorTab
     mobilePaneRef.current = mobilePane
     narrowViewportRef.current = narrowViewport
+    wideViewportRef.current = wideViewport
+    singlePaneRef.current = singlePane
     wideTriPaneRef.current = wideTriPane
-    widePanePrefRef.current = widePanePref
+    panePrefRef.current = panePref
     splitPctRef.current = splitPct
     wideSplitPctRef.current = wideSplitPct
     wideMidPctRef.current = wideMidPct
@@ -508,9 +517,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     const hasEditsFromPreset = code !== activePreset.code
     const isDirty = lastRan !== null && (lastRan.code !== code || lastRan.mode !== mode)
     const activeInspectorView: RightTab = wideTriPane ? inspectorTab : rightTab
+    const channelVisible = wideTriPane || (rightTab === "channel" && (!singlePane || mobilePane === "channel"))
     const logsVisible = wideTriPane
         ? inspectorTab === "logs"
-        : rightTab === "logs" && (!narrowViewport || mobilePane === "inspector")
+        : rightTab === "logs" && (!singlePane || mobilePane === "inspector")
 
     useEffect(() => {
         let arrivalTimer: number | undefined
@@ -554,9 +564,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         const wideMedia = window.matchMedia(wideTriPaneQuery)
         try {
             const rawLayout = window.localStorage.getItem(layoutStorageKey)
-            if (rawLayout === "2" || rawLayout === "3") {
-                widePanePrefRef.current = rawLayout
-                setWidePanePref(rawLayout)
+            if (rawLayout === "1" || rawLayout === "2" || rawLayout === "3") {
+                panePrefRef.current = rawLayout
+                setPanePref(rawLayout)
             }
             const saved = Number(window.localStorage.getItem(splitStorageKey))
             if (Number.isFinite(saved) && saved >= minSplitPct && saved <= maxSplitPct) {
@@ -585,38 +595,58 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         const syncViewport = (isInitial: boolean) => {
             dragCleanupRef.current?.()
             dragCleanupRef.current = null
-            const nextWideTri = wideMedia.matches && widePanePrefRef.current === "3"
+            const nextNarrow = narrowMedia.matches
+            const nextWide = wideMedia.matches
+            const nextEffective: 1 | 2 | 3 =
+                nextNarrow || panePrefRef.current === "1" ? 1 : nextWide && panePrefRef.current === "3" ? 3 : 2
+            const nextSingle = nextEffective === 1
+            const nextWideTri = nextEffective === 3
             if (!isInitial) {
                 const wasChannelVisible =
                     wideTriPaneRef.current ||
                     (rightTabRef.current === "channel" &&
-                        (!narrowViewportRef.current || mobilePaneRef.current === "channel"))
-                const nextMobilePane = narrowMedia.matches
+                        (!singlePaneRef.current || mobilePaneRef.current === "channel"))
+                const nextMobilePane = nextSingle
                     ? reconcileMobilePane(mobilePaneRef.current, rightTabRef.current)
                     : mobilePaneRef.current
                 const nextChannelVisible =
                     nextWideTri ||
-                    (rightTabRef.current === "channel" && (!narrowMedia.matches || nextMobilePane === "channel"))
+                    (rightTabRef.current === "channel" && (!nextSingle || nextMobilePane === "channel"))
                 if (wasChannelVisible && !nextChannelVisible) {
                     setTryCascadeSeq(null)
                 }
+                if (nextWideTri !== wideTriPaneRef.current || nextSingle !== singlePaneRef.current) {
+                    const currentTel = telemetryRef.current
+                    setMinAnimateInspector({
+                        sdkLogs: currentTel.logs.length,
+                        consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
+                        restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
+                        gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
+                    })
+                }
             }
-            if (nextWideTri !== wideTriPaneRef.current) {
-                const currentTel = telemetryRef.current
-                setMinAnimateInspector({
-                    sdkLogs: currentTel.logs.length,
-                    consoleId: (consoleEntriesRef.current.at(-1)?.id ?? 0) + 1,
-                    restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
-                    gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
-                })
-            }
-            setNarrowViewport(narrowMedia.matches)
-            setWideViewport(wideMedia.matches)
-            if (wideMedia.matches && widePanePrefRef.current === "3" && inspectorTabRef.current === "logs") {
+            narrowViewportRef.current = nextNarrow
+            wideViewportRef.current = nextWide
+            singlePaneRef.current = nextSingle
+            wideTriPaneRef.current = nextWideTri
+            setNarrowViewport(nextNarrow)
+            setWideViewport(nextWide)
+            if (
+                (nextWideTri && inspectorTabRef.current === "logs") ||
+                (!nextWideTri && !nextSingle && rightTabRef.current === "logs")
+            ) {
                 setUnseenLogErrors(0)
             }
-            if (narrowMedia.matches) {
-                setMobilePane((current) => reconcileMobilePane(current, rightTabRef.current))
+            if (nextSingle) {
+                setMobilePane((current) => {
+                    const reconciled = reconcileMobilePane(current, rightTabRef.current)
+                    mobilePaneRef.current = reconciled
+                    return reconciled
+                })
+            } else {
+                setMobileUnread((current) =>
+                    current.channel || current.inspector ? { channel: false, inspector: false } : current,
+                )
             }
         }
         const onViewportChange = () => syncViewport(false)
@@ -639,7 +669,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         if (!el) return
         el.scrollLeft = 0
         syncQuickOverflow()
-    }, [presetId, wideTriPane, syncQuickOverflow])
+    }, [presetId, wideTriPane, singlePane, mobilePane, syncQuickOverflow])
 
     useEffect(() => {
         return playgroundTsClient.subscribeStatus((status) => {
@@ -691,7 +721,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
             return
         }
-        const inspectorShowing = wideTriPane || !narrowViewport || mobilePane === "inspector"
+        const inspectorShowing = wideTriPane || !singlePane || mobilePane === "inspector"
         const isLogsVisible = activeInspectorView === "logs" && inspectorShowing
         const isRestVisible = activeInspectorView === "rest" && inspectorShowing
         const isGatewayVisible = activeInspectorView === "gateway" && inspectorShowing
@@ -714,7 +744,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             setUnseenLogErrors((count) => count + (next.logErrors - prev.logErrors))
         }
         if (
-            narrowViewport &&
+            singlePane &&
             mobilePane !== "inspector" &&
             (next.logs > prev.logs || next.rest > prev.rest || next.gateway > prev.gateway)
         ) {
@@ -727,8 +757,8 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         totalLogErrors,
         activeInspectorView,
         wideTriPane,
+        singlePane,
         mobilePane,
-        narrowViewport,
         bootState,
         running,
         hashSettled,
@@ -943,7 +973,11 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
             rightTabRef.current = next
             setRightTab(next)
-            setMobilePane((current) => reconcileMobilePane(current, next))
+            setMobilePane((current) => {
+                const nextPane = reconcileMobilePane(current, next)
+                mobilePaneRef.current = nextPane
+                return nextPane
+            })
             if (next !== "channel") {
                 inspectorTabRef.current = next
                 setInspectorTab(next)
@@ -963,6 +997,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             if (mobilePaneRef.current === "channel" && pane !== "channel") {
                 setTryCascadeSeq(null)
             }
+            mobilePaneRef.current = pane
             setMobilePane(pane)
             if (pane === "channel") {
                 selectRightTab("channel")
@@ -1097,6 +1132,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             }
             setFocusRequest(null)
             scrolledFocusSeqRef.current = 0
+            chatScrollTopRef.current = null
             inspectorScrollRef.current = { logs: 0, rest: 0, gateway: 0 }
             setUnseenLogErrors(0)
             postToSandbox({ type: "run", runId, code: targetCode, mode: targetMode })
@@ -1305,7 +1341,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         },
                     ])
                 }
-                if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
                 return
@@ -1337,7 +1373,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             ...(latestRequestId !== undefined ? { requestId: latestRequestId } : {}),
                         },
                     ])
-                    if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                    if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                         setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                     }
                     return
@@ -1347,7 +1383,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     durationMs: data.durationMs,
                     requestId: latestRequestId,
                 })
-                if (narrowViewportRef.current && mobilePaneRef.current !== "channel") {
+                if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
                 return
@@ -1406,15 +1442,30 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     useEffect(() => {
         if (chat.length === 0 && !sending) {
             lastScrolledChatIdRef.current = 0
+            chatScrollTopRef.current = null
+            wasChannelVisibleRef.current = channelVisible
             return
         }
-        if (!wideTriPane && rightTab !== "channel") return
+        if (!channelVisible) {
+            wasChannelVisibleRef.current = false
+            return
+        }
+        const wasVisible = wasChannelVisibleRef.current
+        wasChannelVisibleRef.current = true
         const latestId = chat.at(-1)?.id ?? 0
-        if (!sending && latestId === lastScrolledChatIdRef.current) return
-        lastScrolledChatIdRef.current = latestId
         const log = chatLogRef.current
-        if (log) log.scrollTop = log.scrollHeight
-    }, [chat, rightTab, sending, wideTriPane])
+        if (!sending && latestId === lastScrolledChatIdRef.current) {
+            if (!wasVisible && log) {
+                log.scrollTop = chatScrollTopRef.current ?? log.scrollHeight
+            }
+            return
+        }
+        lastScrolledChatIdRef.current = latestId
+        if (log) {
+            log.scrollTop = log.scrollHeight
+            chatScrollTopRef.current = log.scrollHeight
+        }
+    }, [channelVisible, chat, sending])
 
     const jumpToRequest = useCallback(
         (requestId: number, destination: "rest" | "logs") => {
@@ -1441,7 +1492,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 selectInspectorTab(destination)
                 return
             }
-            if (narrowViewportRef.current) setMobilePane("inspector")
+            if (singlePaneRef.current) {
+                mobilePaneRef.current = "inspector"
+                setMobilePane("inspector")
+            }
             selectRightTab(destination)
         },
         [selectInspectorTab, selectRightTab],
@@ -1457,7 +1511,10 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
             selectInspectorTab("logs")
             return
         }
-        if (narrowViewportRef.current) setMobilePane("inspector")
+        if (singlePaneRef.current) {
+            mobilePaneRef.current = "inspector"
+            setMobilePane("inspector")
+        }
         selectRightTab("logs")
     }, [selectInspectorTab, selectRightTab])
 
@@ -1479,6 +1536,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
     const clearChat = useCallback(() => {
         setTryCascadeSeq(null)
+        chatScrollTopRef.current = null
         setChat([])
         setLatestBotReplyId(null)
         chatInputRef.current?.focus()
@@ -1489,13 +1547,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
     }, [])
 
     const onTabKeyDown = (event: { key: string; preventDefault(): void }, current: RightTab) => {
-        const visibleTabs: readonly RightTab[] = wideTriPane
-            ? inspectorTabs
-            : narrowViewport
-              ? mobilePane === "inspector"
-                  ? inspectorTabs
-                  : channelOnlyTabs
-              : rightTabs
+        const visibleTabs: readonly RightTab[] = wideTriPane || singlePane ? inspectorTabs : rightTabs
         if (visibleTabs.length <= 1) return
         const index = visibleTabs.indexOf(current)
         if (index < 0) return
@@ -1819,6 +1871,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setInspectorFilterFloor({ sdkLogs: 0, consoleId: 0 })
         setFocusRequest(null)
         scrolledFocusSeqRef.current = 0
+        chatScrollTopRef.current = null
         inspectorScrollRef.current = { logs: 0, rest: 0, gateway: 0 }
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
@@ -2083,11 +2136,34 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 ? "Too Large to share in URL"
                 : "Share playground URL"
 
-    const selectWidePanePref = useCallback(
-        (next: "2" | "3") => {
-            if (next === widePanePref) return
+    const selectPanePref = useCallback(
+        (next: PanePref) => {
+            const prevEffective: 1 | 2 | 3 =
+                narrowViewportRef.current || panePrefRef.current === "1"
+                    ? 1
+                    : wideViewportRef.current && panePrefRef.current === "3"
+                      ? 3
+                      : 2
+            const nextEffective: 1 | 2 | 3 =
+                narrowViewportRef.current || next === "1"
+                    ? 1
+                    : wideViewportRef.current && next === "3"
+                      ? 3
+                      : 2
+            if (next === panePrefRef.current && nextEffective === prevEffective) return
+            panePrefRef.current = next
+            setPanePref(next)
+            try {
+                window.localStorage.setItem(layoutStorageKey, next)
+            } catch {
+                // Ignore blocked storage
+            }
+            if (nextEffective === prevEffective) return
+
             dragCleanupRef.current?.()
             dragCleanupRef.current = null
+            setResizingHandle(null)
+
             const currentTel = telemetryRef.current
             setMinAnimateInspector({
                 sdkLogs: currentTel.logs.length,
@@ -2095,23 +2171,48 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 restIndex: (currentTel.requests.at(-1)?.index ?? 0) + 1,
                 gwIndex: (currentTel.gateway.at(-1)?.index ?? 0) + 1,
             })
-            widePanePrefRef.current = next
-            setWidePanePref(next)
-            setResizingHandle(null)
-            if (next === "2" && rightTabRef.current !== "channel") {
+
+            const wasChannelVisible =
+                prevEffective === 3 ||
+                (rightTabRef.current === "channel" && (prevEffective === 2 || mobilePaneRef.current === "channel"))
+            const nextMobilePane =
+                nextEffective === 1
+                    ? reconcileMobilePane(mobilePaneRef.current, rightTabRef.current)
+                    : mobilePaneRef.current
+            const nextChannelVisible =
+                nextEffective === 3 ||
+                (rightTabRef.current === "channel" && (nextEffective === 2 || nextMobilePane === "channel"))
+            if (wasChannelVisible && !nextChannelVisible) {
                 setTryCascadeSeq(null)
             }
-            if (next === "3" && inspectorTabRef.current === "logs") {
-                setUnseenLogErrors(0)
+
+            singlePaneRef.current = nextEffective === 1
+            wideTriPaneRef.current = nextEffective === 3
+
+            if (nextEffective === 1) {
+                mobilePaneRef.current = nextMobilePane
+                setMobilePane(nextMobilePane)
+                setMobileUnread((current) =>
+                    current.channel || current.inspector ? { channel: false, inspector: false } : current,
+                )
+                if (nextMobilePane === "inspector" && rightTabRef.current === "logs") {
+                    setUnseenLogErrors(0)
+                }
+            } else {
+                setMobileUnread((current) =>
+                    current.channel || current.inspector ? { channel: false, inspector: false } : current,
+                )
+                if (
+                    (nextEffective === 3 && inspectorTabRef.current === "logs") ||
+                    (nextEffective === 2 && rightTabRef.current === "logs")
+                ) {
+                    setUnseenLogErrors(0)
+                }
             }
-            try {
-                window.localStorage.setItem(layoutStorageKey, next)
-            } catch {
-                // Ignore blocked storage
-            }
-            announceStatus(next === "3" ? "Switched to 3-pane layout" : "Switched to 2-pane layout")
+
+            announceStatus(`Switched to ${nextEffective}-pane layout`)
         },
-        [announceStatus, widePanePref],
+        [announceStatus],
     )
 
     const splitStyle = {
@@ -2220,8 +2321,20 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         </div>
     )
 
+    const showChannelHeading = wideTriPane || (singlePane && rightTab === "channel")
+    const channelHasTab = !wideTriPane && !singlePane
+
+    const inspectorMountKey = wideTriPane
+        ? "tri"
+        : singlePane
+          ? mobilePane === "inspector"
+              ? "single-open"
+              : "single-closed"
+          : "dual"
+
     const inspectorPanels = (
         <PlaygroundInspector
+            key={inspectorMountKey}
             baseId={baseId}
             rightTab={activeInspectorView}
             still={still}
@@ -2265,7 +2378,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     <span className="hi">Fluxerly</span> SDK Sandbox
                 </h1>
                 <div className="pg-channel-bar">
-                    {wideViewport && (
+                    {!narrowViewport && (
                         <div
                             className="pg-channel-switch pg-layout-switch"
                             role="group"
@@ -2273,22 +2386,33 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         >
                             <button
                                 type="button"
-                                className="pg-channel-btn"
-                                data-active={widePanePref === "2" ? "" : undefined}
-                                aria-pressed={widePanePref === "2"}
-                                onClick={() => selectWidePanePref("2")}
+                                className="pg-channel-btn pg-layout-btn"
+                                data-active={effectivePanes === 1 ? "" : undefined}
+                                aria-pressed={effectivePanes === 1}
+                                onClick={() => selectPanePref("1")}
                             >
-                                2 Panes
+                                1 Pane
                             </button>
                             <button
                                 type="button"
-                                className="pg-channel-btn"
-                                data-active={widePanePref === "3" ? "" : undefined}
-                                aria-pressed={widePanePref === "3"}
-                                onClick={() => selectWidePanePref("3")}
+                                className="pg-channel-btn pg-layout-btn"
+                                data-active={effectivePanes === 2 ? "" : undefined}
+                                aria-pressed={effectivePanes === 2}
+                                onClick={() => selectPanePref("2")}
                             >
-                                3 Panes
+                                2 Panes
                             </button>
+                            {wideViewport && (
+                                <button
+                                    type="button"
+                                    className="pg-channel-btn pg-layout-btn"
+                                    data-active={effectivePanes === 3 ? "" : undefined}
+                                    aria-pressed={effectivePanes === 3}
+                                    onClick={() => selectPanePref("3")}
+                                >
+                                    3 Panes
+                                </button>
+                            )}
                         </div>
                     )}
                     {(sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)) && (
@@ -2367,7 +2491,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                 </div>
             </header>
 
-            <div className="pg-workbench">
+            <div className="pg-workbench" data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}>
                 <div className="pg-toolbar">
                     <div className="pg-presets-group">
                         <span className="pg-presets-label" aria-hidden="true">
@@ -2474,7 +2598,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     )}
                 </div>
 
-                <div className="pg-mobile-switcher" role="group" aria-label="Mobile Workspace Panes">
+                <div className="pg-mobile-switcher" role="group" aria-label="Workspace Panes">
                     <button
                         type="button"
                         className="pg-mobile-seg"
@@ -2516,7 +2640,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     ref={splitRef}
                     className="pg-split"
                     style={splitStyle}
-                    data-layout={wideTriPane ? "tri" : undefined}
+                    data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}
                     data-mobile-pane={mobilePane}
                     data-resizing={resizingHandle ?? undefined}
                 >
@@ -2759,20 +2883,22 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                     )}
                 </section>
 
-                <div
-                    className="pg-split-handle pg-split-handle-editor"
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-controls={`${baseId}-pane-editor ${baseId}-pane-channel`}
-                    aria-label={wideTriPane ? "Resize Code Editor and Channel Panes" : "Resize Editor and Output Panes"}
-                    aria-valuemin={wideTriPane ? minTriPanePct : minSplitPct}
-                    aria-valuemax={wideTriPane ? maxWideSplitPct : maxSplitPct}
-                    aria-valuenow={Math.round(wideTriPane ? wideSplitPct : splitPct)}
-                    tabIndex={0}
-                    onPointerDown={onSplitPointerDown}
-                    onDoubleClick={resetEditorSplit}
-                    onKeyDown={onSplitKeyDown}
-                />
+                {!singlePane && (
+                    <div
+                        className="pg-split-handle pg-split-handle-editor"
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-controls={`${baseId}-pane-editor ${baseId}-pane-channel`}
+                        aria-label={wideTriPane ? "Resize Code Editor and Channel Panes" : "Resize Editor and Output Panes"}
+                        aria-valuemin={wideTriPane ? minTriPanePct : minSplitPct}
+                        aria-valuemax={wideTriPane ? maxWideSplitPct : maxSplitPct}
+                        aria-valuenow={Math.round(wideTriPane ? wideSplitPct : splitPct)}
+                        tabIndex={0}
+                        onPointerDown={onSplitPointerDown}
+                        onDoubleClick={resetEditorSplit}
+                        onKeyDown={onSplitKeyDown}
+                    />
+                )}
 
                 <section
                     id={`${baseId}-pane-channel`}
@@ -2793,7 +2919,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                         />
                     )}
                     <header className="pg-pane-head pg-right-head" data-tri={wideTriPane ? "true" : undefined}>
-                        {wideTriPane ? (
+                        {showChannelHeading ? (
                             <div className="pg-channel-heading">
                                 <span className="pg-channel-hash" aria-hidden="true">
                                     #
@@ -2801,26 +2927,32 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 <span className="pg-channel-name">Channel</span>
                             </div>
                         ) : (
-                            <div className="pg-view-tabs" role="tablist" aria-label="Playground Output Views">
-                                <button
-                                    ref={(node) => {
-                                        tabRefs.current.channel = node
-                                    }}
-                                    type="button"
-                                    role="tab"
-                                    id={`${baseId}-tab-channel`}
-                                    aria-controls={`${baseId}-panel-channel`}
-                                    className="pg-vtab pg-vtab-channel"
-                                    aria-selected={rightTab === "channel"}
-                                    tabIndex={rightTab === "channel" ? 0 : -1}
-                                    onClick={() => selectRightTab("channel")}
-                                    onKeyDown={(event) => onTabKeyDown(event, "channel")}
-                                >
-                                    <span className="pg-hash" aria-hidden="true">
-                                        #
-                                    </span>
-                                    Channel
-                                </button>
+                            <div
+                                className="pg-view-tabs"
+                                role="tablist"
+                                aria-label={singlePane ? "Live Inspector Views" : "Playground Output Views"}
+                            >
+                                {channelHasTab && (
+                                    <button
+                                        ref={(node) => {
+                                            tabRefs.current.channel = node
+                                        }}
+                                        type="button"
+                                        role="tab"
+                                        id={`${baseId}-tab-channel`}
+                                        aria-controls={`${baseId}-panel-channel`}
+                                        className="pg-vtab pg-vtab-channel"
+                                        aria-selected={rightTab === "channel"}
+                                        tabIndex={rightTab === "channel" ? 0 : -1}
+                                        onClick={() => selectRightTab("channel")}
+                                        onKeyDown={(event) => onTabKeyDown(event, "channel")}
+                                    >
+                                        <span className="pg-hash" aria-hidden="true">
+                                            #
+                                        </span>
+                                        Channel
+                                    </button>
+                                )}
                                 {renderInspectorTabButtons(rightTab, selectRightTab)}
                             </div>
                         )}
@@ -2939,9 +3071,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
 
                     <div
                         className="pg-channel-view"
-                        role={wideTriPane ? undefined : "tabpanel"}
+                        role={channelHasTab ? "tabpanel" : undefined}
                         id={`${baseId}-panel-channel`}
-                        aria-labelledby={wideTriPane ? undefined : `${baseId}-tab-channel`}
+                        aria-labelledby={channelHasTab ? `${baseId}-tab-channel` : undefined}
                         hidden={!wideTriPane && rightTab !== "channel"}
                     >
                         <div
@@ -2951,6 +3083,9 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                             aria-label="Simulated Channel Messages"
                             tabIndex={0}
                             aria-live="polite"
+                            onScroll={(event) => {
+                                if (channelVisible) chatScrollTopRef.current = event.currentTarget.scrollTop
+                            }}
                         >
                             <PlaygroundChatList
                                 chat={chat}
@@ -2958,6 +3093,7 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
                                 interactive={interactive}
                                 running={running}
                                 still={still}
+                                singlePane={singlePane}
                                 bootState={bootState}
                                 bootError={bootError}
                                 runError={runError}

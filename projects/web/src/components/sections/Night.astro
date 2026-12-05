@@ -14,14 +14,18 @@ const { stops } = Astro.props
 // Signature Fluxerly faceted crystal bubbles rising slowly in the free outer ocean margins on wide screens,
 // reusing #crystal-cyan / #crystal-violet / #crystal-gold from FooterSeaFloor's <CrystalDefs />
 const oceanBubbles = [
-    { side: "left", at: 2.2, size: 22, rise: 34, wait: -7, sway: 16, turn: 64, tone: "cyan" },
-    { side: "left", at: 5.4, size: 15, rise: 28, wait: -19, sway: -14, turn: -58, tone: "violet" },
-    { side: "left", at: 3.6, size: 26, rise: 40, wait: -29, sway: 18, turn: 76, tone: "gold" },
-    { side: "left", at: 6.4, size: 13, rise: 25, wait: -13, sway: -12, turn: -48, tone: "cyan" },
-    { side: "right", at: 6.0, size: 24, rise: 37, wait: -11, sway: -16, turn: -70, tone: "cyan" },
-    { side: "right", at: 8.6, size: 16, rise: 30, wait: -24, sway: 14, turn: 54, tone: "violet" },
-    { side: "right", at: 5.2, size: 19, rise: 33, wait: -4, sway: -13, turn: -62, tone: "gold" },
-    { side: "right", at: 7.4, size: 14, rise: 26, wait: -17, sway: 15, turn: 46, tone: "cyan" },
+    { side: "left", at: 1.5, size: 24, rise: 35, wait: -4, sway: 16, turn: 64, tone: "cyan" },
+    { side: "left", at: 4.8, size: 16, rise: 28, wait: -15, sway: -14, turn: -58, tone: "violet" },
+    { side: "left", at: 2.9, size: 28, rise: 41, wait: -25, sway: 18, turn: 76, tone: "gold" },
+    { side: "left", at: 6.2, size: 14, rise: 25, wait: -9, sway: -12, turn: -48, tone: "cyan" },
+    { side: "left", at: 3.9, size: 20, rise: 32, wait: -32, sway: 15, turn: 62, tone: "cyan" },
+    { side: "left", at: 5.7, size: 17, rise: 30, wait: -21, sway: -15, turn: -54, tone: "gold" },
+    { side: "right", at: 5.4, size: 25, rise: 37, wait: -6, sway: -16, turn: -70, tone: "cyan" },
+    { side: "right", at: 8.4, size: 17, rise: 30, wait: -19, sway: 14, turn: 54, tone: "violet" },
+    { side: "right", at: 4.7, size: 21, rise: 34, wait: -28, sway: -13, turn: -62, tone: "gold" },
+    { side: "right", at: 7.2, size: 14, rise: 26, wait: -12, sway: 15, turn: 46, tone: "cyan" },
+    { side: "right", at: 6.3, size: 27, rise: 40, wait: -34, sway: -17, turn: -68, tone: "violet" },
+    { side: "right", at: 8.8, size: 16, rise: 29, wait: -2, sway: 13, turn: 52, tone: "cyan" },
 ] as const
 
 // Six whisper-soft suspended underwater plankton specks (pure radial-gradient, zero box-shadow)
@@ -126,6 +130,7 @@ const oceanPlankton = [
     const night = document.querySelector<HTMLElement>("[data-night]")
     if (night) {
         const isStill = () => getExperience() === "still"
+        const isHeroGliding = () => Boolean(document.documentElement.dataset.heroGliding)
         // Content rises into view once, the first time the visitor sees it
         const riseItems = Array.from(night.querySelectorAll<HTMLElement>("[data-rise]"))
         const seen = new IntersectionObserver(
@@ -176,11 +181,20 @@ const oceanPlankton = [
         subscribeExperience(update)
         night.classList.add("js")
 
-        // Pause the underwater rays and margin bubbles while Night is off screen (-2px bottom margin keeps them paused at scrollY = 0 on Hero)
+        // Pause the underwater plankton and margin bubbles while Night is off screen or during a Hero glide
         const oceanWater = night.querySelector<HTMLElement>("[data-ocean-water]")
+        let oceanIntersecting = false
+        const syncOceanWater = () => {
+            if (!oceanWater) return
+            const on = oceanIntersecting && !isHeroGliding()
+            if (oceanWater.hasAttribute("data-on") !== on) oceanWater.toggleAttribute("data-on", on)
+        }
         if (oceanWater) {
             new IntersectionObserver(
-                ([entry]) => oceanWater.toggleAttribute("data-on", Boolean(entry?.isIntersecting)),
+                ([entry]) => {
+                    oceanIntersecting = Boolean(entry?.isIntersecting)
+                    syncOceanWater()
+                },
                 { rootMargin: "-2px 0px" },
             ).observe(night)
         }
@@ -424,25 +438,29 @@ const oceanPlankton = [
                 lowest = Math.max(lowest, tableY[i])
                 tableReach[i] = lowest
             }
-            // A far body drifts past the page as it scrolls, so one the line could meet at any point of that drift stays out
-            for (const body of night.querySelectorAll<HTMLElement>(".far")) {
-                body.removeAttribute("data-clear")
+            // A far body drifts past the page as it scrolls, so one the line could meet at any point of that drift stays out.
+            // Batch DOM attribute writes before/after reads so checking all far bodies triggers at most one layout pass
+            const farBodies = Array.from(night.querySelectorAll<HTMLElement>(".far"))
+            for (const body of farBodies) body.removeAttribute("data-clear")
+            const clearedBodies: HTMLElement[] = []
+            const drift = viewport * 0.3
+            for (const body of farBodies) {
                 const rect = body.getBoundingClientRect()
                 const holder = body.offsetParent?.getBoundingClientRect()
                 if (!holder) continue
                 const placed = holder.top + window.scrollY - nightTop + body.offsetTop * zoom
-                const drift = viewport * 0.3
                 const left = rect.left - nightLeft - 24
                 const right = rect.right - nightLeft + 24
                 const top = placed - drift
                 const bottom = placed + rect.height + drift
                 for (let i = 0; i < tableCount; i++) {
                     if (tableX[i] >= left && tableX[i] <= right && tableY[i] >= top && tableY[i] <= bottom) {
-                        body.setAttribute("data-clear", "")
+                        clearedBodies.push(body)
                         break
                     }
                 }
             }
+            for (const body of clearedBodies) body.setAttribute("data-clear", "")
             threadShown = reveal ? reveal.getClientRects().length > 0 : false
             collectPanels()
             measurePanels()
@@ -583,7 +601,9 @@ const oceanPlankton = [
         let logShown: boolean | null = null
         let currentStop: string | null = null
         let ticking = false
+        const pendingSweeps = new Set<HTMLElement>()
         const clearLightSweeps = () => {
+            pendingSweeps.clear()
             for (const section of sections) section.removeAttribute("data-light-sweep")
         }
         for (const section of sections) {
@@ -612,13 +632,18 @@ const oceanPlankton = [
                 const section = sections[index]
                 section?.toggleAttribute("data-reached", on)
                 if (section) {
-                    if (on && allowSweep && !still) section.setAttribute("data-light-sweep", "")
-                    else if (!on) section.removeAttribute("data-light-sweep")
+                    if (on && allowSweep && !still) {
+                        if (isHeroGliding()) pendingSweeps.add(section)
+                        else section.setAttribute("data-light-sweep", "")
+                    } else if (!on) {
+                        pendingSweeps.delete(section)
+                        section.removeAttribute("data-light-sweep")
+                    }
                 }
             })
 
-            // The course log appears once the hero is gone, and marks the section in view
-            const below = scrollY > nightTop - viewport * 0.5
+            // The course log appears once the hero is gone, hides immediately on upward resurface, and marks the section in view
+            const below = scrollY > nightTop - viewport * 0.5 && document.documentElement.dataset.heroGliding !== "up"
             if (below !== logShown) {
                 logShown = below
                 log?.toggleAttribute("data-visible", below)
@@ -640,6 +665,7 @@ const oceanPlankton = [
                 }
             }
             runBeads()
+            if (nearCount > 0 && drawnLength > 0) wakeSignal()
             // The page moves under a resting pointer, so what the reader's light touches changes
             if (torchOn) wakeLight()
         }
@@ -685,7 +711,7 @@ const oceanPlankton = [
         }
         const torchStep = () => {
             torchFrame = 0
-            if (!torch) return
+            if (!torch || isHeroGliding()) return
             if (torchOn) {
                 torchNow = { x: torchNow.x + (torchTarget.x - torchNow.x) * 0.12, y: torchNow.y + (torchTarget.y - torchNow.y) * 0.12 }
                 torch.style.transform = `translate3d(${torchNow.x.toFixed(1)}px, ${torchNow.y.toFixed(1)}px, 0)`
@@ -714,7 +740,7 @@ const oceanPlankton = [
                     torchNow = torchTarget
                     night.toggleAttribute("data-torch-on", true)
                 }
-                if (!torchFrame) torchFrame = requestAnimationFrame(torchStep)
+                if (!torchFrame && !isHeroGliding()) torchFrame = requestAnimationFrame(torchStep)
             },
             { passive: true },
         )
@@ -722,7 +748,7 @@ const oceanPlankton = [
             torchOn = false
             camTarget = { x: 0, y: 0 }
             night.toggleAttribute("data-torch-on", false)
-            if (!torchFrame) torchFrame = requestAnimationFrame(torchStep)
+            if (!torchFrame && !isHeroGliding()) torchFrame = requestAnimationFrame(torchStep)
         })
 
         // Panels catch the signal: a bead passing a glass panel lights the panel's edge nearest it in the
@@ -887,6 +913,10 @@ const oceanPlankton = [
 
         const signalStep = (now: number) => {
             signalFrame = 0
+            if (isHeroGliding()) {
+                lastSignalTime = 0
+                return
+            }
             const dt = lastSignalTime > 0 ? Math.min(0.1, (now - lastSignalTime) / 1000) : 0
             lastSignalTime = now
             const clock = document.timeline.currentTime
@@ -993,12 +1023,12 @@ const oceanPlankton = [
                     }
                 }
             }
-            if (glowing || nearCount > 0) signalFrame = requestAnimationFrame(signalStep)
+            if (glowing || (nearCount > 0 && drawnLength > 0)) signalFrame = requestAnimationFrame(signalStep)
             else lastSignalTime = 0
         }
 
         const wakeSignal = () => {
-            if (!signalFrame && built) signalFrame = requestAnimationFrame(signalStep)
+            if (!signalFrame && built && !isHeroGliding()) signalFrame = requestAnimationFrame(signalStep)
         }
 
         // Companions turn a little toward the reader's light, and the glass panels catch it with subtle
@@ -1018,7 +1048,7 @@ const oceanPlankton = [
         }
         const lightStep = () => {
             lightFrame = 0
-            if (!built) return false
+            if (!built || isHeroGliding()) return false
             const still = night.hasAttribute("data-still")
             const scrollY = scrollTop
             const lx = nightLeft + torchNow.x * zoom
@@ -1118,13 +1148,16 @@ const oceanPlankton = [
             return tiltMoving
         }
         const wakeLight = () => {
-            if (!lightFrame) lightFrame = requestAnimationFrame(() => {
-                if (lightStep() && !torchFrame) torchFrame = requestAnimationFrame(torchStep)
-            })
+            if (!lightFrame && !isHeroGliding()) {
+                lightFrame = requestAnimationFrame(() => {
+                    if (lightStep() && !torchFrame) torchFrame = requestAnimationFrame(torchStep)
+                })
+            }
         }
 
         let settle = 0
         let deferredTimer = 0
+        let pendingRebuild = false
         const ensureBuilt = () => {
             if (deferredTimer) {
                 window.clearTimeout(deferredTimer)
@@ -1135,7 +1168,13 @@ const oceanPlankton = [
         const scheduleRebuild = (delay = 120) => {
             if (!built) return
             window.clearTimeout(settle)
-            settle = window.setTimeout(build, delay)
+            settle = window.setTimeout(() => {
+                if (isHeroGliding()) {
+                    pendingRebuild = true
+                    return
+                }
+                build()
+            }, delay)
         }
 
         const onScroll = () => {
@@ -1148,7 +1187,53 @@ const oceanPlankton = [
             ticking = true
             requestAnimationFrame(() => reach())
         }
+        const onHeroGlide = () => {
+            scrollTop = window.scrollY
+            const gliding = isHeroGliding()
+            syncOceanWater()
+            if (gliding) {
+                if (signalFrame) {
+                    cancelAnimationFrame(signalFrame)
+                    signalFrame = 0
+                    lastSignalTime = 0
+                }
+                if (lightFrame) {
+                    cancelAnimationFrame(lightFrame)
+                    lightFrame = 0
+                }
+                if (torchFrame) {
+                    cancelAnimationFrame(torchFrame)
+                    torchFrame = 0
+                }
+                if (document.documentElement.dataset.heroGliding === "up") {
+                    clearLightSweeps()
+                }
+                if (built) reach()
+                return
+            }
+            // Glide ended: apply any deferred rebuild, wake ocean water, heading sweep and panel signal rim
+            if (pendingRebuild) {
+                pendingRebuild = false
+                build()
+            } else if (!built) {
+                ensureBuilt()
+            } else {
+                reach()
+            }
+            if (pendingSweeps.size > 0 && !night.hasAttribute("data-still")) {
+                for (const section of pendingSweeps) {
+                    if (section.hasAttribute("data-reached")) section.setAttribute("data-light-sweep", "")
+                }
+                pendingSweeps.clear()
+            }
+            if (nearCount > 0 && drawnLength > 0) wakeSignal()
+            if (torchOn) {
+                wakeLight()
+                if (!torchFrame) torchFrame = requestAnimationFrame(torchStep)
+            }
+        }
         window.addEventListener("scroll", onScroll, { passive: true })
+        window.addEventListener("fluxerly:hero-glide", onHeroGlide)
         // After the first build, redraw once the size has settled, because an FAQ answer gliding open
         // resizes the page on every frame for 360 ms, and the line is costly to lay out
         let sized = false
@@ -1243,7 +1328,7 @@ const oceanPlankton = [
         // Below-the-fold layout and SVG bead setup cost ~160 ms on load. Defer it until the hero's live
         // sky has mounted, the visitor scrolls, or a fallback timer fires so the hero starts unblocked
         const heroEl = document.querySelector<HTMLElement>("[data-hero]")
-        const nearFold = isStill() || window.scrollY > 0 || location.hash.length > 1 || !heroEl || heroEl.dataset.scene === "live" || night.getBoundingClientRect().top < window.innerHeight + 120
+        const nearFold = isStill() || window.scrollY > 0 || location.hash.length > 1 || !heroEl || heroEl.dataset.scene === "live" || night.getBoundingClientRect().top < window.innerHeight - 2
         if (nearFold) {
             build()
         } else {
@@ -1418,7 +1503,7 @@ const oceanPlankton = [
     }
 
     .ocean-bubble[data-bubble="gold"] {
-        --bubble-light: 0.72;
+        --bubble-light: 0.78;
     }
 
     .ocean-bubble svg {
@@ -1433,13 +1518,13 @@ const oceanPlankton = [
             transform: translate3d(0, 0, 0) rotate(0deg) scale(0.76);
         }
         12% {
-            opacity: var(--bubble-light, 0.44);
+            opacity: var(--bubble-light, 0.52);
         }
         50% {
             transform: translate3d(var(--sway), calc(-56vh / var(--page-zoom, 1)), 0) rotate(calc(var(--turn) * 0.5)) scale(1);
         }
         86% {
-            opacity: var(--bubble-light, 0.44);
+            opacity: var(--bubble-light, 0.52);
         }
         100% {
             opacity: 0;
@@ -1543,11 +1628,11 @@ const oceanPlankton = [
         opacity: 0;
         pointer-events: none;
         transition: opacity 600ms ease;
-        will-change: transform;
     }
 
     .night[data-torch-on] .torch {
         opacity: 1;
+        will-change: transform;
     }
 
     /* Glass catches the signal: a bead passing near lights the panel's edge nearest it in the section's voice,

@@ -38,6 +38,9 @@ export function createCap(conductor: HTMLElement): Cap {
     seat.style.willChange = ""
     box.append(fan, fold, seat)
     let released = false
+    let lastWhole = ""
+    let lastFan = ""
+    let lastFold = ""
 
     const transform = (part: FaceState["cap"]["whole"]) => `scale(${part.scaleX.toFixed(5)}, ${part.scaleY.toFixed(5)}) rotate(${part.turn.toFixed(5)}rad)`
 
@@ -49,9 +52,21 @@ export function createCap(conductor: HTMLElement): Cap {
             conductor.append(box)
         },
         render({ whole, fan: fanState, fold: foldState }) {
-            box.style.transform = transform(whole)
-            fan.style.transform = transform(fanState)
-            fold.style.transform = transform(foldState)
+            const nextWhole = transform(whole)
+            if (nextWhole !== lastWhole) {
+                lastWhole = nextWhole
+                box.style.transform = nextWhole
+            }
+            const nextFan = transform(fanState)
+            if (nextFan !== lastFan) {
+                lastFan = nextFan
+                fan.style.transform = nextFan
+            }
+            const nextFold = transform(foldState)
+            if (nextFold !== lastFold) {
+                lastFold = nextFold
+                fold.style.transform = nextFold
+            }
         },
         release() {
             released = true

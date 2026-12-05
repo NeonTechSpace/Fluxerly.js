@@ -93,7 +93,6 @@ export default defineConfig({
                 "react/jsx-runtime",
                 "react/jsx-dev-runtime",
                 "three",
-                "three/examples/jsm/objects/Reflector.js",
                 "@phosphor-icons/react",
             ],
         },
