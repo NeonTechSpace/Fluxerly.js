@@ -35,9 +35,9 @@
         }
     },
     "devDependencies": {
-        "cspell": "10.5.2",
-        "knip": "6.48.0",
+        "cspell": "10.6.0",
+        "knip": "6.49.0",
         "oxlint": "1.95.0",
-        "oxlint-tsgolint": "7.0.2008"
+        "oxlint-tsgolint": "7.0.2009"
     }
 }
