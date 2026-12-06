@@ -1238,11 +1238,15 @@ const oceanPlankton = [
         window.addEventListener("fluxerly:hero-glide", onHeroGlide)
         // After the first build, redraw once the size has settled, because an FAQ answer gliding open
         // resizes the page on every frame for 360 ms, and the line is costly to lay out
+        let sized = false
         const resize = new ResizeObserver(() => {
             if (!built) return
             const widthChanged = Math.abs(night.offsetWidth - lastNightWidth) > 0.5
             const heightChanged = Math.abs(night.offsetHeight - lastNightHeight) > 0.5
-            if (!widthChanged && !heightChanged) return
+            if (!sized) {
+                sized = true
+                if (!widthChanged && !heightChanged) return
+            }
             scheduleRebuild(widthChanged ? 120 : 280)
         })
         resize.observe(night)
