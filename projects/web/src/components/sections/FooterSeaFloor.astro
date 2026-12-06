@@ -2,18 +2,6 @@
 import CrystalDefs from "../CrystalDefs.astro"
 import { faceArt, mascotArt } from "../../lib/art"
 
-// The bubbles rising from the sea floor. Fixed, so the page is the same on every visit. They keep to the right of the page's words,
-// wherever those end
-// Beams of warm light from under the floor behind the conductor. Each sways on its own, as a show's lights do
-const beams = [
-    { from: -46, to: -28, beat: 17, width: 26, tone: "amber" },
-    { from: -24, to: -8, beat: 13, width: 18, tone: "rose" },
-    { from: -14, to: 12, beat: 19, width: 30, tone: "gold" },
-    { from: 6, to: 26, beat: 11, width: 16, tone: "amber" },
-    { from: 22, to: 44, beat: 15, width: 24, tone: "rose" },
-    { from: -38, to: -12, beat: 23, width: 14, tone: "cool" },
-    { from: 14, to: 38, beat: 21, width: 14, tone: "cool" },
-]
 // The conductor at the end of the page is alive as the hero's is, with plain layers rather than the hero's scene, so no page pays
 // for that here. Its parts are the face's own pictures, placed as shares of the trimmed mascot
 const mascotBox = { left: 450, top: 98, width: 1168, height: 1676 }
@@ -39,59 +27,28 @@ const faceSides = [
 const holeOrigin = `transform-origin: ${share(1050 - lens.left, lens.width)} ${share(1466.5 - lens.top, lens.height)}`
 const holeRing = { left: 1050 - 92, top: 1466.5 - 92, width: 184, height: 184 }
 // Where WebGL runs, the hero's own shader draws the glass and its black hole over the plain layers, see src/scene/ending-face.ts.
-// It fades into the dark below as the body does, which ends from 85% to 96% of the conductor's height
-const glassFade = (at: number) => share(at * mascotBox.height - faceArt.slot.top, faceArt.slot.height)
+// It fades into the dark below as the body does, clamped to the glass box so the stop never runs past 100%
+const glassFade = (at: number) => share(Math.min(faceArt.slot.height, Math.max(0, at * mascotBox.height - faceArt.slot.top)), faceArt.slot.height)
 const holeFace = `${placed(faceArt.glass)}; --fade-from: ${glassFade(0.85)}; --fade-to: ${glassFade(0.96)}`
 
-// A beam is a picture of a soft wedge, drawn once. Its point lies under the floor, and its light starts from nothing at the floor
-// and ends in nothing near the top, so no edge shows and the browser has no mask to redraw while the beam turns.
-// Soft edges use perpendicular linear-gradient masks (analytical Gaussian edge falloff) instead of feGaussianBlur
-const beamLight = { amber: ["255,176,96", 0.42], rose: ["255,140,110", 0.34], gold: ["255,208,120", 0.46], cool: ["120,225,255", 0.2] } as const
-const edgeFeatherStops = [
-    [0, 0],
-    [0.15, 0.062],
-    [0.3, 0.189],
-    [0.5, 0.5],
-    [0.7, 0.811],
-    [0.85, 0.938],
-    [1, 1],
-]
-    .map(([at, opacity]) => `<stop offset='${at}' stop-color='#fff' stop-opacity='${opacity}'/>`)
-    .join("")
-const edgeSpan = 5.28
-const beamPicture = (tone: keyof typeof beamLight, spread: number) => {
-    const [color, light] = beamLight[tone]
-    const reach = Math.tan((spread / 2) * (Math.PI / 180)) * 112
-    const stops = [
-        [0, 0],
-        [0.09, 0.14],
-        [0.3, 0.34],
-        [0.56, 0.8],
-        [0.72, 1],
-        [0.85, 0],
-    ]
-        .map(([at, part]) => `<stop offset='${at}' stop-color='rgb(${color})' stop-opacity='${(part! * light).toFixed(3)}'/>`)
-        .join("")
-    const wedge = (id: string, widthShare: number, opacity: number) => {
-        const half = reach * widthShare
-        const length = Math.hypot(100, half)
-        const nx = (100 / length) * edgeSpan
-        const ny = (-half / length) * edgeSpan
-        const f = (value: number) => value.toFixed(2)
-        return {
-            defs: `<linearGradient id='l${id}' gradientUnits='userSpaceOnUse' x1='${f(50 - nx)}' y1='${f(100 - ny)}' x2='${f(50 + nx)}' y2='${f(100 + ny)}'>${edgeFeatherStops}</linearGradient><linearGradient id='r${id}' gradientUnits='userSpaceOnUse' x1='${f(50 + nx)}' y1='${f(100 - ny)}' x2='${f(50 - nx)}' y2='${f(100 + ny)}'>${edgeFeatherStops}</linearGradient><mask id='ml${id}'><rect width='100' height='100' fill='url(#l${id})'/></mask><mask id='mr${id}'><rect width='100' height='100' fill='url(#r${id})'/></mask>`,
-            layer: `<g mask='url(#ml${id})'><rect width='100' height='100' fill='url(#f)' opacity='${opacity}' mask='url(#mr${id})'/></g>`,
-        }
-    }
-    const outer = wedge("1", 1, 0.5)
-    const inner = wedge("2", 0.5, 0.6)
-    return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'><defs><linearGradient id='f' x1='0' x2='0' y1='0' y2='1'>${stops}</linearGradient>${outer.defs}${inner.defs}</defs>${outer.layer}${inner.layer}</svg>`)}")`
-}
-
+// The bubbles rising from the sea floor. Fixed, so the page is the same on every visit. Wide screens keep rising columns
+// to the right of the left-aligned Install section, while stacked screens and Still mode flank the centered conductor cleanly
 const tones = ["cyan", "violet", "cyan", "gold", "violet", "cyan"] as const
-const columns = [72, 47, 88, 58, 51, 84, 46, 54, 91, 49, 62, 78, 86, 52]
+const columns = [72, 58, 88, 63, 79, 84, 56, 68, 91, 61, 75, 86, 66, 82]
+const stackColumns = [16, 82, 27, 71, 10, 89, 21, 76, 13, 85, 31, 67, 19, 79]
+const stillRest = [
+    { x: 9, y: 12 },
+    { x: 78, y: 19 },
+    { x: 20, y: 25 },
+    { x: 68, y: 10 },
+    { x: 86, y: 10 },
+    { x: 22, y: 8 },
+] as const
 const bubbles = columns.map((x, index) => ({
     x,
+    stackX: stackColumns[index] ?? x,
+    restX: stillRest[index]?.x ?? x,
+    restY: stillRest[index]?.y ?? 10,
     size: 14 + ((index * 37) % 34),
     rise: 15 + ((index * 53) % 16),
     wait: -((index * 41) % 29),
@@ -105,14 +62,14 @@ const bubbles = columns.map((x, index) => ({
     <!-- The bottom of the ocean: a light from below that nobody has reached, and crystal bubbles rising out of it, up through
          the space the reader has come down. They keep to the columns the page leaves free -->
     <div class="beams" aria-hidden="true" data-abyss>
-        {beams.map((beam) => <div class:list={["beam", beam.tone]} style={`--from: ${beam.from}deg; --to: ${beam.to}deg; --beat: ${beam.beat}s; background-image: ${beamPicture(beam.tone as keyof typeof beamLight, beam.width)}`}></div>)}
+        <canvas class="beams-canvas" data-sea-beams></canvas>
     </div>
     <div class="abyss" aria-hidden="true" data-abyss>
         <CrystalDefs />
         <div class="floor-light"></div>
         {
             bubbles.map((bubble) => (
-                <span class="bubble" data-bubble={bubble.tone} style={`--x: ${bubble.x}%; --size: ${bubble.size}px; --rise-for: ${bubble.rise}s; --wait: ${bubble.wait}s; --sway: ${bubble.sway}px; --turn: ${bubble.turn}deg`}>
+                <span class="bubble" data-bubble={bubble.tone} style={`--x: ${bubble.x}%; --x-stack: ${bubble.stackX}%; --rest-x: ${bubble.restX}%; --rest-y: ${bubble.restY}%; --size: ${bubble.size}px; --rise-for: ${bubble.rise}s; --wait: ${bubble.wait}s; --sway: ${bubble.sway}px; --turn: ${bubble.turn}deg`}>
                     <svg viewBox="0 0 40 40" focusable="false">
                         <use href={`#crystal-${bubble.tone}`} />
                     </svg>
@@ -264,9 +221,274 @@ const bubbles = columns.map((x, index) => ({
         })
     }
 
+    // Beams of warm light from under the floor, drawn on one small 2D canvas instead of seven masked DOM layers.
+    // The vertical fade at the top and floor is composited inside the canvas, so the container carries no CSS mask
+    const beamsCanvas = document.querySelector<HTMLCanvasElement>("[data-sea-beams]")
+    const beamsEl = beamsCanvas?.parentElement ?? null
+    let setBeamsOn: ((on: boolean) => void) | null = null
+    if (beamsCanvas && beamsEl) {
+        const ctx = beamsCanvas.getContext("2d")
+        if (ctx) {
+            const beamDefs = [
+                { from: -46, to: -28, beat: 17, width: 26, tone: "amber" },
+                { from: -24, to: -8, beat: 13, width: 18, tone: "rose" },
+                { from: -14, to: 12, beat: 19, width: 30, tone: "gold" },
+                { from: 6, to: 26, beat: 11, width: 16, tone: "amber" },
+                { from: 22, to: 44, beat: 15, width: 24, tone: "rose" },
+                { from: -38, to: -12, beat: 23, width: 14, tone: "cool" },
+                { from: 14, to: 38, beat: 21, width: 14, tone: "cool" },
+            ] as const
+            const beamPalette = {
+                amber: { rgb: [255, 176, 96], light: 0.42 },
+                rose: { rgb: [255, 140, 110], light: 0.34 },
+                gold: { rgb: [255, 208, 120], light: 0.46 },
+                cool: { rgb: [120, 225, 255], light: 0.2 },
+            } as const
+            const edgeSpan = 5.28
+            const edgeStops: readonly [number, number][] = [
+                [0, 0],
+                [0.15, 0.062],
+                [0.3, 0.189],
+                [0.5, 0.5],
+                [0.7, 0.811],
+                [0.85, 0.938],
+                [1, 1],
+            ]
+            const verticalStops: readonly [number, number][] = [
+                [0, 0],
+                [9, 0.14],
+                [30, 0.34],
+                [56, 0.8],
+                [72, 1],
+                [85, 0],
+                [100, 0],
+            ]
+            const sampleStops = (stops: readonly [number, number][], x: number) => {
+                if (x <= stops[0]![0]) return stops[0]![1]
+                for (let i = 1; i < stops.length; i++) {
+                    const [x1, y1] = stops[i]!
+                    if (x <= x1) {
+                        const [x0, y0] = stops[i - 1]!
+                        return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0)
+                    }
+                }
+                return stops[stops.length - 1]![1]
+            }
+            const spriteW = 160
+            const spriteH = 180
+            const makeBeamSprite = (tone: keyof typeof beamPalette, spread: number) => {
+                const offscreen = document.createElement("canvas")
+                offscreen.width = spriteW
+                offscreen.height = spriteH
+                const sctx = offscreen.getContext("2d")
+                if (!sctx) return offscreen
+                const { rgb, light } = beamPalette[tone]
+                const reach = Math.tan((spread / 2) * (Math.PI / 180)) * 112
+                const outerLen = Math.hypot(100, reach)
+                const outerNx = 100 / outerLen / edgeSpan
+                const outerNy = -reach / outerLen / edgeSpan
+                const innerHalf = reach * 0.5
+                const innerLen = Math.hypot(100, innerHalf)
+                const innerNx = 100 / innerLen / edgeSpan
+                const innerNy = -innerHalf / innerLen / edgeSpan
+                const image = sctx.createImageData(spriteW, spriteH)
+                const data = image.data
+                for (let py = 0; py < spriteH; py++) {
+                    const vy = ((py + 0.5) / spriteH) * 100
+                    const vAlpha = sampleStops(verticalStops, vy) * light
+                    if (vAlpha <= 0) continue
+                    const dy = vy - 100
+                    const outerDy = dy * outerNy
+                    const innerDy = dy * innerNy
+                    const rowOffset = py * spriteW * 4
+                    for (let px = 0; px < spriteW; px++) {
+                        const vx = ((px + 0.5) / spriteW) * 100
+                        const dx = vx - 50
+                        const outerMask =
+                            sampleStops(edgeStops, 0.5 + 0.5 * (dx * outerNx + outerDy)) *
+                            sampleStops(edgeStops, 0.5 + 0.5 * (-dx * outerNx + outerDy))
+                        if (outerMask <= 0) continue
+                        const innerMask =
+                            sampleStops(edgeStops, 0.5 + 0.5 * (dx * innerNx + innerDy)) *
+                            sampleStops(edgeStops, 0.5 + 0.5 * (-dx * innerNx + innerDy))
+                        const a1 = vAlpha * 0.5 * outerMask
+                        const a2 = vAlpha * 0.6 * innerMask
+                        const alpha = a1 + a2 * (1 - a1)
+                        const at = rowOffset + px * 4
+                        data[at] = rgb[0]
+                        data[at + 1] = rgb[1]
+                        data[at + 2] = rgb[2]
+                        data[at + 3] = Math.round(Math.min(1, alpha) * 255)
+                    }
+                }
+                sctx.putImageData(image, 0, 0)
+                return offscreen
+            }
+            let beamSprites: HTMLCanvasElement[] | null = null
+            const ensureBeamSprites = () => {
+                if (beamSprites) return beamSprites
+                const cache = new Map<string, HTMLCanvasElement>()
+                beamSprites = beamDefs.map((beam) => {
+                    const key = `${beam.tone}:${beam.width}`
+                    let sprite = cache.get(key)
+                    if (!sprite) {
+                        sprite = makeBeamSprite(beam.tone, beam.width)
+                        cache.set(key, sprite)
+                    }
+                    return sprite
+                })
+                return beamSprites
+            }
+
+            const maxBeamsWidth = 960
+            const maxBeamsHeight = 560
+            const maxBeamsPixels = 480_000
+            const coarsePointer = window.matchMedia("(any-pointer: coarse)")
+            let cw = 0
+            let ch = 0
+            let maskGradient: CanvasGradient | null = null
+            let painted = false
+            let beamsOn = false
+            let beamsFrame = 0
+            let beamsLast = -1
+            let elapsed = 0
+
+            const easeInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t)
+            const beamPose = (beam: (typeof beamDefs)[number], seconds: number) => {
+                const mid = (beam.from + beam.to) / 2
+                if (seconds === 0) return { angle: mid, opacity: 1 }
+                const period = beam.beat * 2
+                const phase = (((seconds % period) + period) % period) / period
+                if (phase < 0.25) {
+                    const e = easeInOut(phase / 0.25)
+                    return { angle: mid + (beam.from - mid) * e, opacity: 1 - 0.22 * e }
+                }
+                if (phase < 0.75) {
+                    const e = easeInOut((phase - 0.25) / 0.5)
+                    return { angle: beam.from + (beam.to - beam.from) * e, opacity: 0.78 + 0.22 * e }
+                }
+                const e = easeInOut((phase - 0.75) / 0.25)
+                return { angle: beam.to + (mid - beam.to) * e, opacity: 1 }
+            }
+
+            const drawBeams = (seconds: number) => {
+                if (cw <= 0 || ch <= 0 || !maskGradient) return
+                const sprites = ensureBeamSprites()
+                ctx.globalCompositeOperation = "source-over"
+                ctx.globalAlpha = 1
+                ctx.clearRect(0, 0, cw, ch)
+                const beamW = ch * 1.05
+                const beamH = ch * 1.18
+                const pivotX = cw * 0.5
+                const pivotY = ch * 1.18
+                for (let i = 0; i < beamDefs.length; i++) {
+                    const beam = beamDefs[i]!
+                    const { angle, opacity } = beamPose(beam, seconds)
+                    ctx.save()
+                    ctx.translate(pivotX, pivotY)
+                    ctx.rotate((angle * Math.PI) / 180)
+                    ctx.globalAlpha = opacity
+                    ctx.drawImage(sprites[i]!, -beamW * 0.5, -beamH, beamW, beamH)
+                    ctx.restore()
+                }
+                ctx.globalCompositeOperation = "destination-in"
+                ctx.globalAlpha = 1
+                ctx.fillStyle = maskGradient
+                ctx.fillRect(0, 0, cw, ch)
+                ctx.globalCompositeOperation = "source-over"
+                if (!painted) {
+                    painted = true
+                    beamsEl.dataset.painted = ""
+                }
+            }
+
+            const stopBeams = () => {
+                if (!beamsFrame) return
+                cancelAnimationFrame(beamsFrame)
+                beamsFrame = 0
+                beamsLast = -1
+            }
+
+            const tickBeams = (now: number) => {
+                beamsFrame = 0
+                if (beamsLast >= 0) elapsed += Math.min(0.1, (now - beamsLast) / 1000)
+                beamsLast = now
+                drawBeams(elapsed)
+                beamsFrame = requestAnimationFrame(tickBeams)
+            }
+
+            const syncBeams = () => {
+                const animate =
+                    beamsOn && getExperience() !== "still" && !document.hidden && !coarsePointer.matches && cw > 0 && ch > 0
+                if (animate && !beamsFrame) {
+                    beamsLast = -1
+                    beamsFrame = requestAnimationFrame(tickBeams)
+                } else if (!animate && beamsFrame) {
+                    stopBeams()
+                }
+            }
+
+            const resizeBeams = () => {
+                const cssW = beamsEl.clientWidth
+                const cssH = beamsEl.clientHeight
+                if (cssW <= 0 || cssH <= 0) {
+                    cw = 0
+                    ch = 0
+                    stopBeams()
+                    return
+                }
+                const baseScale = Math.min(1, window.devicePixelRatio || 1)
+                const scale = Math.min(
+                    baseScale,
+                    maxBeamsWidth / cssW,
+                    maxBeamsHeight / cssH,
+                    Math.sqrt(maxBeamsPixels / (cssW * cssH)),
+                )
+                const nextW = Math.max(1, Math.round(cssW * scale))
+                const nextH = Math.max(1, Math.round(cssH * scale))
+                if (nextW !== cw || nextH !== ch || !painted) {
+                    cw = nextW
+                    ch = nextH
+                    beamsCanvas.width = cw
+                    beamsCanvas.height = ch
+                    maskGradient = ctx.createLinearGradient(0, ch, 0, 0)
+                    maskGradient.addColorStop(0, "rgba(0, 0, 0, 0)")
+                    maskGradient.addColorStop(0.13, "rgba(0, 0, 0, 1)")
+                    maskGradient.addColorStop(0.74, "rgba(0, 0, 0, 1)")
+                    maskGradient.addColorStop(1, "rgba(0, 0, 0, 0)")
+                    drawBeams(elapsed)
+                }
+                syncBeams()
+            }
+
+            setBeamsOn = (on) => {
+                beamsOn = on
+                if (on && !painted) resizeBeams()
+                else syncBeams()
+            }
+
+            resizeBeams()
+            if (typeof ResizeObserver !== "undefined") {
+                new ResizeObserver(resizeBeams).observe(beamsEl)
+            }
+            window.addEventListener("resize", resizeBeams, { passive: true })
+            window.visualViewport?.addEventListener("resize", resizeBeams)
+            document.addEventListener("visibilitychange", syncBeams)
+            coarsePointer.addEventListener("change", syncBeams)
+            subscribeExperience(syncBeams)
+        }
+    }
+
     // The bubbles, beams and ending animate only while the sea floor is near the screen
     for (const abyss of document.querySelectorAll<HTMLElement>("[data-abyss]")) {
-        new IntersectionObserver(([entry]) => abyss.toggleAttribute("data-on", Boolean(entry?.isIntersecting)), { rootMargin: "200px" }).observe(abyss)
+        new IntersectionObserver(
+            ([entry]) => {
+                const on = Boolean(entry?.isIntersecting)
+                abyss.toggleAttribute("data-on", on)
+                if (abyss === beamsEl) setBeamsOn?.(on)
+            },
+            { rootMargin: "200px" },
+        ).observe(abyss)
     }
 </script>
 
@@ -303,8 +525,8 @@ const bubbles = columns.map((x, index) => ({
         mask-image: linear-gradient(to top, transparent, #000 20%, #000 55%, transparent);
     }
 
-    /* The beams have their own room, which stays tall on a phone, where the bubbles keep to their short band.
-       The fade at the floor keeps a tilted beam from cutting off along the footer rule */
+    /* The beams have their own room, painted onto a single capped 2D canvas with the top and floor fade baked in,
+       so no rotated DOM layers or CSS masks compete for compositor tiles */
     .beams {
         --reach: min(92vh, 860px);
 
@@ -316,35 +538,24 @@ const bubbles = columns.map((x, index) => ({
         height: var(--reach);
         overflow: clip;
         pointer-events: none;
-        mask-image: linear-gradient(to top, transparent, #000 13%, #000 74%, transparent);
     }
 
-    @media (any-pointer: coarse), (max-width: 1279px) {
-        .beams {
-            --reach: min(70vh, 560px);
-        }
+    /* Warm glow fallback before the canvas paints its first frame */
+    .beams:not([data-painted]) {
+        background: radial-gradient(62% 72% at 50% 100%, rgb(255 190 110 / 0.16), rgb(255 150 110 / 0.05) 52%, transparent 78%);
     }
 
-    /* A beam is one picture of a soft wedge, turned about its point, which lies under the floor. Always attached
-       paused at its neutral midpoint rest pose so toggling Motion <-> Still freezes and resumes with zero snap */
-    .beam {
-        position: absolute;
-        left: 50%;
-        bottom: -18%;
-        width: calc(var(--reach) * 1.05);
-        height: 118%;
-        translate: -50% 0;
-        transform: rotate(calc((var(--from) + var(--to)) / 2));
-        transform-origin: 50% 100%;
-        background-size: 100% 100%;
-        animation: beam-sway calc(var(--beat) * 2) ease-in-out infinite paused;
+    .beams-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
     }
 
-    /* A bubble rests low in the light in the Still mode, and rises only while time runs */
+    /* A bubble rests low in the light in the Still mode, flanking the conductor cleanly, and rises only while time runs */
     .bubble {
         position: absolute;
-        bottom: 6%;
-        left: var(--x);
+        bottom: var(--rest-y, 10%);
+        left: var(--rest-x, var(--x));
         width: var(--size);
         height: var(--size);
         opacity: 0.8;
@@ -373,6 +584,7 @@ const bubbles = columns.map((x, index) => ({
 
     :global(html:not([data-still])) .bubble {
         bottom: 0;
+        left: var(--x);
         display: block;
         opacity: 0;
         filter: none;
@@ -385,16 +597,11 @@ const bubbles = columns.map((x, index) => ({
 
     :global(html:not([data-still])) .abyss[data-on] .bubble {
         animation-play-state: running;
-        will-change: transform, opacity;
     }
 
-    :global(html:not([data-still])) .beams[data-on] .beam {
-        animation-play-state: running;
-        will-change: transform, opacity;
-    }
-
-    /* On a narrow screen the bubbles rise as far as the beams do, and the floor's own glow stays low */
+    /* On tablets and coarse pointers the sea floor keeps a shorter band, and the floor's own glow stays low */
     @media (any-pointer: coarse), (max-width: 1279px) {
+        .beams,
         .abyss {
             --reach: min(70vh, 560px);
         }
@@ -406,6 +613,19 @@ const bubbles = columns.map((x, index) => ({
 
         :global(html:not([data-still])) .bubble:nth-of-type(n + 9) {
             display: none;
+        }
+    }
+
+    /* Stacked layouts fill every column in #install, so the sea floor stays strictly within the clearance below it
+       and rising crystals flank both sides of the centered conductor */
+    @media (max-width: 899px) {
+        .beams,
+        .abyss {
+            --reach: clamp(220px, 36vh, 276px);
+        }
+
+        :global(html:not([data-still])) .bubble {
+            left: var(--x-stack);
         }
     }
 
@@ -429,22 +649,6 @@ const bubbles = columns.map((x, index) => ({
         }
     }
 
-    @keyframes beam-sway {
-        0%,
-        100% {
-            opacity: 1;
-            transform: rotate(calc((var(--from) + var(--to)) / 2));
-        }
-        25% {
-            opacity: 0.78;
-            transform: rotate(var(--from));
-        }
-        75% {
-            opacity: 1;
-            transform: rotate(var(--to));
-        }
-    }
-
     :global(.docs) :is(.abyss, .beams),
     :global(main:has(.lost) ~ .site-footer) :is(.abyss, .beams) {
         display: none;
@@ -458,6 +662,7 @@ const bubbles = columns.map((x, index) => ({
         position: relative;
         z-index: 1;
         height: var(--stands);
+        overflow: clip;
         pointer-events: none;
     }
 
@@ -477,11 +682,6 @@ const bubbles = columns.map((x, index) => ({
         width: 100%;
         height: 100%;
         max-width: none;
-    }
-
-    /* It stands in the light and fades down into the dark, with no line where it ends */
-    .conductor .body {
-        mask-image: linear-gradient(to bottom, #000 85%, transparent 96%);
     }
 
     .afloat,
@@ -671,7 +871,6 @@ const bubbles = columns.map((x, index) => ({
     /* Only while it can be seen */
     :global(html:not([data-still])) .ending[data-on] :is(.afloat, .cap, .fan, .fold, .looks, .eye, .brow, .cheek, .hole-flow, .hole-violet, .hole-ring, .charge, .charge-glow, .charge i) {
         animation-play-state: running;
-        will-change: transform;
     }
 
     @keyframes ending-rise {

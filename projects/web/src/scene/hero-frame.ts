@@ -18,7 +18,9 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
     let disposed = false
     let painting = false
     let again = false
+    let deferredPaint = false
     let timer = 0
+    let inView = hero.getBoundingClientRect().bottom > -64
     let lastKey = currentFrameKey(hero)
 
     const reveal = () => {
@@ -28,6 +30,11 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
 
     const paint = async () => {
         if (disposed) return
+        if (!inView) {
+            deferredPaint = true
+            return
+        }
+        deferredPaint = false
         if (painting) {
             again = true
             return
@@ -61,6 +68,22 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
         }
     }
 
+    const viewObserver =
+        typeof IntersectionObserver !== "undefined"
+            ? new IntersectionObserver(
+                  (entries) => {
+                      inView = entries[entries.length - 1]!.isIntersecting
+                      if (inView && deferredPaint && !disposed) {
+                          deferredPaint = false
+                          window.clearTimeout(timer)
+                          void paint()
+                      }
+                  },
+                  { rootMargin: "64px 0px" },
+              )
+            : null
+    viewObserver?.observe(hero)
+
     const observer = new ResizeObserver(() => {
         const key = currentFrameKey(hero)
         if (key === lastKey) return
@@ -71,6 +94,11 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
             if (hero.dataset.scene === "frame") delete hero.dataset.scene
         }
         window.clearTimeout(timer)
+        // Defer spinning up a temporary WebGL2 context while the hero is scrolled off screen
+        if (!inView) {
+            deferredPaint = true
+            return
+        }
         timer = window.setTimeout(() => {
             void paint()
         }, settleDelay)
@@ -84,6 +112,7 @@ export function freezeHeroScene(hero: HTMLElement): HeroFrame | null {
             disposed = true
             window.clearTimeout(timer)
             observer.disconnect()
+            viewObserver?.disconnect()
         },
     }
 }

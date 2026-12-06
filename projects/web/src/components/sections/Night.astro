@@ -147,7 +147,7 @@ const oceanPlankton = [
         for (const element of riseItems) seen.observe(element)
 
         const revealPassedRise = () => {
-            const limit = window.innerHeight + 48
+            const limit = window.scrollY > 24 ? window.innerHeight + 48 : window.innerHeight * 0.92
             for (const element of riseItems) {
                 if (element.classList.contains("is-in")) continue
                 if (element.getBoundingClientRect().top <= limit) {
@@ -268,6 +268,17 @@ const oceanPlankton = [
         let lastReadingLineCss = ""
         let lastPinnedHeightCss = ""
         let lastNightWidth = 0
+        let lastNightHeight = 0
+
+        const syncBackdropHeight = (height: number) => {
+            const cssHeight = Math.ceil(height / zoom)
+            const nextPinnedHeightCss = `${cssHeight}px`
+            if (nextPinnedHeightCss === lastPinnedHeightCss) return
+            lastPinnedHeightCss = nextPinnedHeightCss
+            if (backdrop) backdrop.style.setProperty("--night-backdrop-height", nextPinnedHeightCss)
+            if (reveal) reveal.style.setProperty("--thread-height", nextPinnedHeightCss)
+            if (stationsSvg) stationsSvg.style.setProperty("--thread-height", nextPinnedHeightCss)
+        }
 
         const measureScroll = () => {
             const box = night.getBoundingClientRect()
@@ -307,21 +318,16 @@ const oceanPlankton = [
 
         const build = () => {
             if (!svg || !line || !glow || !stationsGroup || !stationsSvg) return
+            revealPassedRise()
             measureScroll()
             // Everything here is measured in viewport pixels, which the page zoom on wide screens
             // scales up. The SVG covers the night and uses the same units, so points land where measured
             const box = night.getBoundingClientRect()
             const width = box.width
             const height = box.height
-            const cssHeight = Math.ceil(height / zoom)
             lastNightWidth = night.offsetWidth
-            const nextPinnedHeightCss = `${cssHeight}px`
-            if (nextPinnedHeightCss !== lastPinnedHeightCss) {
-                lastPinnedHeightCss = nextPinnedHeightCss
-                if (backdrop) backdrop.style.setProperty("--night-backdrop-height", nextPinnedHeightCss)
-                if (reveal) reveal.style.setProperty("--thread-height", nextPinnedHeightCss)
-                stationsSvg.style.setProperty("--thread-height", nextPinnedHeightCss)
-            }
+            lastNightHeight = night.offsetHeight
+            syncBackdropHeight(height)
             svg.setAttribute("viewBox", `0 0 ${width} ${height}`)
             stationsSvg.setAttribute("viewBox", `0 0 ${width} ${height}`)
 
@@ -682,10 +688,6 @@ const oceanPlankton = [
                 floatBox[index * 3] = rect.left + rect.width / 2
                 floatBox[index * 3 + 1] = top + rect.height / 2
                 floatBox[index * 3 + 2] = rect.height / 2
-                // A companion drifts up 36 pixels while it crosses the screen, from entering at the bottom to
-                // leaving at the top. The range is in the page's own pixels, as the scroll timeline counts them
-                element.style.setProperty("--drift-start", `${((top - viewport) / zoom).toFixed(1)}px`)
-                element.style.setProperty("--drift-end", `${((top + rect.height) / zoom).toFixed(1)}px`)
             })
         }
 
@@ -1236,25 +1238,27 @@ const oceanPlankton = [
         window.addEventListener("fluxerly:hero-glide", onHeroGlide)
         // After the first build, redraw once the size has settled, because an FAQ answer gliding open
         // resizes the page on every frame for 360 ms, and the line is costly to lay out
-        let sized = false
         const resize = new ResizeObserver(() => {
-            if (!sized) {
-                sized = true
-                return
-            }
+            if (!built) return
             const widthChanged = Math.abs(night.offsetWidth - lastNightWidth) > 0.5
+            const heightChanged = Math.abs(night.offsetHeight - lastNightHeight) > 0.5
+            if (!widthChanged && !heightChanged) return
             scheduleRebuild(widthChanged ? 120 : 280)
         })
         resize.observe(night)
-        // A screen that changes height moves the hero's end and the reading line, without resizing the night
-        window.addEventListener("resize", () => {
+        // A screen that changes size moves the hero's end, the reading line and the pinned backdrop height
+        const onViewportResize = () => {
+            revealPassedRise()
             if (!built) return
             measureScroll()
+            syncBackdropHeight(night.getBoundingClientRect().height)
             measureFloats()
             sectionTops = sections.map((section) => section.getBoundingClientRect().top + window.scrollY)
             pageHeight = document.documentElement.scrollHeight
             reach()
-        })
+        }
+        window.addEventListener("resize", onViewportResize, { passive: true })
+        window.visualViewport?.addEventListener("resize", onViewportResize)
 
         // A link to a section, in the course log, the hero or an answer, scrolls there in the page's own motion: smoothly
         // while the world is alive, at once with time stopped. The browser's own jump is not used: it lands

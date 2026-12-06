@@ -453,12 +453,29 @@ async function writeSiteIcons() {
     console.log("wrote og-image.jpg and the favicon sizes")
 }
 
+// Fades the conductor's lower edge into the dark inside the picture itself, matching linear-gradient(to bottom, #000 85%, transparent 96%)
+// on the trimmed crop so the page needs no CSS mask over the body layers
+function fadeBottom(data, from = 0.85, to = 0.96) {
+    const out = Buffer.from(data)
+    for (let y = 0; y < crop.height; y++) {
+        const at = (y + 0.5) / crop.height
+        if (at <= from) continue
+        const keep = at >= to ? 0 : (to - at) / (to - from)
+        const row = (crop.top + y) * canvas
+        for (let x = 0; x < crop.width; x++) {
+            const alphaAt = (row + crop.left + x) * 4 + 3
+            out[alphaAt] = Math.round(out[alphaAt] * keep)
+        }
+    }
+    return out
+}
+
 // The conductor at the end of the page, with the cloth of its cap apart so the updraft can fill it, the fan and the fold over a
 // cap that stays on its head. Together they are the mascot again
 async function writeEnding() {
-    await writeSizes(await png(await stacked(["cap"])), "ending-body", 92, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 92, [584])
     // Under the moving parts, which come from the face's own pictures: the conductor with those parts taken out
-    await writeSizes(await png(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"])), "ending-base", 92, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 92, [584])
     for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 92, [584])
 }
 

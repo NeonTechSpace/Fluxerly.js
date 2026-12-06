@@ -14,8 +14,8 @@ export interface EndingFace {
     release(): void
 }
 
-// The picture's sharpest size, as the hero's face
-const maxPixelRatio = 2
+// The picture's sharpest size, matching the hero's face cap
+const maxPixelRatio = 1.5
 // How long it takes to come alive from the painted glass, as the hero's face
 const wakeSeconds = 2.6
 // The parts the black hole and the glass under it are made of. The rest are the end of the page's own layers
@@ -68,6 +68,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
     let frame = 0
     let onScreen = false
 
+    let sized = false
     const resize = () => {
         const width = slot.clientWidth
         const height = slot.clientHeight
@@ -75,8 +76,12 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         // Its own pixels at the conductor's size on screen, which a page zoom makes larger than its layout says
         const zoom = slot.offsetWidth > 0 ? slot.getBoundingClientRect().width / slot.offsetWidth : 1
         const ratio = Math.min(maxPixelRatio, window.devicePixelRatio * zoom)
-        canvas.width = Math.round(width * ratio)
-        canvas.height = Math.round(height * ratio)
+        const nextWidth = Math.max(1, Math.round(width * ratio))
+        const nextHeight = Math.max(1, Math.round(height * ratio))
+        if (sized && canvas.width === nextWidth && canvas.height === nextHeight) return
+        sized = true
+        canvas.width = nextWidth
+        canvas.height = nextHeight
         if (ready) draw()
     }
 
@@ -126,6 +131,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         follow()
         leaveTurn()
         document.removeEventListener("visibilitychange", follow)
+        window.removeEventListener("resize", resize)
+        window.visualViewport?.removeEventListener("resize", resize)
         viewObserver.disconnect()
         resizeObserver.disconnect()
         for (const texture of textures) gl.deleteTexture(texture)
@@ -218,6 +225,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             resize()
             resizeObserver.observe(slot)
             viewObserver.observe(slot)
+            window.addEventListener("resize", resize, { passive: true })
+            window.visualViewport?.addEventListener("resize", resize)
         },
     }
 }

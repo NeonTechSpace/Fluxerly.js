@@ -78,6 +78,7 @@ export const skyShader = {
         uniform float uHorizon;
         uniform float uTime;
         uniform float uHairlineFade;
+        uniform float uHorizonGlow;
         uniform sampler2D uNoise;
         varying vec2 vPixel;
 
@@ -94,39 +95,41 @@ export const skyShader = {
             // A near black void that turns deep navy only close to the horizon
             vec3 color = mix(vec3(0.008, 0.016, 0.047), vec3(0.016, 0.02, 0.102), smoothstep(0.4, 1.0, toHorizon));
 
-            // Key light: crisp horizon glow, condensed aurora rim and luminous specular waterline
-            float above = max(uHorizon - vPixel.y, 0.0) / uSize.y;
-            float spread = 0.3 + 0.7 * exp(-sq((p.x - 0.62) / 0.5));
-            float breathe = 1.0 + 0.07 * sin(uTime * 0.45);
-            float glow = 0.30 * exp(-above / 0.0065) + 0.11 * exp(-above / 0.025) + 0.022 * exp(-above / 0.10);
-            vec3 light = mix(vec3(0.275, 0.89, 0.937), vec3(0.86, 0.99, 1.0), 0.45 * exp(-above / 0.003));
-            color += light * glow * spread * breathe;
+            // Key light: crisp horizon glow, condensed aurora rim and luminous specular waterline (only where water lies below)
+            if (uHorizonGlow > 0.001) {
+                float above = max(uHorizon - vPixel.y, 0.0) / uSize.y;
+                float spread = 0.3 + 0.7 * exp(-sq((p.x - 0.62) / 0.5));
+                float breathe = 1.0 + 0.07 * sin(uTime * 0.45);
+                float glow = 0.30 * exp(-above / 0.0065) + 0.11 * exp(-above / 0.025) + 0.022 * exp(-above / 0.10);
+                vec3 light = mix(vec3(0.275, 0.89, 0.937), vec3(0.86, 0.99, 1.0), 0.45 * exp(-above / 0.003));
+                color += light * glow * spread * breathe * uHorizonGlow;
 
-            float lift = (uHorizon - vPixel.y) / uSize.y;
-            float rimBand = smoothstep(0.002, 0.006, lift) * (1.0 - smoothstep(0.012, 0.024, lift));
-            if (rimBand > 0.01) {
-                vec2 q = vec2(vPixel.x / (uSize.y * 0.30) + uTime * 0.014, lift * 78.0);
-                vec2 bendBy = vec2(
-                    texture2D(uNoise, (q * 0.65 + vec2(3.1, uTime * 0.038)) / 16.0).r,
-                    texture2D(uNoise, (q * 0.5 + vec2(7.7, -uTime * 0.03)) / 16.0).g
-                );
-                float wisps = smoothstep(0.46, 0.80, texture2D(uNoise, (q + (bendBy - 0.5) * vec2(1.4, 0.9)) / 16.0).b);
-                float violetShare = clamp(smoothstep(0.08, 0.36, abs(p.x - 0.62)) + smoothstep(0.009, 0.022, lift) * 0.45, 0.0, 1.0);
-                vec3 tint = mix(vec3(0.32, 0.92, 0.98), vec3(0.66, 0.48, 1.0), violetShare);
-                color += tint * rimBand * (0.0075 + 0.25 * wisps) * (0.55 + 0.45 * spread);
+                float lift = (uHorizon - vPixel.y) / uSize.y;
+                float rimBand = smoothstep(0.002, 0.006, lift) * (1.0 - smoothstep(0.012, 0.024, lift));
+                if (rimBand > 0.01) {
+                    vec2 q = vec2(vPixel.x / (uSize.y * 0.30) + uTime * 0.014, lift * 78.0);
+                    vec2 bendBy = vec2(
+                        texture2D(uNoise, (q * 0.65 + vec2(3.1, uTime * 0.038)) / 16.0).r,
+                        texture2D(uNoise, (q * 0.5 + vec2(7.7, -uTime * 0.03)) / 16.0).g
+                    );
+                    float wisps = smoothstep(0.46, 0.80, texture2D(uNoise, (q + (bendBy - 0.5) * vec2(1.4, 0.9)) / 16.0).b);
+                    float violetShare = clamp(smoothstep(0.08, 0.36, abs(p.x - 0.62)) + smoothstep(0.009, 0.022, lift) * 0.45, 0.0, 1.0);
+                    vec3 tint = mix(vec3(0.32, 0.92, 0.98), vec3(0.66, 0.48, 1.0), violetShare);
+                    color += tint * rimBand * (0.0075 + 0.25 * wisps) * (0.55 + 0.45 * spread) * uHorizonGlow;
+                }
+
+                float hairline = exp(-above / 0.0018);
+                float edgeViolet = smoothstep(0.12, 0.46, abs(p.x - 0.62));
+                vec3 hairlineTint = mix(vec3(0.84, 0.99, 1.0), vec3(0.65, 0.50, 1.0), edgeViolet * 0.84);
+                float hairlineSpread = 0.26 + 0.74 * exp(-sq((p.x - 0.62) / 0.42));
+                color += hairlineTint * hairline * hairlineSpread * 0.82 * breathe * uHairlineFade * uHorizonGlow;
+
+                // Jewel-like specular horizon crest right where the Conductor's light kisses the glassy sea
+                float crest = exp(-above / 0.00095);
+                float crestFocus = exp(-sq((p.x - 0.62) / 0.24));
+                float waterLineEcho = exp(-sq((p.x - 0.22) / 0.26)) * 0.26;
+                color += vec3(0.88, 0.99, 1.0) * crest * (crestFocus * 0.42 + waterLineEcho * 0.35) * breathe * uHairlineFade * uHorizonGlow;
             }
-
-            float hairline = exp(-above / 0.0018);
-            float edgeViolet = smoothstep(0.12, 0.46, abs(p.x - 0.62));
-            vec3 hairlineTint = mix(vec3(0.84, 0.99, 1.0), vec3(0.65, 0.50, 1.0), edgeViolet * 0.84);
-            float hairlineSpread = 0.26 + 0.74 * exp(-sq((p.x - 0.62) / 0.42));
-            color += hairlineTint * hairline * hairlineSpread * 0.82 * breathe * uHairlineFade;
-
-            // Jewel-like specular horizon crest right where the Conductor's light kisses the glassy sea
-            float crest = exp(-above / 0.00095);
-            float crestFocus = exp(-sq((p.x - 0.62) / 0.24));
-            float waterLineEcho = exp(-sq((p.x - 0.22) / 0.26)) * 0.26;
-            color += vec3(0.88, 0.99, 1.0) * crest * (crestFocus * 0.42 + waterLineEcho * 0.35) * breathe * uHairlineFade;
 
             gl_FragColor = vec4(dithered(color), 1.0);
         }
@@ -140,9 +143,10 @@ export const veilShader = {
     fragmentShader: /* glsl */ `
         uniform vec2 uSize;
         uniform float uTime;
-        // The box the ribbon and nebula are painted in, and where the hero's left edge falls in it, see world.ts
+        // The box the ribbon and nebula are painted in, and where the hero's left and top edges fall in it, see world.ts
         uniform vec2 uArtSize;
         uniform float uArtLeft;
+        uniform float uArtTop;
         // Messages on the thread: where each one is as a share of the hero width, and how bright
         uniform vec3 uPulseAlong;
         uniform vec3 uPulseStrength;
@@ -186,7 +190,7 @@ export const veilShader = {
         }
 
         void main() {
-            vec2 art = vec2(vPixel.x + uArtLeft, vPixel.y);
+            vec2 art = vec2(vPixel.x + uArtLeft, vPixel.y - uArtTop);
             vec2 p = art / uArtSize;
             vec3 color = vec3(0.0);
 
@@ -222,7 +226,7 @@ export const veilShader = {
             float edge = 0.6 - 0.05 * p.x - 0.5 * k14 * k + 0.014 * waveSin * p.x;
             float edgeSlope = -0.05 - 1.2 * k14 + 0.014 * (waveSin + 2.2 * p.x * cos(wavePhase));
             float rise = edgeSlope * uArtSize.y / uArtSize.x;
-            float across = (vPixel.y - edge * uArtSize.y) / sqrt(1.0 + rise * rise);
+            float across = (art.y - edge * uArtSize.y) / sqrt(1.0 + rise * rise);
 
             // Skip the fold and pulse loops outside the visible ribbon band
             if (across > -80.0 * scale - 8.0 && across < 190.0 * scale + 8.0) {

@@ -73,6 +73,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         // Scroll distance in one direction before the header changes, so small trackpad nudges do nothing
         const threshold = 28
         let lastY = window.scrollY
+        let lastViewportW = window.innerWidth
+        let lastViewportH = window.innerHeight
+        let lastHeroW = 0
+        let lastHeroH = 0
+        let lastHeaderH = 0
         let travel = 0
         let hidden = false
         let attached = false
@@ -95,6 +100,9 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         // Read header, hero and zoom geometry only on init, resize and experience switches so scroll never forces layout
         const measure = () => {
             cachedZoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
+            lastHeroW = heroEl?.offsetWidth ?? 0
+            lastHeroH = heroEl?.offsetHeight ?? 0
+            lastHeaderH = header.offsetHeight
             // Attached transparent header has ::before opacity 0, so its visible height is header.offsetHeight alone;
             // scaling by cachedZoom keeps 3200px+ (zoom 1.5) seamless while staying under 100px at 1440/1920/2560
             cachedHeaderBand = Math.min(82, (header.offsetHeight || 76) + 4) * cachedZoom
@@ -154,6 +162,14 @@ const current = Astro.url.pathname.replace(/\/$/, "")
                 frame = 0
             }
             const y = window.scrollY
+            // Viewport resizes such as folding or unfolding can clamp scrollY downward without user intent
+            if (window.innerWidth !== lastViewportW || window.innerHeight !== lastViewportH) {
+                lastViewportW = window.innerWidth
+                lastViewportH = window.innerHeight
+                measure()
+                lastY = y
+                travel = 0
+            }
             const delta = y - lastY
             lastY = y
             const glideDir = document.documentElement.dataset.heroGliding ?? ""
@@ -256,7 +272,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         }
 
         const onLayoutChange = () => {
+            lastViewportW = window.innerWidth
+            lastViewportH = window.innerHeight
             measure()
+            lastY = window.scrollY
+            travel = 0
             update()
         }
         window.addEventListener(
@@ -292,9 +312,21 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         )
         window.addEventListener("fluxerly:hero-glide", update)
         window.addEventListener("resize", onLayoutChange, { passive: true })
+        window.visualViewport?.addEventListener("resize", onLayoutChange)
         stackedMedia.addEventListener("change", onLayoutChange)
         if (heroEl && typeof ResizeObserver !== "undefined") {
-            const ro = new ResizeObserver(onLayoutChange)
+            const ro = new ResizeObserver(() => {
+                if (
+                    window.innerWidth === lastViewportW &&
+                    window.innerHeight === lastViewportH &&
+                    heroEl.offsetWidth === lastHeroW &&
+                    heroEl.offsetHeight === lastHeroH &&
+                    header.offsetHeight === lastHeaderH
+                ) {
+                    return
+                }
+                onLayoutChange()
+            })
             ro.observe(heroEl)
             ro.observe(header)
         }

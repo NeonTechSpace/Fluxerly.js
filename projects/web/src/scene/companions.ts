@@ -92,7 +92,9 @@ export interface Companions {
     loadParts(loader: TextureLoader, onAddMesh?: (mesh: Mesh) => void, onInitTexture?: (texture: Texture) => void): Promise<void>
     readonly under: Readonly<Under>
     load(loader: TextureLoader, heroHeight: number, pixelRatio: number, heroIcons?: ReadonlyMap<string, HTMLImageElement>): Promise<Texture[]>
-    place(layout: HeroLayout, focal: number, restHeight: number): void
+    place(layout: HeroLayout, focal: number, restHeight: number, pixelRatio?: number): void
+    // Gates deferred stacked -> wide companion loads so unfolding at the footer waits until the hero returns to view
+    setInView(visible: boolean): void
     update(time: number, drift: number, dip: number, pointer: Readonly<PointerView>, camera: Camera): void
     dispose(): void
 }
@@ -121,8 +123,12 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
     const partsFrom = items.map(() => Infinity)
     let partsRequested = false
     // The icons' load held back on a stacked layout, and the last placing to repeat once they arrive
-    let waiting: (() => Promise<unknown>) | null = null
+    let waiting: ((onInitTexture?: (texture: Texture) => void) => Promise<unknown>) | null = null
     let lastPlace: (() => void) | null = null
+    let tryPendingUnstack: (() => void) | null = null
+    let inView = true
+    let latestHeight = 0
+    let latestPixelRatio = 1
     // After dispose, such as when Still is chosen, nothing more loads and a late texture is freed instead of attached
     let disposed = false
     let stopWaiting: (() => void) | null = null
@@ -163,11 +169,20 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
         meshes: items.map((item) => item.mesh),
         under,
 
-        async load(loader, heroHeight, pixelRatio, heroIcons) {
+        async load(loader, stageHeight, pixelRatio, heroIcons) {
             if (disposed) return []
+            if (!latestHeight) latestHeight = stageHeight
+            latestPixelRatio = pixelRatio
             // A stacked layout shows none of them, so it doesn't pay for them
             if (window.matchMedia(stackedQuery).matches) {
-                waiting = () => this.load(loader, heroHeight, pixelRatio, heroIcons).then(() => lastPlace?.())
+                waiting = async (onInitTexture) => {
+                    const loaded = await this.load(loader, latestHeight || stageHeight, latestPixelRatio || pixelRatio, heroIcons)
+                    if (disposed) return
+                    if (onInitTexture) {
+                        await Promise.all(loaded.map((texture) => enqueueUpload(() => onInitTexture(texture))))
+                    }
+                    if (!disposed) lastPlace?.()
+                }
                 return []
             }
             const reuseDomImage = async (slug: string, targetWidth: 320 | 640): Promise<Texture | null> => {
@@ -191,7 +206,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             }
             return Promise.all(
                 items.map(async (item) => {
-                    const needed = item.spec.size * heroHeight * pixelRatio * 1.15
+                    const needed = item.spec.size * stageHeight * pixelRatio * 1.15
                     const targetWidth = needed > smallArt ? 640 : 320
                     const texture = (await reuseDomImage(item.spec.slug, targetWidth)) ?? (await loader.loadAsync(iconSrc(item.spec.slug, targetWidth)))
                     if (disposed) {
@@ -210,17 +225,17 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
 
         async loadParts(loader, onAddMesh, onInitTexture) {
             if (disposed || partsRequested) return
-            // On a screen with no room for them now, the icons and their parts come if it ever has room, such as a window widened
+            // On a screen with no room for them now, the icons and their parts come once it has room and is in view
             const query = window.matchMedia(stackedQuery)
             if (query.matches) {
                 const unstacked = () => {
-                    if (query.matches) return
+                    if (disposed || query.matches || !inView) return
                     stopWaiting?.()
                     const whole = waiting
                     waiting = null
                     // Nothing awaits this late load, so its failure is reported here, as the first load's is by its caller.
                     // A failed icon leaves the icons unplaced, so they can stay hidden, while failed parts leave them whole
-                    void whole?.().then(
+                    void whole?.(onInitTexture).then(
                         () =>
                             this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
                                 if (!disposed) console.warn("The sky's icons stay whole:", reason)
@@ -232,14 +247,16 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 }
                 stopWaiting?.()
                 query.addEventListener("change", unstacked)
+                tryPendingUnstack = unstacked
                 stopWaiting = () => {
                     query.removeEventListener("change", unstacked)
+                    tryPendingUnstack = null
                     stopWaiting = null
                 }
                 return
             }
             partsRequested = true
-            const { default: iconParts } = await import("../lib/icon-parts.json")
+            const { default: iconParts } = await import("../lib/icon-parts.json", { with: { type: "json" } })
             if (disposed) return
             await Promise.all(
                 items.map(async (item, index) => {
@@ -283,10 +300,12 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             )
         },
 
-        place(layout, focal, restHeight) {
-            lastPlace = () => this.place(layout, focal, restHeight)
+        place(layout, focal, restHeight, pixelRatio) {
+            lastPlace = () => this.place(layout, focal, restHeight, pixelRatio)
             heroWidth = layout.width
             heroHeight = layout.height
+            latestHeight = layout.height
+            if (pixelRatio !== undefined) latestPixelRatio = pixelRatio
             for (const item of items) {
                 const { mesh, ratio, spec } = item
                 const texture = mesh.material.uniforms.uMap.value as Texture | null
@@ -303,6 +322,11 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 item.height = height
                 mesh.scale.set(((height * image.width) / image.height) * ratio, height * ratio, 1)
             }
+        },
+
+        setInView(visible) {
+            inView = visible
+            if (visible && !disposed) tryPendingUnstack?.()
         },
 
         // Runs every frame, so it reads the numbers by index and allocates nothing

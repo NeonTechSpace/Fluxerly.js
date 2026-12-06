@@ -8,7 +8,7 @@ import type { Cap } from "./cap"
 import type { Face, FaceFrame } from "./face"
 import type { FaceMood } from "./face-life"
 import { setHeroFaceMoving } from "./face-turn"
-import { underwaterFrame, UW_K_ARCH, UW_PITCH_TILT, type UnderwaterFrame } from "./layout"
+import { stackedQuery, underwaterFrame, UW_K_ARCH, UW_PITCH_TILT, type UnderwaterFrame } from "./layout"
 import { lastArrival, quietAt } from "./rhythm"
 import { createWorld, restPose, type Pose } from "./world"
 import { hideFrame, showFrame, stillFrame } from "./still-frame"
@@ -181,6 +181,10 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     let loaded = false
     let running = false
     let rafId = 0
+    let resizeRaf = 0
+    let needsRelayout = false
+    let faceMoving = false
+    let lastFaceRenderAt = -Infinity
     let disposed = false
     let released = false
     // Where the hero track and sticky stage sit on the page, cached so pointer and scroll handlers never read layout
@@ -345,6 +349,23 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         waterlineReflection.style.opacity = opacity
     }
 
+    const resetSubmergedDom = () => {
+        if (conductorOwner !== owner) return
+        cancelGlide()
+        setCopyTransform("")
+        setCopyVisual("", false)
+        setWaterlineVisual("", false)
+        setWaterlineReflection("")
+        if (lastConductorOpacity !== "") {
+            conductor.style.opacity = ""
+            lastConductorOpacity = ""
+        }
+        if (lastHeaderTransform !== "" && headerEl) {
+            headerEl.style.transform = ""
+            lastHeaderTransform = ""
+        }
+    }
+
     // The conductor notices a companion the pointer rests on
     let dwellIndex = -1
     let dwellSince = 0
@@ -376,7 +397,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         // instead of waiting 1-2 frames for IntersectionObserver
         if (!inView && loaded && !released && !document.hidden && pageY <= heroTop + heroHeight + 200) {
             inView = true
-            start()
+            wakeInView(false)
         }
         const cancelSlack = Math.max(72, Math.abs(glideVel) * 0.12)
         if (glideActive && !glideWriting && now - glideStart > 0.12 && Math.abs(pageY - glideWrittenY) > cancelSlack) {
@@ -623,51 +644,64 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         pose.pointerX = pointer.inside ? pointer.x - heroLeft + pageX : -1e5
         pose.pointerY = pointer.inside ? pointer.y - stageTop : -1e5
 
+        // Keep real DOM copy, npm bar and Conductor live across Phase 1 dry air (dive < 0.195) with zero shift
+        // or flattening, then hand off 1:1 (snellT = 0) right as the rising water surface reaches the horizon
+        const submerged = !disposed && !layout.stacked && pose.dive >= 0.195
+        const faceOffscreen = submerged && pose.horizonScreenY < -8
+        const settledUnderwater = submerged && pose.dive >= 0.999 && !pose.gliding
+
         // Render the living face right BEFORE world.render so its WebGL drawing buffer holds the exact current
         // frame (blinking, cursor gaze, wave ignition) for both the water reflection and underwater Snell's Window
         if (face && life && faceFrame && t >= faceFrom) {
-            const wake = smooth(0, faceWake, t - faceFrom) * motion
-            // Immersive: resting the pointer on a companion turns the conductor's eyes to it after a blink
-            if (immersive && pointer.inside && pose.dive < 0.22 && world.under.index >= 0) {
-                if (world.under.index !== dwellIndex) {
-                    dwellIndex = world.under.index
-                    dwellSince = t
-                } else if (dwellSince >= 0 && t - dwellSince > dwellSeconds) {
-                    dwellSince = -1
-                    glanceUntil = t + glanceSeconds
-                    life.blink(t)
-                    look(heroLeft - pageX + world.under.x, stageTop + world.under.y, glanceReach)
-                }
+            if (faceOffscreen) {
+                syncFaceMoving(false)
             } else {
-                dwellIndex = -1
-            }
-            if (glanceUntil >= 0 && t > glanceUntil) {
-                glanceUntil = -1
-                watchPointer()
-            }
-            // Eye contact while the pointer moves or a glance holds. Otherwise it looks around by itself
-            const contact = pointer.inside && (t - pointerMoved < gazeRest || glanceUntil >= 0)
-            faceMood.time = t
-            faceMood.wake = wake
-            faceMood.gaze = contact ? gazeTarget : null
-            faceMood.attention = state.glow
-            faceMood.joy = copied
-            faceMood.breath = 0.5 * (1 - Math.cos((tau * t) / breathSeconds))
-            faceMood.charge = mouthCharge
-            const faceState = life.update(faceMood)
-            faceFrame.time = t
-            faceFrame.wake = wake
-            faceFrame.state = faceState
-            faceFrame.glow = faceGlow
-            faceFrame.charge = charge
-            faceFrame.chargeLevel = mouthCharge * wake
-            faceFrame.viewX = state.px
-            faceFrame.viewY = state.py
-            face.render(faceFrame)
-            const submergedNow = !disposed && !layout.stacked && pose.dive >= 0.195
-            if (!submergedNow) {
-                cap?.render(faceState.cap)
-                bow?.render(faceState.bow)
+                syncFaceMoving(true)
+                if (!settledUnderwater || t - lastFaceRenderAt >= 0.032 || t < lastFaceRenderAt) {
+                    lastFaceRenderAt = t
+                    const wake = smooth(0, faceWake, t - faceFrom) * motion
+                    // Immersive: resting the pointer on a companion turns the conductor's eyes to it after a blink
+                    if (immersive && pointer.inside && pose.dive < 0.22 && world.under.index >= 0) {
+                        if (world.under.index !== dwellIndex) {
+                            dwellIndex = world.under.index
+                            dwellSince = t
+                        } else if (dwellSince >= 0 && t - dwellSince > dwellSeconds) {
+                            dwellSince = -1
+                            glanceUntil = t + glanceSeconds
+                            life.blink(t)
+                            look(heroLeft - pageX + world.under.x, stageTop + world.under.y, glanceReach)
+                        }
+                    } else {
+                        dwellIndex = -1
+                    }
+                    if (glanceUntil >= 0 && t > glanceUntil) {
+                        glanceUntil = -1
+                        watchPointer()
+                    }
+                    // Eye contact while the pointer moves or a glance holds. Otherwise it looks around by itself
+                    const contact = pointer.inside && (t - pointerMoved < gazeRest || glanceUntil >= 0)
+                    faceMood.time = t
+                    faceMood.wake = wake
+                    faceMood.gaze = contact ? gazeTarget : null
+                    faceMood.attention = state.glow
+                    faceMood.joy = copied
+                    faceMood.breath = 0.5 * (1 - Math.cos((tau * t) / breathSeconds))
+                    faceMood.charge = mouthCharge
+                    const faceState = life.update(faceMood)
+                    faceFrame.time = t
+                    faceFrame.wake = wake
+                    faceFrame.state = faceState
+                    faceFrame.glow = faceGlow
+                    faceFrame.charge = charge
+                    faceFrame.chargeLevel = mouthCharge * wake
+                    faceFrame.viewX = state.px
+                    faceFrame.viewY = state.py
+                    face.render(faceFrame)
+                    if (!submerged) {
+                        cap?.render(faceState.cap)
+                        bow?.render(faceState.bow)
+                    }
+                }
             }
         }
 
@@ -677,10 +711,13 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             if (glideFinishedThisFrame) finishGlide()
             return
         }
-        // The camera follows the pointer, so the conductor drifts the other way; pose.sink carries the scroll-sink
-        // offset on the exact same frame as WebGL's twin so compositor scroll-timeline lag can never double the bowtie
-        const y = pose.bob - pose.shiftY - pose.lift + pose.sink
-        conductor.style.transform = `translate3d(${(-pose.shiftX / zoom).toFixed(2)}px, ${(y / zoom).toFixed(2)}px, 0) rotate(${tilt.toFixed(3)}deg) scale(${pose.breath.toFixed(5)})`
+        // Skip DOM conductor transform writes while submerged (opacity 0), and restore on the exact frame it emerges
+        if (!submerged) {
+            // The camera follows the pointer, so the conductor drifts the other way; pose.sink carries the scroll-sink
+            // offset on the exact same frame as WebGL's twin so compositor scroll-timeline lag can never double the bowtie
+            const y = pose.bob - pose.shiftY - pose.lift + pose.sink
+            conductor.style.transform = `translate3d(${(-pose.shiftX / zoom).toFixed(2)}px, ${(y / zoom).toFixed(2)}px, 0) rotate(${tilt.toFixed(3)}deg) scale(${pose.breath.toFixed(5)})`
+        }
 
         // Keep .copy and [data-waterline] on one GPU layer across wide Motion so landing at y = 0 never drops
         // the compositor layer or triggers a Raster / subpixel font-AA snap
@@ -704,9 +741,6 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             lastHeaderTransform = ""
         }
 
-        // Keep real DOM copy, npm bar and Conductor live across Phase 1 dry air (dive < 0.195) with zero shift
-        // or flattening, then hand off 1:1 (snellT = 0) right as the rising water surface reaches the horizon
-        const submerged = !disposed && !layout.stacked && pose.dive >= 0.195
         if (submerged) {
             setCopyVisual("0", true)
             setWaterlineVisual("0", true)
@@ -737,6 +771,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     const onFrame = () => {
         rafId = 0
         if (released) return
+        if (needsRelayout && inView && !document.hidden && !disposed) applyRelayout()
         const time = nowSeconds()
         stepTweens(time)
         if (released) return
@@ -746,24 +781,63 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
 
     // The sky renders only while some of the hero is on screen. Below it, a frame nobody sees would
     // still cost the GPU a full redraw of the scene on every frame of the reader's scroll
-    let inView = true
+    let inView = hero.getBoundingClientRect().bottom > -64
+
+    const syncFaceMoving = (active: boolean) => {
+        const next = active && running && face !== null
+        if (next === faceMoving) return
+        faceMoving = next
+        setHeroFaceMoving(owner, next)
+    }
+
+    const applyRelayout = () => {
+        needsRelayout = false
+        if (!loaded || released) return
+        const prevStacked = world.layout?.stacked ?? false
+        const resized = world.relayout()
+        measurePage()
+        face?.resize()
+        if (!resized) return
+        const nowStacked = world.layout?.stacked ?? false
+        if (nowStacked) {
+            resetSubmergedDom()
+            pose.lift = 0
+            pose.dive = 0
+            pose.dip = 0
+            state.dip = 0
+        } else if (prevStacked) {
+            world.warmUnderwater()
+        }
+    }
 
     const start = () => {
         if (running || !loaded || released || document.hidden || !inView) return
         running = true
         lastTickTime = -1
-        setHeroFaceMoving(owner, face !== null)
+        const faceHidden = !disposed && !world.layout?.stacked && pose.dive >= 0.195 && pose.horizonScreenY < -8
+        syncFaceMoving(!faceHidden)
         scheduleFrame()
     }
 
     const stop = () => {
         if (!running) return
         running = false
-        setHeroFaceMoving(owner, false)
+        syncFaceMoving(false)
         if (rafId && activeTweens === 0) {
             cancelAnimationFrame(rafId)
             rafId = 0
         }
+    }
+
+    const wakeInView = (syncScrollNow: boolean) => {
+        const didRelayout = needsRelayout && loaded && !released && !disposed
+        if (didRelayout) applyRelayout()
+        world.setInView(true)
+        if (syncScrollNow && immersive) onScroll()
+        if (didRelayout && inView && !document.hidden && !disposed && !released) {
+            tick(nowSeconds())
+        }
+        start()
     }
 
     const onVisibility = () => {
@@ -771,6 +845,10 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             if (disposed) release()
             else stop()
         } else {
+            if (inView && needsRelayout && loaded && !released && !disposed) {
+                applyRelayout()
+                tick(nowSeconds())
+            }
             start()
         }
     }
@@ -779,9 +857,9 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         (entries) => {
             inView = entries[entries.length - 1]!.isIntersecting
             if (inView) {
-                if (immersive) onScroll()
-                start()
+                wakeInView(true)
             } else {
+                world.setInView(false)
                 cancelGlide()
                 stop()
                 // Only park DOM back to rest when scrolled to top; never un-hide copy while scrolled below Hero
@@ -799,10 +877,24 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     viewObserver.observe(hero)
 
     const resizeObserver = new ResizeObserver(() => {
-        if (!loaded || released) return
-        world.relayout()
-        measurePage()
-        face?.resize()
+        if (!loaded || released || disposed) return
+        needsRelayout = true
+        // Defer WebGL relayout and render-target reallocation while scrolled off screen (e.g. fold/unfold at footer)
+        if (!inView || document.hidden) {
+            if (window.matchMedia(stackedQuery).matches) resetSubmergedDom()
+            return
+        }
+        // When running, onFrame runs applyRelayout() immediately before tick() on the next rAF with zero blank flash.
+        // Otherwise coalesce into one rAF so setSize() and render() still execute in the same frame
+        if (!running && !resizeRaf) {
+            resizeRaf = requestAnimationFrame(() => {
+                resizeRaf = 0
+                if (needsRelayout && inView && !document.hidden && !disposed && !released) {
+                    applyRelayout()
+                    tick(nowSeconds())
+                }
+            })
+        }
     })
     resizeObserver.observe(hero)
     if (stagePin !== hero) resizeObserver.observe(stagePin)
@@ -913,7 +1005,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     }
 
     const onPointerMove = (event: PointerEvent) => {
-        if (event.pointerType === "touch") return
+        if (!inView || event.pointerType === "touch") return
         followX((event.clientX / window.innerWidth) * 2 - 1)
         followY((event.clientY / window.innerHeight) * 2 - 1)
         pointer.x = event.clientX
@@ -930,6 +1022,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         watchPointer()
     }
     const onWheel = (event: WheelEvent) => {
+        if (!inView && !glideActive) return
         const layout = world.layout
         if (!layout || layout.stacked || !supportsScrollTimeline || !immersive || disposed || released) return
         if (event.ctrlKey || event.defaultPrevented) return
@@ -1073,6 +1166,10 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             cancelAnimationFrame(rafId)
             rafId = 0
         }
+        if (resizeRaf) {
+            cancelAnimationFrame(resizeRaf)
+            resizeRaf = 0
+        }
         cancelGlide()
         setImmersive(false)
         killAllTweens()
@@ -1171,12 +1268,12 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                         faceFrame = { time: 0, wake: 0, state: madeLife.update(faceMood), glow: 0, charge: 0, chargeLevel: 0, viewX: 0, viewY: 0 }
                         face = made
                         world.setFace(made.canvas)
-                        setHeroFaceMoving(owner, running)
+                        syncFaceMoving(!(!disposed && !world.layout?.stacked && pose.dive >= 0.195 && pose.horizonScreenY < -8))
                         if (withCap) cap = madeCap
                         if (withBow) bow = madeBow
                         faceFrom = sceneTime
                         // Its first frame at rest, then it fades in over the painted glass, whose sharpness differs a little
-                        tick(nowSeconds())
+                        if (inView && !document.hidden) tick(nowSeconds())
                         requestAnimationFrame(() => (made.canvas.dataset.on = ""))
                     })
                     .catch((reason) => {
@@ -1204,8 +1301,10 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 return
             }
             loaded = true
+            needsRelayout = false
             measurePage()
             setImmersive(true)
+            world.setInView(inView)
             world.loadParts().catch((reason) => {
                 if (!disposed && !released) console.warn("The sky's icons stay whole:", reason)
             })
@@ -1259,9 +1358,9 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 if (immediate) release()
                 return
             }
-            // Leave the rest frame under the canvas for Still, then put the live frame back
+            // Leave the rest frame under the canvas for Still, then put the live frame back (skip if resized off screen)
             const frame = stillFrame(hero)
-            if (frame && world.layout) {
+            if (frame && world.layout && !needsRelayout) {
                 world.render(restPose)
                 world.capture(frame)
                 world.render(pose)

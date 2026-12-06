@@ -19,6 +19,12 @@ import Companion from "./Companion.astro"
 </section>
 
 <style>
+    /* Keep the install section above the footer sea-floor beams and bubbles at every width */
+    .install .page-grid {
+        position: relative;
+        z-index: 2;
+    }
+
     /* The heading, its line and the commands in one column down the page's edge, the parcel across from them */
     .intro,
     .status,

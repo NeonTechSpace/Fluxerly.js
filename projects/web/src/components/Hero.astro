@@ -349,12 +349,12 @@ const place = (b: ArtBox) =>
             linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a 62%, #04051a 100%);
     }
 
-    /* An upright phone keeps the same wide glow behind the conductor as the scene, see src/scene/world.ts, whose query this is */
-    @media (max-width: 599px) and (orientation: portrait) {
+    /* Stacked layouts with a centered conductor keep the same wide glow behind it as the scene, see src/scene/layout.ts */
+    @media (max-width: 899px) and (min-height: 481px), (max-aspect-ratio: 4/5) and (min-height: 481px) {
         .sky {
             background:
-                radial-gradient(64cqh 38cqh at 50% 30%, rgb(150 118 255 / 0.17), rgb(110 105 235 / 0.06) 45%, transparent 76%),
-                radial-gradient(39cqh 20cqh at calc(50% + 21cqh) 14%, rgb(132 98 240 / 0.1), transparent 70%),
+                radial-gradient(max(36cqw, 64cqh) 38cqh at 50% 30%, rgb(150 118 255 / 0.17), rgb(110 105 235 / 0.06) 45%, transparent 76%),
+                radial-gradient(max(22cqw, 39cqh) 20cqh at calc(50% + max(12cqw, 21cqh)) 14%, rgb(132 98 240 / 0.1), transparent 70%),
                 linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a 62%, #04051a 100%);
         }
     }
@@ -366,9 +366,9 @@ const place = (b: ArtBox) =>
         inset: 0;
         background: linear-gradient(
             150deg,
-            transparent 42%,
-            rgb(40 70 160 / 0.05) 50%,
-            rgb(70 60 170 / 0.09) 55%,
+            transparent 41%,
+            rgb(56 116 218 / 0.1) 49%,
+            rgb(112 88 228 / 0.16) 54%,
             transparent 63%
         );
     }

@@ -38,9 +38,16 @@ const seeds = Array.from({ length: count }, (_, i) => ({
     for (const near of document.querySelectorAll<HTMLElement>(".near")) {
         let width = -1
         new ResizeObserver(([entry]) => {
-            if (entry.contentRect.width === width) return
-            width = entry.contentRect.width
-            near.style.setProperty("--near-height", `${entry.contentRect.height}px`)
+            if (!entry) return
+            const { width: nextWidth, height: nextHeight } = entry.contentRect
+            if (nextWidth <= 0 || nextHeight <= 0) {
+                width = -1
+                near.style.removeProperty("--near-height")
+                return
+            }
+            if (nextWidth === width) return
+            width = nextWidth
+            near.style.setProperty("--near-height", `${nextHeight}px`)
         }).observe(near)
     }
 </script>

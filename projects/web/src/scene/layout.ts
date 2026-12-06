@@ -30,13 +30,84 @@ export interface HeroLayout {
     title: Box
     // The narrow layout stacks the conductor over the words, so nothing may float beside them
     stacked: boolean
-    // A phone held upright, where the sky's art keeps its own shape instead of the screen's, see world.ts
-    uprightPhone: boolean
+    // Stacked layouts that center the conductor horizontally (all stacked viewports except short sideways phones)
+    centeredConductor: boolean
 }
 
 export const stackedQuery = "(max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5)"
 // Hero.astro's CSS sky has the same media query
-export const uprightPhoneQuery = "(max-width: 599px) and (orientation: portrait)"
+export const centeredConductorQuery = "(max-width: 899px) and (min-height: 481px), (max-aspect-ratio: 4/5) and (min-height: 481px)"
+
+// The ribbon and nebula are painted in shares of a box. That box is the hero, except when the conductor is centered
+// horizontally in stacked layouts, where shares of a narrower hero would place the ribbon and nebula far to the right
+// of the mascot. Keeping the 16:9 composition anchored at 0.74 on the conductor center aligns both cleanly
+export const VEIL_ART_ASPECT = 16 / 9
+export const VEIL_ART_CONDUCTOR = 0.74
+export const PULSE_HIT_OFFSET = 0.035
+
+export interface VeilFrame {
+    artWidth: number
+    artHeight: number
+    artLeft: number
+    artTop: number
+    pulseHitPixel: number
+}
+
+// Computes the veil shader's art box and vertical anchor so the ribbon's cyan thread and violet nebula align with
+// the conductor's solid visor rim across every aspect ratio, while leaving standard desktops at artTop = 0
+export function computeVeilFrame(
+    width: number,
+    height: number,
+    conductor: { left: number, top: number, width: number, height: number },
+    centeredConductor: boolean,
+): VeilFrame {
+    const artWidth = centeredConductor ? Math.max(width, height * VEIL_ART_ASPECT) : width
+    const artHeight = height
+    const artLeft = centeredConductor ? VEIL_ART_CONDUCTOR * artWidth - (conductor.left + conductor.width / 2) : 0
+    const pulseHitPixel = conductor.left + conductor.width * PULSE_HIT_OFFSET
+    const pHitX = (pulseHitPixel + artLeft) / Math.max(artWidth, 1)
+    const k = Math.max(pHitX, 0)
+    const k14 = k > 0 ? k ** 1.4 : 0
+    // Mean ribbon Y (wave-free center of oscillation) at the conductor's left bezel
+    const baseEdge = 0.6 - 0.05 * pHitX - 0.5 * k14 * k
+    const baseY = baseEdge * artHeight
+    // Worst-case vertical travel of the pulse thread (edge wave + crease + primary ridge) at pHitX
+    const baseSlope = -0.05 - 1.2 * k14
+    const rise = (baseSlope * artHeight) / Math.max(artWidth, 1)
+    const scale = Math.max(width / 1600, height / 1000)
+    const u = Math.min(1, Math.max(0, (pHitX + 0.06) / 1.1))
+    const envelope = Math.sin(u * 1.5707963)
+    const maxOsc = 0.014 * Math.abs(pHitX) * artHeight + (5 + 2.2 + 24) * envelope * scale * Math.sqrt(1 + rise * rise)
+    // Solid opaque left rim of the mascot visor spans v in [0.435, 0.826] at x = 0.035. Keep a margin inside
+    // [0.45, 0.81] while leaving standard desktops whose rest ribbon already sits in [0.52, 0.72] at artTop = 0
+    const mid = conductor.top + 0.63 * conductor.height
+    const safeMin = conductor.top + 0.45 * conductor.height + maxOsc
+    const safeMax = conductor.top + 0.81 * conductor.height - maxOsc
+    const lo = Math.min(mid, Math.max(conductor.top + 0.52 * conductor.height, safeMin))
+    const hi = Math.max(mid, Math.min(conductor.top + 0.72 * conductor.height, safeMax))
+    let artTop = 0
+    if (baseY < lo) artTop = lo - baseY
+    else if (baseY > hi) artTop = hi - baseY
+    return { artWidth, artHeight, artLeft, artTop, pulseHitPixel }
+}
+
+// Evaluates the veil shader's primary cyan pulse thread Y in hero CSS pixels at horizontal hero pixel `xPixel`
+export function veilThreadY(xPixel: number, frame: Readonly<VeilFrame>, viewWidth: number, viewHeight: number, time = 0) {
+    const px = (xPixel + frame.artLeft) / Math.max(frame.artWidth, 1)
+    const k = Math.max(px, 0)
+    const k14 = k > 0 ? k ** 1.4 : 0
+    const wavePhase = time * 0.075 + px * 2.2
+    const waveSin = Math.sin(wavePhase)
+    const edge = 0.6 - 0.05 * px - 0.5 * k14 * k + 0.014 * waveSin * px
+    const edgeSlope = -0.05 - 1.2 * k14 + 0.014 * (waveSin + 2.2 * px * Math.cos(wavePhase))
+    const rise = (edgeSlope * frame.artHeight) / Math.max(frame.artWidth, 1)
+    const scale = Math.max(viewWidth / 1600, viewHeight / 1000)
+    const u = Math.min(1, Math.max(0, (px + 0.06) / 1.1))
+    const envelope = Math.sin(u * 1.5707963)
+    const crease = (Math.sin(u * 29 + time * 0.055) * 5 + Math.sin(u * 73 - time * 0.035) * 2.2) * envelope * scale
+    const ridge = Math.sin(u * 11 + time * 0.08) * 150 * scale * 0.16 * envelope
+    return frame.artTop + edge * frame.artHeight + (crease + ridge) * Math.sqrt(1 + rise * rise)
+}
 
 export const UW_HORIZON_SHARE = 0.85
 export const UW_RIM_FRAC = 0.08
@@ -151,6 +222,11 @@ export function measureHero(hero: HTMLElement, parts: HeroParts): HeroLayout {
           }
         : text
 
+    const stacked = window.matchMedia(stackedQuery).matches
+    const conductorCenterRatio = (conductor.left + conductor.width / 2) / Math.max(box.width, 1)
+    const centeredConductor =
+        stacked && (conductor.width > 0 ? Math.abs(conductorCenterRatio - 0.5) < 0.1 : window.matchMedia(centeredConductorQuery).matches)
+
     return {
         width: box.width,
         height: box.height,
@@ -159,7 +235,7 @@ export function measureHero(hero: HTMLElement, parts: HeroParts): HeroLayout {
         waterLine: Math.max(bottom + gap, horizon + 4),
         text,
         title,
-        stacked: window.matchMedia(stackedQuery).matches,
-        uprightPhone: window.matchMedia(uprightPhoneQuery).matches,
+        stacked,
+        centeredConductor,
     }
 }

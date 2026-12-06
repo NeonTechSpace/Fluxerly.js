@@ -4,7 +4,7 @@
 // between frames and scene time zero, the Still frame, shows none.
 
 import type { Vector3 } from "three"
-import { arrivalTime, firstMessageAround, noise } from "./rhythm"
+import { arrivalTime, firstMessageAround, noise } from "./rhythm.ts"
 
 // Seconds on the way, a little longer or shorter per message
 const travel = 4.8
@@ -12,7 +12,7 @@ const travelSpread = 0.2
 // Where a message appears along the ribbon, as a share of the hero width
 const start = 0.02
 // Short absorption tail after u = 1 while the bead slips behind the opaque mascot silhouette
-const absorb = 0.06
+export const absorb = 0.06
 // How long the water under the conductor carries the ring a message leaves
 export const ringSeconds = 4.2
 // Messages that can matter at one time: the ones of this breath and of its neighbours
@@ -20,24 +20,44 @@ const nearby = 9
 
 const lasts = (n: number) => travel * (1 + (noise(n, 2) - 0.5) * travelSpread)
 
+// Horizontal hero share of a pulse at normalized progress u in (0, 1 + absorb). Meets `end` at exact u = 1,
+// then travels at least `minAbsorbSpan` behind the opaque mascot silhouette so its halo dissolves inside the body
+export function pulsePosition(u: number, end: number, minAbsorbSpan = 0, maxAbsorbSpan = Number.POSITIVE_INFINITY) {
+    const span = Math.max(0, end - start)
+    if (u <= 1) {
+        const eased = u - (0.28 * Math.sin(u * Math.PI * 2)) / (Math.PI * 2)
+        return start + span * eased
+    }
+    const naturalTail = span * 0.72 * absorb
+    const tailSpan = Math.min(maxAbsorbSpan, Math.max(naturalTail, minAbsorbSpan))
+    const tailProgress = Math.min(1, (u - 1) / absorb)
+    return end + tailSpan * tailProgress
+}
+
+// Brightness of a pulse at normalized progress u: full luminance up to impact at u = 1, then dissolves behind the mascot
+export function pulseFade(u: number) {
+    return Math.min(1, u / 0.12) * (u <= 1 ? 1 : Math.max(0, (1 + absorb - u) / absorb))
+}
+
 // Fills where up to three messages are along the ribbon (as a share of the hero width) and how
 // bright each one is. `end` is the exact share where the pulse core meets the conductor's left
 // silhouette edge at u = 1 (time === arrivalTime(n))
-export function placePulses(time: number, end: number, along: Vector3, strength: Vector3) {
+export function placePulses(
+    time: number,
+    end: number,
+    along: Vector3,
+    strength: Vector3,
+    minAbsorbSpan = 0,
+    maxAbsorbSpan = Number.POSITIVE_INFINITY,
+) {
     along.set(-1, -1, -1)
     strength.set(0, 0, 0)
     const first = firstMessageAround(time)
     for (let n = first; n < first + nearby; n++) {
         const u = 1 - (arrivalTime(n) - time) / lasts(n)
         if (u <= 0 || u >= 1 + absorb) continue
-        // Gentle launch from the left, brisk glide across the open sky, carrying clean momentum straight
-        // into the mascot silhouette at u = 1, then slipping smoothly behind it during the short absorption tail
-        const eased = u <= 1 ? u - (0.28 * Math.sin(u * Math.PI * 2)) / (Math.PI * 2) : 1 + (u - 1) * 0.72
-        const x = start + (end - start) * eased
-        // Stay at full luminance right up to impact at u = 1, then dissolve behind the mascot silhouette
-        const fade = Math.min(1, u / 0.12) * (u <= 1 ? 1 : Math.max(0, (1 + absorb - u) / absorb))
-        along.setComponent(n % 3, x)
-        strength.setComponent(n % 3, fade)
+        along.setComponent(n % 3, pulsePosition(u, end, minAbsorbSpan, maxAbsorbSpan))
+        strength.setComponent(n % 3, pulseFade(u))
     }
 }
 
