@@ -11,15 +11,15 @@
         "test": "pnpm run typecheck && pnpm run lint && node --import ../scripts/no-fluxer-network.mjs --test tests/*.test.js"
     },
     "dependencies": {
-        "@changesets/apply-release-plan": "8.1.1",
-        "@changesets/cli": "3.0.3",
-        "@changesets/config": "4.0.1",
-        "@changesets/assemble-release-plan": "7.0.0",
-        "@changesets/read": "1.0.1",
+        "@changesets/apply-release-plan": "8.2.0",
+        "@changesets/cli": "3.1.0",
+        "@changesets/config": "4.1.0",
+        "@changesets/assemble-release-plan": "7.1.0",
+        "@changesets/read": "1.1.0",
         "@manypkg/get-packages": "3.1.0"
     },
     "devDependencies": {
-        "@types/node": "26.6.7",
+        "@types/node": "24.19.4",
         "typescript": "7.0.2",
         "yaml": "2.9.1"
     }
