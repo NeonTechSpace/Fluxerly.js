@@ -354,7 +354,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
 
 .pg-preset-btn[data-active] {
     color: var(--color-cyan-pale);
-    font-weight: var(--weight-semibold);
     background: linear-gradient(180deg, rgb(70 227 239 / 0.22), rgb(70 227 239 / 0.11));
     border-color: rgb(70 227 239 / 0.5);
     box-shadow:
@@ -374,10 +373,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
     overflow: hidden;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    min-width: 148px;
+    gap: 6px;
+    width: calc(16ch + 44px);
+    min-width: calc(16ch + 44px);
     min-height: 36px;
-    padding: 0 11px;
+    padding: 0 10px;
     font-family: var(--font-mono);
     font-size: var(--type-small);
     color: var(--color-ink);
@@ -402,6 +402,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
 
 .pg-status-text {
     position: relative;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -455,9 +458,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
 
 .pg-timing {
     position: relative;
+    flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     margin-left: auto;
     color: var(--color-cyan-light);
     white-space: nowrap;
@@ -574,8 +578,63 @@ html:not([data-still]) .pg:not([data-still]) .pg-status-pill[data-tone="error"][
         scale var(--speed-fast) var(--ease-spring);
 }
 
-.pg-btn-share {
-    min-width: 112px;
+.pg-actions .pg-btn {
+    padding: 0 12px;
+}
+
+/* Reserves the widest state label width without extra DOM text nodes so stateful buttons never shift siblings */
+.pg-btn-slot {
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+}
+
+.pg-btn-slot::before {
+    content: attr(data-reserve);
+    grid-area: 1 / 1;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+    padding-inline-start: 23px;
+}
+
+.pg-btn-content {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+}
+
+.pg-btn-content svg {
+    flex: none;
+}
+
+.pg-head-btn-slot::before {
+    padding-inline-start: 20px;
+}
+
+.pg-head-btn-slot .pg-btn-content {
+    gap: 5px;
+}
+
+.pg-wire-btn-slot::before {
+    padding-inline-start: 18px;
+}
+
+.pg-wire-btn-slot .pg-btn-content {
+    gap: 4px;
+}
+
+.pg-fault-trigger-slot::before {
+    padding-inline-start: 19px;
+}
+
+.pg-fault-trigger-slot .pg-btn-content {
+    gap: 4px;
 }
 
 .pg-btn-primary {
@@ -762,17 +821,19 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
 
 .pg-mobile-seg[aria-pressed="true"] {
     color: var(--color-cyan-pale);
-    font-weight: var(--weight-semibold);
     background: rgb(70 227 239 / 0.16);
     border-color: rgb(70 227 239 / 0.44);
 }
 
 .pg-seg-dot {
-    flex: none;
+    position: absolute;
+    top: 6px;
+    right: 6px;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--color-cyan);
+    pointer-events: none;
 }
 
 .pg-seg-dot-err {
@@ -1210,6 +1271,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     border-color: rgb(70 227 239 / 0.42);
 }
 
+.pg-head-btn[data-empty="true"] {
+    visibility: hidden;
+    pointer-events: none;
+}
+
 .pg-head-btn[data-error="true"],
 .pg-copy-json-btn[data-error="true"] {
     color: #ff8f9c;
@@ -1293,7 +1359,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     color: var(--color-violet-pale);
     background: rgb(165 124 255 / 0.2);
     border-color: rgb(165 124 255 / 0.38);
-    font-weight: var(--weight-semibold);
 }
 
 .pg-layout-switch .pg-channel-btn[data-active] {
@@ -1430,6 +1495,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     position: relative;
     z-index: 0;
     isolation: isolate;
+    contain: layout style;
     flex: 1 1 0;
     min-height: 0;
     overflow: hidden;
@@ -1488,12 +1554,21 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     height: 100%;
 }
 
+/* Match CodeMirror's measured 1.6em line height and top content padding from initial mount so gutters never jump */
+.pg .pg-cm-host .cm-gutter > .cm-gutterElement:not(:first-child) {
+    min-height: 1.6em;
+}
+
+.pg .pg-cm-host .cm-gutter > .cm-gutterElement:nth-child(2) {
+    margin-top: 14px;
+}
+
 /* Matches CodeMirror's monospace layout before client hydration so SSR never flashes blank */
 .pg-ssr-code {
     position: absolute;
     inset: 0;
     margin: 0;
-    padding: 14px 12px 18px 60px;
+    padding: 14px 12px 18px 59px;
     overflow: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
@@ -1767,7 +1842,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
 
 .pg-vtab[aria-selected="true"] {
     color: var(--color-cyan-pale);
-    font-weight: var(--weight-semibold);
     background: rgb(70 227 239 / 0.16);
     border-color: rgb(70 227 239 / 0.42);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
@@ -1778,7 +1852,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 24px;
+    min-width: 28px;
     padding: 0 5px;
     box-sizing: border-box;
     font-family: var(--font-mono);
@@ -1813,12 +1887,17 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
 }
 
 .pg-tab-err-dot {
-    flex: none;
+    position: absolute;
+    top: 3px;
+    right: 3px;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: #e2505f;
-    box-shadow: 0 0 8px rgb(226 80 95 / 0.75);
+    box-shadow:
+        0 0 0 1.5px rgb(4 5 26 / 0.85),
+        0 0 8px rgb(226 80 95 / 0.75);
+    pointer-events: none;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
@@ -1928,6 +2007,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
     font: inherit;
     font-family: var(--font-mono);
     font-size: var(--type-small);
+    font-weight: var(--weight-medium);
     white-space: nowrap;
     color: var(--color-muted);
     background: rgb(4 5 26 / 0.45);
@@ -1958,7 +2038,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
     color: #04051a;
     background: var(--color-gold);
     border-color: var(--color-gold);
-    font-weight: var(--weight-semibold);
 }
 
 .pg-fault-btn[data-armed="true"]:hover:not(:disabled) {
@@ -1974,12 +2053,15 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
 }
 
 .pg-fault-badge {
-    padding: 0 6px;
-    font-size: var(--type-small);
-    font-weight: var(--weight-semibold);
-    color: #04051a;
-    background: rgb(255 255 255 / 0.32);
-    border-radius: var(--corner-round);
+    display: none;
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--color-night);
+    pointer-events: none;
 }
 
 .pg-fault-popover {
@@ -3224,7 +3306,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-armed-icon {
 
 .pg-filter-btn[data-active="true"] {
     color: var(--color-cyan-pale);
-    font-weight: var(--weight-semibold);
     background: rgb(70 227 239 / 0.16);
     border-color: rgb(70 227 239 / 0.44);
 }
@@ -3731,21 +3812,6 @@ html[data-still] .pg .pg-flask-parts {
 }
 
 /* Container query polish: placed after base rules so overrides take effect as panes narrow */
-@container (max-width: 780px) {
-    :where(.pg-editor-head:has(.pg-diag-pill)) .pg-head-btn-label {
-        display: none;
-    }
-
-    :where(.pg-editor-head:has(.pg-diag-pill)) .pg-head-btn {
-        min-width: 36px;
-        padding: 0 8px;
-    }
-
-    :where(.pg-editor-head:has(.pg-diag-pill)) .pg-head-btn::after {
-        inset: -5px -5px;
-    }
-}
-
 @container (max-width: 720px) {
     :where(.pg-right-actions) .pg-head-btn-label {
         display: none;
@@ -3776,6 +3842,14 @@ html[data-still] .pg .pg-flask-parts {
         gap: 4px;
         padding: 0 7px;
     }
+
+    :where(.pg-editor-head) .pg-head-btn-slot::before {
+        padding-inline-start: 19px;
+    }
+
+    :where(.pg-editor-head) .pg-head-btn-slot .pg-btn-content {
+        gap: 4px;
+    }
 }
 
 @container (max-width: 660px) {
@@ -3795,7 +3869,7 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-vtab-count {
-        min-width: 22px;
+        min-width: 26px;
         padding: 0 4px;
     }
 
@@ -3816,6 +3890,10 @@ html[data-still] .pg .pg-flask-parts {
 @container (max-width: 640px) {
     .pg-head-btn-label {
         display: none;
+    }
+
+    .pg-head-btn-slot::before {
+        content: none;
     }
 
     .pg-head-btn {
@@ -3867,7 +3945,7 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-vtab-count {
-        min-width: 20px;
+        min-width: 26px;
         padding: 0 4px;
     }
 
@@ -3877,6 +3955,7 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-fault-trigger {
+        justify-content: center;
         min-width: 36px;
         min-height: 34px;
         padding: 0 8px;
@@ -3888,6 +3967,14 @@ html[data-still] .pg .pg-flask-parts {
 
     .pg-fault-trigger-label {
         display: none;
+    }
+
+    .pg-fault-trigger .pg-fault-trigger-slot::before {
+        content: none;
+    }
+
+    .pg-fault-trigger .pg-fault-badge {
+        display: block;
     }
 }
 
@@ -3938,8 +4025,8 @@ html[data-still] .pg .pg-flask-parts {
     }
 }
 
-/* Single-row horizontally scrollable presets with fade cue on <= 1420px laptops and narrow screens */
-@media (max-width: 1420px) {
+/* Single-row horizontally scrollable presets with fade cue on <= 1436px laptops and narrow screens */
+@media (max-width: 1436px) {
     .pg-toolbar {
         flex-wrap: nowrap;
     }
@@ -4132,11 +4219,14 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-actions {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         width: 100%;
         gap: 5px;
     }
 
     .pg-status-pill {
+        grid-column: 1 / -1;
         min-width: 0;
         width: 100%;
         min-height: 32px;
@@ -4157,13 +4247,31 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-actions .pg-btn {
-        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
         gap: 5px;
         padding: 0 8px;
+        overflow: hidden;
     }
 
-    .pg-btn-share {
+    .pg-actions .pg-btn-slot,
+    .pg-actions .pg-btn-content {
         min-width: 0;
+        max-width: 100%;
+    }
+
+    .pg-actions .pg-btn-content {
+        gap: 5px;
+    }
+
+    .pg-actions .pg-btn-slot::before {
+        content: none;
+    }
+
+    .pg-actions .pg-btn-content > span:not(.pg-reset-icon) {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .pg-editor-pane,
@@ -4186,7 +4294,11 @@ html[data-still] .pg .pg-flask-parts {
 
     .pg .pg-cm-host .cm-lineNumbers .cm-gutterElement {
         padding: 0 5px 0 2px;
-        min-width: 22px;
+        min-width: 26px;
+    }
+
+    .pg .pg-cm-host .cm-gutter > .cm-gutterElement:nth-child(2) {
+        margin-top: 12px;
     }
 
     .pg .pg-cm-host .cm-content {
@@ -4194,7 +4306,7 @@ html[data-still] .pg .pg-flask-parts {
     }
 
     .pg-ssr-code {
-        padding: 12px 10px 16px 44px;
+        padding: 12px 10px 16px 43px;
     }
 
     .pg-embed-fields {
@@ -4263,6 +4375,14 @@ html[data-still] .pg .pg-flask-parts {
 }
 
 @media (max-width: 420px) {
+    .pg-actions .pg-btn {
+        padding: 0 6px;
+    }
+
+    .pg-actions .pg-btn-content {
+        gap: 4px;
+    }
+
     .pg-editor-head {
         padding: 5px 8px;
     }

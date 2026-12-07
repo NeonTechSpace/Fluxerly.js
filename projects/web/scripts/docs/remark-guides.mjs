@@ -117,13 +117,13 @@ function commandBlock(metadata) {
     if (metadata.kind === "run") {
         // The run command follows the code language: the TypeScript starter is bot.ts
         const typescript = metadata.command.replace(/bot\.js$/, "bot.ts")
-        return `<div class="cmd-block"><div class="cmd-chip" data-copy-root>${chipCode(metadata.command, 'data-lang-variant="js"')}${chipCode(typescript, 'data-lang-variant="ts"', false)}${copyButton}</div></div>`
+        return `<div class="cmd-block"><div class="cmd-chip" data-copy-root>${chipCode(metadata.command, 'data-lang-variant="js"')}${chipCode(typescript, 'data-lang-variant="ts" inert', false)}${copyButton}</div></div>`
     }
     const switches = Object.entries(managers)
         .map(([id, { label }]) => `<button type="button" data-set-pm="${id}" aria-pressed="${id === "npm"}">${label}</button>`)
         .join("")
     const variants = Object.keys(managers)
-        .map((id, index) => chipCode(command(metadata, id), `data-pm-variant="${id}"`, index === 0))
+        .map((id, index) => chipCode(command(metadata, id), `data-pm-variant="${id}"${index === 0 ? "" : " inert"}`, index === 0))
         .join("")
     return `<div class="cmd-block"><div class="seg" data-pagefind-ignore role="group" aria-label="Package manager">${switches}</div><div class="cmd-chip" data-copy-root>${variants}${copyButton}</div></div>`
 }
@@ -164,7 +164,7 @@ function codeFrame({ js, ts: typescript, source, lang, file, playground }) {
     const fileName = !file
         ? ""
         : twin
-          ? `<span class="code-file"><span data-lang-variant="js" data-pagefind-ignore>${escape(file.replace(/\.ts$/, ".js"))}</span><span data-lang-variant="ts">${escape(file)}</span></span>`
+          ? `<span class="code-file"><span data-lang-variant="js" data-pagefind-ignore>${escape(file.replace(/\.ts$/, ".js"))}</span><span data-lang-variant="ts" inert>${escape(file)}</span></span>`
           : `<span class="code-file">${escape(file)}</span>`
     const switches = twin
         ? `<div class="seg" data-pagefind-ignore role="group" aria-label="Language"><button type="button" data-set-lang="js" aria-pressed="true">JavaScript</button><button type="button" data-set-lang="ts" aria-pressed="false">TypeScript</button></div>`
@@ -174,7 +174,13 @@ function codeFrame({ js, ts: typescript, source, lang, file, playground }) {
     const bar = hasBar ? `<div class="code-bar">${fileName}${switches}${playgroundAction}${copyButton}</div>` : `<div class="code-corner">${copyButton}</div>`
     const nodes = [html(`<figure class="code-frame${hasBar ? " has-bar" : ""}" data-copy-root>${bar}`)]
     if (twin) {
-        nodes.push(html('<div class="code-variant" data-lang-variant="js" data-copy-text data-pagefind-ignore>'), code("js", js), html(`</div><div class="code-variant" data-lang-variant="ts" data-copy-text ${codeWeight}>`), code("ts", typescript), html("</div>"))
+        nodes.push(
+            html('<div class="code-variants"><div class="code-variant" data-lang-variant="js" data-copy-text data-pagefind-ignore>'),
+            code("js", js),
+            html(`</div><div class="code-variant" data-lang-variant="ts" data-copy-text ${codeWeight} inert>`),
+            code("ts", typescript),
+            html("</div></div>"),
+        )
     } else {
         nodes.push(html(`<div class="code-variant" data-copy-text ${codeWeight}>`), code(lang, source), html("</div>"))
     }

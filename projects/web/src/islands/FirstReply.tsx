@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
 import { getExperience, subscribeExperience } from "../lib/experience"
-import CodeLines from "./CodeLines"
+import CodeLines, { type CodeHint } from "./CodeLines"
 import { CommandChip } from "./CopyButton"
 import { lineOf, starterSamples } from "./samples"
 import { initCommands, packageManagers, type PackageManager } from "../lib/links"
@@ -24,6 +24,22 @@ const targetText: Record<Target, string> = {
     reply: 'reply("Pong!")',
     guard: `message.content !== "${trigger}"`,
 }
+
+const tsCode = starterSamples[1]?.code ?? ""
+// Non-copyable editor inlay hints showing the SDK types TypeScript infers on the identical starter code
+const typeScriptHints: readonly CodeHint[] = [
+    { line: lineOf(tsCode, "messageCreate: ({ message"), after: "{ message", text: ": Message" },
+    { line: lineOf(tsCode, 'return reply("Pong!")'), text: "-> ResultAsync<Message, SendError | ...>" },
+]
+
+// Stacked under the code so every tab keeps the same card height with zero layout shift
+const tabNotes: readonly string[] = [
+    "Runs straight in Node.js with no build step and JSDoc hints in the editor",
+    "Same zero-boilerplate code as JavaScript: Inferred Message fields, event payloads and ResultAsync errors are checked before running",
+    "Typed errors, scoped cleanup and process signals composed in one Effect program",
+]
+
+const runCommands = [...new Set(starterSamples.map((item) => `node --env-file=.env ${item.filename}`))]
 
 // One run in milliseconds, when motion is allowed. The message takes `draw` to reach the code,
 // the reply takes `back` to return, and Send waits until the run is over
@@ -59,6 +75,7 @@ function wavePath(x1: number, y1: number, x2: number, y2: number) {
 function firstGlyph(line: HTMLElement): DOMRect | null {
     const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement?.closest(".code-hint")) continue
         const at = node.textContent?.search(/\S/) ?? -1
         if (at < 0) continue
         const range = document.createRange()
@@ -102,7 +119,7 @@ export default function FirstReply() {
     const logRef = useRef<HTMLOListElement>(null)
     const inputRef = useRef<HTMLInputElement>(null)
     const sendRef = useRef<HTMLButtonElement>(null)
-    const preRef = useRef<HTMLPreElement>(null)
+    const preRefs = useRef<(HTMLPreElement | null)[]>([])
     const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
     const timers = useRef<number[]>([])
     const nextId = useRef(0)
@@ -169,7 +186,7 @@ export default function FirstReply() {
     const measure = useCallback(() => {
         const root = rootRef.current
         const send = sendRef.current
-        const pre = preRef.current
+        const pre = preRefs.current[tab]
         const line = pre?.querySelector<HTMLElement>(`[data-line="${targetLine}"]`)
         if (!root || !send || !pre || !line) return
         const box = root.getBoundingClientRect()
@@ -202,7 +219,7 @@ export default function FirstReply() {
             }
             return { out: wavePath(x1, y1, x2, y2), home: wavePath(x2, y2, x1, y1), x1, x2, y1, y: y2 }
         })
-    }, [targetLine])
+    }, [tab, targetLine])
 
     useLayoutEffect(() => {
         const root = rootRef.current
@@ -233,8 +250,10 @@ export default function FirstReply() {
             if (changed) schedule()
         })
         observer.observe(root)
-        // The code panel can re-wrap a long comment without changing the grid's height
-        if (preRef.current) observer.observe(preRef.current)
+        // The code panels can re-wrap a long comment without changing the grid's height
+        for (const pre of preRefs.current) {
+            if (pre) observer.observe(pre)
+        }
         if (windowRef.current) observer.observe(windowRef.current)
         if (document.fonts && document.fonts.status !== "loaded") {
             void document.fonts.ready.then(schedule)
@@ -449,7 +468,7 @@ export default function FirstReply() {
                                 role="tab"
                                 id={`${baseId}-tab-${index}`}
                                 aria-selected={index === tab}
-                                aria-controls={`${baseId}-panel`}
+                                aria-controls={`${baseId}-panel-${index}`}
                                 tabIndex={index === tab ? 0 : -1}
                                 onClick={() => setTab(index)}
                                 onKeyDown={onTabKey}
@@ -460,21 +479,56 @@ export default function FirstReply() {
                     </div>
                     <span className="fr-file">{sample.filename}</span>
                 </div>
-                <pre
-                    className="code fr-pre"
-                    ref={preRef}
-                    role="tabpanel"
-                    id={`${baseId}-panel`}
-                    aria-labelledby={`${baseId}-tab-${tab}`}
-                    tabIndex={0}
-                >
-                    <CodeLines code={sample.code} lit={target === "reply" ? litLine : -1} quiet={target === "guard" ? litLine : -1} />
-                </pre>
+                <div className="fr-panels">
+                    {starterSamples.map((item, index) => {
+                        const active = index === tab
+                        const panelLit = active ? litLine : -1
+                        return (
+                            <pre
+                                key={item.label}
+                                className="code fr-pre"
+                                ref={(element) => {
+                                    preRefs.current[index] = element
+                                }}
+                                id={`${baseId}-panel-${index}`}
+                                role={active ? "tabpanel" : undefined}
+                                aria-labelledby={active ? `${baseId}-tab-${index}` : undefined}
+                                hidden={false}
+                                data-inactive={active ? undefined : "true"}
+                                aria-hidden={active ? undefined : true}
+                                inert={active ? undefined : true}
+                                tabIndex={active ? 0 : -1}
+                            >
+                                <CodeLines
+                                    code={item.code}
+                                    lit={target === "reply" ? panelLit : -1}
+                                    quiet={target === "guard" ? panelLit : -1}
+                                    hints={index === 1 ? typeScriptHints : undefined}
+                                />
+                            </pre>
+                        )
+                    })}
+                </div>
+                <div className="fr-code-foot">
+                    {tabNotes.map((note, index) => {
+                        const active = index === tab
+                        return (
+                            <p
+                                key={starterSamples[index]?.label ?? index}
+                                className="fr-code-note"
+                                data-inactive={active ? undefined : "true"}
+                                aria-hidden={active ? undefined : true}
+                            >
+                                {note}
+                            </p>
+                        )
+                    })}
+                </div>
             </div>
 
             <div className="fr-chips">
-                <CommandChip command={initCommands[pm]} />
-                <CommandChip command={`node --env-file=.env ${sample.filename}`} />
+                <CommandChip commands={initCommands} active={pm} />
+                <CommandChip variants={runCommands} activeIndex={Math.max(0, runCommands.indexOf(`node --env-file=.env ${sample.filename}`))} />
             </div>
         </div>
     )

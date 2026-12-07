@@ -35,8 +35,8 @@ const { terms: peekTerms } = buildPeek({
     codes: JSON.parse(peekSources.codes),
     glossary: peekSources.glossary,
 })
-// Astro keeps rendered guides until its config changes, and neither the tables above nor the recogniser's code are part
-// of what it compares. Their digest is, so a new reference model, glossary or recogniser renders the guides again
+// Astro keeps rendered guides until its config changes, and neither the tables above nor the Markdown plugins' code are part
+// of what it compares. Their digest is, so a new reference model, glossary or plugin change renders the guides again
 const peekDigest = createHash("sha256")
     .update(
         [
@@ -44,6 +44,11 @@ const peekDigest = createHash("sha256")
             read("./src/lib/peek-index.ts"),
             read("./src/lib/peek-meanings.ts"),
             read("./src/lib/rehype-peek.ts"),
+            read("./scripts/docs/remark-guides.mjs"),
+            read("./scripts/docs/code-breaks.mjs"),
+            read("./scripts/docs/remark-entries.mjs"),
+            read("./scripts/docs/remark-titles.mjs"),
+            read("./scripts/docs/remark-example-addresses.mjs"),
         ].join("\n"),
     )
     .digest("hex")

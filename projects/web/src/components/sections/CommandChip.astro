@@ -1,7 +1,7 @@
 ---
 import { CheckIcon, CopyIcon } from "../../lib/icons-ssr"
 import { breakableHtml } from "../../../scripts/docs/code-breaks.mjs"
-import type { PackageManagerCommands } from "../../lib/links"
+import { packageManagers, type PackageManager, type PackageManagerCommands } from "../../lib/links"
 
 interface Props {
     command?: string
@@ -11,7 +11,6 @@ interface Props {
 
 const { command, commands, class: className } = Astro.props
 const initial = commands?.npm ?? command ?? ""
-const [tool, ...rest] = initial.split(" ")
 
 const htmlEntities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }
 const escapeHtml = (value: string) => value.replace(/[&<>"]/g, (character) => htmlEntities[character] ?? character)
@@ -31,11 +30,40 @@ const formatTailHtml = (tail: string) =>
             return breakableHtml(part)
         })
         .join("")
+
+const formatCommand = (value: string) => {
+    const [tool, ...rest] = value.split(" ")
+    return { tool: tool ?? "", tailHtml: formatTailHtml(rest.join(" ")) }
+}
+
+const variants: { id: PackageManager; tool: string; tailHtml: string }[] | null = commands
+    ? packageManagers.map((manager) => ({ id: manager.id, ...formatCommand(commands[manager.id]) }))
+    : null
+
+const single = variants ? null : formatCommand(initial)
 ---
 
 <!-- On a phone the command may turn at a space or after a slash in the package name, never inside a word -->
 <div class:list={["cmd-chip", className]} data-pm-chip={commands ? JSON.stringify(commands) : undefined}>
-    <code data-chip-code><span class="cmd-tool">{tool}</span> <Fragment set:html={formatTailHtml(rest.join(" "))} /></code>
+    {
+        variants ? (
+            <span class="cmd-chip-stack">
+                {variants.map((variant) => (
+                    <code
+                        data-chip-variant={variant.id}
+                        data-inactive={variant.id === "npm" ? undefined : "true"}
+                        aria-hidden={variant.id === "npm" ? undefined : "true"}
+                    >
+                        <span class="cmd-tool">{variant.tool}</span> <Fragment set:html={variant.tailHtml} />
+                    </code>
+                ))}
+            </span>
+        ) : (
+            <code data-chip-code>
+                <span class="cmd-tool">{single!.tool}</span> <Fragment set:html={single!.tailHtml} />
+            </code>
+        )
+    }
     <button class="copy-button" type="button" aria-label={`Copy ${initial}`} data-chip-copy={initial}>
         <CopyIcon className="icon-copy" size={17} aria-hidden="true" />
         <CheckIcon className="icon-done" size={17} weight="bold" aria-hidden="true" />
@@ -44,7 +72,6 @@ const formatTailHtml = (tail: string) =>
 </div>
 
 <script>
-    import { segments } from "../../../scripts/docs/code-breaks.mjs"
     import { reportCopyFailed } from "../../lib/copy-failed"
     import type { PackageManager, PackageManagerCommands } from "../../lib/links"
 
@@ -60,42 +87,6 @@ const formatTailHtml = (tail: string) =>
         }
     }
 
-    const flagToken = /^(--[\w-]+|-[a-zA-Z])(.*)$/
-
-    const appendBreakable = (parent: HTMLElement, text: string) => {
-        segments(text).forEach((part, index) => {
-            if (index > 0) parent.append(document.createElement("wbr"))
-            parent.append(document.createTextNode(part))
-        })
-    }
-
-    const renderCommand = (code: HTMLElement, command: string) => {
-        const [tool, ...rest] = command.split(" ")
-        code.replaceChildren()
-        const toolSpan = document.createElement("span")
-        toolSpan.className = "cmd-tool"
-        toolSpan.textContent = tool ?? ""
-        code.append(toolSpan, document.createTextNode(" "))
-        const tail = rest.join(" ")
-        for (const part of tail.split(/(\s+)/)) {
-            if (!part) continue
-            if (/^\s+$/.test(part)) {
-                code.append(document.createTextNode(part))
-                continue
-            }
-            const match = flagToken.exec(part)
-            if (match && (match[1]!.startsWith("--") || match[2] === "")) {
-                const flagSpan = document.createElement("span")
-                flagSpan.className = "cmd-flag"
-                flagSpan.textContent = match[1]!
-                code.append(flagSpan)
-                if (match[2]) appendBreakable(code, match[2])
-            } else {
-                appendBreakable(code, part)
-            }
-        }
-    }
-
     const syncChips = (pm: PackageManager) => {
         for (const chip of document.querySelectorAll<HTMLElement>("[data-pm-chip]")) {
             let variants: PackageManagerCommands
@@ -104,11 +95,20 @@ const formatTailHtml = (tail: string) =>
             } catch {
                 continue
             }
-            const next = variants[pm] ?? variants.npm
+            const activePm: PackageManager = variants[pm] ? pm : "npm"
+            const next = variants[activePm]
             if (!next) continue
-            const code = chip.querySelector<HTMLElement>("[data-chip-code]")
+            for (const code of chip.querySelectorAll<HTMLElement>("[data-chip-variant]")) {
+                const active = code.dataset.chipVariant === activePm
+                if (active) {
+                    delete code.dataset.inactive
+                    code.removeAttribute("aria-hidden")
+                } else {
+                    code.dataset.inactive = "true"
+                    code.setAttribute("aria-hidden", "true")
+                }
+            }
             const button = chip.querySelector<HTMLButtonElement>("[data-chip-copy]")
-            if (code) renderCommand(code, next)
             if (button) {
                 button.dataset.chipCopy = next
                 button.setAttribute("aria-label", `Copy ${next}`)

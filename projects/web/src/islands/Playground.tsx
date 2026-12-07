@@ -2601,16 +2601,20 @@ export default function Playground({
                             onClick={onResetClick}
                             aria-label={confirmReset ? "Confirm Reset sandbox and code" : "Reset sandbox and code"}
                         >
-                            <span
-                                key={resetSpinSeq ?? 0}
-                                className="pg-reset-icon"
-                                data-spin={resetSpinSeq !== null ? "true" : undefined}
-                                aria-hidden="true"
-                                onAnimationEnd={() => setResetSpinSeq(null)}
-                            >
-                                <ArrowClockwiseIcon size={16} weight="bold" />
+                            <span className="pg-btn-slot" data-reserve="Confirm?">
+                                <span className="pg-btn-content">
+                                    <span
+                                        key={resetSpinSeq ?? 0}
+                                        className="pg-reset-icon"
+                                        data-spin={resetSpinSeq !== null ? "true" : undefined}
+                                        aria-hidden="true"
+                                        onAnimationEnd={() => setResetSpinSeq(null)}
+                                    >
+                                        <ArrowClockwiseIcon size={16} weight="bold" />
+                                    </span>
+                                    <span>{confirmReset ? "Confirm?" : "Reset"}</span>
+                                </span>
                             </span>
-                            {confirmReset ? "Confirm Reset" : "Reset"}
                         </button>
 
                         <button
@@ -2619,14 +2623,18 @@ export default function Playground({
                             onClick={() => void shareLink()}
                             aria-label={shareButtonAriaLabel}
                         >
-                            {shareStatus === "copied" || shareStatus === "ready" ? (
-                                <CheckIcon size={16} weight="bold" aria-hidden="true" />
-                            ) : shareStatus === "too-large" ? (
-                                <WarningCircleIcon size={16} weight="bold" aria-hidden="true" />
-                            ) : (
-                                <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
-                            )}
-                            {shareButtonText}
+                            <span className="pg-btn-slot" data-reserve="Link Updated">
+                                <span className="pg-btn-content">
+                                    {shareStatus === "copied" || shareStatus === "ready" ? (
+                                        <CheckIcon size={16} weight="bold" aria-hidden="true" />
+                                    ) : shareStatus === "too-large" ? (
+                                        <WarningCircleIcon size={16} weight="bold" aria-hidden="true" />
+                                    ) : (
+                                        <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
+                                    )}
+                                    <span>{shareButtonText}</span>
+                                </span>
+                            </span>
                         </button>
                         <span className="sr-only" role="status" aria-live="polite">
                             {statusAnnouncement}
@@ -2741,19 +2749,23 @@ export default function Playground({
                                 }
                                 title="Copy Code"
                             >
-                                {copyStatus === "copied" ? (
-                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : copyStatus === "failed" ? (
-                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : (
-                                    <CopyIcon size={15} weight="bold" aria-hidden="true" />
-                                )}
-                                <span className="pg-head-btn-label">
-                                    {copyStatus === "copied"
-                                        ? "Copied"
-                                        : copyStatus === "failed"
-                                          ? "Copy Failed"
-                                          : "Copy"}
+                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Copied">
+                                    <span className="pg-btn-content">
+                                        {copyStatus === "copied" ? (
+                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : copyStatus === "failed" ? (
+                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : (
+                                            <CopyIcon size={15} weight="bold" aria-hidden="true" />
+                                        )}
+                                        <span className="pg-head-btn-label">
+                                            {copyStatus === "copied"
+                                                ? "Copied"
+                                                : copyStatus === "failed"
+                                                  ? "Failed"
+                                                  : "Copy"}
+                                        </span>
+                                    </span>
                                 </span>
                             </button>
                             <button
@@ -2770,19 +2782,23 @@ export default function Playground({
                                 }
                                 title="Download Bot"
                             >
-                                {downloadStatus === "downloaded" ? (
-                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : downloadStatus === "failed" ? (
-                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : (
-                                    <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
-                                )}
-                                <span className="pg-head-btn-label">
-                                    {downloadStatus === "downloaded"
-                                        ? "Saved"
-                                        : downloadStatus === "failed"
-                                          ? "Download Failed"
-                                          : "Download"}
+                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Download">
+                                    <span className="pg-btn-content">
+                                        {downloadStatus === "downloaded" ? (
+                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : downloadStatus === "failed" ? (
+                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : (
+                                            <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
+                                        )}
+                                        <span className="pg-head-btn-label">
+                                            {downloadStatus === "downloaded"
+                                                ? "Saved"
+                                                : downloadStatus === "failed"
+                                                  ? "Failed"
+                                                  : "Download"}
+                                        </span>
+                                    </span>
                                 </span>
                             </button>
                             <button
@@ -2799,19 +2815,23 @@ export default function Playground({
                                 }
                                 title="Download Starter (.zip)"
                             >
-                                {zipStatus === "downloaded" ? (
-                                    <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : zipStatus === "failed" ? (
-                                    <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                ) : (
-                                    <FileZipIcon size={15} weight="bold" aria-hidden="true" />
-                                )}
-                                <span className="pg-head-btn-label">
-                                    {zipStatus === "downloaded"
-                                        ? "Saved"
-                                        : zipStatus === "failed"
-                                          ? "Download Failed"
-                                          : "Starter"}
+                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Starter">
+                                    <span className="pg-btn-content">
+                                        {zipStatus === "downloaded" ? (
+                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : zipStatus === "failed" ? (
+                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
+                                        ) : (
+                                            <FileZipIcon size={15} weight="bold" aria-hidden="true" />
+                                        )}
+                                        <span className="pg-head-btn-label">
+                                            {zipStatus === "downloaded"
+                                                ? "Saved"
+                                                : zipStatus === "failed"
+                                                  ? "Failed"
+                                                  : "Starter"}
+                                        </span>
+                                    </span>
                                 </span>
                             </button>
                             <button
@@ -3003,18 +3023,20 @@ export default function Playground({
 
                         {wideTriPane || rightTab === "channel" ? (
                             <div className="pg-right-actions">
-                                {chat.length > 0 && (
-                                    <button
-                                        type="button"
-                                        className="pg-head-btn"
-                                        onClick={clearChat}
-                                        aria-label="Clear Chat"
-                                        title="Clear Chat"
-                                    >
-                                        <EraserIcon size={15} weight="bold" aria-hidden="true" />
-                                        <span className="pg-head-btn-label">Clear</span>
-                                    </button>
-                                )}
+                                <button
+                                    type="button"
+                                    className="pg-head-btn"
+                                    data-empty={chat.length === 0 ? "true" : undefined}
+                                    disabled={chat.length === 0}
+                                    tabIndex={chat.length === 0 ? -1 : undefined}
+                                    aria-hidden={chat.length === 0 || undefined}
+                                    onClick={clearChat}
+                                    aria-label="Clear Chat"
+                                    title="Clear Chat"
+                                >
+                                    <EraserIcon size={15} weight="bold" aria-hidden="true" />
+                                    <span className="pg-head-btn-label">Clear</span>
+                                </button>
                                 <div className="pg-fault-strip" role="group" aria-label="Fault Injection Controls">
                                     <span className="pg-fault-group-label" aria-hidden="true">
                                         Faults
@@ -3063,9 +3085,13 @@ export default function Playground({
                                         disabled={!interactive || running}
                                         onClick={() => setFaultMenuOpen((open) => !open)}
                                     >
-                                        <SlidersHorizontalIcon size={15} weight="bold" aria-hidden="true" />
-                                        <span className="pg-fault-trigger-label">Faults</span>
-                                        {armedFault && <span className="pg-fault-badge">{armedFault}</span>}
+                                        <span className="pg-btn-slot pg-fault-trigger-slot" data-reserve="Faults">
+                                            <span className="pg-btn-content">
+                                                <SlidersHorizontalIcon size={15} weight="bold" aria-hidden="true" />
+                                                <span className="pg-fault-trigger-label">{armedFault ?? "Faults"}</span>
+                                            </span>
+                                        </span>
+                                        {armedFault && <span className="pg-fault-badge" aria-hidden="true" />}
                                     </button>
                                     <div
                                         id={`${baseId}-fault-popover`}

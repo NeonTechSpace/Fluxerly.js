@@ -1160,14 +1160,11 @@ html[data-course-settling] .course-station::details-content {
 }
 
 .course[data-travel] a[aria-current="page"] {
-    font-weight: var(--weight-regular);
     color: var(--nav-ink);
 }
 
 .course a[aria-current="page"] {
-    transition:
-        color var(--speed-normal) var(--ease-out),
-        font-weight var(--speed-normal) var(--ease-out);
+    transition: color var(--speed-normal) var(--ease-out);
 }
 
 /* Switching parts by hand brings the other course in softly */
@@ -1958,10 +1955,31 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .code-file {
+    display: inline-grid;
     margin-right: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
     color: var(--ink-muted);
+}
+
+.code-file > [data-lang-variant] {
+    grid-area: 1 / 1;
+}
+
+.code-variants {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.code-variants > .code-variant {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.code-variants > .code-variant > pre.astro-code {
+    flex: 1;
 }
 
 /* Quiet secondary action to launch a runnable guide snippet in the offline browser Playground */
@@ -2562,6 +2580,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 /* A command chip in the docs is a well like the code, not the homepage's glass */
 .docs .cmd-chip {
+    display: inline-grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     background: var(--well);
     border: 0;
     border-radius: var(--corner-medium);
@@ -2569,7 +2590,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     box-shadow: var(--well-shade);
 }
 
-.docs .cmd-chip code {
+.docs .cmd-chip > code {
+    grid-area: 1 / 1;
     min-width: 0;
     overflow-x: auto;
     text-overflow: clip;
@@ -2577,8 +2599,12 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     scrollbar-color: var(--hair-strong) transparent;
 }
 
+.docs .cmd-chip > .copy-button {
+    grid-area: 1 / 2;
+}
+
 @media (max-width: 599px) {
-    .docs .cmd-chip code {
+    .docs .cmd-chip > code {
         overflow-x: visible;
         white-space: normal;
         overflow-wrap: break-word;
@@ -2630,7 +2656,9 @@ html[data-pm="pnpm"] [data-pm-variant]:not([data-pm-variant="pnpm"]),
 html[data-pm="bun"] [data-pm-variant]:not([data-pm-variant="bun"]),
 html:not([data-lang="ts"]) [data-lang-variant="ts"],
 html[data-lang="ts"] [data-lang-variant="js"] {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
 }
 
 /* Previous and next page: two raised plates at the end of the page, one main choice each, the next page's title in the part's hue */
@@ -2801,18 +2829,19 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 .toc-list a {
     display: block;
-    margin-left: -1px;
+    margin-left: -1.5px;
     padding: 5px 0 5px 16px;
     font-size: var(--type-small);
+    font-weight: var(--weight-regular);
     line-height: 1.4;
     color: var(--nav-ink);
     text-decoration: none;
-    border-left: 1px solid transparent;
+    border-left: 2px solid transparent;
     border-radius: 0 var(--corner-small) var(--corner-small) 0;
     corner-shape: squircle;
     transition:
         color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out);
+        border-left-color var(--speed-fast) var(--ease-out);
 }
 
 /* A part of a name, such as .directMessages, moves to the next line whole. See identifierHtml in code-breaks.mjs */
@@ -2835,10 +2864,8 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 /* The heading under the reader is written in white, with a mark in the part's hue on the line */
 .toc-list a[aria-current] {
-    font-weight: var(--weight-medium);
     color: var(--ink-high);
-    border-left: 2px solid var(--accent);
-    margin-left: -1.5px;
+    border-left-color: var(--accent);
 }
 
 .toc-fold {

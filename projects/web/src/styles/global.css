@@ -954,6 +954,25 @@ section[id] {
         0 10px 30px -18px rgb(0 0 0 / 0.9);
 }
 
+.cmd-chip-stack {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    min-width: 0;
+}
+
+.cmd-chip-stack > code {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+
+.cmd-chip-stack > code[data-inactive] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
+}
+
 .cmd-chip code {
     overflow: hidden;
     font-family: var(--font-mono);
@@ -975,6 +994,7 @@ section[id] {
 @media (max-width: 599px) {
     .cmd-chip code {
         white-space: normal;
+        overflow-wrap: break-word;
     }
 }
 
