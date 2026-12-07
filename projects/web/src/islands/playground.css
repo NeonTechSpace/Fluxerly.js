@@ -10,11 +10,11 @@
 
 /* Orchestrated subtle arrival on initial load, completely skipped in Still mode and after settlement */
 html:not([data-still]) .pg:not([data-still]):not([data-settled]) .pg-head {
-    animation: pg-arrive 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: pg-arrive 420ms var(--ease-fluid) both;
 }
 
 html:not([data-still]) .pg:not([data-still]):not([data-settled]) .pg-workbench {
-    animation: pg-arrive 500ms cubic-bezier(0.2, 0.7, 0.2, 1) 80ms both;
+    animation: pg-arrive 500ms var(--ease-fluid) 80ms both;
 }
 
 @keyframes pg-arrive {
@@ -334,10 +334,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-preset-btn::after {
@@ -387,8 +388,8 @@ html:not([data-still]) .pg:not([data-still]) .pg-toolbar-pulse[data-kind="resume
     font-variant-numeric: tabular-nums;
     box-sizing: border-box;
     transition:
-        border-color var(--speed-normal) ease,
-        box-shadow var(--speed-normal) ease;
+        border-color var(--speed-normal) var(--ease-out),
+        box-shadow var(--speed-normal) var(--ease-out);
 }
 
 .pg-status-pill[data-tone="ok"] {
@@ -566,11 +567,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-status-pill[data-tone="error"][
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        border-color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        box-shadow var(--speed-normal) ease,
-        transform var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        border-color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-normal) var(--ease-out),
+        transform var(--speed-normal) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-btn-share {
@@ -633,7 +634,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-btn-primary[data-dirty="true"]:
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-run-sweep::before {
-    animation: pg-run-specular 520ms cubic-bezier(0.2, 0.7, 0.2, 1) 1 forwards;
+    animation: pg-run-specular 520ms var(--ease-fluid) 1 forwards;
 }
 
 .pg-reset-icon {
@@ -644,7 +645,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-run-sweep::before {
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
-    animation: pg-reset-spin 320ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+    animation: pg-reset-spin 320ms var(--ease-spring) 1;
 }
 
 @keyframes pg-dirty-aura {
@@ -743,9 +744,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-mobile-seg:hover:not([aria-pressed="true"]) {
@@ -871,10 +873,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
     border-radius: var(--corner-round);
     background: rgb(160 190 255 / 0.34);
     transition:
-        background-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease,
-        width var(--speed-fast) ease,
-        height var(--speed-fast) ease;
+        background-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        width var(--speed-fast) var(--ease-out),
+        height var(--speed-fast) var(--ease-out);
 }
 
 .pg-split-handle::after {
@@ -1000,23 +1002,23 @@ html:not([data-still]) .pg:not([data-still]) .pg-reset-icon[data-spin="true"] {
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-rim-catch::before {
-    animation: pg-rim-sweep-ltr 440ms cubic-bezier(0.2, 0.7, 0.2, 1) 1 forwards;
+    animation: pg-rim-sweep-ltr 440ms var(--ease-fluid) 1 forwards;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-pane="editor"][data-kind="send"]::before {
-    animation: pg-rim-sweep-rtl 380ms cubic-bezier(0.2, 0.7, 0.2, 1) 1 forwards;
+    animation: pg-rim-sweep-rtl 380ms var(--ease-fluid) 1 forwards;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::before {
-    animation: pg-rim-sweep-ltr 400ms cubic-bezier(0.2, 0.7, 0.2, 1) 140ms 1 forwards;
+    animation: pg-rim-sweep-ltr 400ms var(--ease-fluid) 140ms 1 forwards;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-rim-catch::after {
-    animation: pg-rim-wash 440ms ease-out 1 forwards;
+    animation: pg-rim-wash 440ms var(--ease-out) 1 forwards;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::after {
-    animation: pg-rim-wash 420ms ease-out 140ms 1 forwards;
+    animation: pg-rim-wash 420ms var(--ease-out) 140ms 1 forwards;
 }
 
 @keyframes pg-rim-sweep-ltr {
@@ -1072,7 +1074,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     padding: 6px 10px;
     background: rgb(5 8 28 / 0.88);
     border-bottom: 1px solid rgb(160 190 255 / 0.14);
-    transition: box-shadow var(--speed-fast) ease;
+    transition: box-shadow var(--speed-fast) var(--ease-out);
 }
 
 /* Distinct quiet header tints so Left (Code), Middle (Channel) and Right (Telemetry) separate at a glance */
@@ -1184,10 +1186,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-head-btn::after {
@@ -1271,10 +1273,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     cursor: pointer;
     white-space: nowrap;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-channel-btn::after {
@@ -1316,7 +1318,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     align-items: center;
     color: rgb(195 200 230 / 0.74);
     flex: none;
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .pg-channel-btn[aria-disabled="true"]:hover .pg-channel-info-icon,
@@ -1343,8 +1345,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+    transform: translateY(-4px) scale(0.97);
+    transform-origin: top right;
     transition:
-        opacity var(--speed-fast) ease,
+        opacity var(--speed-fast) var(--ease-in),
+        transform var(--speed-fast) var(--ease-in),
         visibility 0s linear var(--speed-fast);
 }
 
@@ -1374,7 +1379,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
-    transition: opacity var(--speed-fast) ease;
+    transform: none;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .pg-channel-info-title {
@@ -1403,7 +1411,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
     color: var(--color-muted);
     white-space: nowrap;
     cursor: pointer;
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .pg-autorun:hover {
@@ -1457,7 +1465,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-rim-catch[data-kind="resume"]::
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
-    animation: pg-preset-sweep 280ms cubic-bezier(0.2, 0.7, 0.2, 1) 1 forwards;
+    animation: pg-preset-sweep 280ms var(--ease-fluid) 1 forwards;
 }
 
 @keyframes pg-preset-sweep {
@@ -1554,8 +1562,8 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out);
 }
 
 .pg-problem-row[data-severity="warning"] {
@@ -1620,12 +1628,24 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     cursor: pointer;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-notice-close::after {
     content: "";
     position: absolute;
     inset: -6px;
+}
+
+@media (hover: hover) {
+    .pg-notice-close:hover {
+        background: rgb(236 196 110 / 0.16);
+        border-color: rgb(236 196 110 / 0.6);
+    }
 }
 
 .pg-error-drawer {
@@ -1659,9 +1679,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-error-line-btn::after {
@@ -1722,10 +1742,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-vtab::after {
@@ -1801,15 +1822,15 @@ html:not([data-still]) .pg:not([data-still]) .pg-preset-scan::before {
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse] {
-    animation: pg-count-pulse 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+    animation: pg-count-pulse 480ms var(--ease-spring) 1;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::before {
-    animation: pg-count-ring 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+    animation: pg-count-ring 480ms var(--ease-fluid) 1;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
-    animation: pg-count-glow 480ms ease-out 1;
+    animation: pg-count-glow 480ms var(--ease-out) 1;
 }
 
 @keyframes pg-count-pulse {
@@ -1915,10 +1936,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-fault-btn::after {
@@ -1976,6 +1997,23 @@ html:not([data-still]) .pg:not([data-still]) .pg-vtab-count[data-pulse]::after {
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: 0 18px 40px -12px rgb(2 3 15 / 0.94);
+    transform-origin: top right;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid),
+        display var(--speed-fast) allow-discrete;
+}
+
+.pg-fault-popover[hidden] {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.96);
+}
+
+@starting-style {
+    .pg-fault-popover:not([hidden]) {
+        opacity: 0;
+        transform: translateY(-5px) scale(0.96);
+    }
 }
 
 .pg-fault-pop-item {
@@ -2301,10 +2339,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-flask-stage[data-live="true"] .
         0 10px 26px -18px rgb(2 3 15 / 0.9);
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-normal) ease,
-        transform var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-normal) var(--ease-out),
+        transform var(--speed-normal) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-try-card[data-fault] {
@@ -2317,7 +2356,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-flask-stage[data-live="true"] .
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-try-grid[data-animate="true"] .pg-try-card {
-    animation: pg-try-in 260ms cubic-bezier(0.2, 0.75, 0.25, 1) calc(var(--i, 0) * 45ms) backwards;
+    animation: pg-try-in 260ms var(--ease-fluid) calc(var(--i, 0) * 45ms) backwards;
 }
 
 @keyframes pg-try-in {
@@ -2356,10 +2395,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-try-grid[data-animate="true"] .
     .pg-try-card[data-fault]:hover:not(:disabled) .pg-try-arrow {
         color: var(--color-gold);
     }
-}
-
-.pg-try-card:active:not(:disabled) {
-    transform: scale(0.985);
 }
 
 .pg-try-card:focus-visible {
@@ -2405,8 +2440,8 @@ html:not([data-still]) .pg:not([data-still]) .pg-try-grid[data-animate="true"] .
     flex: none;
     color: rgb(160 190 255 / 0.54);
     transition:
-        color var(--speed-fast) ease,
-        transform var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-spring);
 }
 
 .pg-try-hint {
@@ -2436,8 +2471,6 @@ html:not([data-still]) .pg:not([data-still]) .pg-try-grid[data-animate="true"] .
 
 .pg[data-still] .pg-try-card:hover:not(:disabled),
 html[data-still] .pg .pg-try-card:hover:not(:disabled),
-.pg[data-still] .pg-try-card:active:not(:disabled),
-html[data-still] .pg .pg-try-card:active:not(:disabled),
 .pg[data-still] .pg-try-card:hover:not(:disabled) .pg-try-arrow,
 html[data-still] .pg .pg-try-card:hover:not(:disabled) .pg-try-arrow {
     transform: none;
@@ -2470,17 +2503,17 @@ html[data-still] .pg .pg-try-card {
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-msg-user[data-animate="true"] {
-    animation: pg-msg-in-user 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: pg-msg-in-user 220ms var(--ease-fluid) both;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-animate="true"] {
-    animation: pg-msg-in-bot 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: pg-msg-in-bot 240ms var(--ease-fluid) both;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-msg-system[data-animate="true"],
 html:not([data-still]) .pg:not([data-still]) .pg-msg-error[data-animate="true"],
 html:not([data-still]) .pg:not([data-still]) .pg-msg-console-link[data-animate="true"] {
-    animation: pg-msg-in-sys 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: pg-msg-in-sys 220ms var(--ease-fluid) both;
 }
 
 @keyframes pg-msg-in-user {
@@ -2608,7 +2641,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-msg-console-link[data-animate="
 
 html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg-msg-text::before,
 html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg-embed-card::before {
-    animation: pg-reply-wave 420ms cubic-bezier(0.2, 0.75, 0.25, 1) 110ms 1 forwards;
+    animation: pg-reply-wave 420ms var(--ease-fluid) 110ms 1 forwards;
 }
 
 @keyframes pg-reply-wave {
@@ -2711,8 +2744,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg
     cursor: pointer;
     text-align: left;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-console-link:hover {
@@ -2737,8 +2771,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-req-link::after {
@@ -2777,9 +2813,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg
     cursor: pointer;
     font-variant-numeric: tabular-nums;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-reaction-pill::after {
@@ -2800,11 +2836,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-msg-bot[data-latest="true"] .pg
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-reaction-pill[data-pop="a"] {
-    animation: pg-react-pop-a 220ms cubic-bezier(0.2, 0.85, 0.3, 1.15) 1;
+    animation: pg-react-pop-a 240ms var(--ease-spring) 1;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-reaction-pill[data-pop="b"] {
-    animation: pg-react-pop-b 220ms cubic-bezier(0.2, 0.85, 0.3, 1.15) 1;
+    animation: pg-react-pop-b 240ms var(--ease-spring) 1;
 }
 
 @keyframes pg-react-pop-a {
@@ -2957,9 +2993,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-reaction-pill[data-pop="b"] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-quick-chip::after {
@@ -2997,6 +3033,7 @@ html:not([data-still]) .pg:not([data-still]) .pg-reaction-pill[data-pop="b"] {
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     cursor: pointer;
+    transition: border-color var(--speed-fast) var(--ease-out);
 }
 
 .pg-persona-select option {
@@ -3060,6 +3097,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-armed-icon {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     cursor: pointer;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-disarm-btn::after {
@@ -3091,8 +3133,8 @@ html:not([data-still]) .pg:not([data-still]) .pg-armed-icon {
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     transition:
-        border-color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 .pg-input::placeholder {
@@ -3163,9 +3205,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-armed-icon {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-filter-btn::after {
@@ -3206,12 +3249,12 @@ html:not([data-still]) .pg:not([data-still]) .pg-armed-icon {
     corner-shape: squircle;
     min-width: 0;
     transition:
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out);
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-animate="true"] {
-    animation: pg-row-in 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: pg-row-in 240ms var(--ease-fluid) both;
 }
 
 @keyframes pg-row-in {
@@ -3242,11 +3285,11 @@ html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-animate="true"] {
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-focused="true"][data-focus-pulse="a"]::before {
-    animation: pg-focus-beacon-a 520ms ease-out 1;
+    animation: pg-focus-beacon-a 520ms var(--ease-out) 1;
 }
 
 html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-focused="true"][data-focus-pulse="b"]::before {
-    animation: pg-focus-beacon-b 520ms ease-out 1;
+    animation: pg-focus-beacon-b 520ms var(--ease-out) 1;
 }
 
 @keyframes pg-focus-beacon-a {
@@ -3349,9 +3392,10 @@ html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-focused="true"][da
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-disclosure-btn::after,
@@ -3482,9 +3526,9 @@ html:not([data-still]) .pg:not([data-still]) .pg-log-row[data-focused="true"][da
     cursor: pointer;
     white-space: nowrap;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pg-diag-pill::after {
@@ -3640,7 +3684,13 @@ html[data-still] .pg .pg-channel-nightly-wrap .pg-channel-info {
 }
 
 .pg[data-still] .pg-btn-primary:is(:hover, :focus-visible),
-html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible) {
+html[data-still] .pg .pg-btn-primary:is(:hover, :focus-visible),
+.pg[data-still] .pg-channel-info,
+html[data-still] .pg .pg-channel-info,
+.pg[data-still] .pg-fault-popover,
+html[data-still] .pg .pg-fault-popover,
+.pg[data-still] .pg-fault-popover[hidden],
+html[data-still] .pg .pg-fault-popover[hidden] {
     transform: none;
 }
 

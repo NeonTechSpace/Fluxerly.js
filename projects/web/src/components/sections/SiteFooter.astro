@@ -141,7 +141,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         text-decoration: none;
         border-radius: var(--corner-small);
         corner-shape: squircle;
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .name:hover,
@@ -151,7 +151,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
 
     .js {
         color: var(--color-cyan);
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .name:hover .js,
@@ -178,7 +178,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         text-underline-offset: 4px;
         border-radius: var(--corner-small);
         corner-shape: squircle;
-        transition: text-decoration-color var(--speed-fast) ease;
+        transition: text-decoration-color var(--speed-fast) var(--ease-out);
     }
 
     .credit a:hover {
@@ -202,8 +202,8 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         border-radius: var(--corner-small);
         corner-shape: squircle;
         transition:
-            color var(--speed-fast) ease,
-            text-decoration-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            text-decoration-color var(--speed-fast) var(--ease-out);
     }
 
     .links a:hover,

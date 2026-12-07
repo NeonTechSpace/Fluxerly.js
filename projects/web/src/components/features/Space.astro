@@ -154,7 +154,7 @@ const { accent } = Astro.props
         z-index: 1;
         overflow: hidden;
         pointer-events: none;
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .mote {
@@ -199,7 +199,7 @@ const { accent } = Astro.props
        In Motion mode it glides softly upward into place once as it enters view */
     :global(html:not([data-still])) .space.js:not([data-still]) :global([data-rise]) {
         transform: translateY(12px);
-        transition: transform 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
+        transition: transform 620ms var(--ease-fluid);
     }
 
     :global(html:not([data-still])) .space.js:not([data-still]) :global([data-rise].is-in) {

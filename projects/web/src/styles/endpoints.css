@@ -84,9 +84,9 @@
     corner-shape: squircle;
     box-shadow: var(--well-shade);
     transition:
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 .ep-tools :is(input, select):hover {
@@ -144,10 +144,11 @@
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ep-pill:hover {
@@ -210,9 +211,10 @@
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ep-clear::after {
@@ -413,8 +415,8 @@ html[data-still] .ep-clear {
     text-decoration-color: rgb(255 255 255 / 0.48);
     border-radius: 3px;
     transition:
-        color var(--speed-fast) ease,
-        text-decoration-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        text-decoration-color var(--speed-fast) var(--ease-out);
 }
 
 .ep .ep-docs:hover,

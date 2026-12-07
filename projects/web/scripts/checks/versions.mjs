@@ -728,7 +728,7 @@ async function main() {
                             const shown = await page.evaluate(() =>
                                 [
                                     ...document.querySelectorAll(
-                                        ".version-menu summary :is(.version-label, .version-number, .version-deprecated)",
+                                        ".version-menu summary :is(.version-label, .version-number, .version-deprecated, .version-removed)",
                                     ),
                                 ]
                                     .filter((part) => part.getClientRects().length > 0)

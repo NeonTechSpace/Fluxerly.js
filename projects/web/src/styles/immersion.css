@@ -8,9 +8,9 @@
 .docs-prose a.go-link,
 .ref a.go-link {
     transition:
-        text-decoration-color var(--speed-fast) ease,
-        text-underline-offset var(--speed-fast) ease,
-        color var(--speed-fast) ease;
+        text-decoration-color var(--speed-fast) var(--ease-out),
+        text-underline-offset var(--speed-fast) var(--ease-out),
+        color var(--speed-fast) var(--ease-out);
 }
 
 @media (hover: hover) {
@@ -50,7 +50,7 @@ html[data-still] .ref a.go-link {
     mask-image: radial-gradient(closest-side, transparent 58%, #000 72%, transparent 100%);
     pointer-events: none;
     opacity: 0;
-    transition: opacity var(--speed-slow) ease;
+    transition: opacity var(--speed-slow) var(--ease-out);
     animation: halo-turn 26s linear infinite paused;
 }
 

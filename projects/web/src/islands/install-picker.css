@@ -28,9 +28,10 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .pm-option:hover {

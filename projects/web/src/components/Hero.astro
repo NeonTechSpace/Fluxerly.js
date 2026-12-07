@@ -599,11 +599,14 @@ const place = (b: ArtBox) =>
         text-decoration: underline dotted;
         text-decoration-color: color-mix(in srgb, var(--color-violet) 70%, transparent);
         text-underline-offset: 5px;
-        transition: color var(--speed-fast) ease;
+        transition:
+            color var(--speed-fast) var(--ease-out),
+            text-decoration-color var(--speed-fast) var(--ease-out);
     }
 
     .dream:hover {
         color: var(--color-violet-light);
+        text-decoration-color: currentColor;
     }
 
     .tagline {

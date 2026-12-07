@@ -359,7 +359,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         /* The wordmark and the links line up with the content's edges, not the window's */
         padding-inline: var(--frame-inline);
         transition:
-            transform var(--speed-normal) ease,
+            transform var(--speed-normal) var(--ease-fluid),
             visibility 0ms linear;
         /* Holds still while the page under it changes */
     }
@@ -370,7 +370,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         visibility: hidden;
         transform: translateY(calc(-100% - 32px));
         transition:
-            transform var(--speed-normal) ease,
+            transform var(--speed-normal) var(--ease-in),
             visibility 0ms linear var(--speed-normal);
     }
 
@@ -386,7 +386,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         pointer-events: none;
         background: linear-gradient(to bottom, var(--color-night), var(--color-night) calc(100% - 28px), rgb(4 5 26 / 0));
         opacity: 0;
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .site-header[data-over-content]::before {
@@ -444,7 +444,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         color: var(--color-cyan);
         opacity: 0.88;
         mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .home-waves {
@@ -540,7 +540,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         border-radius: var(--corner-small);
         corner-shape: squircle;
         cursor: pointer;
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .nav-item:not([aria-disabled="true"]):hover,
@@ -596,11 +596,12 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         box-shadow: 0 12px 30px -16px rgb(0 0 0 / 0.9);
         visibility: hidden;
         opacity: 0;
-        transform: translateY(-4px);
+        transform: translateY(-5px) scale(0.96);
+        transform-origin: top right;
         pointer-events: none;
         transition:
-            opacity var(--speed-fast) ease,
-            transform var(--speed-fast) ease,
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-out),
             visibility 0ms linear var(--speed-fast);
     }
 
@@ -629,8 +630,8 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         transform: translate(-50%, -4px) rotate(45deg);
         pointer-events: none;
         transition:
-            opacity var(--speed-fast) ease,
-            transform var(--speed-fast) ease,
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-fast) var(--ease-out),
             visibility 0ms linear var(--speed-fast);
     }
 
@@ -677,6 +678,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
     .site-header[data-instant] :global(.mode-tip),
     .site-header[data-instant] :global(.mode-control)::after {
         transition: visibility 0ms linear;
+    }
+
+    .site-header[data-instant] :global(.mode-tip),
+    :global(html[data-still]) .modes :global(.mode-tip) {
+        transform: none;
     }
 
     /* Compact header height on laptops and shorter screens to keep more content above the fold */

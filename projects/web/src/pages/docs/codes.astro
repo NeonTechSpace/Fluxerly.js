@@ -427,9 +427,9 @@ const toc: TocItem[] = [
         field-sizing: content;
         resize: vertical;
         transition:
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-fast) ease,
-            background-color var(--speed-fast) ease;
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out);
     }
 
     .codes-tools textarea:hover {
@@ -467,10 +467,11 @@ const toc: TocItem[] = [
         box-shadow: var(--well-shade);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-pill:hover {
@@ -532,9 +533,10 @@ const toc: TocItem[] = [
         border-radius: var(--corner-small);
         corner-shape: squircle;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-hits :global(.codes-hit::after) {
@@ -591,9 +593,10 @@ const toc: TocItem[] = [
         box-shadow: var(--well-shade);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-reset::after {

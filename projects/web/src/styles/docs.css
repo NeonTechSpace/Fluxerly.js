@@ -71,6 +71,12 @@
     --accent-soft: rgb(70 227 239 / 0.12);
     --link-tone: var(--accent);
     --line: var(--hair);
+    /* Section underwater voice: sunlit upper-reef cyan for guides */
+    --water-top: rgb(9 29 74);
+    --water-caustic: rgb(116 232 250 / 0.24);
+    --water-crest: rgb(146 240 255 / 0.2);
+    --water-ray: rgb(74 214 242 / 0.16);
+    --water-ray-core: rgb(156 242 255 / 0.18);
     /* The reading column's widest measure in pixels, 76 characters of the article's 19px type */
     --read-w: 947px;
     --room-gap: clamp(40px, 3.4vw, 72px);
@@ -87,6 +93,27 @@
     --accent-deep: var(--violet-deep);
     --accent-soft: rgb(165 124 255 / 0.14);
     --link-tone: var(--color-violet-light);
+    /* Deeper pelagic violet-sapphire ocean voice for reference and codes */
+    --water-top: rgb(13 22 70);
+    --water-caustic: rgb(170 176 255 / 0.22);
+    --water-crest: rgb(202 192 255 / 0.19);
+    --water-ray: rgb(146 144 255 / 0.16);
+    --water-ray-core: rgb(202 194 255 / 0.18);
+}
+
+.docs:not([data-section="guides"]) .motion[aria-checked="true"] {
+    color: var(--color-violet-light);
+    background: rgb(165 124 255 / 0.08);
+    border-color: rgb(165 124 255 / 0.48);
+}
+
+.docs:not([data-section="guides"]) .motion[aria-checked="true"]:hover {
+    background: rgb(165 124 255 / 0.15);
+    border-color: rgb(165 124 255 / 0.6);
+}
+
+.docs:not([data-section="guides"]) .motion:focus-visible {
+    outline-color: var(--color-violet-light);
 }
 
 [data-tone="cyan"] {
@@ -101,136 +128,384 @@
     --tone-deep: var(--violet-deep);
 }
 
-/* The night behind the reading room: deep water with light coming down from the surface. Painted here for Still, and in
-   Animated long soft shafts sway and crystal bubbles rise, very slowly, behind the reading. Each is painted once and only
-   its transform and opacity change, so the browser moves them without the page doing any work. None of it follows the scroll */
+/* The night behind the reading room: one coherent sunlit ocean ceiling sending a rolling wave of angled sunbeams
+   and sweeping caustic slivers smoothly left-to-right across the water, paired with drifting motes and free-roam
+   crystal bubbles. Every moving layer animates only transform and opacity, synced to the 3600 s clock across pages,
+   and none of it follows the scroll */
 .docs-night {
     position: fixed;
     inset: 0;
     z-index: 0;
     overflow: hidden;
+    contain: strict;
+    container: docs-night / size;
     pointer-events: none;
     background:
-        linear-gradient(to bottom, rgb(4 5 26 / 0) 12%, var(--color-night) 82%),
-        linear-gradient(101deg, rgb(62 158 190 / 0) 12%, rgb(62 158 190 / 0.09) 19%, rgb(62 158 190 / 0) 27%),
-        linear-gradient(94deg, rgb(62 158 190 / 0) 38%, rgb(62 158 190 / 0.06) 47%, rgb(62 158 190 / 0) 56%),
-        linear-gradient(83deg, rgb(62 158 190 / 0) 66%, rgb(62 158 190 / 0.08) 74%, rgb(62 158 190 / 0) 83%),
-        linear-gradient(to bottom, rgb(8 21 58), var(--color-night));
+        linear-gradient(to bottom, rgb(4 5 26 / 0) 14%, var(--color-night) 78%),
+        linear-gradient(104deg, transparent 14%, color-mix(in srgb, var(--water-ray) 36%, transparent) 21%, transparent 29%),
+        linear-gradient(98deg, transparent 42%, color-mix(in srgb, var(--water-ray) 30%, transparent) 49%, transparent 57%),
+        linear-gradient(91deg, transparent 68%, color-mix(in srgb, var(--water-ray) 34%, transparent) 75%, transparent 83%),
+        linear-gradient(to bottom, var(--water-top), var(--color-night));
 }
 
+/* Layer 1: Rolling ocean-surface wave crest gliding left-to-right across the top water ceiling */
+.docs-surface {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 20cqb;
+    overflow: hidden;
+    pointer-events: none;
+    mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.6) 44%, transparent 100%);
+}
+
+.docs-surface::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(74% 84% at 46% 0%, var(--water-caustic), transparent 76%);
+    opacity: 0.45;
+}
+
+/* Layer 2: Coherent sunbeam curtain fanning from one overhead light source and pulsing in a traveling left-to-right wave */
 .ray {
     position: absolute;
-    border-radius: 50%;
-    will-change: transform;
-    animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
+    top: -12cqb;
+    width: clamp(92px, 9.8cqi, 190px);
+    height: 112cqb;
+    background: linear-gradient(
+        to right,
+        transparent 0%,
+        color-mix(in srgb, var(--water-ray) 38%, transparent) 22%,
+        var(--water-ray-core) 50%,
+        color-mix(in srgb, var(--water-ray) 38%, transparent) 78%,
+        transparent 100%
+    );
+    mask-image: linear-gradient(to bottom, #000 0%, #000 28%, rgb(0 0 0 / 0.48) 62%, transparent 100%);
+    transform-origin: 50% 0;
+    will-change: transform, opacity;
+    animation-name: docs-ray;
+    animation-timing-function: ease-in-out;
     animation-iteration-count: infinite;
     animation-direction: alternate;
-    animation-timing-function: ease-in-out;
+    animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
+    transition: opacity var(--speed-slow) var(--ease-out);
 }
 
-/* A shaft of light is a tall soft ellipse hung from above the screen, which fades out at both ends */
-.ray {
-    top: -42vh;
-    width: clamp(180px, 22vw, 460px);
-    height: 142vh;
-    background: radial-gradient(closest-side, rgb(96 190 224 / 0.13), rgb(96 190 224 / 0.05) 58%, rgb(96 190 224 / 0));
+.surface-wave {
+    top: -4cqb;
+    width: clamp(380px, 50cqi, 880px);
+    height: 18cqb;
+    background: radial-gradient(
+        closest-side,
+        var(--water-crest) 0%,
+        color-mix(in srgb, var(--water-ray) 48%, transparent) 48%,
+        transparent 100%
+    );
+    mask-image: none;
     transform-origin: 50% 0;
-    animation-name: docs-ray;
-    transition: opacity var(--speed-slow) ease;
+    animation-name: docs-surface-wave;
+    animation-timing-function: ease-in-out;
+    animation-direction: alternate;
+    animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
 }
 
-.ray-a {
-    --from: 9deg;
-    --to: 14deg;
+.surface-wave-a {
+    --wave-drift: 14cqi;
+    --from-start: 0s;
 
     left: 6%;
+    animation-duration: 36s;
+}
+
+.surface-wave-b {
+    --wave-drift: -14cqi;
+    --from-start: 18s;
+
+    left: 44%;
+    width: clamp(340px, 44cqi, 780px);
     animation-duration: 45s;
 }
 
-.ray-b {
-    --from: 2deg;
-    --to: 7deg;
+@keyframes docs-surface-wave {
+    0% {
+        opacity: 0.48;
+        transform: translate3d(0, 0, 0) scaleX(0.96);
+    }
+    50% {
+        opacity: 0.92;
+        transform: translate3d(calc(var(--wave-drift) * 0.55), 3px, 0) scaleX(1.08);
+    }
+    100% {
+        opacity: 0.54;
+        transform: translate3d(var(--wave-drift), 0, 0) scaleX(0.98);
+    }
+}
 
-    left: 33%;
-    animation-duration: 60s;
-    --from-start: 21s;
+/* Six parallel-fanning beams staggered left-to-right so overhead ocean swells glide calmly across the water */
+.ray-a {
+    --from: 13deg;
+    --to: 17deg;
+    --drift: 74px;
+    --ray-peak: 0.78;
+    --from-start: 0s;
+
+    left: 2%;
+    width: clamp(104px, 10.5cqi, 210px);
+    animation-duration: 18s;
+}
+
+.ray-b {
+    --from: 9deg;
+    --to: 13deg;
+    --drift: 84px;
+    --ray-peak: 0.88;
+    --from-start: 3.5s;
+
+    left: 19%;
+    width: clamp(88px, 8.8cqi, 176px);
+    animation-duration: 20s;
 }
 
 .ray-c {
-    --from: -4deg;
-    --to: 1deg;
+    --from: 5deg;
+    --to: 9deg;
+    --drift: 70px;
+    --ray-peak: 0.46;
+    --from-start: 7s;
 
-    left: 56%;
-    animation-duration: 50s;
-    --from-start: 38s;
+    left: 38%;
+    width: clamp(110px, 11cqi, 215px);
+    animation-duration: 18s;
 }
 
 .ray-d {
-    --from: -13deg;
-    --to: -8deg;
+    --from: 1deg;
+    --to: 5deg;
+    --drift: 86px;
+    --ray-peak: 0.86;
+    --from-start: 10.5s;
 
-    left: 76%;
-    animation-duration: 75s;
-    --from-start: 12s;
+    left: 58%;
+    width: clamp(92px, 9.2cqi, 182px);
+    animation-duration: 20s;
+}
+
+.ray-e {
+    --from: -3deg;
+    --to: 1deg;
+    --drift: 78px;
+    --ray-peak: 0.82;
+    --from-start: 14s;
+
+    left: 74%;
+    width: clamp(100px, 10cqi, 198px);
+    animation-duration: 18s;
+}
+
+.ray-f {
+    --from: -7deg;
+    --to: -3deg;
+    --drift: 68px;
+    --ray-peak: 0.74;
+    --from-start: 17.5s;
+
+    left: 88%;
+    width: clamp(86px, 8.6cqi, 170px);
+    animation-duration: 20s;
 }
 
 @keyframes docs-ray {
-    from {
-        transform: rotate(var(--from));
+    0% {
+        opacity: calc(var(--ray-peak, 1) * 0.34);
+        transform: translate3d(0, 0, 0) rotate(var(--from)) scaleX(0.86);
     }
-    to {
-        transform: rotate(var(--to));
+    46% {
+        opacity: var(--ray-peak, 1);
+        transform: translate3d(calc(var(--drift, 76px) * 0.5), 0, 0) rotate(calc((var(--from) + var(--to)) * 0.5)) scaleX(1.12);
+    }
+    100% {
+        opacity: calc(var(--ray-peak, 1) * 0.48);
+        transform: translate3d(var(--drift, 76px), 0, 0) rotate(var(--to)) scaleX(0.94);
     }
 }
 
-/* The sea floor's crystal bubbles, fainter and slower here, rising the whole height of the screen. They fade in low and out high, so none
-   appears or ends suddenly. They rise only in the reading column's free side, the water between the end of its running text, 36em of
-   the article's type, and the page's icon, so the sidebar and the outline, which float on the night with no surface of their own,
-   always read clear. The layer is that lane alone, with room for a bubble's sway on each side, and the header's band stays clear,
-   since its frosting alone still lets a bubble show behind its links: a bubble fades out slowly before it. The lane comes from the
-   same values that place the sidebar and the outline */
+/* Layer 3: Small bioluminescent plankton motes drifting along diagonal cross-currents across the whole ocean */
+.docs-mote {
+    --mote-color: rgb(118 236 250 / 0.92);
+    --mote-halo: rgb(70 227 239 / 0.34);
+
+    top: auto;
+    bottom: -20px;
+    left: var(--mote-x-start);
+    width: var(--mote-size);
+    height: var(--mote-size);
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--mote-color) 0%, var(--mote-halo) 46%, transparent 74%);
+    mask-image: none;
+    transform-origin: 50% 50%;
+    opacity: 0;
+    animation-name: docs-mote;
+    animation-duration: var(--mote-for);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    animation-direction: normal;
+    animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
+}
+
+.docs-mote[data-mote="violet"] {
+    --mote-color: rgb(196 176 255 / 0.88);
+    --mote-halo: rgb(165 124 255 / 0.32);
+}
+
+.docs-mote[data-mote="gold"] {
+    --mote-color: rgb(248 223 160 / 0.92);
+    --mote-halo: rgb(236 196 110 / 0.36);
+}
+
+@keyframes docs-mote {
+    0% {
+        opacity: 0;
+        transform: translate3d(0, 0, 0) scale(0.75);
+    }
+    14% {
+        opacity: calc(var(--mote-peak, 0.72) * 0.95);
+        transform: translate3d(calc(var(--mote-x) * 0.28), -16cqb, 0) scale(1);
+    }
+    42% {
+        opacity: calc(var(--mote-peak, 0.72) * 0.34);
+        transform: translate3d(calc(var(--mote-x) * -0.42), -46cqb, 0) scale(0.82);
+    }
+    72% {
+        opacity: var(--mote-peak, 0.78);
+        transform: translate3d(calc(var(--mote-x) * 0.82), -78cqb, 0) scale(1.08);
+    }
+    100% {
+        opacity: 0;
+        transform: translate3d(var(--mote-x), -108cqb, 0) scale(0.72);
+    }
+}
+
+@media (any-pointer: coarse) {
+    .docs-mote {
+        display: none;
+    }
+}
+
+/* Layer 4: Multi-zone free-roam crystal bubbles across three open-water zones, leaving the header, sidebar and
+   outline clear at every viewport width and zoom level. Each zone masks itself cleanly below the header band */
 .docs-bubbles {
     --clear-fade: 24px;
-    /* A bubble's widest sway, with its glow */
-    --sway-room: 56px;
+    --nav-clear: 28px;
     --side-to: calc(var(--frame-inline) + var(--side-w));
-    --outline-from: calc(100% - var(--frame-inline) - var(--outline-w));
-    /* The lane ends short of the page's icon, which closes the reading column's first line, by a bubble's sway */
-    --lane-to: calc(var(--outline-from) - var(--room-gap) - clamp(56px, 5vw, 80px) - var(--clear-fade));
-    --lane-from: min(calc(var(--side-to) + var(--room-gap) + 36 * var(--type-lead)), calc(var(--lane-to) - 64px));
+    --outline-from: calc(100cqi - var(--frame-inline) - var(--outline-w));
+    --main-from: calc(
+        var(--side-to) + var(--room-gap) +
+        max(0px, (var(--outline-from) - var(--side-to) - 2 * var(--room-gap) - var(--read-w)) / 2)
+    );
+    --prose-to: calc(var(--main-from) + 36 * var(--type-body));
 
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+@container docs-night (max-width: 1399px) {
+    .docs-bubbles {
+        display: none;
+    }
+}
+
+.docs-bubbles-zone {
     position: absolute;
     top: 0;
     bottom: 0;
-    left: calc(var(--lane-from) - var(--sway-room));
-    width: calc(var(--lane-to) - var(--lane-from) + 2 * var(--sway-room));
+    display: none;
+    pointer-events: none;
     mask-image: linear-gradient(to bottom, transparent var(--room-top), #000 calc(var(--room-top) + 3 * var(--clear-fade)));
 }
 
-/* Below 1680 px the reading column has no true free water past its 36em prose measure and full-width tables. The water keeps its light and leaves the bubbles out */
-@media (max-width: 1679px) {
-    .docs-bubbles {
+.docs-bubbles-inner {
+    left: calc(var(--prose-to) + 12px);
+    width: max(0px, calc(var(--outline-from) - var(--nav-clear) - (var(--prose-to) + 12px)));
+    container: docs-inner / inline-size;
+}
+
+.docs-bubbles-left {
+    left: 0;
+    width: calc(var(--frame-inline) - var(--nav-clear));
+}
+
+.docs-bubbles-right {
+    right: 0;
+    width: calc(var(--frame-inline) - var(--nav-clear));
+}
+
+@container docs-night (min-width: 1400px) {
+    .docs-bubbles-inner {
+        display: block;
+    }
+}
+
+@container docs-inner (max-width: 109px) {
+    .docs-bubbles-inner .docs-bubble {
         display: none;
+    }
+}
+
+@container docs-inner (min-width: 110px) and (max-width: 209px) {
+    .docs-bubbles-inner .docs-bubble {
+        width: min(var(--size), 20px);
+        height: min(var(--size), 20px);
+    }
+}
+
+@container docs-night (min-width: 1860px) {
+    .docs-bubbles-left,
+    .docs-bubbles-right {
+        display: block;
     }
 }
 
 .docs-bubble {
     position: absolute;
     bottom: -48px;
-    left: calc(var(--sway-room) + (100% - 2 * var(--sway-room) - var(--size)) * var(--lane));
     width: var(--size);
     height: var(--size);
     opacity: 0;
     will-change: transform, opacity;
-    animation: docs-bubble var(--rise-for) linear infinite;
+    animation-name: docs-bubble-drift;
+    animation-duration: var(--rise-for);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    animation-direction: normal;
     animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
+}
+
+.docs-bubbles-inner .docs-bubble {
+    left: calc(max(0px, 100% - 32px - var(--size)) * var(--lane));
+}
+
+.docs-bubbles-left .docs-bubble {
+    left: calc(26px + max(0px, 100% - 52px - var(--size)) * var(--lane));
+}
+
+.docs-bubbles-right .docs-bubble {
+    left: calc(26px + max(0px, 100% - 52px - var(--size)) * var(--lane));
+}
+
+.docs-bubble[data-swim="sweep"] {
+    animation-name: docs-bubble-sweep;
+}
+
+.docs-bubble[data-swim="eddy"] {
+    animation-name: docs-bubble-eddy;
 }
 
 /* Gold is the night's opposite hue, so a gold bubble as faint as the others mixes with the blue behind it into a grey brown. It
    carries more of its own light and a glow in the palette's gold, and reads as gold beside the cyan and violet ones */
 .docs-bubble[data-bubble="gold"] {
     --bubble-light: 0.9;
-    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--color-gold) 50%, transparent));
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--color-gold) 56%, transparent));
 }
 
 .docs-bubble svg {
@@ -239,28 +514,89 @@
     height: 100%;
 }
 
-@keyframes docs-bubble {
+@keyframes docs-bubble-drift {
     0% {
         opacity: 0;
-        transform: translate3d(0, 0, 0) rotate(0deg) scale(0.75);
+        transform: translate3d(0, 0, 0) rotate(0deg) scale(0.72);
     }
     10% {
-        opacity: var(--bubble-light, 0.55);
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * 0.45), -12cqb, 0) rotate(calc(var(--turn) * 0.14)) scale(0.88);
     }
-    50% {
-        transform: translate3d(var(--sway), -56vh, 0) rotate(calc(var(--turn) * 0.5)) scale(1);
+    32% {
+        transform: translate3d(var(--sway), -38cqb, 0) rotate(calc(var(--turn) * 0.38)) scale(1.02);
     }
-    85% {
-        opacity: var(--bubble-light, 0.55);
+    58% {
+        transform: translate3d(calc(var(--sway) * -0.62), -68cqb, 0) rotate(calc(var(--turn) * 0.65)) scale(0.96);
+    }
+    82% {
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * 0.35), -96cqb, 0) rotate(calc(var(--turn) * 0.88)) scale(1.04);
     }
     100% {
         opacity: 0;
-        transform: translate3d(calc(var(--sway) * -0.4), -116vh, 0) rotate(var(--turn)) scale(1.04);
+        transform: translate3d(calc(var(--sway) * -0.18), -116cqb, 0) rotate(var(--turn)) scale(1.04);
     }
 }
 
-.docs[data-still] :is(.ray, .docs-bubble) {
+@keyframes docs-bubble-sweep {
+    0% {
+        opacity: 0;
+        transform: translate3d(calc(var(--sway) * -0.85), 0, 0) rotate(calc(var(--turn) * -0.1)) scale(0.74);
+    }
+    10% {
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * -0.25), -12cqb, 0) rotate(calc(var(--turn) * 0.12)) scale(0.9);
+    }
+    36% {
+        transform: translate3d(calc(var(--sway) * 0.48), -42cqb, 0) rotate(calc(var(--turn) * 0.42)) scale(1.03);
+    }
+    62% {
+        transform: translate3d(calc(var(--sway) * 0.95), -72cqb, 0) rotate(calc(var(--turn) * 0.7)) scale(0.97);
+    }
+    84% {
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * 0.55), -98cqb, 0) rotate(calc(var(--turn) * 0.9)) scale(1.04);
+    }
+    100% {
+        opacity: 0;
+        transform: translate3d(calc(var(--sway) * 0.8), -116cqb, 0) rotate(var(--turn)) scale(1.05);
+    }
+}
+
+@keyframes docs-bubble-eddy {
+    0% {
+        opacity: 0;
+        transform: translate3d(0, 0, 0) rotate(0deg) scale(0.74);
+    }
+    12% {
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * -0.78), -14cqb, 0) rotate(calc(var(--turn) * -0.24)) scale(0.92);
+    }
+    38% {
+        transform: translate3d(calc(var(--sway) * 0.68), -44cqb, 0) rotate(calc(var(--turn) * 0.34)) scale(1.04);
+    }
+    64% {
+        transform: translate3d(calc(var(--sway) * -0.42), -74cqb, 0) rotate(calc(var(--turn) * -0.18)) scale(0.95);
+    }
+    84% {
+        opacity: var(--bubble-light, 0.52);
+        transform: translate3d(calc(var(--sway) * 0.82), -98cqb, 0) rotate(calc(var(--turn) * 0.72)) scale(1.05);
+    }
+    100% {
+        opacity: 0;
+        transform: translate3d(0, -116cqb, 0) rotate(var(--turn)) scale(1.02);
+    }
+}
+
+.docs[data-still] .docs-night *,
+.docs[data-still] .docs-night *::before,
+.docs[data-still] .docs-night *::after {
     animation: none;
+    will-change: auto;
+}
+
+.docs[data-still] :is(.ray, .docs-bubble) {
     opacity: 0;
 }
 
@@ -318,7 +654,7 @@ body.docs .site-header::before {
        risen into view the sidebar ends above it, so nothing focused in it is ever under the footer */
     height: calc(100vh / var(--page-zoom, 1) - var(--room-top) - var(--footer-cut, 0px));
     padding-top: 28px;
-    transition: top var(--speed-slow) cubic-bezier(0.2, 0.7, 0.2, 1);
+    transition: top var(--speed-normal) var(--ease-fluid);
 }
 
 /* The footer rides over the floating sidebar and outline, on the night's own color, and softens where the water meets it */
@@ -372,11 +708,11 @@ html[data-course-settling] .course-station::details-content {
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-open:hover {
@@ -412,8 +748,8 @@ html[data-course-settling] .course-station::details-content {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 /* Guides or reference: two words on one hairline. The chosen part is written in white and underlined in its own
@@ -438,8 +774,8 @@ html[data-course-settling] .course-station::details-content {
     border: 0;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .part-tab::after {
@@ -452,8 +788,8 @@ html[data-course-settling] .course-station::details-content {
     transform: scaleX(0);
     transform-origin: center;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .part-tab:focus-visible {
@@ -571,7 +907,7 @@ html[data-course-settling] .course-station::details-content {
     list-style: none;
     cursor: pointer;
     outline: none;
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .station-head::-webkit-details-marker {
@@ -585,7 +921,7 @@ html[data-course-settling] .course-station::details-content {
     z-index: -1;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    transition: background-color var(--speed-fast) ease;
+    transition: background-color var(--speed-fast) var(--ease-out);
 }
 
 .station-head:focus-visible::after {
@@ -604,7 +940,7 @@ html[data-course-settling] .course-station::details-content {
     border: 1.5px solid rgb(255 255 255 / 0.3);
     border-radius: 50%;
     box-shadow: 0 0 0 3px var(--color-night);
-    transition: border-color var(--speed-fast) ease;
+    transition: border-color var(--speed-fast) var(--ease-out);
 }
 
 /* Stations the signal has passed on its way to the current page are lit in the tone, and the one it has reached
@@ -631,8 +967,8 @@ html[data-course-settling] .course-station::details-content {
     margin-left: auto;
     fill: rgb(255 255 255 / 0.45);
     transition:
-        rotate var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
-        fill var(--speed-fast) ease;
+        rotate var(--speed-normal) var(--ease-spring),
+        fill var(--speed-fast) var(--ease-out);
 }
 
 .course-station[open] .station-caret {
@@ -643,7 +979,7 @@ html[data-course-settling] .course-station::details-content {
     block-size: 0;
     overflow: clip;
     transition:
-        block-size var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
+        block-size var(--speed-normal) var(--ease-fluid),
         content-visibility var(--speed-normal) allow-discrete;
 }
 
@@ -687,7 +1023,7 @@ html[data-course-settling] .course-station::details-content {
     text-decoration: none;
     overflow-wrap: break-word;
     outline: none;
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .course-list a::after {
@@ -697,7 +1033,7 @@ html[data-course-settling] .course-station::details-content {
     z-index: -1;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    transition: background-color var(--speed-fast) ease;
+    transition: background-color var(--speed-fast) var(--ease-out);
 }
 
 .course-list a:focus-visible::after {
@@ -722,8 +1058,8 @@ html[data-course-settling] .course-station::details-content {
     opacity: 0;
     scale: 0.5;
     transition:
-        opacity var(--speed-fast) ease,
-        scale var(--speed-fast) ease;
+        opacity var(--speed-fast) var(--ease-out),
+        scale var(--speed-normal) var(--ease-spring);
 }
 
 .course-list a:is(:focus-visible, [data-pending])::before {
@@ -816,11 +1152,11 @@ html[data-course-settling] .course-station::details-content {
 /* Arriving from another page of the course, the bead travels the line and the lit part follows it. The page's name
    lights up when the bead reaches it */
 .course[data-travel="go"] .bead {
-    transition: translate 460ms cubic-bezier(0.3, 0.7, 0.2, 1);
+    transition: translate 440ms var(--ease-fluid);
 }
 
 .course[data-travel="go"] .signal {
-    transition: scale 460ms cubic-bezier(0.3, 0.7, 0.2, 1);
+    transition: scale 440ms var(--ease-fluid);
 }
 
 .course[data-travel] a[aria-current="page"] {
@@ -830,13 +1166,13 @@ html[data-course-settling] .course-station::details-content {
 
 .course a[aria-current="page"] {
     transition:
-        color var(--speed-normal) ease,
-        font-weight var(--speed-normal) ease;
+        color var(--speed-normal) var(--ease-out),
+        font-weight var(--speed-normal) var(--ease-out);
 }
 
 /* Switching parts by hand brings the other course in softly */
 .course[data-switched] {
-    animation: course-in 220ms ease both;
+    animation: course-in var(--speed-normal) var(--ease-fluid) both;
 }
 
 @keyframes course-in {
@@ -873,8 +1209,8 @@ html[data-course-settling] .course-station::details-content {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        text-decoration-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        text-decoration-color var(--speed-fast) var(--ease-out);
 }
 
 .crumbs a:hover,
@@ -914,9 +1250,9 @@ html[data-course-settling] .course-station::details-content {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 /* A clear layer makes the touch target 44 px without moving the text below */
@@ -934,14 +1270,14 @@ html[data-course-settling] .course-station::details-content {
 .docs-copy-markdown svg {
     grid-area: 1 / 1;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) ease;
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-spring);
 }
 
 .docs-copy-markdown .icon-done {
     color: var(--color-cyan);
     opacity: 0;
-    transform: scale(0.7);
+    transform: scale(0.65) rotate(-10deg);
 }
 
 .docs-copy-markdown[data-copied] .icon-copy {
@@ -963,8 +1299,8 @@ html[data-course-settling] .course-station::details-content {
 .docs-copy-markdown .copy-label > span {
     grid-area: 1 / 1;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-fast) ease;
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-fast) var(--ease-out);
 }
 
 .docs-copy-markdown .copy-text-done {
@@ -984,7 +1320,7 @@ html[data-course-settling] .course-station::details-content {
 }
 
 html:not([data-still]) .docs-copy-markdown[data-copied] {
-    animation: copy-ring 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+    animation: copy-ring 440ms var(--ease-fluid) 1;
 }
 
 /* The title is the largest and brightest thing on the page. Its size and its light are its whole focus */
@@ -1103,8 +1439,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     text-underline-offset: 4px;
     border-radius: 3px;
     transition:
-        text-decoration-color var(--speed-fast) ease,
-        color var(--speed-fast) ease;
+        text-decoration-color var(--speed-fast) var(--ease-out),
+        color var(--speed-fast) var(--ease-out);
 }
 
 .docs-prose a:hover,
@@ -1170,8 +1506,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     background: color-mix(in srgb, currentColor 11%, transparent);
     box-shadow: inset 0 -1.5px 0 color-mix(in srgb, currentColor 42%, transparent);
     transition:
-        background-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease;
+        background-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out);
 }
 
 .docs-prose a:is(:hover, :focus-visible) > code {
@@ -1410,7 +1746,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     text-decoration: none;
     user-select: none;
     opacity: 0;
-    transition: opacity var(--speed-fast) ease;
+    transition: opacity var(--speed-fast) var(--ease-out);
 }
 
 .entry:hover .entry-mark,
@@ -1528,8 +1864,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     height: 0;
     overflow: clip;
     transition:
-        height var(--speed-slow) cubic-bezier(0.2, 0.7, 0.2, 1),
-        content-visibility var(--speed-slow) allow-discrete;
+        height var(--speed-normal) var(--ease-fluid),
+        content-visibility var(--speed-normal) allow-discrete;
 }
 
 .docs:not([data-still]) :is(.docs-prose details[open], .toc-fold[open])::details-content {
@@ -1556,9 +1892,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .docs-prose summary:hover {
@@ -1585,8 +1921,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-bottom: 2px solid var(--accent);
     transform: translateY(-3px) rotate(-45deg);
     transition:
-        transform var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        transform var(--speed-normal) var(--ease-spring),
+        border-color var(--speed-fast) var(--ease-out);
 }
 
 .docs-prose summary:hover::before {
@@ -1648,10 +1984,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .docs-prose a.code-playground::after {
@@ -1746,9 +2082,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border: 0;
     border-top: 1px solid var(--hair);
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out);
 }
 
 .code-more:hover {
@@ -1772,7 +2108,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     height: 72px;
     pointer-events: none;
     background: linear-gradient(to bottom, transparent, var(--well));
-    transition: opacity var(--speed-slow) ease;
+    transition: opacity var(--speed-slow) var(--ease-out);
 }
 
 .code-more[aria-expanded="true"]::before {
@@ -1923,8 +2259,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     cursor: pointer;
     list-style: none;
     transition:
-        box-shadow var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .version-menu summary::-webkit-details-marker {
@@ -1966,8 +2302,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     font-size: var(--type-micro);
 }
 
-/* A labelled version that npm deprecated keeps its badge on the label's line */
-.version-label ~ .version-deprecated {
+/* A labelled version that npm deprecated or no longer publishes keeps its badge on the label's line */
+.version-label ~ :is(.version-deprecated, .version-removed) {
     margin-left: auto;
 }
 
@@ -1977,7 +2313,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     right: 14px;
     color: var(--ink-muted);
     translate: 0 -50%;
-    transition: rotate var(--speed-fast) ease;
+    transition: rotate var(--speed-normal) var(--ease-spring);
 }
 
 .version-menu[open] .version-caret {
@@ -1986,6 +2322,26 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 .docs[data-still] .version-caret {
     transition: none;
+}
+
+/* While the site moves, the version list unfolds smoothly in flow */
+.docs:not([data-still]) .version-menu {
+    interpolate-size: allow-keywords;
+}
+
+.docs:not([data-still]) .version-menu::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+        block-size var(--speed-normal) var(--ease-fluid),
+        opacity var(--speed-fast) var(--ease-out),
+        content-visibility var(--speed-normal) allow-discrete;
+}
+
+.docs:not([data-still]) .version-menu[open]::details-content {
+    block-size: auto;
+    opacity: 1;
 }
 
 /* The list opens in the sidebar's flow and moves the rest of the sidebar down, so it never lies over a row of the course and cuts
@@ -2017,8 +2373,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 .version-list a:hover {
@@ -2053,23 +2409,32 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-top: 1px solid var(--hair);
 }
 
-/* A version npm marks as deprecated says so beside its number, in the warning's gold, quietly enough to leave the number first */
-.version-deprecated {
+/* A version npm marks as deprecated or no longer publishes says so beside its number, quietly enough to leave the number first */
+.version-deprecated,
+.version-removed {
     flex: none;
     padding: 1px 7px;
     font-size: var(--type-micro);
     font-weight: var(--weight-medium);
-    color: var(--gold);
-    background: rgb(236 196 110 / 0.1);
     border-radius: var(--corner-small);
     corner-shape: squircle;
 }
 
-.version-group ~ a .version-deprecated {
+.version-deprecated {
+    color: var(--gold);
+    background: rgb(236 196 110 / 0.1);
+}
+
+.version-removed {
+    color: var(--bad);
+    background: rgb(255 143 156 / 0.12);
+}
+
+.version-group ~ :is(a, button) :is(.version-deprecated, .version-removed) {
     margin-left: auto;
 }
 
-/* On a deprecated version's own pages the same word opens the page, with npm's own message */
+/* On a deprecated or removed version's own pages the status opens the page with its notice */
 .docs-prose > .version-note {
     max-width: var(--measure);
     margin: 0 0 1.6em;
@@ -2104,8 +2469,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        text-decoration-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        text-decoration-color var(--speed-fast) var(--ease-out);
 }
 
 .fluxer-pin a::after {
@@ -2156,9 +2521,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .seg button::after {
@@ -2172,8 +2537,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     transform: scaleX(0);
     transform-origin: center;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .seg button:hover {
@@ -2290,14 +2655,14 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         inset 0 0 0 1px var(--hair),
         var(--raised-shade);
     transition:
-        box-shadow var(--speed-fast) ease,
-        transform var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        box-shadow var(--speed-normal) var(--ease-out),
+        transform var(--speed-normal) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 @media (hover: hover) {
     .pager-link:hover {
-        transform: translateY(-1px);
+        transform: translateY(-2px);
         box-shadow:
             inset 0 0 0 1px var(--accent),
             0 10px 30px -16px color-mix(in srgb, var(--accent) 45%, transparent),
@@ -2322,7 +2687,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .pager-link:focus-visible {
-    transform: translateY(-1px);
+    transform: translateY(-2px);
     box-shadow:
         inset 0 0 0 1px var(--accent),
         0 10px 30px -16px color-mix(in srgb, var(--accent) 45%, transparent),
@@ -2346,7 +2711,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     gap: 7px;
     font-size: var(--type-small);
     color: var(--ink-muted);
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .pager-link.next .pager-dir {
@@ -2359,12 +2724,12 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 .pager-link.next .pager-dir::after {
     content: "→" / "";
-    transition: transform var(--speed-fast) ease;
+    transition: transform var(--speed-normal) var(--ease-spring);
 }
 
 .pager-link:not(.next) .pager-dir::before {
     content: "←" / "";
-    transition: transform var(--speed-fast) ease;
+    transition: transform var(--speed-normal) var(--ease-spring);
 }
 
 .pager-link.next:focus-visible .pager-dir::after {
@@ -2379,7 +2744,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     font-size: var(--type-lead);
     font-weight: var(--weight-medium);
     color: var(--ink-high);
-    transition: color var(--speed-fast) ease;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .pager-link.next .pager-title {
@@ -2417,7 +2782,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     animation-range:
         0 12px,
         calc(100% - 40px) 100%;
-    transition: top var(--speed-slow) cubic-bezier(0.2, 0.7, 0.2, 1);
+    transition: top var(--speed-normal) var(--ease-fluid);
 }
 
 .outline-title {
@@ -2446,8 +2811,8 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     border-radius: 0 var(--corner-small) var(--corner-small) 0;
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out);
 }
 
 /* A part of a name, such as .directMessages, moves to the next line whole. See identifierHtml in code-breaks.mjs */
@@ -2501,8 +2866,8 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     opacity: 1;
     transform: none;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .search-dialog[open] {
@@ -2513,7 +2878,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 @starting-style {
     .search-dialog[open] {
         opacity: 0;
-        transform: scale(0.97) translateY(-6px);
+        transform: scale(0.96) translateY(-8px);
     }
 }
 
@@ -2521,7 +2886,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     background: rgb(2 3 14 / 0.66);
     backdrop-filter: blur(3px);
     opacity: 1;
-    transition: opacity var(--speed-fast) ease;
+    transition: opacity var(--speed-fast) var(--ease-out);
 }
 
 @starting-style {
@@ -2555,6 +2920,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     padding: 0 12px 0 18px;
     color: var(--ink-muted);
     border-bottom: 1px solid var(--hair);
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out);
 }
 
 .search-field:focus-within {
@@ -2604,7 +2973,9 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     border-radius: var(--corner-small);
     corner-shape: squircle;
     cursor: pointer;
-    transition: color var(--speed-fast) ease;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-clear:hover {
@@ -2627,9 +2998,9 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-close:hover {
@@ -2669,10 +3040,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-pick:hover {
@@ -2710,6 +3081,9 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     text-decoration: none;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
+    transition:
+        background-color var(--speed-press) var(--ease-out),
+        box-shadow var(--speed-press) var(--ease-out);
 }
 
 /* The chosen result is marked on its left edge in the tone, like the current entry of the outline */
@@ -2863,10 +3237,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-retry:hover,
@@ -2914,9 +3288,9 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         border-radius: var(--corner-small);
         corner-shape: squircle;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .toc-fold summary:hover {
@@ -2943,8 +3317,8 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         border-bottom: 2px solid var(--accent);
         transform: rotate(-45deg);
         transition:
-            transform var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            transform var(--speed-normal) var(--ease-spring),
+            border-color var(--speed-fast) var(--ease-out);
     }
 
     .toc-fold summary:hover::before {
@@ -3054,14 +3428,14 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         backdrop-filter: var(--raised-blur);
         transform: translateX(-102%);
         transition:
-            transform var(--speed-normal) ease,
+            transform var(--speed-normal) var(--ease-in),
             visibility 0s linear var(--speed-normal);
     }
 
     .docs-side[data-open] {
         visibility: visible;
         transform: none;
-        transition: transform var(--speed-normal) ease;
+        transition: transform var(--speed-slow) var(--ease-fluid);
     }
 
     /* The page recedes behind the open sheet, darker and softer than behind search, so its controls beside the sheet
@@ -3075,7 +3449,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         backdrop-filter: blur(6px);
         opacity: 0;
         pointer-events: none;
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     html[data-side-open] {
@@ -3100,10 +3474,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .side-close:hover {
@@ -3130,9 +3504,9 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .side-open:hover {
@@ -3151,7 +3525,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
     .side-open svg {
         color: var(--ink-muted);
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .docs-main {
@@ -3220,7 +3594,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
    from below when the reader moves on, from above when they go back. CourseState sets data-arrive for the length of the arrival */
 /* While the next page is on its way the one being left recedes, so the wait reads as a move already under way */
 .docs-main {
-    transition: opacity var(--speed-normal) ease;
+    transition: opacity var(--speed-normal) var(--ease-out);
 }
 
 html[data-navigating] .docs-main {
@@ -3232,15 +3606,15 @@ html[data-navigating="held"] .docs-main {
 }
 
 html[data-arrive="forward"] {
-    --arrive-from: 28px;
+    --arrive-from: 20px;
 }
 
 html[data-arrive="back"] {
-    --arrive-from: -28px;
+    --arrive-from: -20px;
 }
 
 html[data-arrive] .docs-article {
-    animation: docs-arrive 280ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: docs-arrive 300ms var(--ease-fluid) both;
 }
 
 /* The words are readable from the first frame, so the column is never empty between two pages */
@@ -3273,6 +3647,9 @@ html[data-arrive] .docs-article {
 .docs[data-still] .docs-copy-markdown svg,
 .docs[data-still] .docs-copy-markdown .copy-label > span,
 .docs[data-still] .docs-prose a.code-playground,
+.docs[data-still] .version-menu::details-content,
+.docs[data-still] .search-field,
+.docs[data-still] .search-results a,
 html[data-still] .docs-main,
 html[data-still] .docs-prose summary::before,
 html[data-still] .toc-fold summary::before,
@@ -3284,8 +3661,11 @@ html[data-still] .pager-dir::after,
 html[data-still] .docs-copy-markdown svg,
 html[data-still] .docs-copy-markdown .copy-label > span,
 html[data-still] .docs-prose a.code-playground,
+html[data-still] .version-menu::details-content,
 html[data-still] .search-dialog,
-html[data-still] .search-dialog::backdrop {
+html[data-still] .search-dialog::backdrop,
+html[data-still] .search-field,
+html[data-still] .search-results a {
     transition: none;
 }
 

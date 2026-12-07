@@ -449,7 +449,7 @@ const summary = summaryOf(history, view.total, view.word)
         text-decoration: none;
         border-radius: var(--corner-small);
         corner-shape: squircle;
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .name-link {
@@ -652,15 +652,15 @@ const summary = summaryOf(history, view.total, view.word)
         corner-shape: squircle;
         pointer-events: none;
         transition:
-            opacity var(--speed-fast) ease,
-            transform 80ms cubic-bezier(0.2, 0.7, 0.2, 1),
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-press) var(--ease-out),
             visibility 0ms linear var(--speed-fast);
     }
 
     .plot[data-reading] .readout {
         transition:
-            opacity var(--speed-fast) ease,
-            transform 80ms cubic-bezier(0.2, 0.7, 0.2, 1);
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-press) var(--ease-out);
     }
 
     :global(html[data-still]) .readout,

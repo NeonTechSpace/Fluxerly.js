@@ -103,7 +103,7 @@ function slideCode(frame: Element, button: HTMLElement, open: boolean) {
     const height = rest.offsetHeight
     const motion = rest.animate(
         { height: open ? ["0px", `${height}px`] : [`${height}px`, "0px"], overflow: ["clip", "clip"] },
-        { duration: Math.min(900, 320 + height / 4), easing: "cubic-bezier(0.35, 0, 0.65, 1)", fill: "both" },
+        { duration: Math.min(540, 240 + height / 6), easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "both" },
     )
     slidingFrames.add(frame)
     if (!open) {

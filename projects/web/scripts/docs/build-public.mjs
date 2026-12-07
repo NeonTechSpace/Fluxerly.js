@@ -11,7 +11,7 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFi
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { cpuBudget, parallelLanes, runBounded } from "../../../scripts/concurrency.mjs"
-import { channelTargets, compareVersions, npmDeprecations, parseVersion, validateSnapshot } from "../versions.js"
+import { channelTargets, compareVersions, npmVersionStatus, parseVersion, validateSnapshot } from "../versions.js"
 import { prepareNightlySdkDir, selectPlaygroundNightly } from "../playground-channels.mjs"
 import { snapshotContent } from "./snapshot-content.mjs"
 import { writeSearchWords } from "./search-words.mjs"
@@ -337,14 +337,15 @@ async function main() {
     }
     let registry
     let deprecated
+    let removed
     try {
         registry = await readRegistry()
-        deprecated = npmDeprecations(registry, [...snapshots.keys()], {
+        ;({ deprecated, removed } = npmVersionStatus(registry, [...snapshots.keys()], {
             required: channels.map((target) => target.version),
-        })
+        }))
     } catch (error) {
         throw new Error(
-            `The public build reads npm's registry to mark deprecated versions in the version menu, and couldn't: ${error.message}. It stops rather than leave a deprecation out`,
+            `The public build reads npm's registry to check release status in the version menu, and couldn't: ${error.message}. It stops rather than leave a status out`,
             { cause: error },
         )
     }
@@ -363,6 +364,7 @@ async function main() {
         version: target.version,
         base: baseOf(target),
         ...(deprecated[target.version] ? { deprecated: deprecated[target.version] } : {}),
+        ...(removed[target.version] ? { removed: removed[target.version] } : {}),
     })
     const shown = channels.map(versionEntry)
     const builds = [...channels.slice(1), ...others]
@@ -465,6 +467,7 @@ async function main() {
             newest: newest.version,
             others: builds.map((target) => target.version),
             deprecated: Object.keys(deprecated),
+            removed: Object.keys(removed),
         }),
     )
 }

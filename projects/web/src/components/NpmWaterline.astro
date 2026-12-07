@@ -284,9 +284,9 @@ const npmMark =
             0 8px 24px -8px rgb(226 80 95 / 0.65),
             0 0 0 1px rgb(4 5 26 / 0.4);
         transition:
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-normal) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     a.coin:hover,
@@ -354,9 +354,9 @@ const npmMark =
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     /* Clear hit layers expand each 32 px button to a 44x44 px touch target without changing its drawn size or overlapping its neighbor */
@@ -382,7 +382,7 @@ const npmMark =
 
     /* The caret points along the water to where the menu opens, and back when it is open */
     .pick :global(svg) {
-        transition: transform var(--speed-normal) ease;
+        transition: transform var(--speed-normal) var(--ease-spring);
     }
 
     .pick[aria-expanded="true"] :global(svg) {
@@ -392,14 +392,14 @@ const npmMark =
     .copy :global(svg) {
         grid-area: 1 / 1;
         transition:
-            opacity var(--speed-fast) ease,
-            transform var(--speed-normal) ease;
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     .copy :global(.icon-done) {
         color: var(--color-cyan);
         opacity: 0;
-        transform: scale(0.7);
+        transform: scale(0.65) rotate(-10deg);
     }
 
     .copy[data-copied] :global(.icon-copy) {
@@ -413,14 +413,12 @@ const npmMark =
     }
 
     :global(html:not([data-still])) .copy[data-copied] {
-        animation: copy-ring 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+        animation: copy-ring 440ms var(--ease-fluid) 1;
     }
 
     /* Still turns the caret, swaps the copy icons and opens the menu at once */
     .row[data-still] :is(.pick, .copy) :global(svg),
-    .row[data-still] .menu,
-    :global(html[data-still]) :is(.pick, .copy) :global(svg),
-    :global(html[data-still]) .menu {
+    :global(html[data-still]) :is(.pick, .copy) :global(svg) {
         transition: none;
     }
 
@@ -445,9 +443,10 @@ const npmMark =
         box-shadow:
             inset 0 1px 0 rgb(255 255 255 / 0.1),
             0 14px 34px -20px rgb(0 0 0 / 0.9);
+        transform-origin: left center;
         transition:
-            opacity var(--speed-fast) ease,
-            transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1),
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-fluid),
             display var(--speed-normal) allow-discrete;
     }
 
@@ -456,18 +455,21 @@ const npmMark =
         position: fixed;
         inset: auto;
         margin: 0;
+        transform-origin: top right;
     }
 
     .menu[hidden] {
         display: none;
         opacity: 0;
-        transform: translateX(-8px);
+        transform: translateX(-8px) scale(0.97);
+        transition-duration: var(--speed-fast);
+        transition-timing-function: var(--ease-in), var(--ease-in), linear;
     }
 
     @starting-style {
         .menu {
             opacity: 0;
-            transform: translateX(-8px);
+            transform: translateX(-8px) scale(0.97);
         }
     }
 
@@ -504,9 +506,9 @@ const npmMark =
         border-radius: var(--corner-round);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .option:hover {
@@ -631,16 +633,17 @@ const npmMark =
             max-width: calc(100vw - 2 * var(--page-margin));
             height: auto;
             padding-block: 3px;
+            transform-origin: top right;
         }
 
         .menu[hidden] {
-            transform: translateY(-6px);
+            transform: translateY(-6px) scale(0.97);
         }
 
         @starting-style {
             .menu {
                 opacity: 0;
-                transform: translateY(-6px);
+                transform: translateY(-6px) scale(0.97);
             }
         }
 
@@ -648,16 +651,17 @@ const npmMark =
         .menu[data-up] {
             top: auto;
             bottom: calc(100% + 4px);
+            transform-origin: bottom right;
         }
 
         .menu[data-up][hidden] {
-            transform: translateY(6px);
+            transform: translateY(6px) scale(0.97);
         }
 
         @starting-style {
             .menu[data-up] {
                 opacity: 0;
-                transform: translateY(6px);
+                transform: translateY(6px) scale(0.97);
             }
         }
 
@@ -671,16 +675,17 @@ const npmMark =
             row-gap: 14px;
             justify-content: flex-start;
             max-width: calc(var(--side-room) - 10px - var(--page-margin));
+            transform-origin: left center;
         }
 
         .menu[data-side][hidden] {
-            transform: translateX(-8px);
+            transform: translateX(-8px) scale(0.97);
         }
 
         @starting-style {
             .menu[data-side] {
                 opacity: 0;
-                transform: translateX(-8px);
+                transform: translateX(-8px) scale(0.97);
             }
         }
 
@@ -705,5 +710,13 @@ const npmMark =
         code {
             padding-right: 4px;
         }
+    }
+
+    .row[data-still] .menu,
+    .row[data-still] .menu[hidden],
+    :global(html[data-still]) .menu,
+    :global(html[data-still]) .menu[hidden] {
+        transition: none;
+        transform: none;
     }
 </style>
