@@ -12,23 +12,23 @@ import {
 const siteOrigin = "https://fluxerly.neontechspace.com"
 const source = "a".repeat(40)
 const id = "11111111-1111-1111-1111-111111111111"
+const subdomain = "test-account"
 const env = {
     CLOUDFLARE_ACCOUNT_ID: "1".repeat(32),
     CLOUDFLARE_API_TOKEN: "test-only-secret",
-    CLOUDFLARE_PAGES_PROJECT: "test-docs",
+    CLOUDFLARE_WORKER: "test-docs",
+    CLOUDFLARE_KV_NPM_DOWNLOADS_ID: "2".repeat(32),
     DOCS_SOURCE_COMMIT: source,
 }
-const project = { name: "test-docs", id: "project-id", subdomain: "test-docs.pages.dev", production_branch: "main", domains: ["fluxerly.neontechspace.com"] }
-const deploymentUrl = "https://01234567.test-docs.pages.dev"
-const deployment = {
-    id,
-    url: deploymentUrl,
-    project_id: "project-id",
-    project_name: "test-docs",
-    environment: "production",
-    production_branch: "main",
-    deployment_trigger: { metadata: { branch: "main", commit_hash: source, commit_dirty: false } },
-    latest_stage: { name: "deploy", status: "success" },
+const deploymentUrl = `https://11111111-test-docs.${subdomain}.workers.dev`
+const activeDeployment = {
+    id: "deploy-uuid",
+    versions: [{ version_id: id, percentage: 100 }],
+}
+const attachedDomain = {
+    id: "domain-uuid",
+    hostname: "fluxerly.neontechspace.com",
+    service: "test-docs",
 }
 const json = (result, status = 200, headers = {}) => new Response(JSON.stringify(result), { status, headers })
 
@@ -37,6 +37,7 @@ function fixture(options = {}) {
     let clock = 0
     let reads = 0
     let docsListed = false
+    let uploaded = false
     const io = {
         now: () => clock,
         sleep: async (ms) => {
@@ -45,9 +46,12 @@ function fixture(options = {}) {
         },
         readFile: async (path) => {
             calls.push(["file", path])
-            return path.endsWith("deployment.json")
-                ? JSON.stringify(options.localMarker ?? { sourceCommit: source })
-                : (options.headers ?? "/*\n  X-Content-Type-Options: nosniff\n")
+            if (path.endsWith("deployment.json")) return JSON.stringify(options.localMarker ?? { sourceCommit: source })
+            if (path.endsWith("404.html")) {
+                if (options.missing404) throw new Error("ENOENT")
+                return "<html>404</html>"
+            }
+            return options.headers ?? "/*\n  X-Content-Type-Options: nosniff\n"
         },
         readdir: async (path) => {
             calls.push(["directory", path])
@@ -66,23 +70,32 @@ function fixture(options = {}) {
             return { size, isDirectory: () => directory, isFile: () => !directory }
         },
         upload: async (settings, commit) => {
-            calls.push(["upload", settings.project, settings.account, settings.branch, commit])
+            calls.push(["upload", settings.worker, settings.account, settings.kvNamespaceId, commit])
             clock += options.wranglerMs ?? 0
+            uploaded = true
             if (options.uploadError) throw options.uploadError
             return options.uploadId ?? id
         },
         fetch: async (url, init) => {
             calls.push(["fetch", url, init])
-            if (!url.includes("/deployments/") && url.startsWith("https://api.cloudflare.com/")) {
+            if (url.endsWith("/workers/subdomain")) {
                 clock += options.targetMs ?? 0
-                return json({ success: true, result: options.project ?? project }, options.preflightStatus ?? 200)
+                return json({ success: true, result: options.subdomainResult ?? { subdomain } }, options.preflightStatus ?? 200)
             }
-            if (url.includes("/deployments/")) {
+            if (url.endsWith("/workers/domains")) {
+                if (!uploaded) {
+                    return json({ success: true, result: options.domainsBefore ?? [attachedDomain] }, options.domainsPreflightStatus ?? 200)
+                }
+                const list = typeof options.domainsAfter === "function" ? options.domainsAfter(reads) : (options.domainsAfter ?? [attachedDomain])
+                return json({ success: true, result: list })
+            }
+            if (url.includes("/deployments")) {
                 reads++
                 clock += options.readbackMs ?? 0
                 if (options.readError && reads === 1) throw new Error(env.CLOUDFLARE_API_TOKEN)
                 if (options.readStatus && reads === 1) return json({}, options.readStatus, options.readHeaders)
-                return json({ success: true, result: options.deployment?.(reads) ?? deployment })
+                const deployments = options.deployments?.(reads) ?? [activeDeployment]
+                return json({ success: true, result: { deployments } })
             }
             const custom = url.startsWith(siteOrigin)
             const challenge = (custom ? options.customChallenge : options.deploymentChallenge) ? { "cf-mitigated": "challenge" } : {}
@@ -94,10 +107,20 @@ function fixture(options = {}) {
             if (url.endsWith("/docs/"))
                 return new Response("Docs", {
                     status: (custom ? options.customRouteStatus : options.routeStatus) ?? 200,
-                    headers: { ...((custom ? options.routeHeader : options.deploymentRouteHeader) ? { "x-robots-tag": custom ? options.routeHeader : options.deploymentRouteHeader } : {}), "content-type": options.routeContentType ?? "text/html; charset=utf-8",
-                        ...((custom ? options.customChallenge : options.deploymentChallenge) ? { "cf-mitigated": "challenge" } : {}),
+                    headers: {
+                        ...((custom ? options.routeHeader : options.deploymentRouteHeader) ? { "x-robots-tag": custom ? options.routeHeader : options.deploymentRouteHeader } : {}),
+                        "content-type": options.routeContentType ?? "text/html; charset=utf-8",
+                        ...challenge,
                     },
                 })
+            if (url.endsWith("/api/npm-downloads"))
+                return json({ package: "@neontechspace/fluxerly", days: [] },
+                    (custom ? options.customDownloadsStatus : options.downloadsStatus) ?? 200,
+                    {
+                        "content-type": options.downloadsContentType ?? "application/json",
+                        ...(options.downloadsRobots === null ? {} : { "x-robots-tag": options.downloadsRobots ?? "noindex" }),
+                        ...challenge,
+                    })
             return json(options.servedMarker?.(reads) ?? { sourceCommit: source },
                 (custom ? options.customMarkerStatus : options.markerStatus) ?? 200,
                 custom && options.customMarkerChallenge ? { "cf-mitigated": "challenge" } : {})
@@ -127,23 +150,30 @@ test("Local artifact metrics count regular files without exposing names or follo
 })
 
 test("Settings reject unsafe configuration without exposing tokens", () => {
-    for (const patch of [{ CLOUDFLARE_ACCOUNT_ID: "invalid" }, { CLOUDFLARE_API_TOKEN: "" }, { CLOUDFLARE_PAGES_PROJECT: "Invalid project" }]) {
+    for (const patch of [
+        { CLOUDFLARE_ACCOUNT_ID: "invalid" },
+        { CLOUDFLARE_API_TOKEN: "" },
+        { CLOUDFLARE_WORKER: "Invalid worker" },
+        { CLOUDFLARE_KV_NPM_DOWNLOADS_ID: "not-hex" },
+    ]) {
         assert.throws(() => siteSettings({ ...env, ...patch }), (error) =>
             /Configure the Cloudflare/.test(error.message) && !error.message.includes(env.CLOUDFLARE_API_TOKEN))
     }
-    assert.equal(siteSettings(env).branch, "main")
+    assert.equal(siteSettings(env).worker, "test-docs")
+    assert.equal(siteSettings(env).kvNamespaceId, "2".repeat(32))
     assert.equal(siteSettings(env).origin, siteOrigin)
 })
 
-test("Local source identity and a site open to search engines are verified before provider reads or upload", async () => {
+test("Local source identity, 404 page and a site open to search engines are verified before provider reads or upload", async () => {
     for (const options of [
         { localMarker: { sourceCommit: "b".repeat(40) } },
         { headers: "/*\n  X-Robots-Tag: noindex\n" },
         { headers: "/*\n  X-Content-Type-Options: nosniff\n  X-Robots-Tag: noindex, nofollow\n" },
+        { missing404: true },
     ]) {
         const { io, calls } = fixture(options)
-        await assert.rejects(deploySite(env, io), /source|search engines/)
-        assert.ok(calls.every(([kind]) => kind === "file"))
+        await assert.rejects(deploySite(env, io), /source|search engines|404 page/)
+        assert.ok(calls.every(([kind]) => kind === "file" || kind === "directory"))
     }
     const { io, calls } = fixture()
     await assert.rejects(deploySite({ ...env, DOCS_SOURCE_COMMIT: "main" }, io), /source commit/)
@@ -158,20 +188,15 @@ test("Upload rejects a generated latest copy and empty output before provider re
     }
 })
 
-test("Project, Production and Git-auto-production mismatches fail before upload", async () => {
-    const projects = [
-        [{ ...project, name: "wrong-project" }, /project identity/],
-        [{ ...project, id: undefined }, /project identity/],
-        [{ ...project, subdomain: undefined }, /Pages subdomain/],
-        [{ ...project, production_branch: undefined }, /Production branch was not verified/],
-        [{ ...project, production_branch: "preview" }, /Production branch is not main/],
-        [{ ...project, source: { config: { production_branch: "main", production_deployments_enabled: true } } }, /Git-connected production/],
-        [{ ...project, source: { config: { production_branch: "main" } } }, /Git-connected production/],
-        [{ ...project, source: { config: { production_branch: "other", production_deployments_enabled: false } } }, /branches disagree/],
-        [{ ...project, domains: ["wrong.example.com"] }, /hostname is not associated/],
+test("Workers subdomain and custom-domain ownership mismatches fail before upload", async () => {
+    const cases = [
+        [{ subdomainResult: { subdomain: "" } }, /Workers subdomain/],
+        [{ subdomainResult: { subdomain: "bad.domain" } }, /Workers subdomain/],
+        [{ domainsBefore: "not-array" }, /custom domains/],
+        [{ domainsBefore: [{ ...attachedDomain, service: "other-worker" }] }, /different Cloudflare Worker/],
     ]
-    for (const [value, reason] of projects) {
-        const { io, calls } = fixture({ project: value })
+    for (const [options, reason] of cases) {
+        const { io, calls } = fixture(options)
         await assert.rejects(deploySite(env, io), reason)
         assert.equal(calls.filter(([kind]) => kind === "upload").length, 0)
     }
@@ -187,13 +212,8 @@ test("Project, Production and Git-auto-production mismatches fail before upload"
     assert.equal(unavailable.calls.filter(([kind]) => kind === "upload").length, 0)
 })
 
-test("Orchestration uploads once to the Production branch and verifies the exact deployment", async () => {
-    const { io, calls } = fixture({
-        project: {
-            ...project,
-            source: { config: { production_branch: "main", production_deployments_enabled: false } },
-        },
-    })
+test("Orchestration uploads once to Workers Static Assets and verifies the exact version and custom domain", async () => {
+    const { io, calls } = fixture({ domainsBefore: [] })
     assert.deepEqual(await deploySite(env, io), {
         origin: siteOrigin,
         deploymentId: id,
@@ -203,7 +223,7 @@ test("Orchestration uploads once to the Production branch and verifies the exact
     })
     assert.deepEqual(
         calls.filter(([kind]) => kind === "upload"),
-        [["upload", "test-docs", env.CLOUDFLARE_ACCOUNT_ID, "main", source]],
+        [["upload", "test-docs", env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_KV_NPM_DOWNLOADS_ID, source]],
     )
     for (const [, url, init] of calls.filter(([kind]) => kind === "fetch")) {
         // Only the latest entrance is read as a redirect. Its target and every other read refuse redirects
@@ -233,8 +253,8 @@ function recordProgress(f) {
 
 test("Deployment progress reports each phase before its effects and each readback wait without exposing credentials", async () => {
     const f = recordProgress(fixture({
-        deployment: (count) =>
-            count === 1 ? { ...deployment, latest_stage: { name: "deploy", status: "active" } } : deployment,
+        deployments: (count) =>
+            count === 1 ? [{ id: "old", versions: [{ version_id: "22222222-2222-2222-2222-222222222222", percentage: 100 }] }] : [activeDeployment],
     }))
     await deploySite(env, f.io)
     const sequence = steps(f.calls)
@@ -405,15 +425,17 @@ test("Silent child timeout escalates termination and awaits close", async () => 
     assert.notEqual(template(cleanup), template(running))
 })
 
-test("Deployment readback trusts only the verified project's unique Pages origin", () => {
-    assert.equal(deploymentOrigin(project, deployment), deploymentUrl)
-    for (const url of [undefined, "https://other.pages.dev", "https://test-docs.pages.dev",
-        "https://hash.test-docs.pages.dev.attacker.example", "http://hash.test-docs.pages.dev",
-        "https://user:password@hash.test-docs.pages.dev", `${deploymentUrl}/path`, `${deploymentUrl}?token=x`,
-        "https://hash.test-docs.pages.dev:8443", "https://nested.hash.test-docs.pages.dev"]) {
-        assert.throws(() => deploymentOrigin(project, { ...deployment, url }), /not verified/)
+test("Deployment readback trusts only the verified Worker version preview origin", () => {
+    assert.equal(deploymentOrigin("test-docs", subdomain, id), deploymentUrl)
+    for (const [worker, sub, version] of [
+        ["bad.worker", subdomain, id],
+        ["test-docs", "bad.sub", id],
+        ["test-docs", subdomain, "not-a-uuid"],
+        ["", subdomain, id],
+        ["test-docs", "", id],
+    ]) {
+        assert.throws(() => deploymentOrigin(worker, sub, version), /not verified/)
     }
-    assert.throws(() => deploymentOrigin({ ...project, subdomain: "attacker.example" }, deployment), /not verified/)
 })
 
 test("A positively identified custom-domain challenge does not invalidate verified deployment content", async () => {
@@ -430,7 +452,7 @@ test("A positively identified custom-domain challenge does not invalidate verifi
         assert.ok(urls.indexOf(`${deploymentUrl}/deployment.json`) < urls.indexOf(`${siteOrigin}/docs/latest/`))
         assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
     }
-    for (const options of [{ customRouteStatus: 403 }, { customMarkerStatus: 401 }, { routeStatus: 403, deploymentChallenge: true }]) {
+    for (const options of [{ customRouteStatus: 403 }, { customMarkerStatus: 401 }, { routeStatus: 403, deploymentChallenge: true }, { downloadsStatus: 403 }]) {
         await assert.rejects(deploySite(env, fixture(options).io), /not publicly accessible/)
     }
     const stale = fixture({ customChallenge: true, servedMarker: () => ({ sourceCommit: "b".repeat(40) }) })
@@ -438,44 +460,23 @@ test("A positively identified custom-domain challenge does not invalidate verifi
     assert.ok(stale.calls.every(([kind, url]) => kind !== "fetch" || !url.startsWith(siteOrigin)))
 })
 
-test("A noindex header on the deployment's own pages.dev address doesn't fail the release", async () => {
+test("A noindex header on the Worker version preview URL does not fail the release", async () => {
     const { io } = fixture({ deploymentRouteHeader: "noindex" })
     const result = await deploySite(env, io)
     assert.equal(result.customDomainStatus, "verified")
 })
 
-test("Readback waits for deployment completion and custom hostname source convergence without reupload", async () => {
+test("Readback waits for active 100% version, custom domain attachment and source convergence without reupload", async () => {
     const { io, calls, reads } = fixture({
-        deployment: (count) =>
-            count === 1 ? { ...deployment, latest_stage: { name: "deploy", status: "active" } } : deployment,
+        deployments: (count) =>
+            count === 1 ? [{ id: "split", versions: [{ version_id: id, percentage: 50 }] }] : [activeDeployment],
+        domainsAfter: (count) => (count < 2 ? [] : [attachedDomain]),
         servedMarker: (count) => ({ sourceCommit: count < 3 ? "b".repeat(40) : source }),
     })
     await deploySite(env, io)
     assert.equal(reads(), 3)
     assert.equal(calls.filter(([kind]) => kind === "sleep").length, 2)
     assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
-})
-
-test("Uploaded identity mismatches and provider terminal failure are never accepted", async () => {
-    const deployments = [
-        { ...deployment, id: "22222222-2222-2222-2222-222222222222" },
-        { ...deployment, project_id: "wrong" },
-        { ...deployment, project_name: "wrong" },
-        { ...deployment, environment: "preview" },
-        { ...deployment, production_branch: "other" },
-        ...[{ branch: "other" }, { branch: "preview" }, { commit_hash: "b".repeat(40) }, { commit_dirty: true }].map((metadata) => ({
-            ...deployment,
-            deployment_trigger: { metadata: { ...deployment.deployment_trigger.metadata, ...metadata } },
-        })),
-        { ...deployment, latest_stage: { name: "deploy", status: "failure" } },
-        { ...deployment, latest_stage: { name: "deploy", status: "canceled" } },
-    ]
-    for (const value of deployments) {
-        const { io, calls } = fixture({ deployment: () => value })
-        await assert.rejects(deploySite(env, io), /identity does not match|failed or was canceled\. Inspect/)
-        assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
-        assert.equal(calls.filter(([kind]) => kind === "sleep").length, 0)
-    }
 })
 
 test("Transient read failures recover with bounded polling and Retry-After, not upload replay", async () => {
@@ -494,12 +495,15 @@ test("Transient read failures recover with bounded polling and Retry-After, not 
     }
 })
 
-test("Stale source, a page closed to search engines and a nonpublic hostname remain failures within the readback bound", async () => {
+test("Stale source, missing API noindex, a page closed to search engines and a nonpublic hostname fail within the readback bound", async () => {
     for (const options of [
         { servedMarker: () => ({ sourceCommit: "b".repeat(40) }) },
         { routeHeader: "noindex, nofollow" },
         { routeContentType: "application/json" },
+        { downloadsContentType: "text/html" },
+        { downloadsRobots: null },
         { markerStatus: 404 },
+        { domainsAfter: [] },
         // A generated latest copy or a redirect outside published documentation is not the expected entrance
         { latestStatus: 200 },
         { latestLocation: "https://elsewhere.example/docs/1000.0.0/" },

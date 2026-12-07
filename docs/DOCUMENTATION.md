@@ -183,10 +183,10 @@ The [Website](/.github/workflows/website.yml) workflow deploys the public site f
 - **Exact-source Check gate:** Before upload, [checked-source.js](/projects/web/scripts/checked-source.js) requires the `check` job of the main-push [Check workflow](/.github/workflows/ci.yml) run for that exact checkout, waiting up to twenty minutes and rejecting failed, cancelled, missing or mismatched evidence
 
 <!-- cspell:words indexnow -->
-The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the Pages deployment:
+The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the Cloudflare Workers Static Assets deployment:
 
-- **Pre-upload checks and upload:** Validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects, then uploads with Wrangler from `projects/web`
-- **Post-upload verification:** Verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com` for the source marker, the `/docs/latest/` redirect and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
+- **Pre-upload checks and upload:** Validates the Workers subdomain, custom-domain ownership, source marker, sitemap, redirects and 404 page, then uploads `dist/` and [worker.ts](/projects/web/functions/worker.ts) with Wrangler from `projects/web` using [wrangler.jsonc](/projects/web/wrangler.jsonc)
+- **Post-upload verification:** Confirms the uploaded Worker version serves 100% of traffic, confirms `fluxerly.neontechspace.com` is bound to that Worker, and verifies both the exact version preview URL and `https://fluxerly.neontechspace.com` for the source marker, `/docs/latest/` redirect, `/api/npm-downloads` JSON response and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
 - **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) on a best-effort basis to submit `dist/sitemap.xml` URLs to IndexNow without failing a verified deployment if IndexNow is unavailable. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 
 Set these in GitHub Settings, Environments, `website`:
@@ -194,13 +194,8 @@ Set these in GitHub Settings, Environments, `website`:
 | Setting | Store as | Required value |
 | --- | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | Environment variable | The account's 32-character lowercase hexadecimal ID |
-| `CLOUDFLARE_PAGES_PROJECT` | Environment variable | The Pages project name |
-| `CLOUDFLARE_API_TOKEN` | Environment secret | A token that can read the project and deploy Pages |
+| `CLOUDFLARE_WORKER` | Environment variable | The Cloudflare Worker name (for example `fluxerly`) |
+| `CLOUDFLARE_KV_NPM_DOWNLOADS_ID` | Environment variable | The 32-character lowercase hexadecimal ID of the `NPM_DOWNLOADS` Workers KV namespace |
+| `CLOUDFLARE_API_TOKEN` | Environment secret | A token with Account `Workers Scripts: Edit`, `Workers KV Storage: Edit`, `Account Settings: Read`, and Zone `Workers Routes: Edit` plus `Zone: Read` for `neontechspace.com` |
 
-Set this Cloudflare Pages binding in Cloudflare Dashboard, Workers & Pages, the Pages project, Settings, Bindings (for Production, and for Preview if wanted):
-
-| Binding | Type | Setup |
-| --- | --- | --- |
-| `NPM_DOWNLOADS` | Workers KV namespace | Create with `wrangler kv namespace create NPM_DOWNLOADS` and bind as `NPM_DOWNLOADS`. Applies from the next deployment uploaded from `projects/web` |
-
-The homepage's download chart renders its first paint from the snapshot the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy, then reads live daily counts from the Cloudflare Pages Function [npm-downloads.ts](/projects/web/functions/api/npm-downloads.ts) at `/api/npm-downloads`. That function serves the newer of the build snapshot and the shared `NPM_DOWNLOADS` KV copy behind Cloudflare's edge cache, refreshing once a day after 02:00 Europe/Berlin in the background so visitors do not wait on npm. Without the `NPM_DOWNLOADS` binding, the function still serves from the build snapshot and each Cloudflare location's edge cache, asking npm independently once a day
+The homepage's download chart renders its first paint from the snapshot the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy, then reads live daily counts from the Worker handler [npm-downloads.ts](/projects/web/functions/api/npm-downloads.ts) routed through [worker.ts](/projects/web/functions/worker.ts) at `/api/npm-downloads`. That handler serves the newer of the build snapshot and the shared `NPM_DOWNLOADS` KV copy behind Cloudflare's edge cache, refreshing once a day after 02:00 Europe/Berlin in the background so visitors do not wait on npm. Without the `NPM_DOWNLOADS` binding, the handler still serves from the build snapshot and each Cloudflare location's edge cache, asking npm independently once a day
