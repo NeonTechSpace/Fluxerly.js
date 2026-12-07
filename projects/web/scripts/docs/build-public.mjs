@@ -339,7 +339,9 @@ async function main() {
     let deprecated
     try {
         registry = await readRegistry()
-        deprecated = npmDeprecations(registry, [...snapshots.keys()])
+        deprecated = npmDeprecations(registry, [...snapshots.keys()], {
+            required: channels.map((target) => target.version),
+        })
     } catch (error) {
         throw new Error(
             `The public build reads npm's registry to mark deprecated versions in the version menu, and couldn't: ${error.message}. It stops rather than leave a deprecation out`,

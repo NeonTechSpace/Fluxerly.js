@@ -44,19 +44,28 @@ export function validateSnapshot(snapshot) {
     return snapshot
 }
 
+export const unpublishedVersionNotice = "This version was removed from npm. Install a newer release instead"
+
 /**
- * Which of the served versions npm marks as deprecated, with npm's own message, from the package's registry document. A served
- * version npm doesn't list throws, since whether it is deprecated is then unknown and the version menu must not leave it out
- * @param {unknown} packument @param {string[]} versions @returns {Record<string, string>}
+ * Which of the served versions npm marks as deprecated, with npm's own message, from the package's registry document.
+ * Required versions (active channels) missing from npm throw, since a just-published release or stale response must not go
+ * unmarked. Older historical snapshots absent from npm are marked as removed instead of breaking the build
+ * @param {unknown} packument @param {string[]} versions @param {{ required?: string[] }} [options] @returns {Record<string, string>}
  */
-export function npmDeprecations(packument, versions) {
+export function npmDeprecations(packument, versions, options = {}) {
     const listed = /** @type {{ versions?: Record<string, { deprecated?: unknown }> }} */ (packument)?.versions
-    if (!listed || typeof listed !== "object") throw new Error("npm's registry document lists no versions")
+    if (!listed || typeof listed !== "object" || Object.keys(listed).length === 0) throw new Error("npm's registry document lists no versions")
+    const required = new Set(options.required ?? versions)
     /** @type {Record<string, string>} */
     const deprecated = {}
     for (const version of versions) {
         const entry = listed[version]
-        if (!entry || typeof entry !== "object") throw new Error(`npm's registry document doesn't list ${version}, so whether it is deprecated is unknown. A version published a moment ago can take a minute to appear there`)
+        if (!entry || typeof entry !== "object") {
+            if (required.has(version))
+                throw new Error(`npm's registry document doesn't list ${version}, so whether it is deprecated is unknown. A version published a moment ago can take a minute to appear there`)
+            deprecated[version] = unpublishedVersionNotice
+            continue
+        }
         if (typeof entry.deprecated === "string" && entry.deprecated.trim()) deprecated[version] = entry.deprecated.trim()
     }
     return deprecated
