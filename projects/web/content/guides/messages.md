@@ -114,7 +114,7 @@ The [reliability guide](/docs/reliability/) explains these uncertain writes and 
 
 ## Build an embed
 
-An [embed](/docs/glossary/#embed) is a formatted card with a title, description, color and fields. The embed builder assembles one step by step. Pass the builder in the message's `embeds` list
+An [embed](/docs/glossary/#embed) is a formatted card with a title, description, color and fields. The [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/) class assembles one step by step through `builders.embed()`. Pass the builder in the message's `embeds` list
 
 ```ts
 import { builders, type Client } from "@neontechspace/fluxerly"
@@ -144,7 +144,7 @@ In a community channel, sending or editing a message with embeds needs the `Embe
 
 ## Upload a small generated file
 
-For text already in memory, encode it to bytes and give the attachment a file name. No temporary file on disk is needed
+For text already in memory, encode it to bytes and give the attachment a file name with [`MessageBuilder`](/docs/api/js-ts/messagebuilder/) (`builders.message()`). No temporary file on disk is needed
 
 ```ts
 import { builders, type Client } from "@neontechspace/fluxerly"
@@ -323,4 +323,4 @@ Returning the reply's Result lets the [command router](/docs/glossary/#command-r
 
 Helpers that take a `client`, such as `postSchedule` above, receive it from the command context, for example with `execute: ({ client, message }) => postSchedule(client, message.channelId)`
 
-Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, [history and cache](/docs/history-and-cache/) to read message history and search past page 400 with cursors, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program
+Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, [emoji, reactions and stickers](/docs/emoji-and-stickers/) to send custom community expressions and reactions, [history and cache](/docs/history-and-cache/) to read message history and search past page 400 with cursors, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program

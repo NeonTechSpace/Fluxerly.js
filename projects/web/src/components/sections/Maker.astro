@@ -1,12 +1,22 @@
 ---
 import Companion from "./Companion.astro"
 import snapshot from "../../data/npm-downloads.json"
-import { chartView, downloadHistory, packageUrl } from "../../lib/downloads"
+import { chartView, downloadHistory, formatCount, packageUrl, type DownloadHistory } from "../../lib/downloads"
 import { packageName } from "../../lib/npm-history"
 
 // The chart is drawn here from the snapshot the Website workflow fetches before each deploy, and the script
-// below asks /api/npm-downloads (Cloudflare Pages Function + Workers KV) for the daily global copy
-const view = chartView(downloadHistory(snapshot.days))
+// below asks /api/npm-downloads (Cloudflare Worker + Workers KV) for the daily global copy
+const history = downloadHistory(snapshot.days)
+const view = chartView(history)
+const summaryOf = (series: DownloadHistory, totalText: string, word: string) => {
+    const first = series.points[0]
+    const last = series.points.at(-1)
+    if (!first || !last) return `${totalText} npm ${word} of ${packageName}`
+    const peak = series.points.reduce((best, point) => (point.count > best.count ? point : best), first)
+    const prep = series.unit === "week" ? "in" : "on"
+    return `${totalText} npm ${word} of ${packageName} from ${first.label} to ${last.label}, peaking at ${formatCount(peak.count)} ${prep} ${peak.label}`
+}
+const summary = summaryOf(history, view.total, view.word)
 ---
 
 <section class="maker" id="why" aria-labelledby="why-title" data-accent="gold">
@@ -93,34 +103,23 @@ const view = chartView(downloadHistory(snapshot.days))
                     {view.months.map((month) => <span style={`left: ${month.left}`}>{month.label}</span>)}
                 </div>
             </div>
-            <table class="sr-only">
-                <caption>npm downloads of {packageName} by <span data-unit>{view.unit}</span></caption>
-                <thead>
-                    <tr>
-                        <th scope="col" data-first-column>{view.firstColumn}</th>
-                        <th scope="col">Downloads</th>
-                        <th scope="col">Running total</th>
-                    </tr>
-                </thead>
-                <tbody data-rows>
-                    {
-                        view.rows.map((row) => (
-                            <tr>
-                                <th scope="row">{row.label}</th>
-                                <td>{row.count}</td>
-                                <td>{row.total}</td>
-                            </tr>
-                        ))
-                    }
-                </tbody>
-            </table>
+            <p class="sr-only" data-summary>{summary}</p>
         </figure>
     </div>
 </section>
 
 <script>
-    import { chartView, downloadHistory, type ChartView, type Reading } from "../../lib/downloads"
-    import { isNpmHistory } from "../../lib/npm-history"
+    import { chartView, downloadHistory, formatCount, type ChartView, type DownloadHistory, type Reading } from "../../lib/downloads"
+    import { isNpmHistory, packageName } from "../../lib/npm-history"
+
+    const summaryOf = (series: DownloadHistory, view: ChartView) => {
+        const first = series.points[0]
+        const last = series.points.at(-1)
+        if (!first || !last) return `${view.total} npm ${view.word} of ${packageName}`
+        const peak = series.points.reduce((best, point) => (point.count > best.count ? point : best), first)
+        const prep = series.unit === "week" ? "in" : "on"
+        return `${view.total} npm ${view.word} of ${packageName} from ${first.label} to ${last.label}, peaking at ${formatCount(peak.count)} ${prep} ${peak.label}`
+    }
 
     for (const figure of document.querySelectorAll<HTMLElement>("[data-downloads]")) {
         const plot = figure.querySelector<HTMLElement>("[data-plot]")
@@ -254,7 +253,7 @@ const view = chartView(downloadHistory(snapshot.days))
         // A newer history replaces what the build drew, in place. Every part is set from the same view the
         // build used. The chart keeps its box, so nothing around it moves. A line that has not drawn itself
         // yet draws the new path, and one that has drawn is simply the new shape
-        const redraw = (view: ChartView) => {
+        const redraw = (series: DownloadHistory, view: ChartView) => {
             const grid = figure.querySelector("[data-grid]")!
             const base = grid.querySelector(".base")!
             for (const old of grid.querySelectorAll("line:not(.base)")) old.remove()
@@ -302,17 +301,8 @@ const view = chartView(downloadHistory(snapshot.days))
             figure.querySelector("[data-total-word]")!.textContent = view.word
             for (const name of figure.querySelectorAll("[data-unit]")) name.textContent = view.unit
             plot.setAttribute("aria-label", view.plotLabel)
-            figure.querySelector("[data-first-column]")!.textContent = view.firstColumn
-            figure.querySelector("[data-rows]")!.replaceChildren(
-                ...view.rows.map((row) => {
-                    const tr = document.createElement("tr")
-                    const th = document.createElement("th")
-                    th.scope = "row"
-                    th.textContent = row.label
-                    tr.append(th, ...[row.count, row.total].map((text) => Object.assign(document.createElement("td"), { textContent: text })))
-                    return tr
-                }),
-            )
+            const summaryEl = figure.querySelector("[data-summary]")
+            if (summaryEl) summaryEl.textContent = summaryOf(series, view)
 
             setReadings(view.readings)
             // A reading that is open follows its step into the new numbers
@@ -331,8 +321,9 @@ const view = chartView(downloadHistory(snapshot.days))
                 }
                 const history: unknown = await response.json()
                 if (!isNpmHistory(history)) return
-                const view = chartView(downloadHistory(history.days))
-                if (JSON.stringify(view.readings) !== figure.dataset.points) redraw(view)
+                const series = downloadHistory(history.days)
+                const view = chartView(series)
+                if (JSON.stringify(view.readings) !== figure.dataset.points) redraw(series, view)
             } catch (error) {
                 // Offline, or no endpoint here: the chart the build drew is still true as of its snapshot
                 console.warn("The npm download history did not load", error)
@@ -700,25 +691,9 @@ const view = chartView(downloadHistory(snapshot.days))
         border-left: 1px solid rgb(160 190 255 / 0.26);
     }
 
-    /* The line draws itself from its first day to the newest, once, in the world that is alive. Without
-       script, in Still and under reduced motion it is simply there */
-    /* Both ends of the reveal are insets, so the browser can move between them. The margin keeps the line's
-       stroke whole at the plot's edges */
-    :global(.night.js:not([data-still])) .downloads:not(.is-drawn) .growth {
-        clip-path: inset(-8px calc(100% + 8px) -8px -8px);
-    }
-
-    :global(.night.js:not([data-still])) .downloads:not(.is-drawn) .bead {
-        opacity: 0;
-    }
-
+    /* Keep the downloads curve visible before scrolling so non-scrolling readers never see an empty chart */
     :global(.night.js:not([data-still])) .growth {
         clip-path: inset(-8px);
-        transition: clip-path 1600ms cubic-bezier(0.45, 0, 0.2, 1) 200ms;
-    }
-
-    :global(.night.js:not([data-still])) .bead {
-        transition: opacity 500ms ease 1650ms;
     }
 
     /* On a phone the note comes first with the mark beside its heading, the downloads under it */

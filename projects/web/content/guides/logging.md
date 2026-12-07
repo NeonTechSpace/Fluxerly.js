@@ -356,4 +356,4 @@ export function runTracedBot(token: string | undefined, telemetry: Layer.Layer<n
 }
 ```
 
-Use [`client.diagnostics()`](/docs/api/js-ts/client/#diagnostics) for a current snapshot of connection state, request counts and cache accounting, and the [troubleshooting guide](/docs/troubleshooting/) to match common log lines with fixes
+Use [`client.diagnostics()`](/docs/api/js-ts/client/#diagnostics) for a current snapshot of connection state, request counts and cache accounting, the [structured logging feature overview](/logs/) for sample terminal output and hints, and the [troubleshooting guide](/docs/troubleshooting/) to match common log lines with fixes

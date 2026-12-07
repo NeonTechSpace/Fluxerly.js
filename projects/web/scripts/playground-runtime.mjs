@@ -126,11 +126,76 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
     return output.text
 }
 
+/**
+ * Computes an 8-character SHA-256 content hash for a bundled runtime script.
+ * @param {string} code
+ * @returns {string}
+ */
+export function runtimeContentHash(code) {
+    return createHash("sha256").update(code).digest("hex").slice(0, 8)
+}
+
+/**
+ * Returns the content-hashed filename emitted under /playground/ for a runtime bundle.
+ * @param {string} code
+ * @param {"stable" | "nightly"} [channel]
+ * @returns {string}
+ */
+export function runtimeFileName(code, channel = "stable") {
+    const hash = runtimeContentHash(code)
+    return channel === "nightly" ? `runtime-nightly-${hash}.js` : `runtime-${hash}.js`
+}
+
+/**
+ * Resolves the exact browser runtime URLs for the current build or dev session so static builds
+ * serve content-hashed /playground/runtime-*.js assets under immutable caching headers.
+ * @param {{ dev?: boolean }} [options]
+ * @returns {Promise<{ stableRuntimeUrl: string; nightlyRuntimeUrl: string | undefined }>}
+ */
+export async function resolvePlaygroundRuntimeUrls({ dev = false } = {}) {
+    const nightlySdkRoot = process.env.PLAYGROUND_NIGHTLY_SDK_DIR || ""
+    if (dev || process.env.PUBLIC_DOCS_BASE || process.env.DOCS_SKIP_PLAYGROUND === "1") {
+        return {
+            stableRuntimeUrl: "/playground/runtime.js",
+            nightlyRuntimeUrl: nightlySdkRoot ? "/playground/runtime-nightly.js" : undefined,
+        }
+    }
+    const [code, nightlyCode] = await Promise.all([
+        bundlePlaygroundRuntime({ minify: true }),
+        nightlySdkRoot ? bundlePlaygroundRuntime({ minify: true, sdkRoot: nightlySdkRoot }) : null,
+    ])
+    return {
+        stableRuntimeUrl: `/playground/${runtimeFileName(code, "stable")}`,
+        nightlyRuntimeUrl: nightlyCode ? `/playground/${runtimeFileName(nightlyCode, "nightly")}` : undefined,
+    }
+}
+
+const virtualRuntimeUrlsId = "virtual:fluxerly-playground-runtime"
+const resolvedVirtualRuntimeUrlsId = `\0${virtualRuntimeUrlsId}`
+
 export default function playgroundRuntime() {
     let cachedDevBundlePromise = null
     let cachedDevNightlyBundlePromise = null
     let cachedDevTsAssetsPromise = null
+    let buildStableCodePromise = null
+    let buildNightlyCodePromise = null
     const nightlyDir = () => process.env.PLAYGROUND_NIGHTLY_SDK_DIR || ""
+    const getBuildStableCode = () => {
+        buildStableCodePromise ??= bundlePlaygroundRuntime({ minify: true }).catch((error) => {
+            buildStableCodePromise = null
+            throw error
+        })
+        return buildStableCodePromise
+    }
+    const getBuildNightlyCode = () => {
+        const dir = nightlyDir()
+        if (!dir) return Promise.resolve(null)
+        buildNightlyCodePromise ??= bundlePlaygroundRuntime({ minify: true, sdkRoot: dir }).catch((error) => {
+            buildNightlyCodePromise = null
+            throw error
+        })
+        return buildNightlyCodePromise
+    }
     const getDevBundle = () => {
         cachedDevBundlePromise ??= bundlePlaygroundRuntime({ minify: false }).catch((error) => {
             cachedDevBundlePromise = null
@@ -157,6 +222,48 @@ export default function playgroundRuntime() {
     return {
         name: "fluxerly-playground-runtime",
         hooks: {
+            "astro:config:setup": ({ command, updateConfig }) => {
+                updateConfig({
+                    vite: {
+                        plugins: [
+                            {
+                                name: "fluxerly-playground-runtime-urls",
+                                resolveId(id) {
+                                    if (id === virtualRuntimeUrlsId) return resolvedVirtualRuntimeUrlsId
+                                    return undefined
+                                },
+                                async load(id) {
+                                    if (id !== resolvedVirtualRuntimeUrlsId) return undefined
+                                    const dir = nightlyDir()
+                                    if (
+                                        command !== "build" ||
+                                        process.env.PUBLIC_DOCS_BASE ||
+                                        process.env.DOCS_SKIP_PLAYGROUND === "1"
+                                    ) {
+                                        const nightlyUrl = dir ? "/playground/runtime-nightly.js" : undefined
+                                        return [
+                                            `export const stableRuntimeUrl = "/playground/runtime.js"`,
+                                            `export const nightlyRuntimeUrl = ${nightlyUrl ? JSON.stringify(nightlyUrl) : "undefined"}`,
+                                        ].join("\n")
+                                    }
+                                    const [code, nightlyCode] = await Promise.all([
+                                        getBuildStableCode(),
+                                        getBuildNightlyCode(),
+                                    ])
+                                    const stableUrl = `/playground/${runtimeFileName(code, "stable")}`
+                                    const nightlyUrl = nightlyCode
+                                        ? `/playground/${runtimeFileName(nightlyCode, "nightly")}`
+                                        : undefined
+                                    return [
+                                        `export const stableRuntimeUrl = ${JSON.stringify(stableUrl)}`,
+                                        `export const nightlyRuntimeUrl = ${nightlyUrl ? JSON.stringify(nightlyUrl) : "undefined"}`,
+                                    ].join("\n")
+                                },
+                            },
+                        ],
+                    },
+                })
+            },
             "astro:server:setup": ({ server }) => {
                 server.watcher.on("change", (changedFile) => {
                     const normalized = changedFile.replaceAll("\\", "/")
@@ -176,14 +283,20 @@ export default function playgroundRuntime() {
                     const pathname = req.url?.split("?")[0]
                     if (!pathname?.startsWith("/playground/")) return next()
                     try {
-                        if (pathname === "/playground/runtime.js") {
+                        if (
+                            pathname === "/playground/runtime.js" ||
+                            /^\/playground\/runtime-[a-f0-9]{8,}\.js$/.test(pathname)
+                        ) {
                             const bundle = await getDevBundle()
                             res.setHeader("content-type", "text/javascript; charset=utf-8")
                             res.setHeader("cache-control", "no-store")
                             res.end(bundle)
                             return
                         }
-                        if (pathname === "/playground/runtime-nightly.js") {
+                        if (
+                            pathname === "/playground/runtime-nightly.js" ||
+                            /^\/playground\/runtime-nightly-[a-f0-9]{8,}\.js$/.test(pathname)
+                        ) {
                             const bundle = await getDevNightlyBundle()
                             if (!bundle) return next()
                             res.setHeader("content-type", "text/javascript; charset=utf-8")
@@ -246,21 +359,33 @@ export default function playgroundRuntime() {
                 const outDir = join(fileURLToPath(dir), "playground")
                 const nightlySdkRoot = nightlyDir()
                 const [code, nightlyCode, tsAssets] = await Promise.all([
-                    bundlePlaygroundRuntime({ minify: true }),
-                    nightlySdkRoot ? bundlePlaygroundRuntime({ minify: true, sdkRoot: nightlySdkRoot }) : null,
+                    getBuildStableCode(),
+                    getBuildNightlyCode(),
                     buildPlaygroundTsAssets({ minify: true, nightlySdkRoot }),
                 ])
+                const stableFile = runtimeFileName(code, "stable")
+                const nightlyFile = nightlyCode ? runtimeFileName(nightlyCode, "nightly") : null
+                const manifestJson =
+                    nightlyFile && tsAssets.manifest.nightly
+                        ? JSON.stringify({
+                              ...tsAssets.manifest,
+                              nightly: {
+                                  ...tsAssets.manifest.nightly,
+                                  runtimeUrl: `/playground/${nightlyFile}`,
+                              },
+                          })
+                        : tsAssets.manifestJson
                 await mkdir(outDir, { recursive: true })
                 const writes = [
-                    writeFile(join(outDir, "runtime.js"), code, "utf8"),
-                    writeFile(join(outDir, "ts-manifest.json"), tsAssets.manifestJson, "utf8"),
+                    writeFile(join(outDir, stableFile), code, "utf8"),
+                    writeFile(join(outDir, "ts-manifest.json"), manifestJson, "utf8"),
                     writeFile(join(outDir, tsAssets.workerFile), tsAssets.workerCode, "utf8"),
                     writeFile(join(outDir, tsAssets.coreFile), tsAssets.coreJson, "utf8"),
                     writeFile(join(outDir, tsAssets.effectFile), tsAssets.effectJson, "utf8"),
                 ]
-                if (nightlyCode && tsAssets.nightly) {
+                if (nightlyCode && nightlyFile && tsAssets.nightly) {
                     writes.push(
-                        writeFile(join(outDir, "runtime-nightly.js"), nightlyCode, "utf8"),
+                        writeFile(join(outDir, nightlyFile), nightlyCode, "utf8"),
                         writeFile(join(outDir, tsAssets.nightly.coreFile), tsAssets.nightly.coreJson, "utf8"),
                         writeFile(join(outDir, tsAssets.nightly.effectFile), tsAssets.nightly.effectJson, "utf8"),
                     )

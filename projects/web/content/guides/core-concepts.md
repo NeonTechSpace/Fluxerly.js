@@ -37,7 +37,7 @@ A client holds the token, the connection and everything the bot has registered. 
 - The `runBot` function creates a client from one options object, registers event handlers and commands, connects and keeps running until the bot stops. Most bots need only this, as the [quick start](/docs/quick-start/) and [small bot](/docs/small-bot/) show
 - The `createClient` function returns a client without connecting it. Use it for scripts that only send requests, or when the application must control connecting, running and stopping itself
 
-Invalid settings throw a `ConfigurationError` right away, before anything connects. A misspelled option name comes with a suggestion, such as `Did you mean "processSignals"?`. A missing token is reported instead: The `runBot` function logs it with a hint, sets exit code 1 and returns the error
+Invalid settings throw a `ConfigurationError` right away, before anything connects. A misspelled option name comes with a suggestion, such as `Did you mean "processSignals"?`. A missing token is reported instead: The `runBot` function logs it with a hint, sets exit code 1 and returns the error. See [patterns that work differently](/docs/different-patterns/) for why Fluxerly omits `new Client().login()`, gateway intents and methods on data snapshots
 
 ## Events and handlers
 

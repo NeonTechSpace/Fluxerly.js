@@ -10,6 +10,17 @@ const stars = createStars()
 const pct = (value: number) => `${(value * 100).toFixed(2)}%`
 const pct3 = (value: number) => `${(value * 100).toFixed(3)}%`
 
+// Exact intrinsic dimensions of the 320w icon derivatives used in the sky
+const skyIconSize: Partial<Record<(typeof specs)[number]["slug"], readonly [number, number]>> = {
+    "first-reply-radio": [186, 320],
+    "commands-key": [320, 290],
+    "events-bell": [271, 320],
+    "messages-plane": [320, 253],
+    "deploy-balloon": [209, 320],
+    "star-drop": [251, 320],
+    "announce-megaphone": [320, 315],
+}
+
 // Places a box of the trimmed mascot inside the conductor box
 type ArtBox = { left: number, top: number, width: number, height: number }
 const place = (b: ArtBox) =>
@@ -56,7 +67,7 @@ const place = (b: ArtBox) =>
             <div class="water"></div>
             <div class="horizon-glow"></div>
             <div class="conductor-reflection" data-conductor-reflection>
-                <img src={mascotArt.small} srcset={mascotSrcset} sizes={mascotSizes} alt="" decoding="async" />
+                <img src={mascotArt.small} srcset={mascotSrcset} sizes={mascotSizes} width={mascotArt.width} height={mascotArt.height} alt="" decoding="async" />
             </div>
             <svg class="filters" width="0" height="0" focusable="false">
                 <filter id="still-ripple" x="-4%" y="-4%" width="108%" height="108%">
@@ -70,20 +81,24 @@ const place = (b: ArtBox) =>
         <!-- The conductor's companions, there from the first paint. The sky's canvas fades in over them and draws them itself -->
         <div class="sky-icons" aria-hidden="true">
             {
-                specs.map((spec) => (
-                    <img
-                        data-sky-icon={spec.slug}
-                        hidden
-                        loading="lazy"
-                        src={iconSrc(spec.slug, 320)}
-                        srcset={`${iconSrc(spec.slug, 320)} 320w, ${iconSrc(spec.slug, 640)} 640w`}
-                        sizes={`${Math.round(spec.size * 100)}vh`}
-                        alt=""
-                        decoding="sync"
-                        fetchpriority="high"
-                        style={`opacity: ${looks[spec.depth].opacity}; filter: brightness(${1 - looks[spec.depth].haze * 0.7})`}
-                    />
-                ))
+                specs.map((spec) => {
+                    const [iconWidth, iconHeight] = skyIconSize[spec.slug] ?? [320, 320]
+                    return (
+                        <img
+                            data-sky-icon={spec.slug}
+                            hidden
+                            loading="lazy"
+                            src={iconSrc(spec.slug, 320)}
+                            srcset={`${iconSrc(spec.slug, 320)} 320w, ${iconSrc(spec.slug, 640)} 640w`}
+                            sizes={`${Math.round(spec.size * 100)}vh`}
+                            width={iconWidth}
+                            height={iconHeight}
+                            alt=""
+                            decoding="async"
+                            style={`opacity: ${looks[spec.depth].opacity}; filter: brightness(${1 - looks[spec.depth].haze * 0.7})`}
+                        />
+                    )
+                })
             }
         </div>
 
@@ -417,6 +432,16 @@ const place = (b: ArtBox) =>
     .conductor img {
         width: 100%;
         height: 100%;
+    }
+
+    /* Keep late-mounted cap and bow overlays clipped to their painted bands so transparent padding
+       never overtakes the full mascot as the Largest Contentful Paint candidate */
+    .conductor :global([data-cap] img) {
+        clip-path: inset(0 0 42% 0);
+    }
+
+    .conductor :global([data-bow]) {
+        clip-path: inset(80% 0 0 0);
     }
 
     .filters {

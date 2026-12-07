@@ -8,7 +8,7 @@ search:
 
 A deployed bot is an ordinary Node.js process. A process manager starts it, passes the token through the environment, restarts it after a crash and stops it with a signal: SIGINT under PM2 and SIGTERM under systemd and Docker
 
-A bot started with the default API's `runBot` handles both signals by default, closes the connection cleanly and lets the process exit. The native Effect `runBot` handles them only with `processSignals: true`, because an Effect launcher such as `NodeRuntime.runMain` already interrupts the program on both signals
+A bot started with the default API's `runBot` handles both signals by default, closes the connection cleanly and lets the process exit. The native Effect `runBot` handles them only with `processSignals: true`, because an Effect launcher such as `NodeRuntime.runMain` already interrupts the program on both signals. Run through the [production checklist](/docs/production-checklist/) before going live, see [self-hosted Fluxer](/docs/self-hosted/) for custom instances, or browse the [production operations feature overview](/production/)
 
 ## Prepare the bot
 

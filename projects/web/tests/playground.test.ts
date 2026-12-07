@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
 import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
-import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
+import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
 import { relative as shimRelative, resolve as shimResolve } from "../src/playground-runtime/shims/node-misc.ts"
@@ -2301,7 +2301,12 @@ interface PlaygroundHarnessOptions {
 
 function mountPlaygroundHarness(
     cjsSource: string,
-    props: { stableVersion?: string; nightlyVersion?: string } = {},
+    props: {
+        stableVersion?: string
+        nightlyVersion?: string
+        stableRuntimeUrl?: string
+        nightlyRuntimeUrl?: string
+    } = {},
     options: PlaygroundHarnessOptions = {},
 ) {
     const hooks = createReactHooksHarness({ id: "pg-test" })
@@ -3875,6 +3880,119 @@ test("Playground uses non-interactive 1-pane Channel heading, accurate direction
             520,
             "Returning after Clear Chat + new message without manual scroll must restore the bottom offset",
         )
+    } finally {
+        harness.unmount()
+    }
+})
+
+test("built playground emits hashed runtime asset, WebApplication JSON-LD without dangling @ids, and visible SSR guide", async () => {
+    const playgroundPath = new URL("../dist/playground/index.html", import.meta.url)
+    assert.ok(existsSync(playgroundPath), "Build the site first: the check reads dist/playground/index.html")
+    const pgHtml = readFileSync(playgroundPath, "utf8")
+
+    // Meta description stays between 135 and 155 characters with no em dash, semicolon or trailing period
+    const descMatch = /<meta\s+name="description"\s+content="([^"]+)"/.exec(pgHtml)
+    assert.ok(descMatch, "Expected meta description in dist/playground/index.html")
+    const desc = descMatch[1]!
+    assert.ok(desc.length >= 135 && desc.length <= 155, `Expected description 135-155 chars, got ${desc.length}`)
+    assert.doesNotMatch(desc, /[\u2014;]|\.$/)
+
+    // JSON-LD emits a WebApplication node and resolves every @id reference within @graph
+    const ldMatch = /<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(pgHtml)
+    assert.ok(ldMatch, "Expected JSON-LD script in dist/playground/index.html")
+    const ld = JSON.parse(ldMatch[1]!) as { "@graph": Record<string, unknown>[] }
+    assert.ok(Array.isArray(ld["@graph"]), "Expected JSON-LD @graph array")
+    const webApp = ld["@graph"].find((node) => node["@type"] === "WebApplication")
+    assert.ok(webApp, "Expected WebApplication node in playground JSON-LD")
+    const definedIds = new Set(
+        ld["@graph"].map((node) => node["@id"]).filter((id): id is string => typeof id === "string"),
+    )
+    const collectIdRefs = (value: unknown, refs: string[] = []): string[] => {
+        if (Array.isArray(value)) {
+            for (const item of value) collectIdRefs(item, refs)
+        } else if (value && typeof value === "object") {
+            const keys = Object.keys(value)
+            if (keys.length === 1 && keys[0] === "@id" && typeof (value as { "@id": unknown })["@id"] === "string") {
+                refs.push((value as { "@id": string })["@id"])
+            } else {
+                for (const nested of Object.values(value)) collectIdRefs(nested, refs)
+            }
+        }
+        return refs
+    }
+    const danglingIds = collectIdRefs(ld["@graph"]).filter((id) => !definedIds.has(id))
+    assert.deepEqual(danglingIds, [], `Unexpected dangling JSON-LD @id references: ${danglingIds.join(", ")}`)
+
+    // Visible SSR guide section lives outside <noscript> with an <h2> and 350-500 words
+    const htmlWithoutNoscript = pgHtml.replace(/<noscript>[\s\S]*?<\/noscript>/gi, "")
+    const guideMatch = /<section\b[^>]*class="[^"]*\bplayground-guide\b[^"]*"[^>]*>([\s\S]*?)<\/section>/.exec(
+        htmlWithoutNoscript,
+    )
+    assert.ok(guideMatch, "Expected visible .playground-guide section outside <noscript>")
+    assert.match(guideMatch[1]!, /<h2\b[^>]*>[\s\S]*?<\/h2>/, "Expected visible <h2> inside .playground-guide")
+    const guideWords = guideMatch[1]!
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&amp;/g, "&")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+    assert.ok(
+        guideWords.length >= 350 && guideWords.length <= 500,
+        `Expected 350-500 words in .playground-guide, got ${guideWords.length}`,
+    )
+
+    // Playground island hydrates on idle and references the emitted content-hashed runtime file
+    assert.match(pgHtml, /<astro-island\b[^>]*\bclient="idle"/)
+    const hashedRuntimeMatch = /\/playground\/(runtime-[a-f0-9]{8}\.js)/.exec(pgHtml)
+    assert.ok(hashedRuntimeMatch, "Expected content-hashed /playground/runtime-<8-hex>.js URL in built HTML")
+    const expectedBundle = await bundlePlaygroundRuntime({ minify: true })
+    assert.equal(hashedRuntimeMatch[1], runtimeFileName(expectedBundle, "stable"))
+    assert.ok(
+        existsSync(new URL(`../dist/playground/${hashedRuntimeMatch[1]}`, import.meta.url)),
+        `Expected dist/playground/${hashedRuntimeMatch[1]} to exist`,
+    )
+    assert.equal(
+        existsSync(new URL("../dist/playground/runtime.js", import.meta.url)),
+        false,
+        "Built dist/playground/ must not emit unhashed runtime.js",
+    )
+})
+
+test("Playground fetches content-hashed runtime URLs without cache bypass so immutable caching applies", async () => {
+    const fetchCalls: { readonly url: string; readonly init: unknown }[] = []
+    const hashedStable = "/playground/runtime-a1b2c3d4.js"
+    const hashedNightly = "/playground/runtime-nightly-12345678.js"
+    const harness = mountPlaygroundHarness(
+        await bundlePlaygroundCjs(),
+        {
+            stableVersion: "0.1.0",
+            nightlyVersion: "0.1.0-nightly.1",
+            stableRuntimeUrl: hashedStable,
+            nightlyRuntimeUrl: hashedNightly,
+        },
+        {
+            fetch: (url, init) => {
+                fetchCalls.push({ url, init })
+                return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(`// mock ${url}`) })
+            },
+        },
+    )
+    try {
+        await harness.settle()
+        assert.deepEqual(fetchCalls, [{ url: hashedStable, init: undefined }])
+
+        const nightlyBtn = findElements(
+            harness.getTree(),
+            (el) => el.type === "button" && el.props?.className === "pg-channel-btn",
+        )[1]
+        assert.ok(nightlyBtn, "Expected Nightly channel button")
+        ;(nightlyBtn.props!.onClick as () => void)()
+        await harness.settle()
+
+        assert.deepEqual(fetchCalls, [
+            { url: hashedStable, init: undefined },
+            { url: hashedNightly, init: undefined },
+        ])
     } finally {
         harness.unmount()
     }

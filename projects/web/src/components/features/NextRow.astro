@@ -1,18 +1,51 @@
 ---
 import { featureIcons, iconSrc } from "../../lib/art"
 import { ArrowRightIcon } from "../../lib/icons-ssr"
-import { featurePages, type FeatureSlug } from "../../lib/links"
+import { featurePages, links, type FeatureSlug } from "../../lib/links"
 
 interface Props {
     current: FeatureSlug
-    // Pages to list first, before the rest in menu order
+    // Pages to list first inside the curated set of four related feature pages
     lead?: FeatureSlug[]
 }
 
 const { current, lead = [] } = Astro.props
 const page = featurePages.find((entry) => entry.slug === current)
-const rank = (slug: FeatureSlug) => (lead.includes(slug) ? lead.indexOf(slug) : lead.length)
-const others = featurePages.filter((entry) => entry.slug !== current).toSorted((a, b) => rank(a.slug) - rank(b.slug))
+
+// Balanced 4-regular cross-link graph: every feature page links to 4 closely related pages and receives 4 incoming links
+const relatedBySlug: Record<FeatureSlug, readonly FeatureSlug[]> = {
+    "first-reply": ["commands", "cli", "testing", "results"],
+    commands: ["data", "testing", "first-reply", "raw"],
+    results: ["logs", "effect", "raw", "first-reply"],
+    logs: ["results", "production", "cli", "data"],
+    testing: ["cli", "effect", "first-reply", "commands"],
+    data: ["commands", "production", "raw", "logs"],
+    production: ["logs", "data", "cli", "effect"],
+    effect: ["results", "testing", "production", "data"],
+    raw: ["results", "effect", "production", "logs"],
+    cli: ["first-reply", "testing", "commands", "raw"],
+}
+
+// Short 4-6 word cues avoid repeating every page's full multi-sentence summary inside <main>
+const cues: Record<FeatureSlug, string> = {
+    "first-reply": "One file to a live bot",
+    effect: "Typed failures and scoped cleanup",
+    results: "Expected failures without uncaught throws",
+    commands: "Typed arguments, guards and help",
+    logs: "Structured output and live counters",
+    testing: "In-memory Fluxer and test clock",
+    production: "Auto sharding, resume and supervisor",
+    data: "Paged history, caches and collectors",
+    raw: "Typed OpenAPI routes and events",
+    cli: "Init, doctor, simulator and triage",
+}
+
+const picks: FeatureSlug[] = []
+for (const slug of [...lead, ...relatedBySlug[current]]) {
+    if (slug !== current && !picks.includes(slug)) picks.push(slug)
+    if (picks.length === 4) break
+}
+const others = picks.map((slug) => featurePages.find((entry) => entry.slug === slug)!).filter(Boolean)
 ---
 
 <section class="next" aria-labelledby="next-title" data-accent={page?.accent ?? "cyan"}>
@@ -25,17 +58,25 @@ const others = featurePages.filter((entry) => entry.slug !== current).toSorted((
                         <a class="next-link" href={`/${entry.slug}/`} data-accent={entry.accent}>
                             <img class="next-mark" src={iconSrc(featureIcons[entry.slug], 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
                             <span class="next-title">{entry.title}</span>
-                            <span class="next-summary">{entry.summary}</span>
+                            <span class="next-summary">{cues[entry.slug]}</span>
                             <ArrowRightIcon className="next-arrow" size={18} weight="bold" aria-hidden="true" />
                         </a>
                     </li>
                 ))
             }
             <li>
-                <a class="next-link" href="/#install" data-accent="cyan">
+                <a class="next-link" href={links.playground} data-accent="cyan">
                     <img class="next-mark" src={iconSrc("sdk-package", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
-                    <span class="next-title">Install It</span>
-                    <span class="next-summary">Add the SDK with npm, pnpm or Bun</span>
+                    <span class="next-title">Try the Playground</span>
+                    <span class="next-summary">Run starter bots in your browser</span>
+                    <ArrowRightIcon className="next-arrow" size={18} weight="bold" aria-hidden="true" />
+                </a>
+            </li>
+            <li>
+                <a class="next-link" href={links.docs} data-accent="violet">
+                    <img class="next-mark" src={iconSrc("star-drop", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
+                    <span class="next-title">Read the Docs</span>
+                    <span class="next-summary">Task guides and API reference</span>
                     <ArrowRightIcon className="next-arrow" size={18} weight="bold" aria-hidden="true" />
                 </a>
             </li>
@@ -66,7 +107,7 @@ const others = featurePages.filter((entry) => entry.slug !== current).toSorted((
     .next-list {
         display: grid;
         grid-column: 1 / -1;
-        /* The other feature pages and Install It make ten cards: Three rows of three, then Install It across the closing row on desktop */
+        /* Four curated related feature pages plus Playground and Docs make six cards: Two balanced rows of three on desktop */
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: var(--page-gutter);
         margin: 32px 0 0;

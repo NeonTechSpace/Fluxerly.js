@@ -4,7 +4,7 @@ navTitle: Raw requests and events
 description: Call a Fluxer route that has no method, and read a gateway event that has no typed event
 ---
 
-Most bots never need this page. When a Fluxer route has no Fluxerly method, or a gateway event has no typed event, the SDK still gives a way in. The [endpoint map](/docs/api/endpoints/) lists the routes that Fluxerly methods call, the other routes that accept the bot's token, and a few noted exceptions, with why the routes without a method rarely matter. It leaves out routes that need no token, such as sign-in, but `client.rest.request` can still send them
+Most bots never need this page. When a Fluxer route has no Fluxerly method, or a gateway event has no typed event, the SDK still gives a way in. The [raw access feature overview](/raw/) summarizes typed OpenAPI calls and raw dispatches, and the [endpoint map](/docs/api/endpoints/) lists the routes that Fluxerly methods call, the other routes that accept the bot's token, and a few noted exceptions, with why the routes without a method rarely matter. It leaves out routes that need no token, such as sign-in, but `client.rest.request` can still send them
 
 ## Call a route without a method
 

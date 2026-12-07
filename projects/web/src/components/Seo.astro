@@ -1,7 +1,7 @@
 ---
 // The part of every page's head that search engines and link previews read: title, description, the page's one
 // true address, preview text, the share picture, the site's icons and structured data
-import { shareImage, siteName } from "../lib/seo"
+import { completeGraph, shareImage, siteName } from "../lib/seo"
 
 interface Props {
     title: string
@@ -17,8 +17,9 @@ const { title, description, noindex = false, type = "website", graph = [] } = As
 // Every page lives at an address ending in a slash, so the canonical address does too, whichever way it was reached
 const path = Astro.url.pathname.endsWith("/") ? Astro.url.pathname : `${Astro.url.pathname}/`
 const canonical = new URL(path, Astro.site).href
+const resolvedGraph = completeGraph(graph)
 // Kept from closing the script element early, whatever text the graph holds
-const structured = graph.length ? JSON.stringify({ "@context": "https://schema.org", "@graph": graph }).replace(/</g, "\\u003c") : ""
+const structured = resolvedGraph.length ? JSON.stringify({ "@context": "https://schema.org", "@graph": resolvedGraph }).replace(/</g, "\\u003c") : ""
 ---
 
 <title>{title}</title>

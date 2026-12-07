@@ -50,16 +50,38 @@ const clean = (text: string) =>
         .replace(/[​­]/g, "")
         .replace(/\s+/g, " ")
         .trim()
-        .replace(/[.:]$/, "")
+        .replace(/[.:;\u2014]+$/, "")
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z0-9`"])/)
 
+// Trims an overly long description at a whole sentence or word boundary within the search snippet budget,
+// leaving no trailing punctuation or dangling conjunction
+function trimToRoom(text: string, limit = room): string {
+    const normalized = clean(text)
+    if (normalized.length <= limit) return normalized
+    const parts = sentences(normalized).map(clean).filter(Boolean)
+    let whole = ""
+    for (const part of parts) {
+        const next = whole ? `${whole}. ${part}` : part
+        if (next.length > limit) break
+        whole = next
+    }
+    if (whole.length >= enough) return whole
+    const slice = normalized.slice(0, limit + 1)
+    const cut = slice.lastIndexOf(" ")
+    const raw = cut > 0 ? slice.slice(0, cut) : normalized.slice(0, limit)
+    return raw
+        .replace(/[\s,;:.\u2014-]+$/g, "")
+        .replace(/\s+(?:and|or|including|with|for|of|in|to|from|a|an|the)$/i, "")
+        .replace(/[\s,;:.\u2014-]+$/g, "")
+}
+
 // A search result shows about 155 characters, and a description much shorter than that leaves the result half empty.
 // A short one goes on with the page's own words, in the order given, such as its opening paragraphs and its lead, then
-// its section names.
+// its section names. A long one is trimmed cleanly to fit within the snippet limit.
 // Text the description already says is not repeated, and a sentence only joins when it fits whole
 export function completeDescription(base: string, more: string[], sections: string[]): string {
-    let text = clean(base)
+    let text = trimToRoom(base)
     for (const candidate of more.map(clean)) {
         if (text.length >= enough) break
         if (!candidate || text.toLowerCase().includes(candidate.toLowerCase())) continue
@@ -81,7 +103,7 @@ export function completeDescription(base: string, more: string[], sections: stri
         // One name followed by "and 10 more" says little, so a list names at least two sections or all there are
         if (shown >= Math.min(2, named.length)) text = `${text}. Sections: ${listed(shown)}`
     }
-    return text
+    return trimToRoom(text)
 }
 
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " }

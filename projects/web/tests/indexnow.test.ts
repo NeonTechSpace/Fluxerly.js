@@ -5,8 +5,10 @@ import { join } from "node:path"
 import { test } from "node:test"
 import {
     buildIndexNowPayload,
+    filterChangedSitemapUrls,
     indexNowEndpoint,
     indexNowKey,
+    parseSitemapEntries,
     parseSitemapUrls,
     readIndexNowKey,
     submitIndexNow,
@@ -104,6 +106,45 @@ test("submitIndexNow posts sitemap URLs after verifying built key file and handl
             () => readIndexNowKey(join(distDir, `${indexNowKey}.txt`), indexNowKey),
             /does not match/,
         )
+    } finally {
+        rmSync(distDir, { recursive: true, force: true })
+    }
+})
+
+test("changed-only mode submits only recently modified URLs and skips when nothing changed", async () => {
+    const distDir = mkdtempSync(join(tmpdir(), "fluxerly-indexnow-changed-"))
+    try {
+        writeFileSync(join(distDir, `${indexNowKey}.txt`), indexNowKey)
+        const xml = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+            "    <url><loc>https://fluxerly.neontechspace.com/</loc><lastmod>2026-12-06</lastmod></url>",
+            "    <url><loc>https://fluxerly.neontechspace.com/docs/quick-start/</loc><lastmod>2026-11-10</lastmod></url>",
+            "    <url><loc>https://fluxerly.neontechspace.com/commands/</loc><lastmod>2026-12-05</lastmod></url>",
+            "</urlset>",
+        ].join("\n")
+        writeFileSync(join(distDir, "sitemap.xml"), xml)
+
+        const entries = parseSitemapEntries(xml, "https://fluxerly.neontechspace.com")
+        assert.deepEqual(filterChangedSitemapUrls(entries, { since: "2026-12-05" }), [
+            "https://fluxerly.neontechspace.com/",
+            "https://fluxerly.neontechspace.com/commands/",
+        ])
+
+        const posted: string[][] = []
+        const mockFetch = async (_url: string, init: { body?: string }) => {
+            posted.push(JSON.parse(init.body ?? "{}").urlList)
+            return new Response("", { status: 202 })
+        }
+
+        const partial = await submitIndexNow({ distDir, changed: true, since: "2026-12-06" }, { fetch: mockFetch })
+        assert.equal(partial.urlCount, 1)
+        assert.deepEqual(posted, [["https://fluxerly.neontechspace.com/"]])
+
+        const skipped = await submitIndexNow({ distDir, changed: true, since: "2026-12-07" }, { fetch: mockFetch })
+        assert.equal(skipped.skipped, true)
+        assert.equal(skipped.urlCount, 0)
+        assert.equal(posted.length, 1)
     } finally {
         rmSync(distDir, { recursive: true, force: true })
     }

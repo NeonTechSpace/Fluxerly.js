@@ -4,7 +4,7 @@ navTitle: History & cache
 description: Read recent messages with fetchHistory and iterateHistory, search the index and use locally cached copies
 ---
 
-After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection
+After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection. For a visual summary of paged history, opt-in caches and collectors, see the [data and caching feature overview](/data/)
 
 ## Scan for one message
 

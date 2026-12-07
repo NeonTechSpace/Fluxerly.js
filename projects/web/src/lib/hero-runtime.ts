@@ -17,38 +17,28 @@ const pictureLimit = 4000
 
 export function startHero(hero: HTMLElement) {
     watchControlReflections(hero)
-    // Start downloading the scene chunk right away in parallel with the preloaded mascot image and stylesheets,
-    // while still waiting for the mascot decode and first paint before mounting WebGL
-    let preloadedScene: Promise<typeof import("../scene/hero-scene")> | null = null
-    let preloadedFrame: Promise<typeof import("../scene/hero-frame")> | null = null
-    const preload = <T,>(load: () => Promise<T>, clear: () => void): Promise<T> => {
-        const promise = load()
-        void promise.catch(clear)
-        return promise
-    }
-    if (getExperience() === "still") {
-        preloadedFrame = preload(() => import("../scene/hero-frame"), () => {
-            preloadedFrame = null
-        })
-    } else {
-        preloadedScene = preload(() => import("../scene/hero-scene"), () => {
-            preloadedScene = null
-        })
-    }
     const mascotHere = pictureReady(hero)
     void placeSkyIcons(hero, mascotHere)
-    const takeScene = () => {
-        const next = preloadedScene
-        preloadedScene = null
-        return next
+    // Defer importing Three.js and mounting WebGL until the mascot has decoded, first paint and load have settled,
+    // and the main thread hits idle so above-the-fold paint and client:idle islands run unblocked. Switching mode or
+    // scrolling wakes the scene immediately
+    let booted = false
+    const boot = () => {
+        if (booted) return
+        booted = true
+        stopWake()
+        driveScene(hero)
     }
-    const takeFrame = () => {
-        const next = preloadedFrame
-        preloadedFrame = null
-        return next
+    const unsubscribeWake = subscribeExperience(boot)
+    const onScrollWake = () => {
+        if (window.scrollY > 12) boot()
     }
-    // Mount WebGL right after the mascot decodes and paints instead of waiting up to 1 s for every sky icon
-    void mascotHere.then(afterPaint).then(() => driveScene(hero, takeScene, takeFrame))
+    window.addEventListener("scroll", onScrollWake, { passive: true })
+    const stopWake = () => {
+        unsubscribeWake()
+        window.removeEventListener("scroll", onScrollWake)
+    }
+    void Promise.all([mascotHere, pageLoaded()]).then(afterPaint).then(() => whenIdle()).then(boot)
 }
 
 // The icons in the sky take the places the scene will draw them in, read from the same numbers, so nothing appears or moves when it takes over
@@ -107,6 +97,29 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
 
 const afterPaint = () => new Promise<void>((done) => requestAnimationFrame(() => window.setTimeout(done, 0)))
 
+const pageLoaded = () =>
+    document.readyState === "complete"
+        ? Promise.resolve()
+        : new Promise<void>((done) => window.addEventListener("load", () => done(), { once: true }))
+
+const whenIdle = (timeout = 1200) =>
+    new Promise<void>((done) => {
+        let settled = false
+        const finish = () => {
+            if (settled) return
+            settled = true
+            if (idleId && window.cancelIdleCallback) window.cancelIdleCallback(idleId)
+            window.clearTimeout(timer)
+            done()
+        }
+        const timer = window.setTimeout(finish, timeout)
+        const idleId = window.requestIdleCallback ? window.requestIdleCallback(finish, { timeout }) : 0
+        if (!idleId) {
+            window.clearTimeout(timer)
+            window.setTimeout(finish, 120)
+        }
+    })
+
 function watchControlReflections(hero: HTMLElement) {
     const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
     const wrap = hero.querySelector<HTMLElement>("[data-controls]")
@@ -132,11 +145,7 @@ function pictureReady(hero: HTMLElement): Promise<void> {
     return Promise.race([mascot.decode().catch(() => {}), new Promise<void>((resolve) => window.setTimeout(resolve, pictureLimit))])
 }
 
-function driveScene(
-    hero: HTMLElement,
-    takeScene: () => Promise<typeof import("../scene/hero-scene")> | null,
-    takeFrame: () => Promise<typeof import("../scene/hero-frame")> | null,
-) {
+function driveScene(hero: HTMLElement) {
     let scene: HeroScene | null = null
     let disposingScene: HeroScene | null = null
     let still: HeroFrame | null = null
@@ -153,7 +162,7 @@ function driveScene(
     const mountLiveScene = async (ticket: number) => {
         await pictureReady(hero)
         if (ticket !== request) return
-        sceneModule ??= takeScene() ?? import("../scene/hero-scene")
+        sceneModule ??= import("../scene/hero-scene")
         try {
             const module = await sceneModule
             if (ticket !== request) return
@@ -185,7 +194,7 @@ function driveScene(
             if (still) return
             await pictureReady(hero)
             if (ticket !== request) return
-            frameModule ??= takeFrame() ?? import("../scene/hero-frame")
+            frameModule ??= import("../scene/hero-frame")
             try {
                 const module = await frameModule
                 if (ticket !== request) return

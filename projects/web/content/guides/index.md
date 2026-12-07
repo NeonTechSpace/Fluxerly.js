@@ -1,33 +1,95 @@
 ---
 title: "Build a Fluxer bot"
 navTitle: "Overview"
+description: "Start a Fluxer bot, explore SDK architecture and read the API reference for JavaScript, TypeScript and Effect"
 ---
 
-Fluxerly.js connects Node.js applications to Fluxer.
-It supports sending messages, responding to events and building bots in JavaScript or TypeScript
+Fluxerly.js is a Fluxer-native ESM SDK for Node.js 26.13 or newer. Follow these steps to go from an empty folder to a tested, running bot:
 
+1. [Create a bot](/docs/create-a-bot/): Register a Fluxer application, copy its bot token and generate an invite URL with the required permissions
+2. [Quick start](/docs/quick-start/): Scaffold a starter project, store the token in `.env` and test `!ping` locally or against Fluxer
+3. [Use the Fluxerly CLI](/docs/cli/): Scaffold examples with `fluxerly init`, verify setup offline with `fluxerly doctor`, simulate bots locally with `fluxerly simulate` and inspect failures with `fluxerly triage`
+4. [Open the Playground](/playground/): Run and edit Fluxer bots directly in the browser against an in-memory community with no token required, or browse complete [example bots](/docs/examples/) and the [small bot walkthrough](/docs/small-bot/)
 
-## Start a bot
+## How the SDK is structured
 
-1. [Create a bot](/docs/create-a-bot/): Create the Fluxer application, copy its token and invite the bot to a server
-2. [Quick start](/docs/quick-start/): Install the SDK and make the bot answer !ping
-3. [Build a small bot](/docs/small-bot/) with commands, an embed and a welcome message, or copy a complete [example bot](/docs/examples/)
+Every bot shares one gateway, REST queue, rate-limit handler, caching layer and diagnostics pipeline across two execution APIs and matching zero-network test harnesses:
 
-The [core concepts](/docs/core-concepts/) explain the few ideas behind every guide. For an application that already uses Effect, start with [the Effect bot guide](/docs/effect-first-bot/)
+- **Default JavaScript and TypeScript API:** Imported from `@neontechspace/fluxerly`, using `async` functions and explicit [`Result`](/docs/glossary/#result) values for expected Fluxer or network failures instead of uncaught exceptions. Call `orThrow` when throwing fits better, or return a result from a handler so the SDK reports it automatically
+- **Optional native Effect 4 API:** Imported from `@neontechspace/fluxerly/effect`, exposing the same client, commands, collectors and supervision with typed error channels, scoped resource cleanup and `Layer` composition
+- **Built-in prefix command router:** Registers commands, groups, typed arguments, permission guards, cooldowns and generated help pages inside `runBot` or standalone routers
+- **In-memory test harness:** Runs real decoders, caches, commands and handlers against an in-memory Fluxer gateway and HTTP transport with `createTestBot`, `createTestClient` and `createTestWorld`, without a token or live network
+- **Production supervision and CLI:** Adds automatic sharding, session resume, graceful shutdown draining, multi-process supervision and the bundled `fluxerly` CLI for scaffolding, offline setup checks, simulation and triage
 
-## Run it in production
+## Install and run a first bot
 
-[Configuration](/docs/configuration/), [logging](/docs/logging/), [deploying](/docs/deploying/), [sharding](/docs/sharding/), [supervision](/docs/application-supervision/) and [testing](/docs/testing/) cover a bot that keeps running
+Install the package in an ESM project with `"type": "module"` in `package.json`:
 
-## Get unstuck
+{{installation}}
 
-[Where do I…?](/docs/where-do-i/) finds the guide for a task. [Troubleshooting](/docs/troubleshooting/), the [error and log codes](/docs/codes/) and the [FAQ](/docs/faq/) help when something fails
+Start a bot that answers `!ping` in one file. The `runBot` function registers commands before connecting, skips bot-authored messages, reconnects automatically, drains active work on Ctrl+C or SIGTERM and logs failures with suggested fixes:
+
+```ts playground
+import { runBot } from "@neontechspace/fluxerly"
+
+await runBot({
+    token: process.env.FLUXER_BOT_TOKEN,
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: {
+                description: "Check that the bot replies",
+                execute: ({ reply }) => reply("Pong!"),
+            },
+        },
+    },
+})
+```
+
+## Build commands, messages and events
+
+Learn the SDK's mental model before expanding a bot into modules and community workflows:
+
+- [Core concepts](/docs/core-concepts/): Clients, gateway versus REST, explicit Results, opt-in caches and shutdown ownership
+- [Patterns that work differently](/docs/different-patterns/): Fluxerly's design choices, including `runBot`, no gateway intents, prefix commands, plain data snapshots and `message.author.isBot`
+- [Prefix commands](/docs/commands/): Typed argument conversion, built-in guards, cooldown stores, nested command groups and generated help
+- [Messages, embeds and files](/docs/messages/): Replies, edits, [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/), [`MessageBuilder`](/docs/api/js-ts/messagebuilder/), attachment uploads and downloads, direct messages and voice notes
+- [Events and collectors](/docs/events-and-collectors/): Partitioned handler concurrency, reply and reaction collectors, paginated embeds and forum unread watches
+- [Emoji, reactions and stickers](/docs/emoji-and-stickers/), [guilds and permissions](/docs/guilds-and-permissions/), [history and cache](/docs/history-and-cache/), [webhooks and OAuth](/docs/webhooks-and-oauth/) and [raw requests and events](/docs/raw-requests-and-events/) cover specialized community features and low-level escape hatches
+
+## Build with Effect 4
+
+Applications that already compose services with Effect 4 can import the native entry point from `@neontechspace/fluxerly/effect` instead of wrapping Promises by hand:
+
+- [First Effect bot](/docs/effect-first-bot/): Install the matching Effect 4 peer release, open scoped clients and run a native `runBot` program
+- [Scoped Effect workflows](/docs/effect-workflows/): Combine collectors, typed failure matching and structured concurrent reads inside a `Scope`
+- [`FluxerClient` reference](/docs/api/effect/fluxerclient/): Provide the client as an Effect service with `FluxerClient.layer` or `FluxerClient.layerConfig`
+
+## Test and diagnose locally
+
+Verify command behavior, permission checks, rate limits and timers before connecting to Fluxer:
+
+- [Testing a bot](/docs/testing/): Drive `createTestBot`, `createTestClient` and `createTestWorld` with deterministic fixtures and manual clocks under `node:test`
+- [Effect application testing](/docs/effect-application-testing/): Replace application services with `Layer`s, control SDK timers with `TestClock` and provide [`FluxerTestClient`](/docs/api/effect-testing/fluxertestclient/)
+- [Troubleshooting](/docs/troubleshooting/) and [Where do I…?](/docs/where-do-i/): Match log codes to concrete fixes, isolate command or connection issues and jump straight to any task
+
+## Operate in production
+
+Prepare a bot to stay online unattended across restarts, traffic spikes and community growth:
+
+- [Production checklist](/docs/production-checklist/): Review runtime, secret handling, caching, drain budgets and pre-deploy verification in one place
+- [Deploying](/docs/deploying/) and [self-hosted Fluxer](/docs/self-hosted/): Run under PM2, systemd or Docker, configure graceful stop timeouts and connect to custom Fluxer instances or proxies
+- [Sharding and supervision](/docs/sharding/) and [application supervision](/docs/application-supervision/): Enable automatic sharding, resume sessions across restarts, coordinate multi-host rate limits and watch critical subscriptions
+- [Reliability](/docs/reliability/), [configuration](/docs/configuration/) and [logging](/docs/logging/): Handle uncertain writes safely, tune bounded caches and emit structured JSON logs and diagnostics
+
+## API reference
+
+The [API reference](/docs/api/) covers every exported function, class, option and error across all four package entry points:
+
+- [`Client` reference](/docs/api/js-ts/client/): Explore every namespace on the default client, or browse [methods by task](/docs/api/tasks/)
+- [Fluxer endpoints](/docs/api/endpoints/): Match any bot HTTP route to its Fluxerly method or typed `client.rest.call` fallback
+- [Error and log codes](/docs/codes/): Search every stable error code, failure reason and structured log record, or paste a log line to match it
 
 ## Voice
 
-Fluxerly handles gateway voice signaling cleanly today through `client.voice` (`join`, `leave`, `updateState`) plus typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and `gatewayError` refusal events, alongside member voice controls, voice notes and audio or video attachments. Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
-
-## Find a method
-
-The [API reference](/docs/api/) lists the available methods and types.
-Use search to jump to a name such as `createClient`
+Gateway voice signaling works today through `client.voice` (`join`, `joinAndWait`, `leave`, `updateState`) alongside typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and `gatewayError` events, stage channel controls, member voice actions and voice notes. Built-in audio transport is planned for Fluxer's native voice engine so bots avoid lock-in to a temporary media layer, and bots needing live audio today can pass the typed `voiceServerUpdate` grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)

@@ -132,15 +132,25 @@ function reconcileMobilePane(current: MobilePane, tab: RightTab): MobilePane {
     return tab === "channel" ? "channel" : "inspector"
 }
 
-function runtimeUrlForChannel(channel: TsChannel): string {
-    return channel === "nightly" ? "/playground/runtime-nightly.js" : "/playground/runtime.js"
+const hashedRuntimeUrlPattern = /\/runtime(?:-nightly)?-[a-f0-9]{8,}\.js$/
+
+function runtimeUrlForChannel(
+    channel: TsChannel,
+    urls: { readonly stableRuntimeUrl?: string; readonly nightlyRuntimeUrl?: string },
+): string {
+    return channel === "nightly"
+        ? (urls.nightlyRuntimeUrl || "/playground/runtime-nightly.js")
+        : (urls.stableRuntimeUrl || "/playground/runtime.js")
 }
 
-function loadRuntimeScript(channel: TsChannel): Promise<string> {
-    const url = runtimeUrlForChannel(channel)
+function loadRuntimeScript(url: string): Promise<string> {
     let pending = runtimeScriptPromises.get(url)
     if (!pending) {
-        pending = fetch(url, { cache: "no-cache" })
+        // Content-hashed runtime bundles carry immutable 1-year Cache-Control headers; only unhashed dev URLs bypass cache
+        const fetchInit: RequestInit | undefined = hashedRuntimeUrlPattern.test(url)
+            ? undefined
+            : { cache: "no-cache" }
+        pending = (fetchInit ? fetch(url, fetchInit) : fetch(url))
             .then(async (response) => {
                 if (!response.ok) throw new Error(`Could not load playground runtime (HTTP ${response.status})`)
                 return response.text()
@@ -217,9 +227,16 @@ function offsetToLineCol(source: string, offset: number): { readonly line: numbe
 export interface PlaygroundProps {
     readonly stableVersion?: string
     readonly nightlyVersion?: string
+    readonly stableRuntimeUrl?: string
+    readonly nightlyRuntimeUrl?: string
 }
 
-export default function Playground({ stableVersion = "", nightlyVersion }: PlaygroundProps = {}) {
+export default function Playground({
+    stableVersion = "",
+    nightlyVersion,
+    stableRuntimeUrl,
+    nightlyRuntimeUrl,
+}: PlaygroundProps = {}) {
     const baseId = useId()
     const [still, setStill] = useState(false)
     const [arrivalSettled, setArrivalSettled] = useState(false)
@@ -829,9 +846,13 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         }
     }, [nightlyVersion])
 
-    // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click)
+    const hasDeferredInitialBootRef = useRef(false)
+
+    // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click).
+    // Defer initial mount fetch past first paint via requestAnimationFrame so FCP/LCP stay unblocked while auto-boot stays seamless
     useEffect(() => {
         let cancelled = false
+        let bootFrame: number | undefined
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
@@ -848,23 +869,46 @@ export default function Playground({ stableVersion = "", nightlyVersion }: Playg
         setArmedFault(null)
         setFaultMenuOpen(false)
         setLatestBotReplyId(null)
-        loadRuntimeScript(sdkChannel)
-            .then((script) => {
-                if (!cancelled) {
-                    setIframeSrcDoc(buildSandboxSrcDoc(script))
-                    setIframeKey((key) => key + 1)
-                }
+
+        const runtimeUrl = runtimeUrlForChannel(sdkChannel, { stableRuntimeUrl, nightlyRuntimeUrl })
+        const startFetch = () => {
+            loadRuntimeScript(runtimeUrl)
+                .then((script) => {
+                    if (!cancelled) {
+                        setIframeSrcDoc(buildSandboxSrcDoc(script))
+                        setIframeKey((key) => key + 1)
+                    }
+                })
+                .catch((error: unknown) => {
+                    if (!cancelled) {
+                        setBootState("error")
+                        setBootError(error instanceof Error ? error.message : String(error))
+                    }
+                })
+        }
+
+        const deferForFirstPaint =
+            !hasDeferredInitialBootRef.current &&
+            runtimeReloadSeq === 0 &&
+            typeof window !== "undefined" &&
+            typeof window.requestAnimationFrame === "function"
+        hasDeferredInitialBootRef.current = true
+        if (deferForFirstPaint) {
+            bootFrame = window.requestAnimationFrame(() => {
+                bootFrame = undefined
+                if (!cancelled) startFetch()
             })
-            .catch((error: unknown) => {
-                if (!cancelled) {
-                    setBootState("error")
-                    setBootError(error instanceof Error ? error.message : String(error))
-                }
-            })
+        } else {
+            startFetch()
+        }
+
         return () => {
             cancelled = true
+            if (bootFrame !== undefined && typeof window.cancelAnimationFrame === "function") {
+                window.cancelAnimationFrame(bootFrame)
+            }
         }
-    }, [sdkChannel, runtimeReloadSeq])
+    }, [sdkChannel, runtimeReloadSeq, stableRuntimeUrl, nightlyRuntimeUrl])
 
     useEffect(() => {
         if (!nightlyInfoOpen) return

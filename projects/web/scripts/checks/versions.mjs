@@ -341,7 +341,7 @@ async function main() {
             "the newest version's pages must be open to search engines",
         )
         expect(
-            !other.includes('rel="canonical"') && other.includes('name="robots" content="noindex"'),
+            !other.includes('rel="canonical"') && other.includes('name="robots" content="noindex, nofollow"'),
             "another version's pages must stay out of search results",
         )
         expect(
@@ -365,13 +365,19 @@ async function main() {
             "the sitemap must keep Effect index pages and exclude thin error classes and Effect detail twins",
         )
         expect(!sitemap.includes("/docs/nightly/"), "the sitemap must list only the newest version")
+        const headers = await read("_headers")
         expect(
-            (await read("_headers")).includes("/docs/nightly/*"),
-            "another version's address must carry the noindex header",
+            headers.includes("/docs/nightly/*") && headers.includes("X-Robots-Tag: noindex, nofollow"),
+            "another version's address must carry the noindex, nofollow header",
+        )
+        const robots = await read("robots.txt")
+        expect(
+            robots.includes("Disallow: /docs/nightly/") && robots.includes(`Disallow: /docs/${older}/`),
+            "robots.txt must disallow non-newest version trees",
         )
         const olderPage = await read(`docs/${older}/commands/index.html`)
         expect(
-            olderPage.includes('name="robots" content="noindex"'),
+            olderPage.includes('name="robots" content="noindex, nofollow"'),
             "an older version's pages must stay out of search results",
         )
         expect(
@@ -417,7 +423,7 @@ async function main() {
         )
         // npm's deprecation shows in every version's menu and on the deprecated version's own pages, and nowhere else
         const menuEntry = (page, version) =>
-            new RegExp(`data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</a>`).exec(
+            new RegExp(`data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</(?:a|button)>`).exec(
                 page,
             )?.[0] ?? ""
         expect(
@@ -687,7 +693,7 @@ async function main() {
                         )
                         await page.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
                         await page.locator(".version-menu summary").click()
-                        await page.locator(`.version-list a[data-docs-version="/docs/${older}/"]`).click()
+                        await page.locator(`.version-list [data-docs-version="/docs/${older}/"]`).click()
                         await page.waitForURL(`${site.url}/docs/${older}/commands/`)
                         check(
                             (await page.locator(".version-menu summary .version-number").textContent()).trim() ===
@@ -702,7 +708,7 @@ async function main() {
                                 getComputedStyle(number).opacity === "1"
                             const label = document.querySelector(".version-menu summary .version-label")
                             return {
-                                listed: bright(document.querySelector(".version-list a[aria-current] .version-number")),
+                                listed: bright(document.querySelector(".version-list [aria-current] .version-number")),
                                 summary: !label.hidden && label.getClientRects().length > 0 && bright(label),
                             }
                         })
@@ -772,7 +778,7 @@ async function main() {
                                 if (await menuButton.isVisible()) await menuButton.click()
                                 await small.evaluate(() => {
                                     const list = document.querySelector(".version-list")
-                                    const row = list.querySelector("a:last-of-type")
+                                    const row = [...list.querySelectorAll("[data-docs-version]")].at(-1)
                                     for (let index = 0; index < 30; index++) list.append(row.cloneNode(true))
                                 })
                                 await small.locator(".version-menu summary").click()

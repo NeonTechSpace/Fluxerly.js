@@ -1,6 +1,6 @@
 ---
 import FooterSeaFloor from "./FooterSeaFloor.astro"
-import { links } from "../../lib/links"
+import { links, type FeatureSlug } from "../../lib/links"
 
 interface Props {
     // Plain footers (such as docs) skip the sea floor, beams, bubbles, ending conductor and their script
@@ -8,6 +8,20 @@ interface Props {
 }
 
 const { plain = false } = Astro.props
+
+// Short Title Case labels for visible footer discovery of every feature showcase page on marketing routes
+const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
+    { slug: "first-reply", label: "First Reply" },
+    { slug: "commands", label: "Commands" },
+    { slug: "results", label: "Results" },
+    { slug: "effect", label: "Effect" },
+    { slug: "logs", label: "Logs" },
+    { slug: "testing", label: "Testing" },
+    { slug: "production", label: "Production" },
+    { slug: "data", label: "Data and Cache" },
+    { slug: "raw", label: "Raw API" },
+    { slug: "cli", label: "CLI" },
+]
 ---
 
 <footer class="site-footer" data-plain={plain || undefined}>
@@ -20,13 +34,25 @@ const { plain = false } = Astro.props
         <nav class="links" aria-label="Footer">
             <a href={links.docs}>Docs</a>
             <a href={links.playground}>Playground</a>
-            <a href={links.changelog}>Changelog</a>
+            <a href={links.changelog} rel="nofollow">Changelog</a>
             <a href={links.github} target="_blank" rel="noopener">GitHub</a>
             <a href={links.npm} target="_blank" rel="noopener">npm</a>
             <a href={links.neonfluxHome} target="_blank" rel="noopener">NeonFlux</a>
             <a href={links.license} target="_blank" rel="noopener">Apache-2.0</a>
         </nav>
     </div>
+    {
+        !plain && (
+            <nav class="features" aria-label="Features">
+                <span class="features-label">Features</span>
+                <div class="features-links">
+                    {footerFeatures.map((feature) => (
+                        <a href={`/${feature.slug}/`}>{feature.label}</a>
+                    ))}
+                </div>
+            </nav>
+        )
+    }
     <div class="fine">
         <p class="credit">Open source by <a href="https://github.com/NeonTechSpace" target="_blank" rel="noopener">NeonTechSpace</a></p>
         <p class="independent">Fluxerly.js is an independent project. It is not affiliated with, endorsed by or sponsored by Fluxer</p>
@@ -46,6 +72,7 @@ const { plain = false } = Astro.props
     }
 
     .row,
+    .features,
     .fine {
         display: flex;
         flex-wrap: wrap;
@@ -60,6 +87,30 @@ const { plain = false } = Astro.props
         /* A rule that fades out at both ends rather than stopping square */
         border-top: 1px solid transparent;
         border-image: linear-gradient(90deg, transparent, rgb(160 190 255 / 0.16) 18%, rgb(160 190 255 / 0.16) 82%, transparent) 1;
+    }
+
+    .features {
+        justify-content: flex-start;
+        align-items: center;
+        gap: 10px 20px;
+        padding-block: 12px 14px;
+        border-top: 1px solid rgb(160 190 255 / 0.1);
+    }
+
+    .features-label {
+        font-size: var(--type-small);
+        font-weight: var(--weight-semibold);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--color-cyan);
+        padding-right: 18px;
+        border-right: 1px solid rgb(160 190 255 / 0.18);
+    }
+
+    .features-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 22px;
     }
 
     .fine {
@@ -140,7 +191,8 @@ const { plain = false } = Astro.props
         gap: 10px 28px;
     }
 
-    .links a {
+    .links a,
+    .features a {
         font-size: var(--type-small);
         font-weight: var(--weight-regular);
         color: var(--color-muted);
@@ -154,19 +206,33 @@ const { plain = false } = Astro.props
             text-decoration-color var(--speed-fast) ease;
     }
 
-    .links a:hover {
+    .links a:hover,
+    .features a:hover {
         color: var(--color-ink);
         text-decoration-color: rgb(238 240 255 / 0.5);
     }
 
     @media (max-width: 899px) {
-        .links {
+        .links,
+        .features-links {
             row-gap: 0;
+        }
+
+        .features {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+        }
+
+        .features-label {
+            padding-right: 0;
+            border-right: 0;
         }
     }
 
     @media (max-width: 899px), (any-pointer: coarse) {
-        .links a {
+        .links a,
+        .features a {
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -174,6 +240,19 @@ const { plain = false } = Astro.props
             min-height: 44px;
             padding-inline: 8px;
             margin-inline: -8px;
+        }
+    }
+
+    @media (max-width: 680px) {
+        .features-links {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: 16px;
+            width: 100%;
+        }
+
+        .features-links a {
+            justify-content: flex-start;
         }
     }
 </style>

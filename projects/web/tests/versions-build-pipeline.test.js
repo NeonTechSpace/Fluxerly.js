@@ -21,6 +21,7 @@ import {
     publicBuildConcurrency,
     rewriteVersionDocs,
     runPublicPipeline,
+    updatePublicRobots,
 } from "../scripts/docs/build-public.mjs"
 import playgroundRuntime from "../scripts/playground-runtime.mjs"
 
@@ -523,6 +524,7 @@ test("rewriteVersionDocs updates HTML links and peek.json concurrently while kee
     const folder = await mkdtemp(join(tmpdir(), "rewrite-docs-"))
     try {
         const htmlPath = join(folder, "index.html")
+        const excludedPath = join(folder, "excluded.html")
         const peekPath = join(folder, "peek.json")
         const notePath = join(folder, "note.txt")
         await writeFile(
@@ -534,22 +536,50 @@ test("rewriteVersionDocs updates HTML links and peek.json concurrently while kee
                 '<a href="/docs/" data-docs-version="/docs/">Stable</a>',
             ].join("\n"),
         )
+        await writeFile(excludedPath, '<meta name="robots" content="noindex" />')
         await writeFile(peekPath, JSON.stringify({ target: "/docs/glossary/#bot" }))
         await writeFile(notePath, 'href="/docs/untouched/"')
 
         await rewriteVersionDocs(folder, "/docs/nightly/", 4)
 
         const html = await readFile(htmlPath, "utf8")
-        assert.ok(html.includes('<meta name="robots" content="noindex" />'))
+        assert.ok(html.includes('<meta name="robots" content="noindex, nofollow" />'))
         assert.ok(!html.includes('rel="canonical"'))
         assert.ok(html.includes('content="https://fluxerly.neontechspace.com/docs/nightly/commands/"'))
         assert.ok(html.includes('<a href="/docs/nightly/quick-start/">Quick Start</a>'))
         assert.ok(html.includes('<a href="/docs/" data-docs-version="/docs/">Stable</a>'))
+        assert.equal(await readFile(excludedPath, "utf8"), '<meta name="robots" content="noindex, nofollow" />')
         assert.equal(await readFile(peekPath, "utf8"), JSON.stringify({ target: "/docs/nightly/glossary/#bot" }))
         assert.equal(await readFile(notePath, "utf8"), 'href="/docs/untouched/"')
     } finally {
         await rm(folder, { recursive: true, force: true })
     }
+})
+
+test("updatePublicRobots inserts missing archived version Disallow rules inside the User-agent block", () => {
+    const base = [
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /docs/nightly/",
+        "",
+        "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
+    ].join("\n")
+    const updated = updatePublicRobots(base, [
+        { path: "nightly" },
+        { path: "1006.0.0" },
+        { path: "1006.0.0" },
+    ])
+    assert.equal(
+        updated,
+        [
+            "User-agent: *",
+            "Allow: /",
+            "Disallow: /docs/nightly/",
+            "Disallow: /docs/1006.0.0/",
+            "",
+            "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
+        ].join("\n"),
+    )
 })
 
 test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and honors skipSearch", async () => {

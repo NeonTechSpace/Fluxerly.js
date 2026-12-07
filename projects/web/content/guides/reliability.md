@@ -4,7 +4,7 @@ navTitle: Reliability
 description: Report failures, retry only when it is safe, set deadlines and handle uncertain writes
 ---
 
-Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe
+Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe. The [typed Results feature overview](/results/) illustrates this error model at a glance, and the [production checklist](/docs/production-checklist/) collects the pre-launch reliability gates
 
 ## Return the reply's Result
 

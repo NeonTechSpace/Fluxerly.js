@@ -156,11 +156,12 @@ if (versionMenu) {
 
 // Changing version keeps the page when that version has it, and otherwise opens that version's overview
 document.addEventListener("click", (event) => {
-    const link = (event.target as Element).closest<HTMLAnchorElement>("[data-docs-version]")
-    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+    const control = (event.target as Element).closest<HTMLElement>("[data-docs-version]")
+    if (!control || event.button !== 0) return
+    if (control instanceof HTMLAnchorElement && (event.metaKey || event.ctrlKey || event.shiftKey)) return
     event.preventDefault()
     const here = import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"
-    const base = link.dataset.docsVersion ?? "/docs/"
+    const base = control.dataset.docsVersion ?? "/docs/"
     const page = location.pathname.startsWith(here) ? location.pathname.slice(here.length) : ""
     const target = base + page
     void (async () => {

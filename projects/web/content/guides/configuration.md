@@ -64,7 +64,7 @@ A failure that stops the running bot, such as a rejected token, is logged once a
 | [`connection`](/docs/api/js-ts/client-and-lifecycle/#botoptions-connection) | Startup deadline, startup attempts and reconnect timing |
 | [`rest`](/docs/api/js-ts/client-and-lifecycle/#botoptions-rest) | How many HTTP requests run and wait at once, and the default request deadline |
 | [`transport`](/docs/api/js-ts/client-and-lifecycle/#botoptions-transport) | Replace the HTTP and WebSocket implementations or the User-Agent, for proxies, instrumentation and tests |
-| [`instance`](/docs/api/js-ts/client-and-lifecycle/#botoptions-instance) | Connect to a self-hosted Fluxer instance instead of hosted Fluxer |
+| [`instance`](/docs/api/js-ts/client-and-lifecycle/#botoptions-instance) | Connect to a [self-hosted Fluxer instance](/docs/self-hosted/) instead of hosted Fluxer |
 | [`messageFields`](/docs/api/js-ts/client-and-lifecycle/#botoptions-messagefields) | Build only the message fields the bot reads |
 | [`uploads`](/docs/api/js-ts/client-and-lifecycle/#botoptions-uploads) | The byte budget reserved by queued and active attachment uploads |
 

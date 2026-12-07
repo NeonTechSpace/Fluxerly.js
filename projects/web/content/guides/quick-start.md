@@ -122,13 +122,14 @@ Change `ping` or `Pong!` to customize the command or reply. Then choose a task:
 - [Build a small bot](/docs/small-bot/): Combine commands, arguments, an embed, a welcome message, a permission check and a cooldown in one file
 - [Structure a multi-file bot](/docs/multi-file-bot/): Split commands, groups, events, teardown and tests across modules
 - [Learn the core concepts](/docs/core-concepts/): Clients, events, Results, caches and the gateway in plain terms
+- [Review patterns that work differently](/docs/different-patterns/): Startup with `runBot`, no intents, prefix commands, plain data snapshots and explicit Results
 - [Copy an example bot](/docs/examples/): Complete bots for moderation, reaction roles, welcomes and tickets
 - [Send messages, embeds and files](/docs/messages/): Check reply results, edit messages and attach a file
 - [Add prefix commands to a bot](/docs/commands/): Register actions with typed arguments and generated help
 - [React to events and collect replies](/docs/events-and-collectors/): Distinguish joins from startup and build a bounded conversation
 - [Operate a long-running bot](/docs/reliability/): Handle failures, cancellation and shutdown
 
-The [client's message methods](/docs/api/js-ts/client/#messages) link to the full API reference for exact inputs and return values
+The [client's message methods](/docs/api/js-ts/client/#messages) link to the full API reference for exact inputs and return values, and the [first-reply feature overview](/first-reply/) summarizes a single-file bot at a glance
 
 <details>
 <summary>If the bot does not reply</summary>

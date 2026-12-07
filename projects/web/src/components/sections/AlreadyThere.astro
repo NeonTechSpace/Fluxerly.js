@@ -4,7 +4,6 @@ import CodeBlock from "./CodeBlock.astro"
 import Companion from "./Companion.astro"
 import Depth from "./Depth.astro"
 import { iconSrc, type IconName } from "../../lib/art"
-import { guide } from "../../lib/links"
 
 interface Item {
     icon: IconName
@@ -24,48 +23,48 @@ const items: Item[] = [
         title: "Failures You Can Read",
         text: "Network calls return a Result instead of throwing, so expected errors are handled where they happen. Every SDK error carries a code, an actionable hint and typo suggestions on unknown options, formatted cleanly by <code class=\"inline-code\">describeError</code>. Logs also mask tokens and recognized credentials automatically",
         code: "if (sent.isErr()) throw sent.error",
-        href: guide("reliability"),
-        link: "Reliability Guide",
+        href: "/results/",
+        link: "Read Every Failure",
     },
     {
         icon: "commands-key",
         title: "Commands, Builders and Collectors",
         text: "Prefix commands such as <code class=\"inline-code\">!greet</code> come with typed arguments, guards, cooldowns, middleware, groups and generated help, alongside embed and message builders, message or reaction collectors and stage channels via <code class=\"inline-code\">client.stages</code>",
         code: 'arguments: { name: { type: "text", rest: true } },\ncooldown: { durationMs: 5_000, per: "user" },',
-        href: guide("commands"),
-        link: "Commands Guide",
+        href: "/commands/",
+        link: "Explore Commands",
     },
     {
         icon: "testing-flask",
         title: "Tests Without a Token",
         text: "The <code class=\"inline-code\">createTestBot</code> helper and <code class=\"inline-code\">createTestWorld</code> personas run the bot's own options against an in-memory Fluxer, so tests need no network or account",
         code: 'const replies = await bot.say("!ping")',
-        href: guide("testing"),
-        link: "Testing Guide",
+        href: "/testing/",
+        link: "Explore Offline Testing",
     },
     {
         icon: "cooldown-hourglass",
-        title: "Rate Limits, Handled",
-        text: "When Fluxer answers 429 with a delay, the SDK waits and retries within the request's deadline, unless the body is a Blob, File or stream upload that cannot be sent twice. Processes sharing a bot token can also coordinate limits through an optional multi-host <code class=\"inline-code\">RateLimitCoordinator</code>",
+        title: "Rate Limits and Readable Logs",
+        text: "When Fluxer answers 429 with a delay, the SDK waits and retries within the request's deadline unless the body is a Blob, File or stream upload. Long waits log <code class=\"inline-code\">ratelimit.wait</code> with structured diagnostics, while multi-host deployments can share pacing via <code class=\"inline-code\">RateLimitCoordinator</code>",
         log: { level: "WARN", category: "ratelimit", code: "ratelimit.wait" },
-        href: guide("reliability", "limits-and-retry-rules"),
-        link: "Limits and Retry Rules",
+        href: "/logs/",
+        link: "Explore Structured Logs",
     },
     {
         icon: "shutdown-switch",
         title: "Clean Restarts and Warm Caches",
-        text: "Ctrl+C drains running handlers cleanly, and saved sessions resume missed events after quick restarts. A <code class=\"inline-code\">CacheSnapshotStore</code> reloads bounded caches on startup, while <code class=\"inline-code\">getOrFetch</code> shares one request across concurrent cache misses for the same key",
+        text: "Ctrl+C drains running handlers cleanly, and saved sessions resume missed events after quick restarts. Opt-in bounded caches reload through <code class=\"inline-code\">CacheSnapshotStore</code>, while <code class=\"inline-code\">getOrFetch</code> shares one request across concurrent cache misses for the same key",
         log: { level: "INFO", category: "lifecycle", code: "lifecycle.shutdownComplete" },
-        href: guide("sharding", "resume-after-a-restart"),
-        link: "Session Resume Guide",
+        href: "/data/",
+        link: "Reading and Caching Data",
     },
     {
         icon: "production-server",
         title: "Sharding, Supervision and Metrics",
         text: "Automatic sharding opens one shard per 2,000 communities. The optional multi-process supervisor adds crash recovery, rolling restarts and typed JSON IPC, while <code class=\"inline-code\">observe</code> exports metrics and traces",
         code: 'sharding: "auto",',
-        href: guide("sharding"),
-        link: "Sharding Guide",
+        href: "/production/",
+        link: "Production and Sharding",
     },
 ]
 
@@ -74,7 +73,7 @@ const facts = [
     "Results, hints and structured errors",
     "Commands, builders, collectors and stages",
     "Tests against an in-memory Fluxer",
-    "Local and multi-host rate limits",
+    "Rate-limit pacing and structured logs",
     "Clean stops, session resume and warm caches",
     "Sharding, supervisor IPC and metrics",
 ]
@@ -86,7 +85,7 @@ const facts = [
     <div class="split" data-side="right">
         <div class="intro" data-rise>
             <h2 class="section-title" id="already-title"><span class="station" data-station="already-there" aria-hidden="true"></span>The Usual Bot Parts, <span class="hi">Already Built</span></h2>
-            <p class="lead">Six parts that come with the SDK, each with the guide that explains it</p>
+            <p class="lead">Six parts built into the SDK, each with a walkthrough and runnable examples</p>
             <ul class="facts">
                 {
                     facts.map((fact) => (

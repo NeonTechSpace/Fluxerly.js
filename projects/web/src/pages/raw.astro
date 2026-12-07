@@ -18,8 +18,8 @@ const accent = "cyan"
     <Scene id="rest-call" step={1} side="left" {accent} guide={guide("raw-requests-and-events", "call-a-route-without-a-method")} guideLabel="Call a Route Without a Method">
         <Fragment slot="title">Every Route That Takes a Bot or OAuth Token</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">client.rest.call</code> method reaches a route of Fluxer's API that has no named method, while <code class="inline-code">OAuthClient.call</code> gives the same compile-time checking across delegated user routes in <code class="inline-code">OAuthRestRoutes</code></p>
-            <p>The <code class="inline-code">params</code>, <code class="inline-code">query</code> and <code class="inline-code">body</code> take Fluxer's own field names, and the response body has the route's type. A misspelled field, a missing required field or a route that is not listed fails to compile, generated from Fluxer's OpenAPI document at the pinned commit</p>
+            <p>Most bot SDKs force a bad tradeoff when a platform ships a route without a wrapper: Wait for a release or drop down to raw <code class="inline-code">fetch</code> and re-implement auth headers, rate-limit buckets and retries. Fluxerly generates <code class="inline-code">client.rest.call</code> and <code class="inline-code">OAuthClient.call</code> directly from Fluxer's OpenAPI spec at the pinned commit so every bot and delegated user route works immediately</p>
+            <p>Paths, <code class="inline-code">params</code>, <code class="inline-code">query</code> and <code class="inline-code">body</code> preserve Fluxer's exact wire names and response shapes. Misspelled fields, missing required parameters or unlisted routes fail at compile time instead of failing silently in production</p>
         </Fragment>
         <Fragment slot="point">The types check what the bot sends, not what Fluxer answers</Fragment>
         <CodePanel file="rest-call.ts" label="Read a channel's latest messages through a typed route" code={restCall} />
@@ -29,8 +29,8 @@ const accent = "cyan"
     <Scene id="rest-request" step={2} side="right" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
         <Fragment slot="title">Routes Newer Than the SDK</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">client.rest.request</code> method sends a route or field Fluxer added after the pinned commit, or a route the typed list leaves out, such as this read of the message report flow, which needs no token. Its type argument only names the expected body, so each field is checked before it is used</p>
-            <p>Both methods send through the same queue, rate limits, deadline and logging as the named methods. A non-2xx answer fails the Result with <code class="inline-code">RestRequestError</code>, and invalid input fails before anything is sent</p>
+            <p>When Fluxer introduces an endpoint or field ahead of the pinned spec, or exposes a public route left out of bot OpenAPI definitions, <code class="inline-code">client.rest.request</code> provides an explicit second escape hatch without leaving the client transport layer. Its type parameter documents the expected response shape while signaling that callers still validate untrusted fields at runtime</p>
+            <p>Routing these calls through the SDK keeps shared rate-limit coordination, deadlines, token redaction and structured logging intact. Non-2xx responses return a failed Result carrying <code class="inline-code">RestRequestError</code>, and malformed request options reject locally before hitting the network</p>
         </Fragment>
         <CodePanel file="raw-request.ts" label="Send an untyped route, naming the body it should return" code={restRequest} />
     </Scene>
@@ -38,8 +38,8 @@ const accent = "cyan"
     <Scene id="raw-events" step={3} side="left" {accent} guide={guide("raw-requests-and-events", "read-an-event-without-a-type")} guideLabel="Read an Event Without a Type">
         <Fragment slot="title">Gateway Events in Fluxer's Own Form</Fragment>
         <Fragment slot="text">
-            <p>Every gateway dispatch also arrives on the <code class="inline-code">raw</code> event in Fluxer's own wire shape, including events that already have a typed handler such as <code class="inline-code">forumUnreads</code>. When <code class="inline-code">documented</code> is true, checking <code class="inline-code">t</code> narrows <code class="inline-code">d</code> to its documented fields so typos fail to compile</p>
-            <p>These types come from Fluxer's gateway documentation and do not validate runtime data. Newer or undocumented dispatches still arrive with <code class="inline-code">documented: false</code> and an unknown payload to inspect, whether the socket uses plain JSON or <code class="inline-code">zstd-stream</code> compression</p>
+            <p>Bots building custom analytics, audit pipelines or early integrations often need the exact payload Fluxer sent on the wire. Every gateway dispatch fires on the <code class="inline-code">raw</code> event alongside normal typed handlers, and checking <code class="inline-code">documented</code> narrows <code class="inline-code">t</code> and <code class="inline-code">d</code> to Fluxer's documented gateway fields so property typos fail to compile</p>
+            <p>Keeping <code class="inline-code">documented: true</code> separate from <code class="inline-code">documented: false</code> makes the validation boundary explicit: Newly launched or undocumented dispatches still arrive with an unknown payload to inspect instead of being silently dropped, across both plain JSON and <code class="inline-code">zstd-stream</code> connections</p>
         </Fragment>
         <CodePanel file="raw-event.ts" label="Read unread post counts directly from a raw FORUM_UNREADS dispatch" code={rawEvent} />
     </Scene>
@@ -47,8 +47,8 @@ const accent = "cyan"
     <Scene id="voice-stages" step={4} side="right" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
         <Fragment slot="title">Voice Signaling, Stage Channels and Compression</Fragment>
         <Fragment slot="text">
-            <p>Use <code class="inline-code">client.voice.joinAndWait</code> to match a gateway voice join with Fluxer's <code class="inline-code">VoiceServerUpdate</code> grant or typed refusal. Turn on <code class="inline-code">cache.voiceStates</code> to read active participants by community, channel or user without extra requests</p>
-            <p>Create, read, edit and delete stage instances through <code class="inline-code">client.stages</code> with <code class="inline-code">StagePrivacyLevel</code>. Enable <code class="inline-code">{"gateway: { compress: \"zstd-stream\" }"}</code> to shrink bandwidth on busy shards without changing event handlers</p>
+            <p>Voice signaling and audio transport evolve on different schedules, so Fluxerly keeps them decoupled instead of locking bots into a temporary media stack. Calling <code class="inline-code">client.voice.joinAndWait</code> correlates a gateway join request with Fluxer's <code class="inline-code">VoiceServerUpdate</code> grant or typed refusal, while opt-in <code class="inline-code">cache.voiceStates</code> tracks active participants without extra REST reads</p>
+            <p>Stage instances are managed end to end via <code class="inline-code">client.stages</code> with typed <code class="inline-code">StagePrivacyLevel</code> values. High-traffic shards can turn on <code class="inline-code">{"gateway: { compress: \"zstd-stream\" }"}</code> to cut gateway bandwidth with zero handler changes</p>
         </Fragment>
         <CodePanel file="voice-stages.ts" label="Create a stage instance, join voice signaling with cached voice states and enable zstd-stream compression" code={voiceStages} />
     </Scene>

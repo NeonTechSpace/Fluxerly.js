@@ -81,16 +81,25 @@ const toc: TocItem[] = declaration
       ])
 
 const kindLabel = declaration?.kind === "class" ? "Class" : "Interface"
+const categoryHeading =
+    category && !declaration
+        ? entry.key === "testing" && category.slug === "testing"
+            ? "Testing Helpers and Test Bot"
+            : entry.key === "effect-testing" && category.slug === "testing"
+              ? "Scoped Testing Helpers"
+              : category.title
+        : undefined
+const pageTitle = declaration?.name ?? categoryHeading ?? category!.title
 const description = declaration
     ? `${kindLabel}${category ? ` in ${category.title}` : ""} · ${entry.title}`
     : `${category!.items.length} ${category!.items.length === 1 ? "symbol" : "symbols"} from ${entry.importPath}`
 // Search shows what the entry does, its own first sentence, and for a category the names it holds
 const searchDescription = declaration
     ? plainText(firstSentence(declaration.doc?.summary))
-    : `${category!.title} in the Fluxerly.js API for ${entry.title}, including ${category!.top.slice(0, 3).join(", ")}`
+    : `${pageTitle} in the Fluxerly.js API for ${entry.title}, including ${category!.top.slice(0, 3).join(", ")}`
 ---
 
-<Docs title={declaration?.name ?? category!.title} description={description} searchDescription={searchDescription} section="reference" current={current} toc={toc} crumbs={crumbs}>
+<Docs title={pageTitle} description={description} searchDescription={searchDescription} section="reference" current={current} toc={toc} crumbs={crumbs}>
     <div class="ref">
         {
             declaration && (

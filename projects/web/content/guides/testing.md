@@ -4,7 +4,7 @@ navTitle: Testing a bot
 description: Run commands and handlers against an in-memory Fluxer with the testing entry points, without a token or network
 ---
 
-The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. A test sends the bot a fake message or event and checks the requests the bot made. No token, network or Fluxer account is needed, and the events pass through the SDK's own decoding, [caches](/docs/glossary/#cache) and [handlers](/docs/glossary/#handler)
+The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. A test sends the bot a fake message or event and checks the requests the bot made. No token, network or Fluxer account is needed, and the events pass through the SDK's own decoding, [caches](/docs/glossary/#cache) and [handlers](/docs/glossary/#handler). See the [offline testing feature overview](/testing/) for a tour of fixtures, worlds and manual clocks
 
 ## Share the bot's options with its tests
 
@@ -397,4 +397,4 @@ test("!ban needs BanMembers", async () => {
 
 The `@neontechspace/fluxerly/effect/testing` entry point provides the same `createTestBot` and `createTestClient` for the Effect API. Its test clients are scoped: Closing the Scope shuts the client down, and `ready`, `emit`, `next` and `idle` are Effects. The [Effect application testing guide](/docs/effect-application-testing/) covers testing Effect bots, including time-based behavior
 
-The reference lists every control and option: [Testing](/docs/api/testing/) for the default API and [Effect testing](/docs/api/effect-testing/) for the Effect API
+The reference lists every control and option: [Testing](/docs/api/testing/) for the default API, and [Effect testing](/docs/api/effect-testing/) alongside the [`FluxerTestClient`](/docs/api/effect-testing/fluxertestclient/) service for the Effect API

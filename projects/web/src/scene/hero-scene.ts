@@ -11,7 +11,7 @@ import { setHeroFaceMoving } from "./face-turn"
 import { stackedQuery, underwaterFrame, UW_K_ARCH, UW_PITCH_TILT, type UnderwaterFrame } from "./layout"
 import { lastArrival, quietAt } from "./rhythm"
 import { createWorld, restPose, type Pose } from "./world"
-import { hideFrame, showFrame, stillFrame } from "./still-frame"
+import { currentFrameKey, hideFrame, showFrame, stillFrame } from "./still-frame"
 
 export interface HeroScene {
     dispose(immediate?: boolean): void
@@ -181,7 +181,11 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     let loaded = false
     let running = false
     let rafId = 0
+    let softwareTimer = 0
+    let warmIdleId = 0
+    let warmTimeoutId = 0
     let resizeRaf = 0
+    const softwareFrameInterval = 80
     let needsRelayout = false
     let faceMoving = false
     let lastFaceRenderAt = -Infinity
@@ -456,8 +460,46 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
 
     const nowSeconds = () => performance.now() / 1000
 
+    const clearSoftwareTimer = () => {
+        if (!softwareTimer) return
+        window.clearTimeout(softwareTimer)
+        softwareTimer = 0
+    }
+
+    const cancelDeferredWarm = () => {
+        if (warmIdleId && window.cancelIdleCallback) window.cancelIdleCallback(warmIdleId)
+        warmIdleId = 0
+        if (warmTimeoutId) {
+            window.clearTimeout(warmTimeoutId)
+            warmTimeoutId = 0
+        }
+    }
+
+    const scheduleWarmUnderwater = () => {
+        // Software WebGL compiles submerge shaders lazily only when the visitor dives, avoiding load-time stalls
+        if (world.software || disposed || released) return
+        cancelDeferredWarm()
+        const run = () => {
+            warmIdleId = 0
+            warmTimeoutId = 0
+            if (!disposed && !released) world.warmUnderwater()
+        }
+        if (window.requestIdleCallback) warmIdleId = window.requestIdleCallback(run, { timeout: 2000 })
+        else warmTimeoutId = window.setTimeout(run, 400)
+    }
+
     const scheduleFrame = () => {
-        if (!rafId && !released && (running || activeTweens > 0)) rafId = requestAnimationFrame(onFrame)
+        if (released || (!running && activeTweens === 0)) return
+        if (world.software && !glideActive && activeTweens === 0) {
+            if (rafId || softwareTimer) return
+            softwareTimer = window.setTimeout(() => {
+                softwareTimer = 0
+                if (!rafId && !released && (running || activeTweens > 0)) rafId = requestAnimationFrame(onFrame)
+            }, softwareFrameInterval)
+            return
+        }
+        clearSoftwareTimer()
+        if (!rafId) rafId = requestAnimationFrame(onFrame)
     }
 
     const tweenTo = (key: TweenKey, to: number, duration: number, ease: Ease, onComplete: (() => void) | null = null) => {
@@ -806,7 +848,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             pose.dip = 0
             state.dip = 0
         } else if (prevStacked) {
-            world.warmUnderwater()
+            scheduleWarmUnderwater()
         }
     }
 
@@ -823,6 +865,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         if (!running) return
         running = false
         syncFaceMoving(false)
+        clearSoftwareTimer()
         if (rafId && activeTweens === 0) {
             cancelAnimationFrame(rafId)
             rafId = 0
@@ -1162,6 +1205,8 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         disposed = true
         killAllTweens()
         stop()
+        clearSoftwareTimer()
+        cancelDeferredWarm()
         if (rafId) {
             cancelAnimationFrame(rafId)
             rafId = 0
@@ -1291,7 +1336,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             })
     }
 
-    startFace()
+    if (!world.software) startFace()
 
     world
         .load()
@@ -1312,10 +1357,13 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             start()
             hero.dataset.scene = "live"
             window.dispatchEvent(new Event("fluxerly:hero-ready"))
-            world.warmUnderwater()
+            scheduleWarmUnderwater()
             // Let the first live sky frame paint before compiling face shaders and mounting live face layers
             requestAnimationFrame(() => {
-                if (!disposed && !released && conductorOwner === owner) signalSkyReady()
+                if (!disposed && !released && conductorOwner === owner) {
+                    signalSkyReady()
+                    if (world.software) window.setTimeout(startFace, 0)
+                }
             })
             // Once the live sky covers the Still frame, the frame stops costing a layer. Leaving repaints it
             const frame = slot.querySelector<HTMLCanvasElement>("canvas[data-scene-frame]")
@@ -1335,6 +1383,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             }
             disposed = true
             signalSkyReady()
+            cancelDeferredWarm()
             world.cancelWarm()
             if (pendingFace && pendingFace !== face) {
                 pendingFace.release()
@@ -1358,12 +1407,15 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 if (immediate) release()
                 return
             }
-            // Leave the rest frame under the canvas for Still, then put the live frame back (skip if resized off screen)
+            // Leave the rest frame under the canvas for Still, then put the live frame back (skip if resized off screen
+            // or if a matching Still frame is already cached)
             const frame = stillFrame(hero)
             if (frame && world.layout && !needsRelayout) {
-                world.render(restPose)
-                world.capture(frame)
-                world.render(pose)
+                if (frame.dataset.key !== currentFrameKey(hero)) {
+                    world.render(restPose)
+                    world.capture(frame)
+                    world.render(pose)
+                }
                 showFrame(frame, true)
                 if (conductorOwner === owner) hero.dataset.scene = "frame"
             }

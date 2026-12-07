@@ -4,7 +4,7 @@ navTitle: Commands
 description: Register prefix commands, convert arguments, add guards and cooldowns, and generate help from the same definitions
 ---
 
-A [prefix command](/docs/glossary/#prefix-command) is a message such as `!ping` or `!greet Maya`. Fluxerly's [command router](/docs/glossary/#command-router) reads the name after the configured prefix and calls the matching handler. It uses the bot's existing client and does not open another connection. The SDK has no slash commands, buttons or other interaction components, so every command is a message the bot reads
+A [prefix command](/docs/glossary/#prefix-command) is a message such as `!ping` or `!greet Maya`. Fluxerly's [command router](/docs/glossary/#command-router) reads the name after the configured prefix and calls the matching handler. It uses the bot's existing client and does not open another connection. The SDK has no slash commands, buttons or other interaction components, so every command is a message the bot reads, as [patterns that work differently](/docs/different-patterns/#use-prefix-commands) notes. For an overview of typed arguments, guards, cooldowns and help generation at a glance, see the [prefix commands feature overview](/commands/)
 
 These examples extend [the starter bot](/docs/quick-start/). Add commands to its existing `commands.commands` object, or replace its `commands` option with an example below
 

@@ -106,10 +106,37 @@ export function moveLinks(html, base) {
             .replace(anchor, (tag) =>
                 tag.includes("data-docs-version") ? tag : tag.replace(/href="\/docs\//, `href="${base}`),
             )
-            .replace(/<link rel="canonical"[^>]*>/, '<meta name="robots" content="noindex" />')
+            .replace(/<link rel="canonical"[^>]*>/, '<meta name="robots" content="noindex, nofollow" />')
+            .replace(/<meta name="robots" content="noindex"\s*\/?>/, '<meta name="robots" content="noindex, nofollow" />')
             // The share address and the structured data name this version too
             .replaceAll(`"https://fluxerly.neontechspace.com/docs/`, `"https://fluxerly.neontechspace.com${base}`)
     )
+}
+
+// Appends Disallow rules for every non-newest version emitted into the public build inside the User-agent: * block,
+// preserving valid RFC 9309 group structure and deduplicating against static entries in public/robots.txt
+export function updatePublicRobots(robotsText, builds) {
+    const normalized = robotsText.replaceAll("\r\n", "\n")
+    const lines = normalized.split("\n")
+    const existing = new Set(lines.map((line) => line.trim()))
+    const missing = []
+    for (const target of builds) {
+        const rule = `Disallow: /docs/${target.path}/`
+        if (!existing.has(rule)) {
+            existing.add(rule)
+            missing.push(rule)
+        }
+    }
+    if (!missing.length) return normalized
+    const sitemapIndex = lines.findIndex((line) => line.trim().startsWith("Sitemap:"))
+    if (sitemapIndex > 0) {
+        let insertAt = sitemapIndex
+        while (insertAt > 0 && lines[insertAt - 1].trim() === "") insertAt -= 1
+        lines.splice(insertAt, 0, ...missing)
+        return lines.join("\n")
+    }
+    const trimmed = normalized.trimEnd()
+    return `${trimmed}\n${missing.join("\n")}\n`
 }
 
 export async function rewriteVersionDocs(docs, base, concurrency = ioConcurrency) {
@@ -418,8 +445,16 @@ async function main() {
             const newestAddress = `/docs/${newest.path}`
             redirects.push(`${newestAddress} /docs/ 302`, `${newestAddress}/* /docs/:splat 302`)
             await writeFile(join(out, "_redirects"), `${redirects.join("\n")}\n`)
-            const hidden = builds.map((target) => `/docs/${target.path}/*\n  X-Robots-Tag: noindex\n`).join("\n")
+            const hidden = builds
+                .map((target) => `/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)
+                .join("\n")
             if (hidden) await appendFile(join(out, "_headers"), `\n${hidden}`)
+            const robotsPath = join(out, "robots.txt")
+            const robotsText = await readFile(robotsPath, "utf8").catch(() => null)
+            if (robotsText !== null) {
+                const updatedRobots = updatePublicRobots(robotsText, builds)
+                if (updatedRobots !== robotsText) await writeFile(robotsPath, updatedRobots)
+            }
         },
     })
 

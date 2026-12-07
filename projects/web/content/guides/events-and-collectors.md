@@ -216,7 +216,7 @@ export async function waitForConfirmation(client: Client, message: MessageRefere
 
 The helper returns `true` when the person adds ✅ within 20 seconds. It watches for new reactions, not reactions already on the message. Removing a reaction does not undo a collected one, and repeated additions are not a count of unique voters, so keep a poll's votes in application state
 
-For a community channel, pass its known `guildId` in the collector options so recovery is limited to that community's [shard](/docs/glossary/#shard). Do not assume a channel is private merely because an event omitted community context. See the [collector reference](/docs/api/js-ts/messages/#messages-collectreactions) for buffer limits and subscription ownership
+For a community channel, pass its known `guildId` in the collector options so recovery is limited to that community's [shard](/docs/glossary/#shard). Do not assume a channel is private merely because an event omitted community context. See [emoji, reactions and stickers](/docs/emoji-and-stickers/) for custom community emoji markup and reaction inputs, and the [collector reference](/docs/api/js-ts/messages/#messages-collectreactions) for buffer limits and subscription ownership
 
 ## Show pages with reactions
 

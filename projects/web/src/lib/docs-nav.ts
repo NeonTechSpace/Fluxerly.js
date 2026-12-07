@@ -1,6 +1,7 @@
 import { getCollection } from "astro:content"
 import inventory from "@content/guides/meta.json"
 import { titleCase } from "./title-case"
+import { isExcludedFromSearch } from "./index-policy.mjs"
 import { codesUrl, endpointsUrl, isReexport, model, referenceUrl, tasksUrl, type Declaration } from "./reference"
 
 export interface NavItem {
@@ -79,8 +80,9 @@ export async function guideNav(current: string): Promise<NavGroup[]> {
     }))
 }
 
-// The reference course: its front door, then one station per entry point with every category. A category lists its
-// class pages only while the reader is inside it, so the Errors category's long list stays out of the way elsewhere
+// The reference course: its front door, then one station per entry point with every category. Indexable
+// symbol pages stay reachable from every page, while noindexed stubs such as the Errors category's long list
+// appear only while the reader is inside that category
 function referenceGroups(current: string): CourseGroup[] {
     const item = (title: string, href: string, items?: NavItem[]): NavItem => ({
         title,
@@ -95,7 +97,8 @@ function referenceGroups(current: string): CourseGroup[] {
             ...entry.categories.map((category) => {
                 const pages = category.items.filter((candidate): candidate is Declaration => !isReexport(candidate) && !!candidate.page)
                 const inside = current === category.url || pages.some((declaration) => declaration.url === current)
-                return item(category.title, category.url, inside ? pages.map((declaration) => item(declaration.name, declaration.url)) : undefined)
+                const visiblePages = inside ? pages : pages.filter((declaration) => !isExcludedFromSearch(declaration.url))
+                return item(category.title, category.url, visiblePages.length ? visiblePages.map((declaration) => item(declaration.name, declaration.url)) : undefined)
             }),
         ]
         return { id: `reference-${entry.key}`, title: entry.title, items, current: holdsCurrent(items) }
