@@ -126,6 +126,7 @@ const oceanPlankton = [
 <script>
     import { anchorDepth, fitPinnedIntros } from "../../lib/depth"
     import { getExperience, subscribeExperience } from "../../lib/experience"
+    import { beadIdentity, beadStreamPhase, claimPanelSlot, noBead } from "../../lib/panel-signal"
 
     const night = document.querySelector<HTMLElement>("[data-night]")
     if (night) {
@@ -284,7 +285,16 @@ const oceanPlankton = [
             scrollTop = window.scrollY
             nightTop = box.top + scrollTop
             nightLeft = box.left
-            zoom = night.offsetWidth > 0 ? box.width / night.offsetWidth : 1
+            const cssZoom = "currentCSSZoom" in night ? Number((night as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom) : 0
+            const rootZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom"))
+            zoom =
+                Number.isFinite(cssZoom) && cssZoom > 0
+                    ? cssZoom
+                    : Number.isFinite(rootZoom) && rootZoom > 0
+                      ? rootZoom
+                      : night.offsetWidth > 0
+                        ? box.width / night.offsetWidth
+                        : 1
             viewport = window.innerHeight
             const nextNightTopCss = `${nightTop.toFixed(1)}px`
             if (nextNightTopCss !== lastNightTopCss) {
@@ -753,26 +763,28 @@ const oceanPlankton = [
         })
 
         // Panels catch the signal: a bead passing a glass panel lights the panel's edge nearest it in the
-        // section's voice, and the light fades once the bead has gone by. Each bead keeps one of three slots
-        // on a panel by its place in the line, so a light follows its bead and never jumps to another.
-        // The lights lie over the panel in a layer of their own, and each frame only moves and fades them,
-        // so the panel and the text in it are never restyled or repainted for them. The reader's light on the
-        // glass lies in the same layer
+        // section's voice, and the light fades once the bead has gone by. Each physical bead keeps its own
+        // slot across loop wraps by continuous bead identity, so a light follows its bead smoothly and never
+        // swaps slots or flickers. The lights lie over the panel in a layer of their own, and each frame
+        // only moves and fades them, so the panel and the text in it are never restyled or repainted for
+        // them. The reader's light on the glass lies in the same layer
         // A bead lights a panel from this many pixels away, fully once it is within the nearer distance
         const catchReach = 120
         const catchFull = 24
-        const maxBeads = 12
-        const slots = 3
+        const maxBeads = 24
+        const slots = 10
         // Seconds a light takes to rise as a bead comes near, and to fade after it
         const lightRise = 0.12
         const lightFade = 0.6
         let panels: HTMLElement[] = []
+        let panelRisers: (HTMLElement | null)[] = []
         let panelBox = new Float32Array(0)
         let panelTiltRx = new Float32Array(0)
         let panelTiltRy = new Float32Array(0)
         let panelTilted = new Uint8Array(0)
         let panelNear = new Uint8Array(0)
         let nearCount = 0
+        let slotOwner = new Int32Array(0)
         let slotTarget = new Float32Array(0)
         let slotLevel = new Float32Array(0)
         let slotX = new Float32Array(0)
@@ -811,6 +823,7 @@ const oceanPlankton = [
             for (const light of lights) light?.holder.remove()
             nearObserver.disconnect()
             panels = found
+            panelRisers = panels.map((panel) => panel.closest<HTMLElement>("[data-rise]"))
             const count = panels.length
             panelBox = new Float32Array(count * 4)
             panelTiltRx = new Float32Array(count)
@@ -819,13 +832,14 @@ const oceanPlankton = [
             panelNear = new Uint8Array(count)
             nearCount = 0
             lights = panels.map(() => null)
+            slotOwner = new Int32Array(count * slots).fill(noBead)
             slotTarget = new Float32Array(count * slots)
             slotLevel = new Float32Array(count * slots)
             slotX = new Float32Array(count * slots)
             slotY = new Float32Array(count * slots)
             writtenLevel = new Float32Array(count * slots)
-            writtenX = new Float32Array(count * slots)
-            writtenY = new Float32Array(count * slots)
+            writtenX = new Float32Array(count * slots).fill(Number.NaN)
+            writtenY = new Float32Array(count * slots).fill(Number.NaN)
             for (const panel of panels) nearObserver.observe(panel)
         }
 
@@ -856,10 +870,10 @@ const oceanPlankton = [
             const light = lights[index]
             if (!light) return
             const style = light.holder.style
-            style.left = `${(panelBox[index * 4] / zoom).toFixed(1)}px`
-            style.top = `${(panelBox[index * 4 + 1] / zoom).toFixed(1)}px`
-            style.width = `${((panelBox[index * 4 + 2] - panelBox[index * 4]) / zoom).toFixed(1)}px`
-            style.height = `${((panelBox[index * 4 + 3] - panelBox[index * 4 + 1]) / zoom).toFixed(1)}px`
+            style.left = `${(panelBox[index * 4] / zoom).toFixed(2)}px`
+            style.top = `${(panelBox[index * 4 + 1] / zoom).toFixed(2)}px`
+            style.width = `${((panelBox[index * 4 + 2] - panelBox[index * 4]) / zoom).toFixed(2)}px`
+            style.height = `${((panelBox[index * 4 + 3] - panelBox[index * 4 + 1]) / zoom).toFixed(2)}px`
         }
 
         const makeLight = (index: number) => {
@@ -870,6 +884,8 @@ const oceanPlankton = [
             holder.setAttribute("aria-hidden", "true")
             holder.hidden = true
             holder.style.borderRadius = look.borderRadius
+            const cornerShape = look.getPropertyValue("corner-shape").trim()
+            if (cornerShape) holder.style.setProperty("corner-shape", cornerShape)
             // The section's voice, which the layer does not inherit from outside the section
             holder.style.setProperty("--light", look.getPropertyValue("--accent").trim() || "#46e3ef")
             const torchLayer = document.createElement("span")
@@ -908,8 +924,16 @@ const oceanPlankton = [
 
         const darkenPanels = () => {
             slotLevel.fill(0)
+            slotOwner.fill(noBead)
             writtenLevel.fill(0)
-            for (const light of lights) if (light) setBeadLit(light, false)
+            for (const light of lights) {
+                if (!light) continue
+                for (let slot = 0; slot < slots; slot++) {
+                    light.rim[slot].style.opacity = "0"
+                    light.glow[slot].style.opacity = "0"
+                }
+                setBeadLit(light, false)
+            }
         }
 
         const signalStep = (now: number) => {
@@ -929,10 +953,11 @@ const oceanPlankton = [
             }
             const time = Number(clock) - beadStart
             slotTarget.fill(0)
-            if (nearCount > 0) {
+            if (nearCount > 0 && tableCount >= 2) {
                 // Each bead slides one spacing per loop, so bead k sits at (k + phase) spacings along the line,
-                // its middle half a bead further on
-                const phase = (((time % beadLoop) + beadLoop) % beadLoop) / beadLoop
+                // its middle half a bead further on. Continuous beadIdentity(k, cycles) keeps the same traveling
+                // bead bound to its slot across every loop wrap
+                const { cycles, phase } = beadStreamPhase(time, beadLoop)
                 const viewTop = scrollTop - nightTop - catchReach
                 const viewBottom = scrollTop - nightTop + viewport + catchReach
                 const from = reachIndex(viewTop) * tableStep
@@ -940,15 +965,19 @@ const oceanPlankton = [
                 for (let count = 0; count < maxBeads; k++) {
                     const along = (k + phase) * beadSpacing + beadLength / 2
                     if (along > drawnLength) break
-                    const entry = Math.min(tableCount - 1, Math.round(along / tableStep))
-                    const x = tableX[entry]
-                    const y = tableY[entry]
+                    const at = Math.min(tableCount - 1, Math.max(0, along / tableStep))
+                    const lo = Math.min(tableCount - 2, Math.floor(at))
+                    const frac = at - lo
+                    const x = tableX[lo] + (tableX[lo + 1] - tableX[lo]) * frac
+                    const y = tableY[lo] + (tableY[lo + 1] - tableY[lo]) * frac
                     if (y > viewBottom) break
                     if (y < viewTop) continue
                     count++
-                    const slot = k % slots
+                    const beadId = beadIdentity(k, cycles)
                     for (let p = 0; p < panels.length; p++) {
                         if (!panelNear[p]) continue
+                        const riser = panelRisers[p]
+                        if (riser && !riser.classList.contains("is-in")) continue
                         const left = panelBox[p * 4]
                         const top = panelBox[p * 4 + 1]
                         const right = panelBox[p * 4 + 2]
@@ -966,12 +995,11 @@ const oceanPlankton = [
                         if (distance >= catchReach) continue
                         const t = Math.min(1, (catchReach - distance) / (catchReach - catchFull))
                         const strength = t * t * (3 - 2 * t)
+                        const slot = claimPanelSlot(slotOwner, slotLevel, p, slots, beadId)
                         const index = p * slots + slot
-                        if (strength > slotTarget[index]) {
-                            slotTarget[index] = strength
-                            slotX[index] = edgeX - left
-                            slotY[index] = edgeY - top
-                        }
+                        slotTarget[index] = strength
+                        slotX[index] = edgeX - left
+                        slotY[index] = edgeY - top
                     }
                 }
             }
@@ -980,17 +1008,19 @@ const oceanPlankton = [
             for (let p = 0; p < panels.length; p++) {
                 let lit = false
                 let changed = false
+                const base = p * slots
                 for (let slot = 0; slot < slots; slot++) {
-                    const index = p * slots + slot
+                    const index = base + slot
                     const target = slotTarget[index]
                     const level = slotLevel[index]
                     const next = level + (target - level) * (1 - Math.exp(-dt / (target > level ? lightRise : lightFade)))
                     slotLevel[index] = next < 0.004 ? 0 : next
+                    if (slotLevel[index] === 0 && target === 0) slotOwner[index] = noBead
                     if (slotLevel[index] > 0) lit = true
                     if (
-                        Math.abs(slotLevel[index] - writtenLevel[index]) > 0.008 ||
+                        Math.abs(slotLevel[index] - writtenLevel[index]) > 0.005 ||
                         (slotLevel[index] === 0 && writtenLevel[index] !== 0) ||
-                        (slotLevel[index] > 0 && (Math.abs(slotX[index] - writtenX[index]) > 0.75 || Math.abs(slotY[index] - writtenY[index]) > 0.75))
+                        (slotLevel[index] > 0 && (!(Math.abs(slotX[index] - writtenX[index]) <= 0.4) || !(Math.abs(slotY[index] - writtenY[index]) <= 0.4)))
                     ) {
                         changed = true
                     }
@@ -999,24 +1029,34 @@ const oceanPlankton = [
                 const shown = lights[p]?.beadLit ?? false
                 if (!changed && lit === shown) continue
                 if (!lit) {
-                    if (lights[p]) setBeadLit(lights[p]!, false)
-                    for (let slot = 0; slot < slots; slot++) writtenLevel[p * slots + slot] = 0
+                    const light = lights[p]
+                    if (light) {
+                        for (let slot = 0; slot < slots; slot++) {
+                            light.rim[slot].style.opacity = "0"
+                            light.glow[slot].style.opacity = "0"
+                        }
+                        setBeadLit(light, false)
+                    }
+                    for (let slot = 0; slot < slots; slot++) {
+                        slotOwner[base + slot] = noBead
+                        writtenLevel[base + slot] = 0
+                    }
                     continue
                 }
                 const light = lights[p] ?? makeLight(p)
                 setBeadLit(light, true)
                 for (let slot = 0; slot < slots; slot++) {
-                    const index = p * slots + slot
+                    const index = base + slot
                     const level = slotLevel[index]
-                    if (Math.abs(level - writtenLevel[index]) > 0.008 || (level === 0 && writtenLevel[index] !== 0) || !shown) {
+                    if (Math.abs(level - writtenLevel[index]) > 0.005 || (level === 0 && writtenLevel[index] !== 0) || !shown) {
                         const opacity = level.toFixed(3)
                         light.rim[slot].style.opacity = opacity
                         light.glow[slot].style.opacity = opacity
                         writtenLevel[index] = level
                     }
-                    if (level > 0 && (Math.abs(slotX[index] - writtenX[index]) > 0.75 || Math.abs(slotY[index] - writtenY[index]) > 0.75 || !shown)) {
+                    if (level > 0 && (!(Math.abs(slotX[index] - writtenX[index]) <= 0.4) || !(Math.abs(slotY[index] - writtenY[index]) <= 0.4) || !shown)) {
                         // Panel pixels inside the zoomed page
-                        const place = `translate3d(${(slotX[index] / zoom).toFixed(1)}px, ${(slotY[index] / zoom).toFixed(1)}px, 0)`
+                        const place = `translate3d(${(slotX[index] / zoom).toFixed(2)}px, ${(slotY[index] / zoom).toFixed(2)}px, 0)`
                         light.rim[slot].style.transform = place
                         light.glow[slot].style.transform = place
                         writtenX[index] = slotX[index]
@@ -1649,6 +1689,7 @@ const oceanPlankton = [
     .night :global(.panel-light) {
         position: absolute;
         z-index: 3;
+        corner-shape: squircle;
         pointer-events: none;
     }
 
@@ -1658,11 +1699,12 @@ const oceanPlankton = [
         position: absolute;
         inset: 0;
         border-radius: inherit;
+        corner-shape: inherit;
     }
 
-    /* The rim: a fine line just inside the border, bright where the bead is nearest */
+    /* The rim: a one-pixel line aligned to the panel's own border, bright where the bead is nearest */
     .night :global(.panel-light-rim) {
-        padding: 2px;
+        padding: 1px;
         mask:
             linear-gradient(#000 0 0) content-box exclude,
             linear-gradient(#000 0 0);
