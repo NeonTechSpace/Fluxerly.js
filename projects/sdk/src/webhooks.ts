@@ -206,26 +206,34 @@ export interface WebhookEdit {
 }
 
 /**
- * Attach a webhook message as a reply to an existing message in the webhook's destination channel
+ * Attach a webhook message as a reply to an existing message in the webhook's destination channel or target thread.
+ * When another author posted the referenced message, Fluxer omits `referencedMessage` from the returned message and
+ * keeps only users mentioned in `content` inside `mentions`, while still notifying the referenced author unless
+ * `allowedMentions.repliedUser` is false
  *
  * @category Invites and webhooks
  */
 export interface WebhookReplyReference {
     /** Select reply behavior rather than copying a message as a forward */
     readonly type: "reply"
-    /** Message ID and channel ID to reply to. Fluxer checks that the message exists, is replyable and is in the destination channel */
+    /** Message ID and channel ID to reply to. Fluxer checks that the message exists, is replyable and is in the
+     * destination channel or target thread
+     */
     readonly target: MessageReference
 }
 
 /**
- * Ask Fluxer to copy an existing message into a forwarded webhook message in the same channel
+ * Ask Fluxer to copy an existing message posted by this webhook into a forwarded webhook message in the same channel
+ * or target thread. Forwarding a message posted by another author fails with `UNKNOWN_MESSAGE` (reason `notFound`)
  *
  * @category Invites and webhooks
  */
 export interface WebhookForwardReference {
     /** Select forwarding rather than a reply with newly written content */
     readonly type: "forward"
-    /** Source message and optional attachment/embed selections. Fluxer copies the message without a separate SDK fetch.
+    /** Source message posted by this webhook in the destination channel or target thread, plus optional attachment or
+     * embed selections. Fluxer copies the message without a separate SDK fetch and fails with `UNKNOWN_MESSAGE`
+     * (reason `notFound`) when the message is missing or posted by another author.
      * A source nonce is used only when the message has no top-level nonce. Supplying both fails locally, even if equal
      */
     readonly source: ForwardMessageInput
@@ -304,7 +312,10 @@ export interface WebhookForumPostOptions {
  * For a forward, supply a forward reference and optional nonce, sender, flags or mention overrides.
  * Forwards cannot also contain new text, embeds, stickers or uploads. As in Fluxer, null, empty or blank content,
  * empty embed, upload and sticker lists and null stickers count as none, so a forward may carry them.
- * Fluxer rejects missing or cross-channel reply/forward targets. New messages do not require the destination channel ID.
+ * Fluxer rejects missing or cross-channel reply or forward targets, and forwards must reference a message posted by
+ * this webhook or Fluxer answers `UNKNOWN_MESSAGE` (reason `notFound`). Replies to another author's message omit
+ * `referencedMessage` from the returned message and strip non-content mentions from `mentions`. New messages do not
+ * require the destination channel ID.
  * Fluxer never sends a webhook message as text-to-speech, so a tts property fails with reason input before dispatch, like any other unknown property
  *
  * To post into a thread, set threadId. To start a new post in a forum or media channel, set threadName and optionally
@@ -357,7 +368,8 @@ export interface WebhookTokenEdit {
 }
 
 /**
- * Changes to a message previously sent by this webhook.
+ * Changes to a message previously sent by this webhook. Editing a message posted by another author fails with
+ * `UNKNOWN_MESSAGE` (reason `notFound`).
  * Supply content, embeds or flags. Omitted values stay unchanged, while empty text or an empty embed array clears that part.
  * Fluxer checks the edit itself, not the message it leaves: Unless flags are supplied, the edit needs visible content or
  * an embed, so clearing the text or the embeds alone fails locally with reason input. Send flags, such as the message's
@@ -380,7 +392,9 @@ export interface WebhookMessageEdit {
 }
 
 /**
- * Request settings for fetching, editing or deleting a message that a webhook client sent
+ * Request settings for fetching, editing or deleting a message that a webhook client sent.
+ * Fluxer answers `UNKNOWN_MESSAGE` (reason `notFound`) when the message is missing, in another channel or thread, or
+ * posted by another author
  *
  * @category Options
  */
@@ -608,7 +622,8 @@ export class WebhookOperationError extends FluxerlyError {
     /** Webhook action the application attempted */
     readonly operation: WebhookOperation
     /** Failure category, described by {@link OperationReason}.
-     * The reason notFound may indicate an invalid token, not just a missing webhook
+     * The reason notFound may indicate an invalid token, a missing resource, or a webhook message or forward source
+     * posted by another author (`UNKNOWN_MESSAGE`)
      */
     readonly reason: OperationReason
     /** Whether the request may have reached Fluxer, described by {@link OperationOutcome} */

@@ -1087,6 +1087,10 @@ export const Permissions: Readonly<{
     UpdateRtcRegion: bigint
     /** See the member list for the applicable channel */
     ViewChannelMembers: bigint
+    /** Moderate a stage channel: Invite speakers, move speakers to the audience, change the topic and start or end the
+     * stage without letting the member edit or delete the channel
+     */
+    ModerateStage: bigint
 }> = Object.freeze({
     CreateInstantInvite: 1n << 0n,
     KickMembers: 1n << 1n,
@@ -1130,6 +1134,7 @@ export const Permissions: Readonly<{
     BypassSlowmode: 1n << 52n,
     UpdateRtcRegion: 1n << 53n,
     ViewChannelMembers: 1n << 54n,
+    ModerateStage: 1n << 55n,
 })
 
 /**

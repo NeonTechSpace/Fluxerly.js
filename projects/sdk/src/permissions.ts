@@ -16,7 +16,7 @@ import type { Guild, GuildMember, GuildRole, MemberReference } from "./guilds.js
  * Owners and members with Administrator receive all 64 bits, including unknown bits.
  * For non-administrators in a channel whose type is supplied, inapplicable channel bits are cleared to match Fluxer:
  * Stage channels clear Speak, UseVad, PrioritySpeaker and DeafenMembers, non-stage channels other than Category clear
- * RequestToSpeak, and Category channels keep every bit.
+ * RequestToSpeak and ModerateStage, and Category channels keep every bit.
  * A thread has no overwrites of its own, so Fluxer calculates in its parent channel and then grants SendMessages
  * exactly when SendMessagesInThreads is granted there. The calculation does the same
  *

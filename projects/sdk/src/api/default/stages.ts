@@ -25,8 +25,8 @@ import type { AuditedRequestOptions, RequestOptions, StageInstanceDeleteOptions 
 export interface Stages {
     /**
      * Start a live stage in a community stage channel and return its frozen StageInstance snapshot.
-     * Fluxer requires ManageChannels, MuteMembers and MoveMembers on the stage channel, and MentionEveryone when
-     * `sendStartNotification` is true.
+     * Fluxer requires ModerateStage, or ManageChannels, MuteMembers and MoveMembers together, on the stage channel,
+     * and MentionEveryone when `sendStartNotification` is true.
      * Topic must contain 1 through 120 UTF-16 code units after Fluxer's normalization and is sent unchanged.
      * Fluxer currently accepts only StagePrivacyLevel.GuildOnly (2) and rejects Public (1) with
      * `stagePrivacyLevelUnsupported`.
@@ -54,7 +54,7 @@ export interface Stages {
 
     /**
      * Update the topic or privacy level of a live stage instance and return the updated frozen StageInstance snapshot.
-     * Fluxer requires ManageChannels, MuteMembers and MoveMembers on the stage channel.
+     * Fluxer requires ModerateStage, or ManageChannels, MuteMembers and MoveMembers together, on the stage channel.
      * Input must set at least one of `topic` or `privacyLevel`.
      * Fails with `unknownStageInstance` when no stage is currently live, or `stagePrivacyLevelUnsupported` for
      * StagePrivacyLevel.Public (1).
@@ -69,7 +69,7 @@ export interface Stages {
 
     /**
      * End the live stage instance in a community stage channel.
-     * Fluxer requires ManageChannels, MuteMembers and MoveMembers on the stage channel.
+     * Fluxer requires ModerateStage, or ManageChannels, MuteMembers and MoveMembers together, on the stage channel.
      * By default, speakers move to the audience without disconnecting participants. Set `options.disconnectAll` to true
      * to disconnect everyone currently in the stage channel.
      * Fails with `unknownStageInstance` when no stage is currently live.

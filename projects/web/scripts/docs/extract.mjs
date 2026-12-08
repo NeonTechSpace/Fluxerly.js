@@ -782,6 +782,8 @@ const permissionGroupMap = {
     MuteMembers: "Voice",
     DeafenMembers: "Voice",
     MoveMembers: "Voice",
+    RequestToSpeak: "Voice",
+    ModerateStage: "Voice",
     UpdateRtcRegion: "Voice",
 }
 

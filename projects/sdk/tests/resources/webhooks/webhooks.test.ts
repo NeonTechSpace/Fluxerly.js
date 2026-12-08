@@ -603,6 +603,59 @@ test.each(modes)("%s preserves supplied metadata from webhook message responses 
     expect(fetch).toHaveBeenCalledTimes(1)
 })
 
+test.each(modes)(
+    "%s handles webhook-scoped foreign-message UNKNOWN_MESSAGE failures and stripped foreign reply responses",
+    async (mode) => {
+        stubFetchWithHostedDiscovery(async (_url, init) => {
+            if (init.method === "POST") {
+                const body = JSON.parse(String(init.body)) as { message_reference?: { type?: number } }
+                if (body.message_reference?.type === 1)
+                    return Response.json({ code: "UNKNOWN_MESSAGE", message: "Unknown Message" }, { status: 404 })
+                // Fluxer omits referenced_message and strips non-content mentions when replying to a foreign message
+                return Response.json({
+                    id: "402",
+                    channel_id: "300",
+                    webhook_id: "100",
+                    content: "replying to another author",
+                    author: { id: "100", username: "Deployments" },
+                    mentions: [],
+                    message_reference: { message_id: "401", channel_id: "300", type: 0 },
+                })
+            }
+            return Response.json({ code: "UNKNOWN_MESSAGE", message: "Unknown Message" }, { status: 404 })
+        })
+        const { webhook } = await setup(mode)
+
+        const reply = await settle(
+            webhook.send({
+                content: "replying to another author",
+                messageReference: { type: "reply", target: { id: "401", channelId: "300" } },
+            }),
+        )
+        expect(reply.id).toBe("402")
+        expect(reply.referencedMessage).toBeUndefined()
+        expect(reply.mentions).toEqual([])
+
+        const failures = [
+            await expectErr(
+                webhook.send({
+                    messageReference: { type: "forward", source: { source: { id: "401", channelId: "300" } } },
+                }),
+            ),
+            await expectErr(webhook.fetchMessage("401")),
+            await expectErr(webhook.editMessage("401", { content: "edited" })),
+            await expectErr(webhook.deleteMessage("401")),
+        ]
+        for (const failed of failures) {
+            expect(failed).toMatchObject({
+                reason: "notFound",
+                status: 404,
+                apiError: { code: "unknownResource", providerCode: "UNKNOWN_MESSAGE" },
+            })
+        }
+    },
+)
+
 test.each(modes)("%s rejects invalid input before any dispatch", async (mode) => {
     const fetch = vi.fn()
     stubFetchWithHostedDiscovery(fetch)

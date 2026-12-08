@@ -45,6 +45,7 @@ import {
     maxGatewayMessageBytes,
     readDispatchEnvelope,
     readHello,
+    readRateLimited,
     readReady,
     socketDataToBuffer,
     type Frame,
@@ -83,6 +84,7 @@ export type AttemptEnd =
     | "heartbeatTimeout"
     | "reconnectRequested"
     | "invalidSession"
+    | "rateLimited"
     | "network"
     | "sendFailed"
     | "protocol"
@@ -127,12 +129,17 @@ export function closeReasonText(reason: unknown): string | undefined {
 /** Classify a gateway close through the reviewed close-code table. Unlisted codes enter recovery.
  * The resuming flag says whether the closed attempt was still resuming, which is when an identify action discards the session
  */
-export function classifyClose(code: number, resuming: boolean, reason?: string): AttemptFailure {
+export function classifyClose(
+    code: number,
+    resuming: boolean,
+    reason?: string,
+    retryAfterMs: number | null = null,
+): AttemptFailure {
     if (code === CloseCode.authenticationFailed)
         return new AttemptFailure(new AuthenticationError(), false, false, "closed", code, reason)
     const { action } = closeCodeInfo(code)
     if (action === "wait")
-        return new AttemptFailure(new RateLimitError("gateway", null), true, false, "closed", code, reason)
+        return new AttemptFailure(new RateLimitError("gateway", retryAfterMs), true, false, "closed", code, reason)
     const permanent = action === "fatal"
     return new AttemptFailure(
         new ConnectionError("gateway", permanent ? "protocol" : "closed", code),
@@ -313,6 +320,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const ended = Deferred.makeUnsafe<never, AttemptFailure>()
             let phase: SessionPhase = { kind: "awaitingHello" }
             let pendingHeartbeat: number | undefined
+            let identifyRetryAfterMs: number | undefined
             let activeZstd: ReturnType<typeof createZstdCodec> | undefined
             const mode: "identify" | "resume" = resumableSession(session) !== undefined ? "resume" : "identify"
             const resuming = mode === "resume"
@@ -445,11 +453,65 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         )
                         observer.invalidate(type, body)
                     }
+                    const recordIdentifyRateLimit = (
+                        envelope: Exclude<ReturnType<typeof readDispatchEnvelope>, FrameRejection>,
+                        body: unknown,
+                        bytes: number,
+                    ) => {
+                        if (phase.kind !== "handshaking" || phase.mode !== "identify")
+                            return protocolFailure({
+                                detail: "received a dispatch without a valid sequence and type",
+                                opcode: Opcode.dispatch,
+                                dispatch: envelope.type,
+                                field: "s",
+                            })
+                        const notice = envelope.sequence === null ? envelope.rateLimit : readRateLimited(body)
+                        if (notice.rejected) return protocolFailure(notice)
+                        if (notice.opcode !== Opcode.identify)
+                            return protocolFailure({
+                                detail: "received a dispatch before READY",
+                                opcode: Opcode.dispatch,
+                                dispatch: envelope.type,
+                                field: "d.opcode",
+                            })
+                        // Fluxer sends RATE_LIMITED (opcode 2, no s) right before closing with 4008 when a bot
+                        // shard exceeds 6 session starts in 60 seconds (fluxer_gateway/src/fluxer_gateway/gateway/start_limit.gleam
+                        // and fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:722-737 at 303b2e97)
+                        identifyRetryAfterMs =
+                            identifyRetryAfterMs === undefined
+                                ? notice.retryAfterMs
+                                : Math.max(identifyRetryAfterMs, notice.retryAfterMs)
+                        if (logger?.enabled("debug", "gateway"))
+                            logger.log(
+                                {
+                                    level: "debug",
+                                    category: "gateway",
+                                    code: "gateway.dispatch",
+                                    message: `Received ${envelope.type}`,
+                                    shardId,
+                                    fields: {
+                                        dispatch: envelope.type,
+                                        sequence: envelope.sequence,
+                                        bytes,
+                                        opcode: notice.opcode,
+                                        retryAfterMs: notice.retryAfterMs,
+                                    },
+                                },
+                                context,
+                            )
+                    }
                     const dispatch = (payload: Readonly<Record<string, unknown>>, body: unknown, bytes: number) => {
                         if (phase.kind === "stopping") return
                         const envelope = readDispatchEnvelope(payload, phase.kind !== "awaitingHello")
                         if (envelope.rejected) return protocolFailure(envelope)
                         if (phase.kind === "awaitingHello") return
+                        if (
+                            envelope.sequence === null ||
+                            (envelope.type === "RATE_LIMITED" && phase.mode !== "resume" && phase.kind !== "ready")
+                        ) {
+                            recordIdentifyRateLimit(envelope, body, bytes)
+                            return
+                        }
                         const { type, sequence } = envelope
                         if (type === "READY") {
                             const sessionId = readReady(body, {
@@ -459,6 +521,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             })
                             if (typeof sessionId !== "string") return protocolFailure(sessionId)
                             session.id = sessionId
+                            identifyRetryAfterMs = undefined
                             phase = { kind: "ready", mode: phase.mode, intervalMs: phase.intervalMs }
                         } else if (type === "RESUMED") {
                             if (phase.mode !== "resume" || phase.kind === "ready")
@@ -633,9 +696,11 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         }
                     }
                     let inbound: Promise<void> = Promise.resolve()
+                    let pendingInbound = 0
+                    let socketClosed = false
                     const isStopping = () => phase.kind === "stopping"
                     const onMessage = (data: SocketData, binary: boolean) => {
-                        if (isStopping()) return
+                        if (isStopping() || socketClosed) return
                         if (!zstd) {
                             try {
                                 const frame = decodeFrame(data, binary)
@@ -663,6 +728,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         }
                         const wire = socketDataToBuffer(data)
                         // Serialize inbound decompression strictly FIFO so persistent zstd stream chunks never interleave
+                        pendingInbound += 1
                         onPendingFrame?.(1)
                         inbound = inbound.then(async () => {
                             try {
@@ -700,6 +766,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 }
                                 die(error)
                             } finally {
+                                pendingInbound -= 1
                                 onPendingFrame?.(-1)
                             }
                         })
@@ -707,6 +774,17 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     const onError = (error: Error & { code?: string }) => {
                         if (phase.kind === "stopping") return
                         const status = localRejectionStatus(error.code)
+                        if (status === null && identifyRetryAfterMs !== undefined && phase.kind !== "ready") {
+                            fail(
+                                new AttemptFailure(
+                                    new RateLimitError("gateway", identifyRetryAfterMs),
+                                    true,
+                                    false,
+                                    "network",
+                                ),
+                            )
+                            return
+                        }
                         const transportCode =
                             typeof error.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
                                 ? error.code
@@ -730,9 +808,27 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             ),
                         )
                     }
-                    const onClose = (code: number, reason?: Uint8Array | string) => {
+                    const finalizeClose = (code: number, reason?: Uint8Array | string) => {
                         if (phase.kind === "stopping") return
                         const text = closeReasonText(reason)
+                        if (identifyRetryAfterMs !== undefined && phase.kind !== "ready") {
+                            const classified = classifyClose(code, resuming, text, identifyRetryAfterMs)
+                            // Honor the wait from a pre-READY RATE_LIMITED notice on 4008 and on any non-fatal drop
+                            // that replaces it before the close frame arrives
+                            if (code === CloseCode.rateLimited || classified.retry) {
+                                fail(
+                                    new AttemptFailure(
+                                        new RateLimitError("gateway", identifyRetryAfterMs),
+                                        true,
+                                        false,
+                                        "closed",
+                                        code,
+                                        text,
+                                    ),
+                                )
+                                return
+                            }
+                        }
                         // Fluxer closes an unauthenticated socket with 4003 when no Identify or Resume arrives within
                         // one heartbeat interval (fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:1391-1394 at
                         // 75781bf9). Before READY or RESUMED this SDK never sends session commands, so any 4003 before
@@ -752,6 +848,16 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             return
                         }
                         fail(classifyClose(code, resuming && phase.kind !== "ready", text))
+                    }
+                    const onClose = (code: number, reason?: Uint8Array | string) => {
+                        if (phase.kind === "stopping" || socketClosed) return
+                        socketClosed = true
+                        if (zstd && pendingInbound > 0) {
+                            // Drain already-buffered compressed frames (such as pre-close RATE_LIMITED) before closing
+                            inbound = inbound.then(() => finalizeClose(code, reason))
+                            return
+                        }
+                        finalizeClose(code, reason)
                     }
                     socket.on("message", onMessage)
                     socket.on("error", onError)
@@ -851,7 +957,14 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     const remaining = startupDeadline - now()
                     if (remaining <= 0)
                         return yield* Effect.fail(
-                            new AttemptFailure(new ConnectionTimeoutError(startupBudget), true, false, "timeout"),
+                            identifyRetryAfterMs !== undefined
+                                ? new AttemptFailure(
+                                      new RateLimitError("gateway", identifyRetryAfterMs),
+                                      true,
+                                      false,
+                                      "rateLimited",
+                                  )
+                                : new AttemptFailure(new ConnectionTimeoutError(startupBudget), true, false, "timeout"),
                         )
                     yield* Effect.sleep(remaining)
                 }

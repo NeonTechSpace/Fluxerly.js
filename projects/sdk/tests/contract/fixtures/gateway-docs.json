@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "b975baa542feffd84049b2ee8e4766254aab79f5",
+        "commit": "303b2e973f7815b55bc6e6516ebe671c929d2973",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "f5fe46b540d1a3894c05fa7310ce238fbb23735e2eb278904ef784efef7a0d11"
+        "sha256": "cb683ced1605e230cb4e4e8715dc2768fd3595cdfe6adecd4f3dd187adcd9433"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1381,13 +1381,13 @@
             "file": "events.md",
             "anchor": "rate-limited",
             "scope": "Command response",
-            "prose": "A bot sent Request Guild Members for the full member list of a guild more than once in 30 seconds. Only the requesting session receives it.",
+            "prose": "The Gateway refused a command because of a rate limit. Only the connection that sent it receives this. - Opcode `8`: a bot sent Request Guild Members for the full member list of a guild more than once in 30 seconds. The session stays open. - Opcode `2`: a bot Identify went over the session start limit. No session exists yet, so the payload has no `s`, and a close with `4008` follows. Wait at least `retry_after` before the next Identify.",
             "fields": [
                 {
                     "name": "opcode",
                     "optional": false,
                     "type": "integer",
-                    "description": "The refused opcode, always `8`",
+                    "description": "The refused opcode, `8` or `2`",
                     "shape": { "kind": "integer" }
                 },
                 {
@@ -1401,7 +1401,7 @@
                     "name": "meta",
                     "optional": false,
                     "type": "object",
-                    "description": "`guild_id`, plus `nonce` when the request had one",
+                    "description": "For opcode `8`, `guild_id`, plus `nonce` when the request had one. Empty for opcode `2`",
                     "shape": { "kind": "object" }
                 }
             ]
@@ -6774,14 +6774,14 @@
                     "name": "mature_content_unlocked",
                     "optional": true,
                     "type": "boolean",
-                    "description": "Whether the account can see mature content in places where a date of birth typed in is not enough",
+                    "description": "Whether media in 18+ channels shows without blur in places where it is blurred by default",
                     "shape": { "kind": "boolean" }
                 },
                 {
                     "name": "has_age_range",
                     "optional": true,
                     "type": "boolean",
-                    "description": "Whether the account unlocked mature content in the iOS or Android app. What the Apple or Google account shared is not included",
+                    "description": "Whether the iOS or Android app confirmed the account's age. What the Apple or Google account shared is not included",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -6831,6 +6831,13 @@
                     "optional": true,
                     "type": "boolean",
                     "description": "Whether the account has to set its date of birth first",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "date_of_birth_skippable",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Whether the account is asked for its date of birth and can skip it",
                     "shape": { "kind": "boolean" }
                 },
                 {

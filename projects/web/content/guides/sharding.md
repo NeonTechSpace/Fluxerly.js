@@ -195,7 +195,7 @@ To find the process that owns a community, pass its guild ID and the total to `s
 <details>
 <summary>Coordinate new sessions across processes</summary>
 
-Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other
+Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other. When Fluxer rate-limits Identify (opcode 2) with a `RATE_LIMITED` dispatch carrying `retry_after` followed by close code 4008, the SDK waits at least that delay and reconnects cleanly rather than counting it as a protocol failure
 
 Pass `sharding.identify` with a `permit(shardId, totalShards, signal)` function, backed for example by a shared lock service, to make every process wait for its turn. The SDK calls it before each new session, never before a resume. Resumes still count toward Fluxer's limit, so leave room for them when spacing permits. The SDK sends Identify as soon as the permit resolves. The coordinator then owns the pacing, so it should space its permits
 

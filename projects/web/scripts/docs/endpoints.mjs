@@ -118,6 +118,8 @@ export function typedRestRoutes(source) {
     return routes
 }
 
+// Empty anchor spans such as `<span id="locale"></span>` contribute no text to rehypeHeadingIds
+const emptyAnchorSpan = /<span\s+id="[A-Za-z0-9_-]+"\s*><\/span>/g
 // Heading text the docs site would change before slugging: code, emphasis, links, tags, expressions, escapes and entities
 const markedUp = /[`*_[\]<>{}\\&]/
 
@@ -145,7 +147,7 @@ export function docsPage(file, source) {
         }
         const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line)
         if (heading) {
-            const text = heading[2] ?? ""
+            const text = (heading[2] ?? "").replace(emptyAnchorSpan, "")
             if (markedUp.test(text) || /(^|\s)#+$/.test(text)) throw new Error(`${file}: the heading "${text}" uses Markdown the endpoint map does not read`)
             headings.push({ depth: heading[1].length, text })
         } else if (/^ {0,3}(=+|-+)[ \t]*$/.test(line) && previous.trim()) throw new Error(`${file}: "${previous}" may be an underlined heading, which the endpoint map does not read`)

@@ -1080,8 +1080,8 @@ export function apiErrorHint(
     if (credential !== "bot" && (apiError === null ? status === 401 : apiError.code === "unauthorized"))
         return credentialHints[credential]
     if (credential === "webhook" && rejectedWebhookToken(apiError)) return credentialHints.webhook
-    // With a webhook token, Fluxer refuses only a message the webhook did not send this way
-    // (webhook/WebhookService.ts:572, channel/services/message/MessageSendService.ts:1161 and MessageDeleteService.ts:160 at 5f3fc0b1)
+    // Older Fluxer instances return 403 MISSING_PERMISSIONS when a webhook targets a message it did not send,
+    // while Fluxer at 303b2e973f returns 404 UNKNOWN_MESSAGE instead
     if (credential === "webhook" && apiError?.code === "missingPermissions") return webhookMessageHint
     if (apiError?.code === "missingPermissions" && action !== "other") return missingPermissionHints[action]
     if (apiError?.code === "invalidFormBody" && (apiError.validationErrors?.length ?? 0) === 0)

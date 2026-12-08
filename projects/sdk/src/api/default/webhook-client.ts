@@ -85,8 +85,8 @@ export interface WebhookClient extends AsyncDisposable {
      * The SDK uses wait=true, and mentions are disabled by default.
      * A supplied nonce requests best-effort duplicate suppression for five minutes, not exactly-once delivery. It is shared across all channels for this webhook, and repeating it with threadName fails, as WebhookForumPostOptions explains.
      * Without a nonce, none is sent unless a forward source supplies one, and a nonce on both the message and its forward source fails before dispatch.
-     * Reply references can include files.
-     * Forward references preserve only the source snapshot and reject new content or uploads. Null, empty or blank content, empty embed, upload and sticker lists and null stickers count as none, as in Fluxer
+     * Reply references can include files. When replying to a message authored by another account, Fluxer omits referencedMessage from the returned message and keeps only users mentioned in content in mentions.
+     * Forward references preserve only the source snapshot and reject new content or uploads, and forwarding a message authored by another account fails with notFound (UNKNOWN_MESSAGE). Null, empty or blank content, empty embed, upload and sticker lists and null stickers count as none, as in Fluxer
      *
      * Set threadId to post into an existing thread. In a forum or media channel, set threadName, with optional
      * appliedTagIds, to start a new post instead. The result is then the post's first message, whose channelId is the
@@ -115,6 +115,7 @@ export interface WebhookClient extends AsyncDisposable {
     ): ResultAsync<Message, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
      * Fetch a message authored by this webhook in its current channel, using a decimal message ID.
+     * Targeting a message authored by another account fails with notFound (UNKNOWN_MESSAGE).
      * For a message in a thread, including a forum post, set options.threadId to the thread's ID.
      * Eligible transient read failures have bounded retries
      */
@@ -135,6 +136,7 @@ export interface WebhookClient extends AsyncDisposable {
      * Fluxer reads empty content as null here, and null content clears the text. As for channel message edits, Fluxer
      * refuses an edit without flags that has no visible content and no embed, so such an edit fails locally with reason input.
      * Fluxer treats empty embed text as absent here, unlike on sends, so an author, footer, image or thumbnail with empty required text is dropped, and an embed left with nothing fails locally with reason input, as EmbedInput describes.
+     * Targeting a message authored by another account fails with notFound (UNKNOWN_MESSAGE).
      * For a message in a thread, including a forum post, set options.threadId to the thread's ID
      */
     editMessage(
@@ -144,6 +146,7 @@ export interface WebhookClient extends AsyncDisposable {
     ): ResultAsync<Message, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
      * Delete this webhook's message, succeeding with no value after HTTP 204.
+     * Targeting a message authored by another account fails with notFound (UNKNOWN_MESSAGE).
      * For a message in a thread, including a forum post, set options.threadId to the thread's ID.
      * Success does not prove the message previously existed.
      * A failure with an unknown outcome can leave the message deleted

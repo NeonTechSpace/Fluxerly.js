@@ -350,8 +350,8 @@ Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAudi
 
 Stage channels (`ChannelType.Stage`) host moderated community talks with speakers and an audience:
 
-- **Stage instances:** Use `client.stages` (`create`, `fetch`, `edit` and `delete`, which accepts `disconnectAll`) with `StagePrivacyLevel.GuildOnly` to manage live stages. Subscribe to `stageInstanceCreate`, `stageInstanceUpdate`, `stageInstanceDelete`, `stageCountsUpdate`, `stageVoiceStatesSync` and `voiceJoinQueued` to follow stage changes, and note that raising a hand to speak requires `Permissions.RequestToSpeak`
-- **Guild voice-state REST:** Read or update stage speaker and hand-raise state over HTTP with `client.voice.fetchSelfState`, `client.voice.updateSelfState`, `client.voice.fetchUserState` and `client.voice.updateUserState`
+- **Stage instances:** Use `client.stages` (`create`, `fetch`, `edit` and `delete`, which accepts `disconnectAll`) with `StagePrivacyLevel.GuildOnly` to manage live stages. Subscribe to `stageInstanceCreate`, `stageInstanceUpdate`, `stageInstanceDelete`, `stageCountsUpdate`, `stageVoiceStatesSync` and `voiceJoinQueued` to follow stage changes. Starting, editing or ending a stage requires a stage moderator (`Permissions.ModerateStage`, or `ManageChannels`, `MuteMembers` and `MoveMembers` together, or `Administrator`), while raising a hand to speak requires `Permissions.RequestToSpeak`. Both `RequestToSpeak` and `ModerateStage` apply only in stage channels (and categories) and are masked out on other channel types by `permissions.calculate`
+- **Guild voice-state REST:** Read or update stage speaker and hand-raise state over HTTP with `client.voice.fetchSelfState`, `client.voice.updateSelfState`, `client.voice.fetchUserState` and `client.voice.updateUserState`. Inviting, promoting or moving speakers requires `Permissions.ModerateStage` or `Permissions.MuteMembers` in the stage channel
 
 ```ts
 import { StagePrivacyLevel, type Client } from "@neontechspace/fluxerly"

@@ -133,7 +133,7 @@
     },
     "RATE_LIMITED": {
         "category": "answers a request, checked through the request",
-        "reason": "Delivered to the owner of a pending member request, not to event handlers"
+        "reason": "Handled during session handshake for opcode 2 Identify limits and delivered to the owner of a pending member request for opcode 8, not to event handlers"
     },
     "READY": {
         "category": "session control outside the dispatch table",

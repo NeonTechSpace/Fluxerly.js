@@ -12,7 +12,7 @@ A token-authenticated webhook is an incoming webhook, identified by `WebhookType
 
 Store the incoming webhook ID and token in application configuration, like the bot token, or pass a complete Fluxer webhook URL directly to `createWebhookClient.fromUrl(url, options?)`. To inspect a URL locally first, `parseWebhookUrl(url)` extracts `{ id, token, instance? }` without a request and sets `instance` automatically for self-hosted Fluxer URLs
 
-A bot with `ManageWebhooks` can also read an existing incoming webhook's metadata and redacted `WebhookCredentials` with `client.webhooks.fetchCredentials(id)`
+Channel-level `ViewChannel` and `ManageWebhooks` suffice for channel webhook operations, including reading an existing incoming webhook's metadata and redacted `WebhookCredentials` with `client.webhooks.fetchCredentials(id)`, while listing all webhooks across a community with `client.webhooks.fetchForGuild` requires community-level `ManageWebhooks`
 
 Pass credentials to the helper, which creates a webhook client, sends one message and closes the client again:
 
@@ -118,7 +118,7 @@ export async function reviseThreadNote(webhook: WebhookClient, messageId: string
 }
 ```
 
-Fluxer rejects a thread that belongs to another channel. The bot client's `rest.request` method refuses webhook token routes, so these options are the only way to reach a thread through a webhook
+Fluxer rejects a thread that belongs to another channel, and returns HTTP 404 (`UNKNOWN_MESSAGE`) when `fetchMessage`, `editMessage`, `deleteMessage` or a webhook forward targets a message posted by another author or outside that channel or thread. A webhook reply can reference any message in the channel or thread, and includes `referencedMessage` only when the webhook itself posted the referenced message. The bot client's `rest.request` method refuses webhook token routes, so these options are the only way to reach a thread through a webhook
 
 ## Pick an OAuth method
 

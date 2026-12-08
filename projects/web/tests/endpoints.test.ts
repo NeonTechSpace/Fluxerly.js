@@ -106,6 +106,34 @@ test("reads Fluxer's docs source with the anchors the docs site gives its headin
     assert.throws(() => docsPage("http-api/x.mdx", "Get message\n---\n"), /underlined heading/)
 })
 
+test("strips empty anchor spans in headings while still rejecting other HTML or Markdown markup", () => {
+    const gifsPage = `---
+title: GIFs
+---
+
+## <span id="search"></span>Search GIFs
+
+<RouteHeader method="GET" path="/v1/gifs/search" />
+
+### <span id="locale"></span>Query parameters
+
+## Search GIFs
+
+<RouteHeader method="GET" path="/v1/gifs/search-again" />
+`
+    const page = docsPage("http-api/gifs.mdx", gifsPage)
+    assert.equal(page.title, "GIFs")
+    assert.deepEqual(page.sections, [
+        { key: "GET /gifs/search", anchor: "search-gifs" },
+        // The stripped heading still counts toward duplicate slug numbering
+        { key: "GET /gifs/search-again", anchor: "search-gifs-1" },
+    ])
+    // Non-empty spans, other HTML tags and Markdown code remain rejected
+    assert.throws(() => docsPage("http-api/x.mdx", '## <span id="x">text</span>Heading\n'), /does not read/)
+    assert.throws(() => docsPage("http-api/x.mdx", '## <div id="x"></div>Heading\n'), /does not read/)
+    assert.throws(() => docsPage("http-api/x.mdx", "## Get `code`\n"), /does not read/)
+})
+
 test("orders the docs pages as the docs site's sidebar does", () => {
     const config = `starlight({
         sidebar: [

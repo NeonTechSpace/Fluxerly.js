@@ -20,7 +20,7 @@ export interface PermissionHelpers {
      * Otherwise the calculation applies everyone, combined roles, then member overwrites.
      * For non-administrators in a typed channel, inapplicable channel bits are cleared to match Fluxer: Stage channels
      * clear Speak, UseVad, PrioritySpeaker and DeafenMembers, non-stage channels other than Category clear
-     * RequestToSpeak, and Category channels keep every bit.
+     * RequestToSpeak and ModerateStage, and Category channels keep every bit.
      * Only the target channel's stored overwrites are used, not its parent category's.
      * A thread uses the overwrites of the parentChannel supplied with it, then grants SendMessages exactly when
      * SendMessagesInThreads is granted, as Fluxer does. A thread without its parentChannel, or with any other channel as
