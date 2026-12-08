@@ -9,7 +9,7 @@ import type { MessageBuilder } from "#sdk/builders"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
 import type { SendError } from "#sdk/message-errors"
 import type { Message, MessageCore, ReplyInput } from "#sdk/messages"
-import type { RequestOptions } from "./options.js"
+import type { DirectMessageCloseOptions, RequestOptions } from "./options.js"
 
 /**
  * Open and manage private one-to-one or group conversations with the bot's credentials.
@@ -78,6 +78,17 @@ export interface DirectMessages<M extends MessageCore = Message> {
         options?: RequestOptions,
     ): ResultAsync<DirectMessageChannel, UserOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Open a new group direct message conversation with 1 through 49 distinct decimal recipient IDs via
+     * POST /users/@me/channels.
+     * Validates recipient IDs locally before sending and requires Fluxer's response to be a group conversation.
+     * Cache handling matches open: A successful creation stores only the returned channel, while a dispatched failure
+     * clears the direct-message cache
+     */
+    openGroup(
+        recipientIds: readonly string[],
+        options?: RequestOptions,
+    ): ResultAsync<DirectMessageChannel, UserOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Fetch a private channel by decimal ID.
      * A community-channel response is rejected as invalid.
      * With the direct-message cache enabled, a concurrent fetch of another private channel ID does not keep this result from being stored, unless more than 256 private channel IDs are in flight at once
@@ -136,16 +147,19 @@ export interface DirectMessages<M extends MessageCore = Message> {
      * Close a one-to-one conversation for this bot, or leave a group conversation.
      * Another recipient's conversation is not erased.
      * If the group owner leaves, ownership may transfer.
+     * Pass options.silent true to suppress the leave system message in a group DM, and options.deleteMessages true to
+     * also request deletion of messages authored by the caller in that channel and clear cached messages for it.
      * Enabled cache invalidation normally stays scoped to this conversation.
      * A cache-wide conflict check can also prevent older in-flight results from being stored
      */
     close(
         id: string,
-        options?: RequestOptions,
+        options?: DirectMessageCloseOptions,
     ): ResultAsync<void, UserOperationFailure | CancelledError | ConfigurationError>
     /**
      * Remove a group recipient as owner, or remove the bot itself.
-     * This does not request deletion of that user's messages.
+     * Pass options.silent true to suppress the leave system message, and options.deleteMessages true to also request
+     * deletion of messages authored by the caller when leaving and clear cached messages for the channel.
      * If the last recipient leaves, Fluxer deletes the group.
      * Enabled cache invalidation normally stays scoped to this conversation.
      * A cache-wide conflict check can also prevent older in-flight results from being stored
@@ -153,6 +167,6 @@ export interface DirectMessages<M extends MessageCore = Message> {
     removeRecipient(
         id: string,
         userId: string,
-        options?: RequestOptions,
+        options?: DirectMessageCloseOptions,
     ): ResultAsync<void, UserOperationFailure | CancelledError | ConfigurationError>
 }

@@ -31,6 +31,7 @@ import { retentionAge } from "./retention-age.js"
 import { decodeGuildChannels } from "./channel-decode.js"
 import { identifier, record } from "./decode/primitives.js"
 import { decodeSnapshotThreads, threadParentTypes } from "./thread-events.js"
+import type { DecodedGuildSnapshot } from "./subscription-events.js"
 import {
     bigIntJsonByteLength,
     BoundedExpiryStore,
@@ -742,10 +743,11 @@ export class ChannelCache {
     }
 
     /**
-     * Apply a raw guild lifecycle body. GUILD_CREATE replaces the guild's channels and threads, decoding its threads one
-     * at a time, and the field paths of the threads it left out as malformed are returned for the caller to log
+     * Apply a raw guild lifecycle body. GUILD_CREATE and available GUILD_SYNC replace the guild's channels and threads,
+     * reusing pre-decoded collections when supplied or decoding threads one at a time, and return skipped thread field
+     * paths for the caller to log
      */
-    guildEvent(event: string, value: unknown): readonly string[] {
+    guildEvent(event: string, value: unknown, decoded?: DecodedGuildSnapshot): readonly string[] {
         if (this.#closed) return []
         if (!record(value) || !identifier(value.id)) {
             this.gap()
@@ -753,19 +755,21 @@ export class ChannelCache {
         }
         let skipped: readonly string[] = []
         // Removal or lost guild visibility invalidates observations but does not establish physical deletion
-        if (event === "GUILD_DELETE") this.#evict({ guildId: value.id })
-        else if (event === "GUILD_CREATE") {
+        if (event === "GUILD_DELETE" || (event === "GUILD_SYNC" && value.unavailable === true))
+            this.#evict({ guildId: value.id })
+        else if (event === "GUILD_CREATE" || event === "GUILD_SYNC") {
             // The snapshot lists every channel and active thread the bot can view, so it replaces this guild's channels
             // and threads. An unavailable guild or a malformed channel list leaves no channels
             this.#evict({ guildId: value.id })
-            const channels = decodeGuildChannels(value.channels, value.id)
+            const channels = decoded ? decoded.collections.channels : decodeGuildChannels(value.channels, value.id)
             if (channels !== undefined) {
                 for (const channel of channels) this.#observe(channel)
             }
-            const snapshot = decodeSnapshotThreads(value, value.id)
-            for (const thread of snapshot.threads) this.#observe(thread)
+            const threadSnapshot = decoded ? undefined : decodeSnapshotThreads(value, value.id)
+            const threads = decoded ? (decoded.collections.threads ?? []) : threadSnapshot!.threads
+            skipped = decoded ? decoded.skippedThreads : threadSnapshot!.skipped
+            for (const thread of threads) this.#observe(thread)
             if (channels !== undefined) this.#markGuildComplete(value.id, channels)
-            skipped = snapshot.skipped
         }
         return skipped
     }

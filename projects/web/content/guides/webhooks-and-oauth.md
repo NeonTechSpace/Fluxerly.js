@@ -39,7 +39,7 @@ export async function sendToWebhookUrl(url: string, content: string) {
 }
 ```
 
-The `send` method takes a plain string for a text-only message, or an object with other fields such as `embeds`, and `editMessage` accepts the same forms to change a sent message. The send returns a [Result](/docs/glossary/#result) that holds the message Fluxer created on success
+The `send` method takes a plain string for a text-only message, or an object with other fields such as `embeds` or `tts`, and `editMessage` accepts the same forms to change a sent message. By default `send` passes `wait=true` and returns a [Result](/docs/glossary/#result) holding the created `Message`. Pass `{ wait: false }` when the caller does not need the created message back so Fluxer answers HTTP 204 and the Result resolves with `void`
 
 Mentions in webhook messages do not notify anyone unless `allowedMentions` allows them. The `await using` declaration shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
 
@@ -59,7 +59,7 @@ A send, reply or forward can supply `nonce` for best-effort duplicate suppressio
 
 A forward copies its source message, so it carries no new text, embeds, uploads or stickers. As in Fluxer, it may still carry null, empty or blank `content`, empty `embeds`, `attachments` and `stickerIds` lists, and null `stickerIds`, which the SDK sends as given. Other text, an embed, an upload or a sticker fails with reason `input` before any request
 
-Webhook messages do not accept `tts`, and a send with it fails with reason `input` before any request. A rejected webhook token also logs one `rest.rejected` Warn record, even when the application handles the Result. The client prints Info and above to the console, and its `logging` option takes the same settings as a bot client's [logging](/docs/logging/)
+Webhook sends, replies and forum posts accept `tts: true`, while webhook forwards reject `tts` with reason `input` before any request because forwards copy their source message. A rejected webhook token also logs one `rest.rejected` Warn record, even when the application handles the Result. The client prints Info and above to the console, and its `logging` option takes the same settings as a bot client's [logging](/docs/logging/)
 
 Shutdown releases the SDK's copy of the credentials and ends its active requests. It does not delete the webhook on Fluxer, and the application must still protect its stored credentials
 
@@ -132,7 +132,7 @@ Every step runs on the application server, which holds the client secret. The Ef
 | Get a new token pair before the access token expires | [`refresh`](/docs/api/js-ts/oauth/#oauthclient-refresh) |
 | End a user's tokens for the application | [`revoke`](/docs/api/js-ts/oauth/#oauthclient-revoke) |
 | Read who the user is (identity summary) | [`fetchIdentity`](/docs/api/js-ts/oauth/#oauthclient-fetchidentity) |
-| Read the full public user object (`GET /users/@me`) | [`fetchUser`](/docs/api/js-ts/oauth/#oauthclient-fetchuser) |
+| Read the delegated user's account (`GET /users/@me`, as `OAuthUser` / `SelfUser`) | [`fetchUser`](/docs/api/js-ts/oauth/#oauthclient-fetchuser) |
 | Check what a stored access token allows, without the client secret | [`fetchAuthorization`](/docs/api/js-ts/oauth/#oauthclient-fetchauthorization) |
 | List the user's communities | [`fetchGuilds`](/docs/api/js-ts/oauth/#oauthclient-fetchguilds) |
 | Read one community (`GET /guilds/{guild_id}`) | [`fetchGuild`](/docs/api/js-ts/oauth/#oauthclient-fetchguild) |
@@ -224,7 +224,7 @@ Revoking a token revokes every access and refresh token for that user and applic
 
 ### Reading with a user token
 
-The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
+The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`, returning `OAuthUser` / `SelfUser` with private fields supplied for the token's granted scopes), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` (returning `UserConnection[]`, aliased as `OAuthConnection`, with `ConnectionTypes` and `ConnectionVisibilityFlags`) into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
 
 ```ts
 import type { OAuthClient } from "@neontechspace/fluxerly"

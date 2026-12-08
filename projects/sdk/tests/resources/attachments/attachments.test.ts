@@ -2456,7 +2456,8 @@ test.each(modes)(
         for (const badUrl of [
             "https://api.community.example/root/v1/channels/20/messages",
             "https://api.community.example/v1/channels/20/attachments/40/fixture.bin",
-            "https://api.community.example/root/v1/channels/20/attachments/40/a/b",
+            "https://api.community.example/root/v1/channels/20/attachments/40/a/../b",
+            "https://api.community.example/root/v1/channels/20/attachments/40/a//b",
             "https://api.community.example/root/v1/channels/20/attachments/40/..",
             "https://api.community.example/root/v1/channels/20/attachments/40/%2e%2e",
             "https://api.community.example/root/v1/channels/20/attachments/40/a%2fb",
@@ -4403,3 +4404,131 @@ test("AttachmentDownloadSource caps logical deadline timers at maximumTimerMs an
     expect([...bytes]).toEqual([new Uint8Array([1])])
     expect(timeoutDelays.every((delay) => delay <= maximumTimerMs)).toBe(true)
 })
+
+test.each(modes)(
+    "%s downloads multi-segment API filenames and applies transform params only after refreshOnExpiry",
+    async (mode) => {
+        const refreshPayloads: unknown[] = []
+        const downloadUrls: string[] = []
+        const nestedUrl = "https://api.community.example/root/v1/channels/20/attachments/40/nested/path/file.png"
+        const expiredMediaUrl = "https://media.community.example/attachments/20/40/original.png?ex=1&hm=old"
+        const refreshedMediaUrl = "https://media.community.example/attachments/20/40/original.png?ex=9&hm=fresh"
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+                if (url === "https://community.example/.well-known/fluxer")
+                    return Response.json({
+                        api_code_version: 7,
+                        endpoints: {
+                            api_public: "https://api.community.example/root",
+                            gateway: "wss://gateway.community.example/socket",
+                            media: "https://media.community.example",
+                            static_cdn: "https://static.community.example",
+                            webapp: "https://app.community.example",
+                            invite: "https://join.community.example",
+                        },
+                        features: { presigned_attachment_uploads: false, proxy_attachments_through_api: true },
+                    })
+                if (url.endsWith("/attachments/refresh-urls")) {
+                    refreshPayloads.push(JSON.parse(String(init?.body)))
+                    return Response.json({
+                        refreshed_urls: [{ original: expiredMediaUrl, refreshed: refreshedMediaUrl }],
+                    })
+                }
+                downloadUrls.push(url)
+                return new Response(new Uint8Array([1, 2, 3]))
+            }),
+        )
+
+        const scope = Scope.makeUnsafe()
+        const config = {
+            token: "fixture-only-not-a-credential",
+            instance: { url: "https://community.example" },
+        }
+        const defaultClient = mode === "default" ? createClient(config) : undefined
+        const nativeClient =
+            mode === "native" ? await Effect.runPromise(createNative(config).pipe(Scope.provide(scope))) : undefined
+        onTestFinished(async () => {
+            if (defaultClient) (await defaultClient.shutdown())._unsafeUnwrap()
+            await Effect.runPromise(Scope.close(scope, Exit.void))
+        })
+
+        const download = (target: Attachment, options: Record<string, unknown>) =>
+            defaultClient
+                ? settle(defaultClient.attachments.download(target, options as never))
+                : settle(nativeClient!.attachments.download(target, options as never))
+
+        const makeAttachment = (url: string, expired = false): Attachment => ({
+            id: "40",
+            filename: "file.png",
+            size: 3,
+            flags: 0,
+            url,
+            proxyUrl: url,
+            expired,
+        })
+
+        // Multi-segment API filename with all seven transform query params
+        const bytes = await download(makeAttachment(nestedUrl), {
+            maxBytes: 10,
+            width: 320,
+            height: 240,
+            format: "avif",
+            quality: "high",
+            animated: true,
+            download: true,
+            effort: 4,
+        })
+        expect(bytes).toEqual(new Uint8Array([1, 2, 3]))
+        const firstUrl = new URL(downloadUrls[0]!)
+        expect(firstUrl.pathname).toBe("/root/v1/channels/20/attachments/40/nested/path/file.png")
+        expect(Object.fromEntries(firstUrl.searchParams)).toEqual({
+            width: "320",
+            height: "240",
+            format: "avif",
+            quality: "high",
+            animated: "true",
+            download: "true",
+            effort: "4",
+        })
+
+        // refreshOnExpiry passes ONLY the raw attachment.url (without transform params) to refresh-urls,
+        // and appends validated transform query params only onto the refreshed URL right before the GET
+        const refreshedBytes = await download(makeAttachment(expiredMediaUrl, true), {
+            maxBytes: 10,
+            refreshOnExpiry: true,
+            width: 640,
+            quality: "lossless",
+            format: "webp",
+        })
+        expect(refreshedBytes).toEqual(new Uint8Array([1, 2, 3]))
+        expect(refreshPayloads).toEqual([{ attachment_urls: [expiredMediaUrl] }])
+        const secondUrl = new URL(downloadUrls[1]!)
+        expect(Object.fromEntries(secondUrl.searchParams)).toEqual({
+            ex: "9",
+            hm: "fresh",
+            width: "640",
+            quality: "lossless",
+            format: "webp",
+        })
+
+        // Invalid transform params fail locally before any fetch
+        const beforeInvalid = downloadUrls.length
+        for (const badOptions of [
+            { maxBytes: 10, width: 0 },
+            { maxBytes: 10, height: 8193 },
+            { maxBytes: 10, format: "bmp" },
+            { maxBytes: 10, quality: "medium" },
+            { maxBytes: 10, animated: "yes" },
+            { maxBytes: 10, download: 1 },
+            { maxBytes: 10, effort: 10 },
+        ]) {
+            await expect(download(makeAttachment(nestedUrl), badOptions)).rejects.toMatchObject({
+                _tag: "AttachmentDownloadError",
+                reason: "input",
+            })
+        }
+        expect(downloadUrls).toHaveLength(beforeInvalid)
+    },
+)

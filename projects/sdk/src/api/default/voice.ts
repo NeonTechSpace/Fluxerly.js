@@ -1,18 +1,18 @@
 import type { ResultAsync } from "neverthrow"
 import type { OperationOptions } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { VoiceState } from "#sdk/events"
+import type { GuildVoiceState, VoiceState } from "#sdk/events"
 import type { GuildOperationFailure, MemberReference } from "#sdk/guilds"
 import type { SelfVoiceStateUpdate, UserVoiceStateUpdate } from "#sdk/stages"
 import type { RtcRegion, VoiceFailure, VoiceJoinInput, VoiceServerUpdate, VoiceStateUpdateInput } from "#sdk/voice"
-import type { RequestOptions, VoiceJoinWaitOptions } from "./options.js"
+import type { RequestOptions, VoiceDisconnectAllOptions, VoiceJoinWaitOptions } from "./options.js"
 
 /**
- * Send typed gateway voice signaling commands on the shard that owns a community, correlate voice grants and refusals,
- * and inspect READY voice regions or the opt-in voice-state cache.
- * This namespace handles joining, leaving and updating voice state, paired with typed `voiceServerUpdate` grants,
- * `voiceSignal` peer relays, `voiceStateUpdate` observations and opcode 12 `gatewayError` refusals while keeping
- * `gateway.ignoredEvents: "auto"` active
+ * Send typed gateway voice signaling commands on the shard that owns a community or on shard 0 for private calls,
+ * correlate voice grants and refusals, and inspect READY voice regions or the opt-in voice-state cache.
+ * This namespace handles joining, leaving, disconnecting and updating voice state, paired with typed
+ * `voiceServerUpdate` grants, `voiceSignal` peer relays, `voiceStateUpdate` observations and opcode 12 `gatewayError`
+ * refusals while keeping `gateway.ignoredEvents: "auto"` active
  *
  * Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a
  * temporary media layer. Bots needing audio today can pass the typed `VoiceServerUpdate` grant straight to their own
@@ -20,10 +20,10 @@ import type { RequestOptions, VoiceJoinWaitOptions } from "./options.js"
  * Voice-state caching is opt-in through `cache.voiceStates`. When disabled, cache lookup methods return `undefined` or
  * an empty list without making network requests
  *
- * Commands share the owning shard's outbound gateway pacing (at most 500 paced commands per rolling 60 seconds per
- * session, with up to 500 waiting submissions per shard). Completion of `join`, `leave` and `updateState` means the
- * opcode 4 frame was handed to the shard's connection, not that Fluxer admitted the bot to the channel. Use
- * `joinAndWait` to await the matching `VoiceServerUpdate` grant or `VOICE_*` / `STAGE_*` refusal.
+ * Commands share the target shard's outbound gateway pacing (at most 500 paced commands per rolling 60 seconds per
+ * session, with up to 500 waiting submissions per shard). Completion of `join`, `leave`, `leaveCall`, `disconnectAll`
+ * and `updateState` means the opcode 4 frame was handed to the shard's connection, not that Fluxer admitted the bot to
+ * the channel. Use `joinAndWait` to await the matching `VoiceServerUpdate` grant or `VOICE_*` / `STAGE_*` refusal.
  * Use `fetchSelfState`, `fetchUserState`, `updateSelfState` and `updateUserState` for REST voice-state reads and
  * stage speaker or hand-raise updates
  *
@@ -31,22 +31,25 @@ import type { RequestOptions, VoiceJoinWaitOptions } from "./options.js"
  */
 export interface Voice {
     /**
-     * Request joining a community voice channel by sending an opcode 4 Voice State Update on the community's owning
-     * shard.
+     * Request joining a community voice channel or private call by sending an opcode 4 Voice State Update on the
+     * community's owning shard, or on shard 0 when `guildId` is `null`.
      * Subscribe to `voiceServerUpdate`, `voiceStateUpdate` and `gatewayError` before calling so the voice grant,
      * voice state or refusal cannot be missed. Automatic `gateway.ignoredEvents: "auto"` keeps `VOICE_SERVER_UPDATE`,
      * so post-connect `waitFor("voiceServerUpdate")` works without a pre-connect listener, while `voiceStateUpdate` and
      * `voiceSignal` handlers should still be registered before connecting.
-     * The `guildId` and `channelId` fields must be positive canonical decimal IDs no greater than 9223372036854775807.
-     * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
+     * Community joins require `guildId` and `channelId` as positive canonical decimal IDs no greater than
+     * 9223372036854775807. Private-call joins pass `guildId: null` and a positive canonical decimal `channelId`.
+     * Omitted `selfMute` and `selfDeaf` default to false, while `selfVideo`, `selfStream`, `isMobile`,
+     * `viewerStreamKeys`, paired `latitude` / `longitude` and `p2p` are sent only when supplied.
      * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an enabled cache) and opens no media connection.
-     * Completion means the frame was handed to the owning shard's connection, not that Fluxer admitted the join: A
+     * Completion means the frame was handed to the target shard's connection, not that Fluxer admitted the join: A
      * refused join arrives as an opcode 12 `gatewayError` event with codes such as `VOICE_PERMISSION_DENIED` or
      * `VOICE_CHANNEL_FULL`.
-     * Fails with `VoiceError` reason `input` for invalid arguments or unknown keys, `notOwned` when the community
-     * routes to a shard this client does not run, `notReady` when the owning shard is not Connected or disconnects
-     * before sending, and `busy` when 500 paced commands are already waiting on that shard. Fails with
-     * `ClientClosedError` when the client is closing or closed. None of those failures send a frame to Fluxer
+     * Fails with `VoiceError` reason `input` for invalid arguments, unpaired coordinates or unknown keys, `notOwned`
+     * when the target shard (including shard 0 for private calls) is not run by this client, `notReady` when the
+     * target shard is not Connected or disconnects before sending, and `busy` when 500 paced commands are already
+     * waiting on that shard. Fails with `ClientClosedError` when the client is closing or closed. None of those
+     * failures send a frame to Fluxer
      *
      * @remarks
      * Cancellation through `options.signal` withdraws a command still waiting for the pacing budget and returns
@@ -101,7 +104,8 @@ export interface Voice {
     ): ResultAsync<void, VoiceFailure | CancelledError | ConfigurationError>
 
     /**
-     * Join a community voice channel and wait for Fluxer's matching `VoiceServerUpdate` connection grant.
+     * Join a community voice channel or private call (`guildId: null`, routed on shard 0) and wait for Fluxer's
+     * matching `VoiceServerUpdate` connection grant.
      * Concurrent `joinAndWait` calls on the same shard are serialized so uncorrelated opcode 12 refusals never fail
      * another join, and waiting in the shard queue counts toward `options.timeoutMs`.
      * Receiving `VOICE_JOIN_QUEUED` releases the shard queue permit immediately so a stage retry after `retryAfterMs`
@@ -116,9 +120,9 @@ export interface Voice {
      * Automatic `gateway.ignoredEvents: "auto"` keeps `VOICE_SERVER_UPDATE` and `VOICE_JOIN_QUEUED`, so this call
      * works without pre-registering a voice listener.
      * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy` before sending.
-     * Fails with `refused` (with `gatewayErrorCode`) on a `VOICE_*` or `STAGE_*` opcode 12 refusal on the owning shard
+     * Fails with `refused` (with `gatewayErrorCode`) on a `VOICE_*` or `STAGE_*` opcode 12 refusal on the target shard
      * after sending, `timeout` when `options.timeoutMs` (default 15,000 ms) expires while queued or waiting for a
-     * response, or `connectionLost` when the owning shard leaves Connected after sending. An opcode 12 refusal arriving
+     * response, or `connectionLost` when the target shard leaves Connected after sending. An opcode 12 refusal arriving
      * while an earlier timed-out or cancelled join on the same shard is still unresolved is deferred until a matching
      * grant, `VOICE_JOIN_QUEUED` or another refusal resolves the active join, and is reported as `refused` if
      * `options.timeoutMs` expires with no further reply.
@@ -139,7 +143,9 @@ export interface Voice {
      * Request leaving voice in a community by sending an opcode 4 Voice State Update with `channel_id: null`,
      * `self_mute: false` and `self_deaf: false` on the community's owning shard.
      * Sending without a `connectionId` disconnects every voice connection the current session holds in that community.
-     * Use `updateState` with `channelId: null` and a specific `connectionId` to disconnect only one connection.
+     * Use `updateState` with `channelId: null` and a specific `connectionId` to disconnect only one connection,
+     * `leaveCall` to disconnect one private call connection, or `disconnectAll` to disconnect every voice connection on
+     * a shard.
      * The `guildId` argument must be a positive canonical decimal ID no greater than 9223372036854775807.
      * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an enabled cache) and closes no media connection.
      * Completion means the frame was handed to the owning shard's connection, not that Fluxer finished disconnecting.
@@ -165,14 +171,54 @@ export interface Voice {
     ): ResultAsync<void, VoiceFailure | CancelledError | ConfigurationError>
 
     /**
-     * Send an opcode 4 Voice State Update on the community's owning shard to join, move, toggle self flags or
-     * disconnect.
+     * Request leaving one private call connection by sending an opcode 4 Voice State Update with `guild_id: null`,
+     * `channel_id: null`, `connection_id`, `self_mute: false` and `self_deaf: false` on shard 0.
+     * The `connectionId` argument must be a non-empty well-formed Unicode string of at most 64 code points.
+     * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an
+     * enabled cache) and closes no media connection.
+     * Completion means the frame was handed to shard 0's connection, not that Fluxer finished disconnecting.
+     * Fails with `VoiceError` reason `input`, `notOwned` (when this client does not run shard 0), `notReady` or `busy`,
+     * or `ClientClosedError` when the client is closing or closed. None of those failures send a frame to Fluxer
+     *
+     * @remarks
+     * Cancellation through `options.signal` withdraws a command still waiting for the pacing budget and returns
+     * `CancelledError`, releasing its queue capacity at once. A malformed signal returns `ConfigurationError` before
+     * anything is queued. Unexpected failures reject with `SdkDefect`
+     */
+    leaveCall(
+        connectionId: string,
+        options?: OperationOptions,
+    ): ResultAsync<void, VoiceFailure | CancelledError | ConfigurationError>
+
+    /**
+     * Request disconnecting every voice connection held on one shard or across every ready local shard by sending
+     * opcode 4 with `guild_id: null`, `channel_id: null`, `self_mute: false` and `self_deaf: false`.
+     * Pass `options.shardId` to target one specific local shard, or omit it to send the disconnect command on every
+     * currently Connected local shard (failing with `notReady` when no local shard is Connected).
+     * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE dispatches
+     * update an enabled cache) and closes no media connections.
+     * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when the client
+     * is closing or closed
+     *
+     * @remarks
+     * Cancellation through `options.signal` withdraws unsent commands waiting for the pacing budget and returns
+     * `CancelledError`. A malformed signal returns `ConfigurationError` before anything is queued. Unexpected failures
+     * reject with `SdkDefect`
+     */
+    disconnectAll(
+        options?: VoiceDisconnectAllOptions,
+    ): ResultAsync<void, VoiceFailure | CancelledError | ConfigurationError>
+
+    /**
+     * Send an opcode 4 Voice State Update on the community's owning shard, or on shard 0 when `guildId` is `null`, to
+     * join, move, toggle self flags, update viewed streams or disconnect.
      * Pass `channelId` as a positive canonical decimal ID to join or move, or `null` to disconnect.
      * Pass `connectionId` to target an existing voice connection rather than opening a new connection or disconnecting
-     * every session connection in the community.
-     * Omitted `selfMute` and `selfDeaf` default to false, and `selfVideo` and `selfStream` are sent only when supplied.
+     * every session connection in the community (or on shard 0 when `guildId` is `null`).
+     * Omitted `selfMute` and `selfDeaf` default to false, while `selfVideo`, `selfStream`, `isMobile`,
+     * `viewerStreamKeys`, paired `latitude` / `longitude` and `p2p` are sent only when supplied.
      * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an enabled cache) and manages no media connection.
-     * Completion means the frame was handed to the owning shard's connection, not that Fluxer applied the update: A
+     * Completion means the frame was handed to the target shard's connection, not that Fluxer applied the update: A
      * refusal arrives as an opcode 12 `gatewayError` event.
      * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when the client
      * is closing or closed. None of those failures send a frame to Fluxer
@@ -216,7 +262,8 @@ export interface Voice {
     getRegions(): readonly RtcRegion[]
 
     /**
-     * Look up one cached voice connection by community ID and connection ID, without a request.
+     * Look up one cached voice connection by community ID (or `null` for private calls) and connection ID, without a
+     * request.
      * Returns `undefined` when `cache.voiceStates` is disabled, the client is closed, or no unexpired entry is retained
      * for that pair.
      * One user can hold up to 100 simultaneous voice connections in a community, each identified by its own
@@ -226,7 +273,7 @@ export interface Voice {
      * @remarks
      * Returns the value synchronously and throws `VoiceError` with reason `input` for invalid IDs
      */
-    getState(guildId: string, connectionId: string): VoiceState | undefined
+    getState(guildId: string | null, connectionId: string): VoiceState | undefined
 
     /**
      * Look up every unexpired cached voice connection in one community, without a request.
@@ -237,10 +284,11 @@ export interface Voice {
      * @remarks
      * Returns the value synchronously and throws `VoiceError` with reason `input` for an invalid community ID
      */
-    getGuildStates(guildId: string): readonly VoiceState[]
+    getGuildStates(guildId: string): readonly GuildVoiceState[]
 
     /**
-     * Look up every unexpired cached voice connection currently in one voice or stage channel, without a request.
+     * Look up every unexpired cached voice connection currently in one community voice, stage or private-call channel,
+     * without a request. Pass `guildId` as `null` for a direct-message or group-DM call channel.
      * Returns an empty frozen list when `cache.voiceStates` is disabled, the client is closed, or no voice connections
      * are cached for that channel.
      * Invalid IDs fail locally as input errors
@@ -248,10 +296,11 @@ export interface Voice {
      * @remarks
      * Returns the value synchronously and throws `VoiceError` with reason `input` for invalid IDs
      */
-    getChannelStates(guildId: string, channelId: string): readonly VoiceState[]
+    getChannelStates(guildId: string | null, channelId: string): readonly VoiceState[]
 
     /**
-     * Look up every unexpired cached voice connection held by one user in one community, without a request.
+     * Look up every unexpired cached voice connection held by one user in one community, or across private calls when
+     * `guildId` is `null`, without a request.
      * Fluxer allows up to 100 simultaneous voice connections per user in a community, so this returns a frozen list.
      * Returns an empty frozen list when `cache.voiceStates` is disabled, the client is closed, or no voice connections
      * are cached for that user.
@@ -260,11 +309,11 @@ export interface Voice {
      * @remarks
      * Returns the value synchronously and throws `VoiceError` with reason `input` for invalid IDs
      */
-    getUserStates(guildId: string, userId: string): readonly VoiceState[]
+    getUserStates(guildId: string | null, userId: string): readonly VoiceState[]
 
     /**
      * Fetch the bot's own current voice state in a community over HTTP without requiring a gateway connection.
-     * Returns a frozen VoiceState snapshot.
+     * Returns a frozen GuildVoiceState snapshot.
      * Fails with `GuildOperationError` and `apiError.code` `unknownVoiceState` (HTTP 404) when the bot is not
      * connected to voice in that community, or `unknownResource` when the community does not exist or the bot is not a
      * member.
@@ -273,11 +322,11 @@ export interface Voice {
     fetchSelfState(
         guildId: string,
         options?: RequestOptions,
-    ): ResultAsync<VoiceState, GuildOperationFailure | CancelledError | ConfigurationError>
+    ): ResultAsync<GuildVoiceState, GuildOperationFailure | CancelledError | ConfigurationError>
 
     /**
      * Fetch another member's current voice state in a community over HTTP without requiring a gateway connection.
-     * Returns a frozen VoiceState snapshot.
+     * Returns a frozen GuildVoiceState snapshot.
      * Fails with `GuildOperationError` and `apiError.code` `unknownVoiceState` (HTTP 404) when the member is not
      * connected to voice or is in a channel where the bot lacks ViewChannel or Connect.
      * Fluxer also limits lookups of other members to 10 per minute per community unless the bot has MuteMembers,
@@ -287,7 +336,7 @@ export interface Voice {
     fetchUserState(
         target: MemberReference,
         options?: RequestOptions,
-    ): ResultAsync<VoiceState, GuildOperationFailure | CancelledError | ConfigurationError>
+    ): ResultAsync<GuildVoiceState, GuildOperationFailure | CancelledError | ConfigurationError>
 
     /**
      * Update the bot's own stage voice state in a community over HTTP to raise or lower a hand, accept or decline an

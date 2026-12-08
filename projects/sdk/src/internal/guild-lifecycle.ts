@@ -3,7 +3,7 @@
  * Invariant: Requests are validated locally, and list summaries keep only decoded public fields.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import type { GuildListQuery, GuildListSummary } from "#sdk/guilds"
+import type { GuildLeaveOptions, GuildListQuery, GuildListSummary } from "#sdk/guilds"
 import { decodeGuild, type GuildRequest } from "./guilds.js"
 import { count, inputId, record } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
@@ -93,7 +93,10 @@ export function guildList(
     }
 }
 
-export function guildLeave(rawGuildId: string): GuildRequest<void> | InputValidationFailure {
+export function guildLeave(
+    rawGuildId: string,
+    options?: GuildLeaveOptions,
+): GuildRequest<void> | InputValidationFailure {
     const guildId = inputId(rawGuildId)
     if (guildId === undefined)
         return inputValidationFailure(
@@ -101,10 +104,19 @@ export function guildLeave(rawGuildId: string): GuildRequest<void> | InputValida
             "format",
             "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
+    if (options !== undefined && !record(options))
+        return inputValidationFailure("options", "type", "Guild leave options must be an object")
+    const deleteMessages = options?.deleteMessages
+    if (deleteMessages !== undefined && typeof deleteMessages !== "boolean")
+        return inputValidationFailure(
+            "options.deleteMessages",
+            "type",
+            "Guild leave deleteMessages option must be a boolean",
+        )
     return {
         guildId,
         bucket: "user:guilds:leave",
-        path: `/users/@me/guilds/${guildId}?delete_messages=false`,
+        path: `/users/@me/guilds/${guildId}?delete_messages=${deleteMessages === true ? "true" : "false"}`,
         method: "DELETE",
         status: 204,
         cache: { selection: { kind: "guilds", guildId }, mutation: true, wholeGuild: true },

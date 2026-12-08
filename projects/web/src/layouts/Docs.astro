@@ -308,12 +308,25 @@ const motes = moteAnchors.map((anchor, slot) => {
 
 // The published versions this site serves, from scripts/docs/build-public.mjs, each with npm's deprecation or removal
 // notice when applicable. A build of the working tree has none
-type DocsVersion = { label: string; version: string; base: string; deprecated?: string; removed?: string }
+type DocsVersion = {
+    label: string
+    version: string
+    base: string
+    deprecated?: string
+    removed?: string
+    aheadOfStable?: boolean
+    nightlyMatchesStable?: boolean
+}
 const docsVersions: DocsVersion[] = JSON.parse(process.env.DOCS_VERSIONS ?? "[]")
 const docsBase = import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"
 const olderVersions: DocsVersion[] = JSON.parse(process.env.DOCS_OLDER_VERSIONS ?? "[]")
 const allVersions = [...docsVersions, ...olderVersions]
 const currentVersion = allVersions.find((version) => version.base === docsBase)
+const stableVersion = docsVersions.find((version) => version.label === "Stable")
+const hasNewerNightly = docsVersions.some((version) => version.aheadOfStable && !version.deprecated && !version.removed)
+const showNewerNightlyInSummary = Boolean(currentVersion?.label === "Stable" && !currentVersion.deprecated && !currentVersion.removed && hasNewerNightly)
+const nightlyMatchesStable = Boolean(stableVersion?.nightlyMatchesStable)
+const hasVersionMenu = allVersions.length > 1 || nightlyMatchesStable
 // The Fluxer commit this version's docs were checked against, from its own endpoint map
 const fluxerPin = fluxerPinOf(endpoints.source)
 
@@ -473,15 +486,21 @@ const graph =
                     </button>
                 </div>
                 {
-                    allVersions.length > 1 && (
+                    hasVersionMenu && (
                         <details class="version-menu" data-version-menu data-pagefind-ignore>
                             <summary>
                                 {/* The button's name is its visible words after this one, so speech input can say what it shows */}
                                 <span class="sr-only">Documentation Version:</span>
                                 {/* An older version's label is its number, so the button names it an older version and shows the number once, under that name */}
                                 <span class="version-label">{currentVersion?.label === currentVersion?.version ? "Older Version" : currentVersion?.label}</span>
+                                {currentVersion?.removed ? (
+                                    <span class="version-removed">Removed</span>
+                                ) : currentVersion?.deprecated ? (
+                                    <span class="version-deprecated">Deprecated</span>
+                                ) : showNewerNightlyInSummary ? (
+                                    <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer Nightly</span>
+                                ) : null}
                                 <span class="version-number" data-prerelease={currentVersion?.version?.includes("-") ? "" : undefined}>{currentVersion?.version}</span>
-                                {currentVersion?.removed ? <span class="version-removed">Removed</span> : currentVersion?.deprecated && <span class="version-deprecated">Deprecated</span>}
                                 <svg class="version-caret" viewBox="0 0 256 256" width="14" height="14" fill="currentColor" aria-hidden="true"
                                     ><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"
                                     ></path></svg
@@ -492,16 +511,35 @@ const graph =
                                     version.base === "/docs/" ? (
                                         <a href={version.base} data-docs-version={version.base} aria-current={version.base === docsBase ? "true" : undefined}>
                                             <span class="version-label">{version.label}</span>
+                                            {version.removed ? (
+                                                <span class="version-removed">Removed</span>
+                                            ) : version.deprecated ? (
+                                                <span class="version-deprecated">Deprecated</span>
+                                            ) : version.aheadOfStable ? (
+                                                <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer</span>
+                                            ) : null}
                                             <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
-                                            {version.removed ? <span class="version-removed">Removed</span> : version.deprecated && <span class="version-deprecated">Deprecated</span>}
                                         </a>
                                     ) : (
                                         <button type="button" data-docs-version={version.base} aria-current={version.base === docsBase ? "true" : undefined}>
                                             <span class="version-label">{version.label}</span>
+                                            {version.removed ? (
+                                                <span class="version-removed">Removed</span>
+                                            ) : version.deprecated ? (
+                                                <span class="version-deprecated">Deprecated</span>
+                                            ) : version.aheadOfStable ? (
+                                                <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer</span>
+                                            ) : null}
                                             <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
-                                            {version.removed ? <span class="version-removed">Removed</span> : version.deprecated && <span class="version-deprecated">Deprecated</span>}
                                         </button>
                                     ),
+                                )}
+                                {nightlyMatchesStable && stableVersion && (
+                                    <span class="version-disabled" aria-disabled="true">
+                                        <span class="version-label">Nightly</span>
+                                        <span class="version-matches-stable">Matches Stable</span>
+                                        <span class="version-disabled-note">Stable {stableVersion.version} includes the latest changes</span>
+                                    </span>
                                 )}
                                 {olderVersions.length > 0 && <p class="version-group">Older Versions</p>}
                                 {olderVersions.map((version) => (
@@ -515,11 +553,11 @@ const graph =
                     )
                 }
                 {
-                    allVersions.length === 1 && (
+                    !hasVersionMenu && allVersions.length === 1 && (
                         <p class="version-menu version-single" data-pagefind-ignore>
                             <span class="version-label">{currentVersion?.label}</span>
-                            <span class="version-number" data-prerelease={currentVersion?.version?.includes("-") ? "" : undefined}>{currentVersion?.version}</span>
                             {currentVersion?.removed ? <span class="version-removed">Removed</span> : currentVersion?.deprecated && <span class="version-deprecated">Deprecated</span>}
+                            <span class="version-number" data-prerelease={currentVersion?.version?.includes("-") ? "" : undefined}>{currentVersion?.version}</span>
                         </p>
                     )
                 }

@@ -30,6 +30,7 @@ import {
     type WebhookTokenEdit,
     type WebhookOperation,
     type WebhookMessageOperationOptions,
+    type WebhookSendOptions,
     type WebhookClientOptions,
     type WebhookClientUrlOptions,
     type WebhookCredentials,
@@ -82,6 +83,8 @@ export type WebhookRequest<A> = {
     auditReason?: string
     /** The operation's options may carry threadId, which the builder already folded into the path */
     threadOption?: true
+    /** The operation's options may carry wait, which the builder already folded into the path */
+    waitOption?: true
     decode: (value: unknown) => A | undefined
 }
 type WebhookValidationResult<A> = WebhookRequest<A> | InputValidationFailure
@@ -413,7 +416,7 @@ function decodeWebhookMessage(webhookId: string, expectedMessageId?: string) {
 }
 
 /** Build the base POST request for sending a webhook message. The thread ID, when given, must already be trimmed */
-function sendMessageRequest(rawId: string, threadId?: string): WebhookValidationResult<Message> {
+function sendMessageRequest(rawId: string, threadId?: string, wait = true): WebhookValidationResult<Message | void> {
     const id = inputId(rawId)
     if (id === undefined)
         return inputValidationFailure(
@@ -421,14 +424,15 @@ function sendMessageRequest(rawId: string, threadId?: string): WebhookValidation
             "format",
             "Webhook IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
-    // A send always waits for the message, so its query already has a first parameter
+    const waitQuery = `wait=${wait ? "true" : "false"}`
     return {
         majorId: id,
         tokenAuth: true,
+        waitOption: true,
         method: "POST",
-        path: threadId === undefined ? "?wait=true" : `?wait=true&thread_id=${threadId}`,
-        status: 200,
-        decode: decodeWebhookMessage(id),
+        path: threadId === undefined ? `?${waitQuery}` : `?${waitQuery}&thread_id=${threadId}`,
+        status: wait ? 200 : 204,
+        decode: wait ? decodeWebhookMessage(id) : () => undefined,
     }
 }
 
@@ -527,6 +531,7 @@ function encodeWebhookForward(
             nonce: message.nonce,
             flags: message.flags,
             allowedMentions: message.allowedMentions,
+            ...(message.tts === undefined ? {} : { tts: message.tts }),
         },
         "",
         undefined,
@@ -548,6 +553,7 @@ function encodeWebhookForward(
         json: JSON.stringify({
             ...body,
             ...(message.flags === undefined ? {} : { flags: payload.flags }),
+            ...(message.tts === undefined ? {} : { tts: payload.tts }),
             allowed_mentions: payload.allowed_mentions,
             ...forwardPayload,
             nonce: message.nonce === undefined ? forwardPayload.nonce : payload.nonce,
@@ -594,12 +600,28 @@ function encodeWebhookBody(
 }
 
 /** The fields of a webhook send that describe the message itself, encoded as a message send encodes them */
-const webhookMessageKeys = ["content", "nonce", "embeds", "attachments", "stickerIds", "allowedMentions", "flags"]
+const webhookMessageKeys = [
+    "content",
+    "nonce",
+    "embeds",
+    "attachments",
+    "stickerIds",
+    "allowedMentions",
+    "flags",
+    "tts",
+]
 
 export function webhookSend(
     id: string,
     value: WebhookMessageInput | MessageBuilder<true> | string,
-): WebhookValidationResult<Message> {
+    options?: WebhookSendOptions,
+): WebhookValidationResult<Message | void> {
+    if (options !== undefined && !record(options))
+        return inputValidationFailure("options", "type", "Webhook send options must be an object")
+    const waitOption = options?.wait
+    if (waitOption !== undefined && typeof waitOption !== "boolean")
+        return inputValidationFailure("options.wait", "type", "Webhook send wait option must be a boolean")
+    const wait = waitOption !== false
     const input = messageObject(value)
     if (!record(input))
         return inputValidationFailure("input", "type", "Webhook message input must be a string or an object")
@@ -628,7 +650,7 @@ export function webhookSend(
             "format",
             "Webhook threadId must be a decimal string, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
-    const base = sendMessageRequest(id, threadId)
+    const base = sendMessageRequest(id, threadId, wait)
     if (base instanceof InputValidationFailure) return base
     if (threadName !== undefined && !normalizedText(threadName, 1, 100))
         return inputValidationFailure(

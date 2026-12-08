@@ -1,5 +1,12 @@
 import type * as Effect from "effect/Effect"
-import type { InstanceBadgePage, InstanceBadgeQuery, InstanceResolveError, ResolvedInstance } from "#sdk/instance"
+import type {
+    ExperimentFetchOptions,
+    ExperimentFetchResult,
+    InstanceBadgePage,
+    InstanceBadgeQuery,
+    InstanceResolveError,
+    ResolvedInstance,
+} from "#sdk/instance"
 import type { RequestOptions } from "#sdk/client"
 import type { GuildOperationFailure } from "#sdk/guilds"
 
@@ -61,4 +68,11 @@ export interface Instance {
         query?: InstanceBadgeQuery,
         options?: RequestOptions,
     ): Effect.Effect<InstanceBadgePage, GuildOperationFailure>
+    /**
+     * Read this caller's active feature experiment assignments from /experiments, optionally sending If-None-Match
+     * with a previously returned etag so Fluxer may answer HTTP 304 Not Modified without a body.
+     * It uses the client's REST slots and queue limits, and read failures retry like other reads.
+     * Nothing is cached. Expected failures are GuildOperationError with operation instance.fetchExperiments, or ClientClosedError
+     */
+    fetchExperiments(options?: ExperimentFetchOptions): Effect.Effect<ExperimentFetchResult, GuildOperationFailure>
 }

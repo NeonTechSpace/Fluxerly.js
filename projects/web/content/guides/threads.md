@@ -28,7 +28,7 @@ export function describeChannel(channel: GuildChannel) {
 
 A thread shape flattens Fluxer's thread metadata into `archived`, `locked`, `autoArchiveMinutes`, `archiveTimestamp` and `createdAt`. Its `parentId` names the channel that holds the thread, never a category. A private thread also has `invitable`, and a forum or media post has `appliedTagIds`
 
-The `membership` field describes the bot's own membership when Fluxer reports it. Some reads leave it out, so its absence does not prove that the bot is not a member. The `memberCount` field is approximate and stops at 50
+The `membership` field describes the bot's own membership when Fluxer reports it. Some reads leave it out, so its absence does not prove that the bot is not a member. The `memberCount` field is approximate and stops at 50, and `memberIdsPreview` holds up to five previewed member IDs when Fluxer includes them
 
 ```ts
 import { isThreadChannel, ThreadAutoArchiveMinutes, type Client } from "@neontechspace/fluxerly"
@@ -137,9 +137,9 @@ In every list, a thread the bot joined has `membership` set
 
 ## Search threads
 
-The `threads.search` method finds threads of a text, announcement, forum or media channel by name, tags and archive state, and returns one page. In a forum or media channel, the page's `firstMessages` holds the posts' first messages that still exist. Searching needs `ReadMessageHistory`
+The `threads.search` method finds threads of a text, announcement, forum or media channel by name, tags, archive state and optional `slop` (0 through 100 token distance for phrase matching), and returns one page. In a forum or media channel, the page's `firstMessages` holds the posts' first messages that still exist. Searching needs `ReadMessageHistory`
 
-When a community has no thread search index yet, Fluxer starts building one and the result has `indexing` set to `true`, no threads and `retryAfterMs`, the wait Fluxer suggests. The SDK does not retry, so search again after that wait
+When a community has no thread search index yet, Fluxer starts building one and the result has `indexing` set to `true`, no threads, `documentsIndexed` for progress so far and `retryAfterMs`, the wait Fluxer suggests. The SDK does not retry, so search again after that wait
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -156,7 +156,7 @@ export async function findCrashReports(client: Client, forumId: string) {
 
 The bot joins and leaves a thread with `threads.join` and `threads.leave`. Adding a community member who can view the parent channel with `threads.addMember` needs `SendMessagesInThreads`, and removing one with `threads.removeMember` needs `ManageThreads`, unless the bot created the private thread. An archived thread accepts no membership changes
 
-The `threads.fetchMembers` method reads one page of members in user ID order, and `threads.iterateMembers` reads every page up to `maxItems`. With `withMember`, each `ThreadMember` also holds the user's community membership. Fluxer's thread member data does not name the community, so the SDK takes it from the cached thread, or reads the thread once when it is not cached
+The `threads.fetchMembers` method reads one page of members in user ID order, and `threads.iterateMembers` reads every page up to `maxItems`. With `withMember`, each `ThreadMember` also holds the user's community membership. Test `member.flags` with `ThreadMemberFlags` (`HasInteracted`, `AllMessages`, `OnlyMentions`, `NoMessages`). Fluxer's thread member data does not name the community, so the SDK takes it from the cached thread, or reads the thread once when it is not cached
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"

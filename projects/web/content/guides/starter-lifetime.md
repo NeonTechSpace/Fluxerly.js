@@ -28,7 +28,7 @@ By default `messageCreate` handlers run up to eight at a time and other events o
 
 ## Run code once the bot is connected
 
-There is no ready event, and `setup` runs before the bot connects. For work that needs a connection, watch the client's state from `setup`. This function posts one message the first time every shard is connected:
+There is no single all-shards ready event, and `setup` runs before the bot connects. Handle `shardReady` (or call `client.gateway.getReadyInfo()`) when a task needs per-shard READY metadata, or watch the client's state from `setup` when work should wait until every shard is connected. This function posts one message the first time every shard is connected:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"

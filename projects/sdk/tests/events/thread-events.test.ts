@@ -201,6 +201,7 @@ test.each(modes)("%s delivers each thread event as a frozen typed payload", asyn
                     joinedAt: joined.join_timestamp,
                     flags: 2,
                     member: expect.objectContaining({ guildId, userId: fixtures.ids.user }),
+                    presence: null,
                 },
             ],
             removedUserIds: ["99"],

@@ -12,6 +12,7 @@ import {
     ForumSortOrder,
     ThreadAutoArchiveMinutes,
     type ChannelCreate,
+    type ChannelDeleteOptions,
     type ChannelEdit,
     type ChannelFollowInput,
     type ChannelFollowerStats,
@@ -62,6 +63,8 @@ export interface ChannelRequest<A> {
     readonly read?: true
     /** A read POST that is safe to send again, so its transient failures retry as a GET's do */
     readonly retryRead?: true
+    /** Clears cached messages on dispatch and completion when the request deletes message history */
+    readonly invalidateMessages?: true
     readonly decode: (value: unknown) => A | undefined
     /** Decodes an HTTP 202 response, for a route that answers 202 instead of status while its result is not ready */
     readonly accepted?: (value: unknown) => A | undefined
@@ -337,6 +340,7 @@ function validateOptionalFields(
               "name",
               "topic",
               "url",
+              "parentId",
               "bitrate",
               "userLimit",
               "voiceConnectionLimit",
@@ -600,7 +604,7 @@ function channelBody(input: ChannelCreate | ChannelEdit, create: boolean): strin
         ...(input.name === undefined ? {} : { name: input.name }),
         ...(input.topic === undefined ? {} : { topic: input.topic }),
         ...(input.url === undefined ? {} : { url: input.url }),
-        ...(create && parentId !== undefined ? { parent_id: parentId } : {}),
+        ...(parentId !== undefined ? { parent_id: parentId } : {}),
         ...(input.bitrate === undefined ? {} : { bitrate: input.bitrate }),
         ...(input.userLimit === undefined ? {} : { user_limit: input.userLimit }),
         ...(input.voiceConnectionLimit === undefined ? {} : { voice_connection_limit: input.voiceConnectionLimit }),
@@ -901,7 +905,7 @@ export function forumTagDelete(
     return forumTagRequest(channelId, tagId, "DELETE")
 }
 
-export function channelDelete(rawChannelId: string): ChannelValidationResult<void> {
+export function channelDelete(rawChannelId: string, options?: ChannelDeleteOptions): ChannelValidationResult<void> {
     const channelId = inputId(rawChannelId)
     if (channelId === undefined)
         return inputValidationFailure(
@@ -909,13 +913,23 @@ export function channelDelete(rawChannelId: string): ChannelValidationResult<voi
             "format",
             "Channel IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
+    if (options !== undefined && !record(options))
+        return inputValidationFailure("options", "type", "Channel delete options must be an object")
+    const deleteMessages = options?.deleteMessages
+    if (deleteMessages !== undefined && typeof deleteMessages !== "boolean")
+        return inputValidationFailure(
+            "options.deleteMessages",
+            "type",
+            "Channel deleteMessages option must be a boolean",
+        )
     return {
         majorId: channelId,
         bucket: "channel:delete",
         audited: true,
-        path: `/channels/${channelId}`,
+        path: deleteMessages === true ? `/channels/${channelId}?delete_messages=true` : `/channels/${channelId}`,
         method: "DELETE",
         status: 204,
+        ...(deleteMessages === true ? { invalidateMessages: true as const } : {}),
         cache: { channelId, mutation: true, changesThreads: true },
         decode: () => undefined,
     }

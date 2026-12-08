@@ -695,7 +695,11 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         const decode = HTMLImageElement.prototype.decode
                         HTMLImageElement.prototype.decode = function () {
                             if (this.isConnected || !this.src.includes("/art/face/")) return decode.call(this)
-                            return decodeHeld.then(() => decode.call(this)).then(() => void window.decoded++)
+                            return decodeHeld
+                                .then(() => decode.call(this))
+                                .then(() => {
+                                    window.decoded++
+                                })
                         }
                     })
                     let letThrough = () => {}

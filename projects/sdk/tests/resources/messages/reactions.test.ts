@@ -1964,7 +1964,13 @@ test.each(modes)(
         mockRest(async () => Response.json(wire))
         const api = await setup(mode)
         const cached = await api.fetch()
-        const base = { message_id: "10", channel_id: "20", guild_id: "99", session_id: "private" }
+        const base = {
+            message_id: "10",
+            channel_id: "20",
+            guild_id: "99",
+            session_id: "session-1",
+            extra_wire: "private",
+        }
         const entries = [
             [
                 "MESSAGE_REACTION_ADD",
@@ -2000,6 +2006,7 @@ test.each(modes)(
         expect(batch).toEqual({
             ...target,
             guildId: "99",
+            sessionId: "session-1",
             reactions: [
                 { userId: "30", emoji: { name: "👍" } },
                 { userId: "31", emoji: { name: "party", id: "45" } },
@@ -2013,7 +2020,13 @@ test.each(modes)(
         }
         received.forEach(checkFrozen)
         expect(JSON.stringify(received)).not.toContain("private")
-        expect(received[1]).toEqual({ ...target, guildId: "99", userId: "31", emoji: { name: "party", id: "45" } })
+        expect(received[1]).toEqual({
+            ...target,
+            guildId: "99",
+            sessionId: "session-1",
+            userId: "31",
+            emoji: { name: "party", id: "45" },
+        })
         expect(await api.get()).toBe(cached)
     },
 )

@@ -32,8 +32,10 @@ import { readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
 import { createInstanceLinks } from "#sdk/helpers"
+import { parseOptionalDiscoveryFields } from "./instance-discovery.js"
 import type {
     InstanceDomainMigration,
+    InstanceEndpoints,
     InstanceLimitFilters,
     InstanceLimitRule,
     InstanceLimits,
@@ -103,7 +105,13 @@ interface ResolveTask {
 }
 
 function removeTrailingSlash(url: URL): string {
-    return url.href.endsWith("/") ? url.href.slice(0, -1) : url.href
+    if (!url.search && !url.hash) return url.href.endsWith("/") ? url.href.slice(0, -1) : url.href
+    if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
+        const trimmed = new URL(url.href)
+        trimmed.pathname = trimmed.pathname.slice(0, -1)
+        return trimmed.href
+    }
+    return url.href
 }
 
 function localUrl(value: unknown, allowInsecure: boolean): string | undefined {
@@ -164,7 +172,7 @@ function endpoint(value: unknown, protocol: "http" | "ws", allowInsecure: boolea
             (url.protocol !== secure && !(allowInsecure && url.protocol === insecure)) ||
             url.username ||
             url.password ||
-            url.search ||
+            (protocol === "http" && url.search) ||
             url.hash
         )
             return undefined
@@ -336,7 +344,31 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
         proxyAttachmentsThroughApi,
         allowInsecure,
     })
-    const endpoints = Object.freeze({ apiPublic, gateway, media, staticCdn, webapp, invite })
+    const optionalEndpoint = (raw: unknown) => endpoint(raw, "http", allowInsecure)
+    const api = optionalEndpoint(value.endpoints.api)
+    const apiClient = optionalEndpoint(value.endpoints.api_client)
+    const apiTransport = optionalEndpoint(value.endpoints.api_transport)
+    const uploadRelay = optionalEndpoint(value.endpoints.upload_relay)
+    const marketing = optionalEndpoint(value.endpoints.marketing)
+    const docs = optionalEndpoint(value.endpoints.docs)
+    const admin = optionalEndpoint(value.endpoints.admin)
+    const gift = optionalEndpoint(value.endpoints.gift)
+    const endpoints: InstanceEndpoints = Object.freeze({
+        apiPublic,
+        gateway,
+        media,
+        staticCdn,
+        webapp,
+        invite,
+        ...(api === undefined ? {} : { api }),
+        ...(apiClient === undefined ? {} : { apiClient }),
+        ...(apiTransport === undefined ? {} : { apiTransport }),
+        ...(uploadRelay === undefined ? {} : { uploadRelay }),
+        ...(marketing === undefined ? {} : { marketing }),
+        ...(docs === undefined ? {} : { docs }),
+        ...(admin === undefined ? {} : { admin }),
+        ...(gift === undefined ? {} : { gift }),
+    })
     return Object.freeze({
         context,
         value: Object.freeze({
@@ -350,6 +382,7 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
             links: createInstanceLinks(webapp),
             domainMigration: domainMigration(value.domain_migration),
             limits,
+            ...parseOptionalDiscoveryFields(value),
         }),
     })
 }
@@ -743,9 +776,17 @@ export class InstanceResolver {
     }
 }
 
-/** Add Fluxer's required protocol parameters to a validated advertised gateway base */
+/** Add Fluxer's required protocol parameters to a validated advertised gateway base while preserving custom query params */
 export function gatewayUrl(endpoint: string, compress?: "zstd-stream" | false): string {
     const url = new URL(endpoint)
-    url.search = compress === "zstd-stream" ? "?v=1&encoding=json&compress=zstd-stream&stream=1" : "?v=1&encoding=json"
+    url.searchParams.set("v", "1")
+    url.searchParams.set("encoding", "json")
+    if (compress === "zstd-stream") {
+        url.searchParams.set("compress", "zstd-stream")
+        url.searchParams.set("stream", "1")
+    } else {
+        url.searchParams.delete("compress")
+        url.searchParams.delete("stream")
+    }
     return url.href
 }

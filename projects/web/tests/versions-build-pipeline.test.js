@@ -16,6 +16,7 @@ import {
     planScreenGroups,
 } from "../scripts/checks/versions.mjs"
 import {
+    planPublicBuild,
     prepareDocsSrcDir,
     prepareIsolatedAstroRoot,
     publicBuildConcurrency,
@@ -23,6 +24,7 @@ import {
     runPublicPipeline,
     updatePublicRobots,
 } from "../scripts/docs/build-public.mjs"
+import { planDocsChannels } from "../scripts/versions.js"
 import playgroundRuntime from "../scripts/playground-runtime.mjs"
 
 function createFakePageEnv(initialViewport, cutAtWidth) {
@@ -1156,4 +1158,90 @@ test("prepareDocsSrcDir exposes only pages/docs and prepareIsolatedAstroRoot iso
         configSource,
         new RegExp(pathToFileURL(resolve(webDir, "astro.config.mjs")).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
     )
+})
+
+test("planDocsChannels and planPublicBuild handle Nightly ahead of Stable, Stable >= Nightly, deprecations and Nightly-only", () => {
+    // 1. Live Nightly strictly newer than Stable: both channels are served and Nightly carries aheadOfStable
+    {
+        const channels = planDocsChannels(["1000.0.0", "1000.1.0", "1000.2.0-nightly.20261105.1"])
+        assert.equal(channels.newest?.version, "1000.1.0")
+        assert.equal(channels.nightlyAhead, true)
+        assert.equal(channels.nightlyMatchesStable, false)
+        assert.deepEqual(
+            channels.servedChannels.map((target) => target.label),
+            ["Stable", "Nightly"],
+        )
+
+        const plan = planPublicBuild({
+            versions: ["1000.0.0", "1000.1.0", "1000.2.0-nightly.20261105.1"],
+            deprecated: { "1000.0.0": "Upgrade to 1000.1.0" },
+        })
+        assert.deepEqual(plan.shown, [
+            { label: "Stable", version: "1000.1.0", base: "/docs/" },
+            {
+                label: "Nightly",
+                version: "1000.2.0-nightly.20261105.1",
+                base: "/docs/nightly/",
+                aheadOfStable: true,
+            },
+        ])
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["nightly", "1000.0.0"],
+        )
+        assert.ok(!plan.redirects.some((line) => line.startsWith("/docs/nightly")))
+    }
+
+    // 2. Deprecated or removed newer Nightly still builds at /docs/nightly/ but does NOT advertise aheadOfStable
+    for (const status of [
+        { deprecated: { "1000.2.0-nightly.20261105.1": "Broken nightly" } },
+        { removed: { "1000.2.0-nightly.20261105.1": "Removed from npm" } },
+    ]) {
+        const plan = planPublicBuild({
+            versions: ["1000.1.0", "1000.2.0-nightly.20261105.1"],
+            ...status,
+        })
+        const nightlyEntry = plan.shown.find((entry) => entry.label === "Nightly")
+        assert.equal(nightlyEntry?.base, "/docs/nightly/")
+        assert.equal(nightlyEntry?.aheadOfStable, undefined)
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["nightly"],
+        )
+    }
+
+    // 3. Stable newer than or equal to Nightly: skip /docs/nightly/ build, redirect to /docs/, mark nightlyMatchesStable
+    for (const staleNightly of ["1000.1.0-nightly.20261101.1", "1000.0.0-nightly.20261101.1"]) {
+        const plan = planPublicBuild({
+            versions: ["1000.0.0", "1000.1.0", staleNightly],
+        })
+        assert.equal(plan.nightlyAhead, false)
+        assert.equal(plan.nightlyMatchesStable, true)
+        // DOCS_VERSIONS keeps only served bases so llms.txt never emits a stale /docs/nightly/llms.txt link
+        assert.deepEqual(plan.shown, [
+            { label: "Stable", version: "1000.1.0", base: "/docs/", nightlyMatchesStable: true },
+        ])
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["1000.0.0"],
+        )
+        assert.ok(plan.redirects.includes("/docs/nightly /docs/ 302"))
+        assert.ok(plan.redirects.includes("/docs/nightly/* /docs/:splat 302"))
+    }
+
+    // 4. Nightly-only (no Stable yet): Nightly owns /docs/ and is never disabled
+    {
+        const plan = planPublicBuild({ versions: ["1000.0.0-nightly.20261101.1"] })
+        assert.equal(plan.newest.label, "Nightly")
+        assert.equal(plan.nightlyAhead, false)
+        assert.equal(plan.nightlyMatchesStable, false)
+        assert.deepEqual(plan.shown, [
+            { label: "Nightly", version: "1000.0.0-nightly.20261101.1", base: "/docs/" },
+        ])
+        assert.deepEqual(plan.builds, [])
+        assert.equal(
+            plan.redirects.filter((line) => line === "/docs/nightly /docs/ 302").length,
+            1,
+        )
+    }
 })

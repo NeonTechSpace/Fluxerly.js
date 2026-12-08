@@ -15,7 +15,7 @@ import type {
     GuildMediaChannel,
 } from "#sdk/channels"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { RequestOptions, AuditedRequestOptions } from "./options.js"
+import type { RequestOptions, AuditedRequestOptions, ChannelDeleteOptions } from "./options.js"
 
 /**
  * Read, create and change community channels, with optional local cache lookup.
@@ -205,7 +205,7 @@ export interface Channels {
     /**
      * Change only the supplied channel settings and return the frozen server snapshot.
      * An empty input or unknown field fails locally.
-     * Use reorder to change a parent or position. Supply type to convert between Text and Announcement, alone or with other settings.
+     * Supply parentId to change the parent category, or use reorder for bulk moves and sibling positions. Supply type to convert between Text and Announcement, alone or with other settings.
      * Fluxer requires ManageChannels and rejects converting a text channel that receives follows with CHANNEL_HAS_FOLLOWED_CHANNELS.
      * A thread ID follows Fluxer's thread rules instead, where renaming or archiving another member's thread, changing its
      * slowmode or flags, or any change in a locked thread needs ManageThreads in the parent channel. Prefer threads.edit for threads.
@@ -234,6 +234,7 @@ export interface Channels {
     ): ResultAsync<GuildChannel, ChannelOperationFailure | CancelledError | ConfigurationError>
     /**
      * Delete a community channel, succeeding with no value after HTTP 204.
+     * Pass deleteMessages: true to also request deletion of the authenticated account's messages in the channel.
      * No gateway event is awaited and no prior channel existence is proven.
      * The SDK does not fetch the ID first.
      * Fluxer deletes the channel's invites, webhooks, attachments and messages, and detaches a category's children, before it deletes the channel itself.
@@ -242,7 +243,7 @@ export interface Channels {
      */
     delete(
         channelId: string,
-        options?: AuditedRequestOptions,
+        options?: ChannelDeleteOptions,
     ): ResultAsync<void, ChannelOperationFailure | CancelledError | ConfigurationError>
     /**
      * Submit community-channel moves, succeeding with no value after HTTP 204.

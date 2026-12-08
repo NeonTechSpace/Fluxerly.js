@@ -249,3 +249,37 @@ test("FLUXER_SOURCE_CACHE overrides the default and legacy cache path cleanly", 
     await fluxerSource(manifestFor(commitA, baseFiles), { cacheDir: legacyCacheDir, fetchFile, log: () => {} })
     assert.deepEqual(downloads, [])
 })
+
+test("Pruning preserves SHA-256 hashes from fluxer-contract-sources.json for the matching commit while evicting stale hashes", async (t) => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "fluxer-source-contracts-"))
+    t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+    const fetchFile = async (_repository: string, _commit: string, path: string) => Buffer.from(baseFiles[path]!)
+
+    const contractBytes = "export const APIErrorCodes = { UNKNOWN: 'UNKNOWN' }"
+    const contractHash = sha(contractBytes)
+    const staleHash = sha("stale old-commit contract file")
+    const shaDir = join(cacheDir, "sha256")
+    mkdirSync(shaDir, { recursive: true })
+    writeFileSync(join(shaDir, contractHash), contractBytes)
+    writeFileSync(join(shaDir, staleHash), "stale old-commit contract file")
+
+    const sourcesPath = join(cacheDir, "fluxer-contract-sources.json")
+    writeFileSync(
+        sourcesPath,
+        JSON.stringify({
+            repository: "fluxerapp/fluxer",
+            commit: commitA,
+            openapi: { path: "fluxer_api/src/api/openapi/openapi.json", sha256: sha(baseFiles["fluxer_api/src/api/openapi/openapi.json"]!) },
+            files: [{ key: "apiErrorCodes", path: "packages/constants/src/ApiErrorCodes.ts", sha256: contractHash }],
+        }),
+    )
+
+    // Matching commit keeps the contract SHA-256 file intact while pruning unrelated stale hashes
+    await fluxerSource(manifestFor(commitA, baseFiles), { cacheDir, fetchFile, log: () => {}, contractSourcesPath: sourcesPath })
+    assert.equal(existsSync(join(shaDir, contractHash)), true, "Pinned contract file must survive web generate pruning")
+    assert.equal(existsSync(join(shaDir, staleHash)), false, "Unreferenced stale hash must still be pruned")
+
+    // Moving to a different commit prunes the previous commit's contract file cleanly
+    await fluxerSource(manifestFor(commitB, baseFiles), { cacheDir, fetchFile, log: () => {}, contractSourcesPath: sourcesPath })
+    assert.equal(existsSync(join(shaDir, contractHash)), false, "Old-commit contract hash must be pruned after a pin bump")
+})

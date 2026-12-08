@@ -42,8 +42,10 @@ function normalizeDocumentation(documentation) {
         .trim()
 }
 
-function assertPairedDocumentation(label, defaultApi, native) {
+function assertPairedDocumentation(label, defaultApi, native, defaultOnly = []) {
+    const allowedDefaultOnly = new Set(defaultOnly)
     for (const member of names(defaultApi)) {
+        if (allowedDefaultOnly.has(member)) continue
         const qualified = `${label}.${member}`
         assert.ok(
             (defaultApi.get(member)?.documentation ?? "") === (native.get(member)?.documentation ?? ""),
@@ -274,6 +276,12 @@ export function assertTestingClientContract({
         assert.ok(defaultMembers, `Default testing ${name} surface is missing`)
         assert.ok(nativeMembers, `Native testing ${name} surface is missing`)
         assertSameNames(`testing ${name}`, defaultMembers, nativeMembers, defaultOnlyTestingMembers[name] ?? [])
+        assertPairedDocumentation(
+            `testing ${name}`,
+            defaultMembers,
+            nativeMembers,
+            defaultOnlyTestingMembers[name] ?? [],
+        )
         for (const member of names(defaultMembers))
             assert.ok(
                 defaultMembers.get(member)?.documented,
@@ -521,6 +529,13 @@ function assertGuardSelfTest() {
     assert.doesNotThrow(() =>
         assertTestingClientContract({ defaultTesting, nativeTesting, defaultTestingRuntime, nativeTestingRuntime }),
     )
+    nativeTesting.get("TestRoute").set("next", { documented: true, documentation: "Changed" })
+    assert.throws(
+        () =>
+            assertTestingClientContract({ defaultTesting, nativeTesting, defaultTestingRuntime, nativeTestingRuntime }),
+        /testing TestRoute\.next documentation differs/,
+    )
+    nativeTesting.get("TestRoute").set("next", { documented: true })
     nativeTesting.get("TestRoute").set("extra", { documented: true })
     assert.throws(
         () =>

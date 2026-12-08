@@ -231,6 +231,8 @@ export interface ThreadSearchQuery {
     readonly maxId?: string
     /** Include only thread IDs greater than this decimal ID */
     readonly minId?: string
+    /** Maximum token distance for phrase matching, an integer from 0 through 100 */
+    readonly slop?: number
 }
 
 /** Successful search response while Fluxer still builds the community's search index. Fluxer answers HTTP 202, starts
@@ -242,6 +244,8 @@ export interface ThreadSearchQuery {
 export interface ThreadSearchIndexingPage {
     /** True distinguishes this response from a ThreadSearchResultsPage */
     readonly indexing: true
+    /** Number of documents Fluxer has indexed so far */
+    readonly documentsIndexed: number
     /**
      * Suggested wait in milliseconds before searching again. The SDK does not retry by itself. Absent when Fluxer
      * suggests no wait

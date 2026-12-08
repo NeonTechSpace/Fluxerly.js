@@ -21,17 +21,22 @@ import {
     documentsHash,
     download,
     eventChanges,
+    fluxerPinPath,
     gatewayChanges,
     limitComment,
     openapiChanges,
     rateLimitBuckets,
+    regeneratePinnedArtifacts,
+    renderFluxerPin,
     renderReport,
     endpointDocsConfig,
     endpointDocsDirectory,
     keepingCopies,
     runUpstream,
     validateManifest,
+    watchedPathAreas,
 } from "../upstream.js"
+import { watchedPaths } from "../upstream/manifest.js"
 
 const pinned = "a".repeat(40)
 const current = "b".repeat(40)
@@ -1941,4 +1946,192 @@ test("keepingCopies handles concurrent downloads of the same Git object ID witho
     )
     for (const bytes of results) assert.deepEqual(bytes, payload)
     assert.deepEqual(readdirSync(folder), [sha], "Only the finalized object copy remains with no stray partial files")
+})
+
+test("runUpstream --update syncs fluxer-pin.ts in lockstep, prints the diff summary and supports --json and --manifest-only", async (t) => {
+    const { manifest, source } = upstream({
+        [pinned]: document,
+        [current]: changedDocument,
+    })
+    const files = workspace(t, manifest)
+    const fluxerPinFile = join(files.manifestFile, "..", "fluxer-pin.ts")
+    const updated = await runUpstream(["--update", current, "--manifest-only"], {
+        ...files,
+        fluxerPinFile,
+        source,
+    })
+    assert.match(updated.report, new RegExp(`^Pinned fluxerapp/fluxer at ${current}`))
+    assert.match(updated.report, /## Upstream Fluxer drift/)
+    assert.match(updated.report, /READY/)
+    assert.equal(readFileSync(fluxerPinFile, "utf8"), renderFluxerPin(manifest.repository, current))
+    assert.equal(updated.options.manifestOnly, true)
+
+    // Verify rendered fluxer-pin.ts matches the real committed file format
+    const realManifest = JSON.parse(readFileSync(new URL("../upstream/manifest.json", import.meta.url), "utf8"))
+    assert.equal(readFileSync(fluxerPinPath, "utf8"), renderFluxerPin(realManifest.repository, realManifest.commit))
+
+    // --update --json returns valid structured JSON containing the diff result
+    const nextCommit = "c".repeat(40)
+    const nextDoc = {
+        ...changedDocument,
+        [`${limits}/Channel.ts`]: bucket("channel:read::guild_id"),
+    }
+    const second = upstream({
+        [pinned]: document,
+        [current]: changedDocument,
+        [nextCommit]: nextDoc,
+    })
+    const jsonRun = await runUpstream(["--update", nextCommit, "--manifest-only", "--json"], {
+        ...files,
+        fluxerPinFile,
+        source: second.source,
+    })
+    const parsed = JSON.parse(jsonRun.report)
+    assert.equal(parsed.mode, "update")
+    assert.equal(parsed.previousCommit, current)
+    assert.equal(parsed.commit, nextCommit)
+    assert.equal(parsed.manifestOnly, true)
+    assert.equal(parsed.result.drift, true)
+    assert.deepEqual(parsed.result.buckets, {
+        added: ["channel:read::guild_id"],
+        removed: ["channel:read::channel_id"],
+    })
+    assert.equal(readFileSync(fluxerPinFile, "utf8"), renderFluxerPin(manifest.repository, nextCommit))
+})
+
+test("Drift checks support --commits bot-area grouping, --full untruncated diffs and --json output", async (t) => {
+    // Every watched path belongs to an explicit bot-impact review area
+    const mappedPaths = new Set(watchedPathAreas.flatMap(({ paths }) => paths))
+    for (const path of watchedPaths) assert.ok(mappedPaths.has(path), `Watched path ${path} must belong to a bot area`)
+
+    // Construct an OpenAPI diff with >30 added endpoints and a schema with >6 changed properties so truncation is tested
+    const addedPaths = Object.fromEntries(
+        Array.from({ length: 35 }, (_, index) => [
+            `/items/extra-${String(index).padStart(2, "0")}`,
+            { get: returns("Item", bot) },
+        ]),
+    )
+    const manyProps = (type) => Object.fromEntries("abcdefghij".split("").map((name) => [name, { type }]))
+    const beforeDoc = {
+        ...document,
+        "openapi.json": openapi(
+            { "/users/@me": { get: returns("Item", bot) } },
+            { Item: { type: "object", properties: manyProps("string") } },
+        ),
+    }
+    const afterDoc = {
+        ...document,
+        "openapi.json": openapi(
+            { "/users/@me": { get: returns("Item", bot) }, ...addedPaths },
+            { Item: { type: "object", properties: manyProps("integer") } },
+        ),
+    }
+    const { manifest, source } = upstream({
+        [pinned]: beforeDoc,
+        [current]: afterDoc,
+    })
+    const history = [
+        commit("b", "Gateway opcode update", "fluxer_gateway/src/fluxer_gateway/session/ready.gleam"),
+        commit("d", "API endpoint addition", "fluxer_api/src/api/user.ts"),
+        commit("e", "Schema limit tweak", "packages/schema/src/message.ts"),
+        commit("a", "Baseline"),
+    ]
+    const files = workspace(t, manifest)
+
+    // Default report truncates >30 added endpoints and >6 schema property changes
+    const capped = await runUpstream([], { ...files, source })
+    assert.match(capped.report, /and 5 more/)
+    assert.match(capped.report, /plus 4 more/)
+
+    // --full --commits prints every endpoint, every property detail, and commits grouped by bot area
+    const fullCommits = await runUpstream(["--commits", "--full"], {
+        ...files,
+        source: withHistory(source, history),
+    })
+    assert.doesNotMatch(fullCommits.report, /and \d+ more/)
+    assert.doesNotMatch(fullCommits.report, /plus \d+ more/)
+    assert.match(fullCommits.report, /GET \/items\/extra-34/)
+    assert.match(fullCommits.report, /properties\.j\.type/)
+    assert.match(fullCommits.report, /### REST API & HTTP docs \(1\)/)
+    assert.match(fullCommits.report, /### Gateway \(1\)/)
+    assert.match(fullCommits.report, /### Schemas, constants, limits & errors \(1\)/)
+
+    // --json --commits emits valid machine-readable JSON with commits and commitsByArea
+    const jsonCheck = await runUpstream(["--commits", "--json"], {
+        ...files,
+        source: withHistory(source, history),
+    })
+    const parsed = JSON.parse(jsonCheck.report)
+    assert.equal(parsed.mode, "check")
+    assert.equal(parsed.result.drift, true)
+    assert.equal(parsed.result.openapi.endpoints.application.added.length, 35)
+    assert.equal(parsed.commits.length, 3)
+    assert.deepEqual(
+        parsed.commitsByArea.map(({ area }) => area),
+        ["REST API & HTTP docs", "Gateway", "Schemas, constants, limits & errors"],
+    )
+
+    // Rejects invalid flag combinations before reading upstream
+    for (const badArgs of [
+        ["--manifest-only"],
+        ["--update", current, "--commits"],
+        ["--commits", "--commits"],
+        ["--full", "--full"],
+        ["--json", "--json"],
+    ])
+        await assert.rejects(runUpstream(badArgs, { ...files, source }))
+})
+
+test("regeneratePinnedArtifacts syncs Fluxer contract sources before regenerating REST and gateway artifacts", async () => {
+    const order = []
+    const fetched = []
+    const source = {
+        resolveCommit: async () => current,
+        fetchFile: async (repository, commit, path) => {
+            fetched.push(`${repository}@${commit.slice(0, 6)}:${path}`)
+            return Buffer.from("ok")
+        },
+        listDirectory: async () => [],
+    }
+    const result = await regeneratePinnedArtifacts({
+        source,
+        quiet: true,
+        copiesFolder: "/tmp/fluxerly-cache",
+        manifestPath: "/tmp/manifest.json",
+        sourcesPath: "/tmp/sources.json",
+        syncContractSources: async ({ cacheDir, fetchFile, manifestPath, sourcesPath }) => {
+            order.push("contractSources")
+            assert.equal(cacheDir, "/tmp/fluxerly-cache")
+            assert.equal(manifestPath, "/tmp/manifest.json")
+            assert.equal(sourcesPath, "/tmp/sources.json")
+            assert.ok(fetchFile)
+            const bytes = await fetchFile("fluxerapp/fluxer", current, "packages/constants/src/ApiErrorCodes.ts")
+            assert.equal(bytes.toString("utf8"), "ok")
+            return { commit: current, fileCount: 22, downloaded: ["packages/constants/src/ApiErrorCodes.ts"] }
+        },
+        writeRestRoutes: async () => {
+            order.push("restRoutes")
+            return { routes: 149 }
+        },
+        writeExamples: async ({ copiesFolder, source: passedSource }) => {
+            order.push("openapiExamples")
+            assert.equal(copiesFolder, "/tmp/fluxerly-cache")
+            assert.equal(passedSource, source)
+            return { examples: 10, bytes: 100 }
+        },
+        writeGatewayDocs: async ({ copiesFolder, source: passedSource }) => {
+            order.push("gatewayDocs")
+            assert.equal(copiesFolder, "/tmp/fluxerly-cache")
+            assert.equal(passedSource, source)
+            return { events: 40, objects: 12 }
+        },
+        writeGatewayTypes: async () => {
+            order.push("gatewayTypes")
+            return { files: ["src/internal/protocol/gateway-events.ts"] }
+        },
+    })
+    assert.deepEqual(order, ["contractSources", "restRoutes", "openapiExamples", "gatewayDocs", "gatewayTypes"])
+    assert.deepEqual(fetched, [`fluxerapp/fluxer@${current.slice(0, 6)}:packages/constants/src/ApiErrorCodes.ts`])
+    assert.equal(result.contractSources.fileCount, 22)
+    assert.equal(result.restRoutes.routes, 149)
 })

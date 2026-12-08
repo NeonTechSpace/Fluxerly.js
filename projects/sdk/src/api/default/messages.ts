@@ -36,6 +36,7 @@ import type {
     AuditedRequestOptions,
     MessageCleanupOptions,
     OwnMessageDeletionOptions,
+    ReactionRequestOptions,
     ChannelConfirmOptions,
     ChannelPaginateOptions,
 } from "./options.js"
@@ -406,7 +407,7 @@ export interface Messages<M extends MessageCore = Message> {
         message: MessageReference,
         emoji: ReactionEmojiInput,
         userId: string,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): ResultAsync<void, MessageOperationFailure | CancelledError | ConfigurationError>
     /**
      * Remove all users' reactions for one emoji on the message.
@@ -522,7 +523,7 @@ export interface Messages<M extends MessageCore = Message> {
     addReaction(
         message: MessageReference,
         emoji: ReactionEmojiInput,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): ResultAsync<void, MessageOperationFailure | CancelledError | ConfigurationError>
     /**
      * Remove only the bot's own reaction for the selected emoji.
@@ -534,7 +535,7 @@ export interface Messages<M extends MessageCore = Message> {
     removeReaction(
         message: MessageReference,
         emoji: ReactionEmojiInput,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): ResultAsync<void, MessageOperationFailure | CancelledError | ConfigurationError>
     /**
      * Collect a bounded set of future messageCreate events from one channel.

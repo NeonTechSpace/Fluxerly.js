@@ -49,7 +49,7 @@ const eventDispatchMap = {
     guildMemberUpdate: ["GUILD_MEMBER_UPDATE"],
     guildMemberRemove: ["GUILD_MEMBER_REMOVE"],
     presenceUpdate: ["PRESENCE_UPDATE"],
-    voiceStateSnapshot: ["GUILD_CREATE"],
+    voiceStateSnapshot: ["GUILD_CREATE", "GUILD_SYNC"],
     voiceStateUpdate: ["VOICE_STATE_UPDATE"],
     voiceServerUpdate: ["VOICE_SERVER_UPDATE"],
     voiceSignal: ["VOICE_SIGNAL"],
@@ -81,6 +81,12 @@ const eventDispatchMap = {
     callCreate: ["CALL_CREATE"],
     callUpdate: ["CALL_UPDATE"],
     callDelete: ["CALL_DELETE"],
+    guildMemberListUpdate: ["GUILD_MEMBER_LIST_UPDATE"],
+    threadMemberListUpdate: ["THREAD_MEMBER_LIST_UPDATE"],
+    stageAudienceListUpdate: ["STAGE_AUDIENCE_LIST_UPDATE"],
+    guildSync: ["GUILD_SYNC"],
+    shardReady: ["READY"],
+    rateLimited: ["RATE_LIMITED"],
 } as const satisfies Readonly<Record<string, readonly string[]>>
 
 /** Event names with a mapping, for the completeness check against the public event names */
@@ -89,18 +95,27 @@ export type MappedEvent = keyof typeof eventDispatchMap
 export const eventDispatchTypes: Readonly<Record<string, readonly string[]>> = Object.freeze(eventDispatchMap)
 
 /**
- * Dispatch types SDK-owned state and post-connect signaling need whatever the application registers.
- * GUILD_CREATE replays presence member selections for guilds that become available, GUILD_DELETE clears every
- * cache category for a removed or unavailable guild, VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to the
- * session that explicitly sends opcode 4, and FORUM_UNREADS is sent only in answer to opcode 28, so keeping them costs
+ * Dispatch types SDK-owned state and post-connect signaling or solicited requests need whatever the application
+ * registers.
+ * READY and RATE_LIMITED are protected session-control and rate-limit notices, GUILD_CREATE replays presence member
+ * selections for guilds that become available, GUILD_DELETE clears every cache category for a removed or unavailable
+ * guild, VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to the session that explicitly sends opcode 4,
+ * FORUM_UNREADS is sent only in answer to opcode 28, and GUILD_MEMBER_LIST_UPDATE, THREAD_MEMBER_LIST_UPDATE,
+ * STAGE_AUDIENCE_LIST_UPDATE and GUILD_SYNC are sent only in answer to opcode 14 Lazy Request, so keeping them costs
  * no idle traffic and allows post-connect waits and typed requests under ignoredEvents: "auto"
  */
 const alwaysNeeded: readonly string[] = [
+    "READY",
+    "RATE_LIMITED",
     "GUILD_CREATE",
     "GUILD_DELETE",
     "VOICE_SERVER_UPDATE",
     "VOICE_JOIN_QUEUED",
     "FORUM_UNREADS",
+    "GUILD_MEMBER_LIST_UPDATE",
+    "THREAD_MEMBER_LIST_UPDATE",
+    "STAGE_AUDIENCE_LIST_UPDATE",
+    "GUILD_SYNC",
 ]
 const alwaysNeededSet: ReadonlySet<string> = new Set(alwaysNeeded)
 
@@ -187,7 +202,7 @@ const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> =
     ],
     emojis: ["GUILD_EMOJIS_UPDATE"],
     stickers: ["GUILD_STICKERS_UPDATE"],
-    voiceStates: ["VOICE_STATE_UPDATE", "STAGE_VOICE_STATES_SYNC"],
+    voiceStates: ["VOICE_STATE_UPDATE", "STAGE_VOICE_STATES_SYNC", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE"],
 })
 
 /**

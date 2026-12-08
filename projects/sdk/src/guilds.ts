@@ -8,7 +8,7 @@ import { freezeInputValidationDetail, type InputValidationDetail } from "./input
 /** Identity and settings of a Fluxer guild, the community that owns channels, members and roles.
  * Reads and gateway events return frozen copies that do not update as the community changes.
  * Optional settings may be missing. A missing value is not necessarily the default used when creating a community.
- * Fluxer's image sizes are not kept. Check disabledOperations against GuildDisabledOperations to see which operations
+ * Check disabledOperations against GuildDisabledOperations to see which operations
  * Fluxer has temporarily turned off for the community. A disabled operation usually fails with reason rejected and
  * apiError.code featureTemporarilyDisabled, while some, such as typing, succeed without any effect
  *
@@ -29,10 +29,22 @@ export interface Guild {
     readonly icon?: string | null
     /** Banner asset hash, not an image URL. Null means no banner, omission means unavailable */
     readonly banner?: string | null
+    /** Banner image width in pixels, with null meaning unavailable or no banner */
+    readonly bannerWidth?: number | null
+    /** Banner image height in pixels, with null meaning unavailable or no banner */
+    readonly bannerHeight?: number | null
     /** Background asset hash for invites. Null means no splash, omission means unavailable */
     readonly splash?: string | null
+    /** Invite splash image width in pixels, with null meaning unavailable or no splash */
+    readonly splashWidth?: number | null
+    /** Invite splash image height in pixels, with null meaning unavailable or no splash */
+    readonly splashHeight?: number | null
     /** Background asset hash for embedded invites. Null means no splash, omission means unavailable */
     readonly embedSplash?: string | null
+    /** Embedded invite splash image width in pixels, with null meaning unavailable or no embed splash */
+    readonly embedSplashWidth?: number | null
+    /** Embedded invite splash image height in pixels, with null meaning unavailable or no embed splash */
+    readonly embedSplashHeight?: number | null
     /** Invite splash-card alignment, omission means unavailable */
     readonly splashCardAlignment?: GuildSplashCardAlignment
     /** System-message channel ID. Null disables it, omission means unavailable */
@@ -388,6 +400,147 @@ export const GuildFeatureToggles: Readonly<{
  */
 export type GuildFeatureToggle = (typeof GuildFeatureToggles)[keyof typeof GuildFeatureToggles]
 
+/** All known community feature flags that can appear in Guild.features.
+ * Only the subset in GuildFeatureToggles can be toggled through GuildEdit.featureToggles
+ *
+ * @category Guilds and members
+ */
+export const GuildFeatures: Readonly<{
+    /** Community can upload an animated icon */
+    AnimatedIcon: "ANIMATED_ICON"
+    /** Community can upload an animated banner */
+    AnimatedBanner: "ANIMATED_BANNER"
+    /** Community voice channels support up to 128 kilobits per second audio bitrate */
+    AudioBitrate128Kbps: "AUDIO_BITRATE_128_KBPS"
+    /** Community voice channels support up to 256 kilobits per second audio bitrate */
+    AudioBitrate256Kbps: "AUDIO_BITRATE_256_KBPS"
+    /** Community voice channels support up to 384 kilobits per second audio bitrate */
+    AudioBitrate384Kbps: "AUDIO_BITRATE_384_KBPS"
+    /** Community can set a custom banner */
+    Banner: "BANNER"
+    /** Deprecated flag disabling custom emoji cloning from this community */
+    CloneEmojiDisabled: "CLONE_EMOJI_DISABLED"
+    /** Community allows cloning its custom emoji into other communities */
+    CloneEmojiEnabled: "CLONE_EMOJI_ENABLED"
+    /** Deprecated flag disabling custom sticker cloning from this community */
+    CloneStickerDisabled: "CLONE_STICKER_DISABLED"
+    /** Community allows cloning its custom stickers into other communities */
+    CloneStickerEnabled: "CLONE_STICKER_ENABLED"
+    /** Community displays its banner detached below the header */
+    DetachedBanner: "DETACHED_BANNER"
+    /** Community can set an invite splash image */
+    InviteSplash: "INVITE_SPLASH"
+    /** Community invitations are temporarily disabled */
+    InvitesDisabled: "INVITES_DISABLED"
+    /** Fluxer detected an active raid in this community */
+    RaidDetected: "RAID_DETECTED"
+    /** Community allows flexible text-channel names */
+    TextChannelFlexibleNames: "TEXT_CHANNEL_FLEXIBLE_NAMES"
+    /** Community hides the owner crown indicator */
+    HideOwnerCrown: "HIDE_OWNER_CROWN"
+    /** Community has an increased custom emoji limit */
+    MoreEmoji: "MORE_EMOJI"
+    /** Community has an increased custom sticker limit */
+    MoreStickers: "MORE_STICKERS"
+    /** Community has no custom emoji count limit */
+    UnlimitedEmoji: "UNLIMITED_EMOJI"
+    /** Community has no custom sticker count limit */
+    UnlimitedStickers: "UNLIMITED_STICKERS"
+    /** Community permits queued CDN purging when deleting expressions */
+    ExpressionPurgeAllowed: "EXPRESSION_PURGE_ALLOWED"
+    /** Community can set a custom vanity invite URL */
+    VanityUrl: "VANITY_URL"
+    /** Community is listed in discovery */
+    Discoverable: "DISCOVERABLE"
+    /** Community is partnered with Fluxer */
+    Partnered: "PARTNERED"
+    /** Community is verified by Fluxer */
+    Verified: "VERIFIED"
+    /** Community has access to VIP voice regions */
+    VipVoice: "VIP_VOICE"
+    /** Community supports end-to-end encrypted voice */
+    VoiceE2ee: "VOICE_E2EE"
+    /** Community is temporarily unavailable to everyone */
+    UnavailableForEveryone: "UNAVAILABLE_FOR_EVERYONE"
+    /** Community is temporarily unavailable to everyone except staff */
+    UnavailableForEveryoneButStaff: "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF"
+    /** Community is hidden while unavailable */
+    UnavailableHidden: "UNAVAILABLE_HIDDEN"
+    /** Community holds the Visionary feature */
+    Visionary: "VISIONARY"
+    /** Community bypasses the default large-community threshold */
+    LargeGuildOverride: "LARGE_GUILD_OVERRIDE"
+    /** Community is marked as a very large community */
+    VeryLargeGuild: "VERY_LARGE_GUILD"
+    /** Community cannot create or convert announcement channels */
+    AnnouncementChannelsDisabled: "ANNOUNCEMENT_CHANNELS_DISABLED"
+    /** Community allows visiting without joining */
+    VisitsEnabled: "VISITS_ENABLED"
+    /** Community disables direct messages between non-friend members */
+    MemberDmsDisabled: "MEMBER_DMS_DISABLED"
+    /** Community expects planned join waves */
+    PlannedJoinWaves: "PLANNED_JOIN_WAVES"
+    /** Community has stage channels enabled */
+    StageChannels: "STAGE_CHANNELS"
+    /** Community has stage channels disabled */
+    StageChannelsDisabled: "STAGE_CHANNELS_DISABLED"
+}> = Object.freeze({
+    AnimatedIcon: "ANIMATED_ICON",
+    AnimatedBanner: "ANIMATED_BANNER",
+    AudioBitrate128Kbps: "AUDIO_BITRATE_128_KBPS",
+    AudioBitrate256Kbps: "AUDIO_BITRATE_256_KBPS",
+    AudioBitrate384Kbps: "AUDIO_BITRATE_384_KBPS",
+    Banner: "BANNER",
+    CloneEmojiDisabled: "CLONE_EMOJI_DISABLED",
+    CloneEmojiEnabled: "CLONE_EMOJI_ENABLED",
+    CloneStickerDisabled: "CLONE_STICKER_DISABLED",
+    CloneStickerEnabled: "CLONE_STICKER_ENABLED",
+    DetachedBanner: "DETACHED_BANNER",
+    InviteSplash: "INVITE_SPLASH",
+    InvitesDisabled: "INVITES_DISABLED",
+    RaidDetected: "RAID_DETECTED",
+    TextChannelFlexibleNames: "TEXT_CHANNEL_FLEXIBLE_NAMES",
+    HideOwnerCrown: "HIDE_OWNER_CROWN",
+    MoreEmoji: "MORE_EMOJI",
+    MoreStickers: "MORE_STICKERS",
+    UnlimitedEmoji: "UNLIMITED_EMOJI",
+    UnlimitedStickers: "UNLIMITED_STICKERS",
+    ExpressionPurgeAllowed: "EXPRESSION_PURGE_ALLOWED",
+    VanityUrl: "VANITY_URL",
+    Discoverable: "DISCOVERABLE",
+    Partnered: "PARTNERED",
+    Verified: "VERIFIED",
+    VipVoice: "VIP_VOICE",
+    VoiceE2ee: "VOICE_E2EE",
+    UnavailableForEveryone: "UNAVAILABLE_FOR_EVERYONE",
+    UnavailableForEveryoneButStaff: "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF",
+    UnavailableHidden: "UNAVAILABLE_HIDDEN",
+    Visionary: "VISIONARY",
+    LargeGuildOverride: "LARGE_GUILD_OVERRIDE",
+    VeryLargeGuild: "VERY_LARGE_GUILD",
+    AnnouncementChannelsDisabled: "ANNOUNCEMENT_CHANNELS_DISABLED",
+    VisitsEnabled: "VISITS_ENABLED",
+    MemberDmsDisabled: "MEMBER_DMS_DISABLED",
+    PlannedJoinWaves: "PLANNED_JOIN_WAVES",
+    StageChannels: "STAGE_CHANNELS",
+    StageChannelsDisabled: "STAGE_CHANNELS_DISABLED",
+})
+
+/** One known community feature flag from GuildFeatures
+ *
+ * @category Guilds and members
+ */
+export type GuildFeature = (typeof GuildFeatures)[keyof typeof GuildFeatures]
+
+/** Options for leaving a community with guilds.leave
+ *
+ * @category Options
+ */
+export interface GuildLeaveOptions extends RequestOptions {
+    /** Whether to also schedule deletion of the bot's authored messages in the community, default false */
+    readonly deleteMessages?: boolean
+}
+
 /** The community's current custom invitation code and shareable URL, or null fields when no custom code is set.
  * This is distinct from individually created channel invites. The SDK does not retain this frozen result or verify
  * that a later join can succeed
@@ -714,6 +867,43 @@ export interface MemberProfileEdit {
     readonly profileFlags?: number | null
     /** Per-community reply-mention preference, or null to clear the override */
     readonly mentionFlags?: MemberMentionPreference | null
+}
+
+/** Atomically change one or more moderator-controlled fields on a community member in a single PATCH request.
+ * Omitted properties remain unchanged. Supply at least one defined field, because an empty input or unknown key fails
+ * locally. Fluxer checks the specific permissions and hierarchy rules required for each included field
+ *
+ * @category Guilds and members
+ */
+export interface MemberEdit {
+    /** Community nickname, or null, empty or whitespace to clear it. Otherwise 1–32 UTF-16 code units after
+     * normalization. Fluxer names it nick
+     */
+    readonly nickname?: string | null
+    /** Complete replacement list of 0–250 distinct positive decimal role IDs, excluding the implicit everyone role.
+     * Fluxer names it roles
+     */
+    readonly roleIds?: readonly string[]
+    /** Whether the member is community-muted in voice. Fluxer names it mute */
+    readonly muted?: boolean
+    /** Whether the member is community-deafened in voice. Fluxer names it deaf */
+    readonly deafened?: boolean
+    /** Positive decimal voice-channel ID to move the member to, or null or empty string to disconnect.
+     * Fluxer names it channel_id
+     */
+    readonly channelId?: string | null
+    /** Observed voice connection ID (1–32 normalized UTF-16 code units), or null or empty string to target all active
+     * connections. Fluxer names it connection_id
+     */
+    readonly connectionId?: string | null
+    /** ISO 8601 timestamp with timezone until which the member is timed out, or null or empty string to clear an active
+     * timeout. Fluxer names it communication_disabled_until
+     */
+    readonly communicationDisabledUntil?: string | null
+    /** Optional audit metadata for a timeout change, 1–512 normalized UTF-16 code units, or null or empty string for
+     * none. Fluxer names it timeout_reason
+     */
+    readonly timeoutReason?: string | null
 }
 
 /** Select one REST page of community members, for example to inspect a bounded set or continue after a previous user ID.
@@ -1176,6 +1366,7 @@ export type GuildOperation =
     | `invites.${"fetch" | "create" | "fetchForChannel" | "fetchForGuild" | "delete"}`
     | `${"emojis" | "stickers"}.${"get" | "fetchAll" | "fetchMetadata" | "fetchSource" | "create" | "createMany" | "clone" | "edit" | "delete"}`
     | "instance.fetchBadges"
+    | "instance.fetchExperiments"
     | "guilds.get"
     | "guilds.edit"
     | "guilds.fetchVanityUrl"
@@ -1203,6 +1394,7 @@ export type GuildOperation =
     | "members.fetchSelf"
     | "members.fetchCanManage"
     | "members.fetchPage"
+    | "members.edit"
     | "members.editSelf"
     | "members.setNickname"
     | "members.move"

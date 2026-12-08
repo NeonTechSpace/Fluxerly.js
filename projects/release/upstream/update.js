@@ -2,22 +2,49 @@
 
 // CLI argument parsing, baseline selection, observation recording and pin updates
 import { appendFile, readFile, writeFile } from "node:fs/promises"
-import { pruneSha256Cache, writeVerifiedSha256 } from "../upstream-cache.js"
+import {
+    pruneSha256Cache,
+    readContractSourceHashes,
+    sha256Hex,
+    writePinHashes,
+    writeVerifiedSha256,
+} from "../upstream-cache.js"
 import { checkUpstream, watchedCommits } from "./check.js"
-import { atCommit, githubSource, keepingCopies, readEndpointDocs, remembering } from "./fetch.js"
-import { commitPattern, manifestPath, validateManifest } from "./manifest.js"
-import { limitComment, renderReport, sourceReport } from "./report.js"
+import {
+    atCommit,
+    githubSource,
+    keepingCopies,
+    readDirectory,
+    readEndpointDocs,
+    readGatewayDocs,
+    readPathFiles,
+    remembering,
+} from "./fetch.js"
+import { commitPattern, fluxerPinPath, manifestPath, validateManifest } from "./manifest.js"
+import { groupCommitsByArea, groupedSourceReport, limitComment, renderReport, sourceReport } from "./report.js"
 
 /**
  * @typedef {import("./manifest.js").Baseline} Baseline
  * @typedef {import("./manifest.js").Manifest} Manifest
  * @typedef {import("./manifest.js").Source} Source
  * @typedef {Awaited<ReturnType<typeof checkUpstream>>} CheckResult
+ * @typedef {{
+ *     update?: string,
+ *     baseline?: string,
+ *     record?: string,
+ *     comment?: string,
+ *     commits?: boolean,
+ *     full?: boolean,
+ *     json?: boolean,
+ *     manifestOnly?: boolean,
+ * }} UpstreamOptions
  */
 
-/** @param {string[]} args */
+const maxPersistedVoiceFiles = 50
+
+/** @param {string[]} args @returns {UpstreamOptions} */
 function parseArguments(args) {
-    /** @type {{ update?: string, baseline?: string, record?: string, comment?: string }} */
+    /** @type {UpstreamOptions} */
     const options = {}
     for (let index = 0; index < args.length; index++) {
         const arg = args[index]
@@ -28,19 +55,45 @@ function parseArguments(args) {
             options.update = commit
         } else if (
             (arg === "--baseline" || arg === "--record" || arg === "--comment") &&
-            options[arg.slice(2)] === undefined
+            options[/** @type {"baseline" | "record" | "comment"} */ (arg.slice(2))] === undefined
         ) {
             const path = args[++index]
             if (!path || path.startsWith("--")) throw new Error(`${arg} requires a file path`)
-            options[arg.slice(2)] = path
+            options[/** @type {"baseline" | "record" | "comment"} */ (arg.slice(2))] = path
+        } else if (arg === "--commits" && options.commits === undefined) {
+            options.commits = true
+        } else if (arg === "--full" && options.full === undefined) {
+            options.full = true
+        } else if (arg === "--json" && options.json === undefined) {
+            options.json = true
+        } else if (arg === "--manifest-only" && options.manifestOnly === undefined) {
+            options.manifestOnly = true
         } else
             throw new Error(
-                "Use --update <commit> or --baseline <file>, --record <file> and --comment <file>, with each argument at most once",
+                "Use --update <commit> [--manifest-only] [--full] [--json] or [--baseline <file>] [--record <file>] [--comment <file>] [--commits] [--full] [--json], with each argument at most once",
             )
     }
-    if (options.update && (options.baseline || options.record || options.comment))
-        throw new Error("Use --update separately from --baseline, --record and --comment")
+    if (options.update && (options.baseline || options.record || options.comment || options.commits))
+        throw new Error("Use --update separately from --baseline, --record, --comment and --commits")
+    if (options.manifestOnly && !options.update) throw new Error("--manifest-only requires --update <commit>")
     return options
+}
+
+/**
+ * Renders projects/sdk/src/internal/fluxer-pin.ts in lockstep with projects/release/upstream/manifest.json
+ * @param {string} repository
+ * @param {string} commit
+ */
+export function renderFluxerPin(repository, commit) {
+    return [
+        "/**",
+        " * Pinned Fluxer server repository and commit SHA targeted by this SDK release.",
+        " * Kept in sync with projects/release/upstream/manifest.json and tested by triage-command.test.ts",
+        " */",
+        `export const pinnedFluxerRepository = ${JSON.stringify(repository)} as const`,
+        `export const pinnedFluxerCommit = ${JSON.stringify(commit)} as const`,
+        "",
+    ].join("\n")
 }
 
 /**
@@ -180,10 +233,55 @@ function observation(manifest, result, pin) {
 }
 
 /**
- * Writes the updated repository pin with its endpoint docs hashes and seeds the shared SHA-256 cache
- * @param {{ manifest: Manifest, observed: Manifest, result: CheckResult, source: Source, manifestFile: string, copiesFolder?: string }} context
+ * Persists every fetched pin document into the shared SHA-256 cache store so offline generators and parity checks
+ * read directly from disk without repeating GitHub requests
+ * @param {{ manifest: Manifest, pin: Manifest, result: CheckResult, source: Source, copiesFolder: string }} context
  */
-async function writePinUpdate({ manifest, observed, result, source, manifestFile, copiesFolder }) {
+async function persistPinCache({ manifest, pin, result, source, copiesFolder }) {
+    /** @type {Record<string, string>} */
+    const persisted = {}
+    /**
+     * @param {string} path
+     * @param {string} [expectedSha]
+     */
+    const storeFile = async (path, expectedSha) => {
+        if (Object.hasOwn(persisted, path)) return
+        const bytes = await source.fetchFile(manifest.repository, result.commit, path)
+        const hash = expectedSha ?? sha256Hex(bytes)
+        await writeVerifiedSha256(copiesFolder, hash, bytes)
+        persisted[path] = hash
+    }
+
+    for (const file of [pin.files.openapi, ...(pin.endpointDocs ?? []), ...(pin.sourceFacts ?? [])]) {
+        await storeFile(file.path, file.sha256)
+    }
+    const gatewayDocuments = await readGatewayDocs(manifest, source, result.commit)
+    for (const document of gatewayDocuments) await storeFile(document.path)
+    const rateLimitDocuments = await readDirectory(manifest, source, result.commit, {
+        directory: manifest.rateLimits.path,
+        label: "rate-limit",
+        suffixes: [".ts"],
+    })
+    for (const document of rateLimitDocuments) await storeFile(document.path)
+    for (const entry of result.voice) {
+        if (!entry.found) continue
+        const ids = await readPathFiles(manifest, source, result.commit, entry.path)
+        const blobPaths = [...ids.entries()].filter(([, id]) => !id.includes(" ")).map(([path]) => path)
+        if (blobPaths.length > maxPersistedVoiceFiles) continue
+        for (const path of blobPaths) await storeFile(path)
+    }
+
+    await writePinHashes(copiesFolder, result.commit, persisted)
+    const keep = new Set(Object.values(persisted))
+    for (const hash of await readContractSourceHashes(result.commit)) keep.add(hash)
+    await pruneSha256Cache(copiesFolder, keep)
+}
+
+/**
+ * Writes the updated repository pin, keeps sdk/src/internal/fluxer-pin.ts in lockstep and seeds the shared SHA-256 cache
+ * @param {{ manifest: Manifest, observed: Manifest, result: CheckResult, source: Source, manifestFile: string, fluxerPinFile?: string, copiesFolder?: string }} context
+ */
+async function writePinUpdate({ manifest, observed, result, source, manifestFile, fluxerPinFile, copiesFolder }) {
     // Moving the pin also pins the docs files the website's endpoint map reads at that commit
     const { files, gatewayDocs, rateLimits, sourceFacts, sourceTrees, voice, folders, ...identity } = observed
     const endpointDocs = await readEndpointDocs(manifest, source, result.commit)
@@ -199,14 +297,126 @@ async function writePinUpdate({ manifest, observed, result, source, manifestFile
         ...(folders ? { folders } : {}),
     }
     await writeFile(manifestFile, JSON.stringify(pin, null, 4) + "\n")
-    if (copiesFolder) {
-        // Seed the shared SHA-256 cache from the already-fetched bytes, so follow-up generators download nothing again
-        const pinnedFiles = [pin.files.openapi, ...pin.endpointDocs]
-        for (const file of pinnedFiles) {
-            const bytes = await source.fetchFile(manifest.repository, result.commit, file.path)
-            await writeVerifiedSha256(copiesFolder, file.sha256, bytes)
-        }
-        await pruneSha256Cache(copiesFolder, new Set(pinnedFiles.map((file) => file.sha256)))
+    if (fluxerPinFile) await writeFile(fluxerPinFile, renderFluxerPin(pin.repository, pin.commit))
+    if (copiesFolder) await persistPinCache({ manifest, pin, result, source, copiesFolder })
+}
+
+/**
+ * Executes pin update mode, writing manifest.json, fluxer-pin.ts and the shared SHA-256 cache
+ * @param {{
+ *     manifest: Manifest,
+ *     baseline: Baseline,
+ *     observed: Manifest,
+ *     result: CheckResult,
+ *     source: Source,
+ *     manifestFile: string,
+ *     fluxerPinFile: string | undefined,
+ *     copiesFolder: string | undefined,
+ *     options: UpstreamOptions,
+ *     copies: (Source & { prune(): Promise<void> }) | undefined,
+ * }} context
+ */
+async function finishPinUpdate({
+    manifest,
+    baseline,
+    observed,
+    result,
+    source,
+    manifestFile,
+    fluxerPinFile,
+    copiesFolder,
+    options,
+    copies,
+}) {
+    await writePinUpdate({
+        manifest,
+        observed,
+        result,
+        source,
+        manifestFile,
+        fluxerPinFile,
+        copiesFolder,
+    })
+    await copies?.prune()
+    const summary = renderReport(result, baseline, undefined, { full: options.full })
+    const markdownReport = [`Pinned ${manifest.repository} at ${result.commit}`, "", summary].join("\n")
+    const payload = {
+        mode: "update",
+        repository: manifest.repository,
+        previousCommit: result.pinnedCommit,
+        commit: result.commit,
+        manifestFile,
+        ...(fluxerPinFile ? { fluxerPinFile } : {}),
+        manifestOnly: Boolean(options.manifestOnly),
+        result,
+    }
+    return {
+        report: options.json ? JSON.stringify(payload, null, 2) : markdownReport,
+        result,
+        baseline,
+        json: payload,
+        options,
+        source,
+    }
+}
+
+/**
+ * Executes drift check mode, optionally recording observations, writing comments or grouping commits by bot area
+ * @param {{
+ *     manifest: Manifest,
+ *     baseline: Baseline,
+ *     observed: Manifest,
+ *     result: CheckResult,
+ *     source: Source,
+ *     summaryFile: string | undefined,
+ *     options: UpstreamOptions,
+ *     copies: (Source & { prune(): Promise<void> }) | undefined,
+ * }} context
+ */
+async function finishDriftCheck({ manifest, baseline, observed, result, source, summaryFile, options, copies }) {
+    if (options.record) await writeFile(options.record, JSON.stringify(observed, null, 4) + "\n")
+    // A change since the pin stays visible after the run that signalled it, at the commit the previous-run comparison read
+    const sincePin =
+        baseline.kind === "previous-run" ? await checkUpstream(manifest, atCommit(source, result.commit)) : undefined
+    const commits =
+        options.comment || options.commits ? await watchedCommits(baseline.manifest, source, result.commit) : undefined
+    const commitsByArea = commits ? groupCommitsByArea(commits) : undefined
+    const renderOptions = { full: options.full }
+    const sources = commits
+        ? [
+              "",
+              ...(options.commits
+                  ? groupedSourceReport(baseline.manifest.repository, commits, renderOptions)
+                  : sourceReport(baseline.manifest.repository, commits, renderOptions)),
+          ]
+        : []
+    const markdownReport = [renderReport(result, baseline, sincePin, renderOptions), ...sources].join("\n")
+    if (summaryFile) await appendFile(summaryFile, markdownReport + "\n")
+    // The comment holds only what changed since the last report. Nothing new means no comment
+    if (options.comment && (result.drift || result.newVoiceFolders.length || commits?.length)) {
+        const commentSources = commits ? ["", ...sourceReport(baseline.manifest.repository, commits)] : []
+        await writeFile(
+            options.comment,
+            limitComment([renderReport(result, baseline), ...commentSources].join("\n")) + "\n",
+        )
+    }
+    await copies?.prune()
+    const payload = {
+        mode: "check",
+        baseline: { kind: baseline.kind, ...(baseline.reason ? { reason: baseline.reason } : {}) },
+        result,
+        ...(sincePin ? { sincePin } : {}),
+        ...(commits ? { commits, commitsByArea } : {}),
+    }
+    return {
+        report: options.json ? JSON.stringify(payload, null, 2) : markdownReport,
+        result,
+        baseline,
+        sincePin,
+        commits,
+        commitsByArea,
+        json: payload,
+        options,
     }
 }
 
@@ -214,7 +424,7 @@ async function writePinUpdate({ manifest, observed, result, source, manifestFile
  * Runs the CLI check with injectable upstream reads for offline behavior tests. Upstream changes are reported, not failed,
  * so a thrown error is the only way this fails and a red run always means the check itself broke
  * @param {string[]} args
- * @param {{ source?: Source, manifestFile?: string, summaryFile?: string, copiesFolder?: string }} [dependencies] With
+ * @param {{ source?: Source, manifestFile?: string, fluxerPinFile?: string | null, summaryFile?: string, copiesFolder?: string }} [dependencies] With
  * copiesFolder, each upstream file is read from a kept copy when it is unchanged, and only this run's copies stay
  */
 export async function runUpstream(
@@ -222,11 +432,16 @@ export async function runUpstream(
     {
         source: upstreamSource = githubSource,
         manifestFile = manifestPath,
+        fluxerPinFile,
         summaryFile = process.env.GITHUB_STEP_SUMMARY,
         copiesFolder,
     } = {},
 ) {
     const options = parseArguments(args)
+    const resolvedPinFile =
+        fluxerPinFile === null
+            ? undefined
+            : (fluxerPinFile ?? (manifestFile === manifestPath ? fluxerPinPath : undefined))
     const copies = copiesFolder ? keepingCopies(upstreamSource, copiesFolder) : undefined
     const source = remembering(copies ?? upstreamSource)
     const manifest = validateManifest(JSON.parse(await readFile(manifestFile, "utf8")))
@@ -236,32 +451,27 @@ export async function runUpstream(
     // A moved pin is the reviewed commit itself, so only a recorded observation names the pin it ran under
     const observed = observation(baseline.manifest, result, options.update ? undefined : manifest.commit)
     if (options.update) {
-        await writePinUpdate({
+        return finishPinUpdate({
             manifest,
+            baseline,
             observed,
             result,
             source,
             manifestFile,
+            fluxerPinFile: resolvedPinFile,
             copiesFolder,
+            options,
+            copies,
         })
-        await copies?.prune()
-        return {
-            report: `Pinned ${manifest.repository} at ${result.commit}`,
-            result,
-            baseline,
-        }
     }
-    if (options.record) await writeFile(options.record, JSON.stringify(observed, null, 4) + "\n")
-    // A change since the pin stays visible after the run that signalled it, at the commit the previous-run comparison read
-    const sincePin =
-        baseline.kind === "previous-run" ? await checkUpstream(manifest, atCommit(source, result.commit)) : undefined
-    const commits = options.comment ? await watchedCommits(baseline.manifest, source, result.commit) : undefined
-    const sources = commits ? ["", ...sourceReport(baseline.manifest.repository, commits)] : []
-    const report = [renderReport(result, baseline, sincePin), ...sources].join("\n")
-    if (summaryFile) await appendFile(summaryFile, report + "\n")
-    // The comment holds only what changed since the last report. Nothing new means no comment
-    if (options.comment && (result.drift || result.newVoiceFolders.length || commits?.length))
-        await writeFile(options.comment, limitComment([renderReport(result, baseline), ...sources].join("\n")) + "\n")
-    await copies?.prune()
-    return { report, result, baseline, sincePin, commits }
+    return finishDriftCheck({
+        manifest,
+        baseline,
+        observed,
+        result,
+        source,
+        summaryFile,
+        options,
+        copies,
+    })
 }

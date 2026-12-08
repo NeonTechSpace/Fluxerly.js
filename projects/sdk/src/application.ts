@@ -1,12 +1,28 @@
 import type { ClientClosedError } from "./errors.js"
+import type { User, UserAuthenticatorType } from "./users.js"
 import { operationErrorFields, operationErrorSettings, operationErrorText, type ApiErrorDetail } from "./api-errors.js"
 import { FluxerlyError, type OperationErrorOptions, type OperationOutcome, type OperationReason } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
 
 /**
+ * Bot account details embedded in application.fetch results.
+ * Authentication tokens are strictly excluded and never retained on this frozen snapshot
+ *
+ * @category Client and lifecycle
+ */
+export interface BotApplicationBot extends PublicApplicationBot {
+    /** Whether multi-factor authentication is enabled on the bot account when Fluxer supplies it */
+    readonly mfaEnabled?: boolean
+    /** Configured authenticator types on the bot account when Fluxer supplies them */
+    readonly authenticatorTypes?: readonly UserAuthenticatorType[]
+}
+
+/**
  * Application details returned by application.fetch for this client's bot token.
- * Use id to build an installation link. The bot flags show the current installation settings, and ownerId identifies the account that owns the application.
- * The SDK freezes this result but does not cache it. Of the owner it keeps only the user ID, and it contains no redirect URIs, verification keys, client secrets or nested bot account
+ * Use id to build an installation link. The bot flags show the current installation settings, owner carries the public
+ * user profile of the owning account, and ownerId matches owner.id.
+ * The SDK freezes this result without caching it, and strictly excludes bot authentication tokens and private owner
+ * credentials
  *
  * @category Client and lifecycle
  */
@@ -23,8 +39,16 @@ export interface BotApplication {
     readonly botPublic: boolean
     /** Whether Fluxer currently requires its OAuth2 code-grant flow for this bot */
     readonly botRequireCodeGrant: boolean
-    /** Decimal user ID of the account that owns the application, the ID that guards.ownerOnly() allows when called without IDs */
+    /** Public verification key reported by Fluxer */
+    readonly verifyKey: string
+    /** Decimal user ID of the account that owns the application, equal to owner.id */
     readonly ownerId: string
+    /** Public user profile of the account that owns the application */
+    readonly owner: User
+    /** Embedded bot account metadata without its token when Fluxer supplies it */
+    readonly bot?: BotApplicationBot
+    /** Registered OAuth2 redirect URIs when Fluxer supplies them */
+    readonly redirectUris?: readonly string[]
 }
 
 /**

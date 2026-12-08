@@ -51,6 +51,7 @@ import {
     type Frame,
     type FrameRejection,
 } from "./frames.js"
+import { projectRateLimited, type DecodedGuildSnapshot } from "../subscription-events.js"
 import { createZstdCodec, ZstdCodecError } from "./zstd.js"
 
 /** Graceful WebSocket closure budget before the socket is terminated */
@@ -191,11 +192,11 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     /** Deliver one decoded event with the received byte length of its frame */
     readonly onDispatch: <K extends EventName>(event: K, message: EventMap<M>[K], bytes: number) => void
     /**
-     * Observe every accepted dispatch before decoding, including READY, RESUMED and types without a table entry.
+     * Observe every accepted dispatch before decoding, including READY, RESUMED, pre-READY RATE_LIMITED and types without a table entry.
      * Called after envelope, readiness and sequence validation, and before the dispatch updates caches or reaches
      * decoded-event subscribers
      */
-    readonly onRaw?: ((type: string, sequence: number, body: unknown, bytes: number) => void) | undefined
+    readonly onRaw?: ((type: string, sequence: number | null, body: unknown, bytes: number) => void) | undefined
     /**
      * Observe an opcode 12 Gateway Error frame with its unvalidated d and received byte length. Called in receive order
      * with the dispatches around it, and never for a frame that ended the attempt
@@ -218,7 +219,7 @@ export interface GatewaySessionOptions<M extends MessageCore> {
           }
         | undefined
     /** Guild, channel and member cache intake for guild lifecycle, expression and member-decorated dispatches, when a guild, channel or message cache is enabled */
-    readonly onGuild?: ((event: string, value: unknown) => void) | undefined
+    readonly onGuild?: ((event: string, value: unknown, decoded?: DecodedGuildSnapshot) => void) | undefined
     readonly presence?: PresenceGatewayOwner | undefined
     readonly counts?: CountGatewayOwner | undefined
     readonly memberChunks?: Pick<MemberChunkOwner, "attach" | "detach" | "receive" | "rateLimited"> | undefined
@@ -366,7 +367,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     ),
                 )
             }
-            const dispatchContext: DispatchContext = { messageDecoder, inviteBase }
+            const dispatchContext: DispatchContext = { messageDecoder, inviteBase, shardId: shardId ?? 0 }
             let frameBytes = 0
             const sinks: DispatchSinks = {
                 emit: (event, value, bytes = frameBytes) =>
@@ -481,6 +482,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             identifyRetryAfterMs === undefined
                                 ? notice.retryAfterMs
                                 : Math.max(identifyRetryAfterMs, notice.retryAfterMs)
+                        onRaw?.(envelope.type, envelope.sequence, body, bytes)
                         if (logger?.enabled("debug", "gateway"))
                             logger.log(
                                 {
@@ -499,6 +501,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 },
                                 context,
                             )
+                        const projected = projectRateLimited(notice, shardId ?? 0)
+                        if (projected !== undefined) onDispatch("rateLimited", projected, bytes)
                     }
                     const dispatch = (payload: Readonly<Record<string, unknown>>, body: unknown, bytes: number) => {
                         if (phase.kind === "stopping") return

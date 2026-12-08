@@ -17,11 +17,21 @@ import {
     decodeGuildLifecycleEvent,
     decodeDispatchMember,
     decodeVoiceState,
-    decodeVoiceStateSnapshot,
     guildEvents,
     memberDecoratedDispatches,
     guildLifecycleEvents,
 } from "../guilds.js"
+import {
+    decodeGuildCreateDispatch,
+    decodeGuildMemberListUpdate,
+    decodeGuildSyncDispatch,
+    decodeRateLimited,
+    decodeStageAudienceListUpdate,
+    decodeThreadMemberListUpdate,
+    type DecodedGuildCreateDispatch,
+    type DecodedGuildSnapshot,
+    type DecodedGuildSyncDispatch,
+} from "../subscription-events.js"
 import { decodeChannelEvent, channelEvents, decodeThread } from "../channel-decode.js"
 import {
     decodeForumUnreads,
@@ -54,14 +64,16 @@ export interface DispatchContext {
     readonly messageDecoder: GatewayMessageDecoder<MessageCore>
     /** Invite URL base from instance discovery */
     readonly inviteBase: string
+    /** Local shard ID that received the dispatch, defaulting to 0 when omitted in unit tests */
+    readonly shardId?: number | undefined
 }
 
 /** Where decoded dispatches go. Every sink is optional except subscriber delivery */
 export interface DispatchSinks {
     /** Deliver a decoded event to the client's intake, which updates caches before subscribers see it */
     readonly emit: <K extends EventName>(event: K, value: EventMap<MessageCore>[K], bytes?: number) => void
-    /** Guild, channel and member cache intake over the raw body. Present when the guild, channel or message cache is enabled */
-    readonly guildCache?: ((type: string, body: unknown) => void) | undefined
+    /** Guild, channel and member cache intake over the raw body. Present when the guild, channel, message or voice-state cache is enabled */
+    readonly guildCache?: ((type: string, body: unknown, decoded?: DecodedGuildSnapshot) => void) | undefined
     readonly presence?: Pick<PresenceGatewayOwner, "guildCreate"> | undefined
     readonly counts?: Pick<CountGatewayOwner, "receiveGuildCounts" | "receiveChannelMemberCounts"> | undefined
     readonly memberChunks?: Pick<MemberChunkOwner, "receive" | "rateLimited"> | undefined
@@ -88,19 +100,12 @@ const entry = <V>(value: DispatchEntry<V>) => value as DispatchEntry<unknown>
 /** Hand the raw body to an owner that validates it itself, including an absent body */
 const passThrough = (body: unknown) => ({ body })
 
-const guildCache = (body: unknown, sinks: DispatchSinks, type: string) => sinks.guildCache?.(type, body)
-
-/** GUILD_CREATE carries an optional voice-state snapshot that is delivered after the guild itself */
-interface GuildCreateDispatch {
-    readonly guild: EventMap["guildCreate"]
-    readonly voice: ReturnType<typeof decodeVoiceStateSnapshot>
-    readonly rawVoiceStates?: unknown
-    readonly rawBody?: unknown
-}
+const guildCache = (body: unknown, sinks: DispatchSinks, type: string, decoded?: DecodedGuildSnapshot) =>
+    sinks.guildCache?.(type, body, decoded)
 
 /**
- * Split one GUILD_CREATE frame's byte count between guildCreate and voiceStateSnapshot so their sum never exceeds
- * totalBytes and both receive a positive share whenever totalBytes >= 2
+ * Split one GUILD_CREATE or GUILD_SYNC frame's byte count between the guild event and voiceStateSnapshot so their sum
+ * never exceeds totalBytes and both receive a positive share whenever totalBytes >= 2
  */
 function splitGuildCreateBytes(
     totalBytes: number,
@@ -196,9 +201,16 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         decode: passThrough,
         project: ({ body }, sinks) => sinks.memberChunks?.receive(body, sinks.bytes),
     }),
-    RATE_LIMITED: entry({
-        decode: passThrough,
-        project: ({ body }, sinks) => sinks.memberChunks?.rateLimited(body),
+    RATE_LIMITED: entry<{ readonly event: EventMap["rateLimited"]; readonly body: unknown }>({
+        event: "rateLimited",
+        decode: (body, context) => {
+            const event = decodeRateLimited(body, context.shardId ?? 0)
+            return event ? { event, body } : undefined
+        },
+        project: ({ event, body }, sinks) => {
+            sinks.memberChunks?.rateLimited(body)
+            sinks.emit("rateLimited", event, sinks.bytes)
+        },
     }),
     GUILD_COUNTS_UPDATE: entry({
         decode: passThrough,
@@ -213,16 +225,9 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         decode: (body) => decodeUser(body),
         project: (user, sinks) => sinks.emit("userUpdate", user),
     }),
-    GUILD_CREATE: entry<GuildCreateDispatch>({
-        decode: (body) => {
-            // GUILD_CREATE decodes to the snapshot form with its new-join flag
-            const guild = decodeGuildLifecycleEvent("GUILD_CREATE", body) as EventMap["guildCreate"] | undefined
-            if (!guild) return undefined
-            if (!record(body) || !Object.hasOwn(body, "voice_states")) return { guild, voice: undefined }
-            const voice = decodeVoiceStateSnapshot(body)
-            return voice ? { guild, voice, rawVoiceStates: body.voice_states, rawBody: body } : undefined
-        },
-        cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
+    GUILD_CREATE: entry<DecodedGuildCreateDispatch>({
+        decode: decodeGuildCreateDispatch,
+        cache: (value, body, sinks, type) => guildCache(body, sinks, type, value.snapshot),
         project: ({ guild, voice, rawVoiceStates, rawBody }, sinks) => {
             if (voice) {
                 const [guildBytes, voiceBytes] = splitGuildCreateBytes(sinks.bytes, rawVoiceStates, rawBody)
@@ -234,6 +239,42 @@ const entries: Record<string, DispatchEntry<unknown>> = {
             sinks.emit("guildCreate", guild, sinks.bytes)
             sinks.presence?.guildCreate(guild.id)
         },
+    }),
+    GUILD_SYNC: entry<DecodedGuildSyncDispatch>({
+        event: "guildSync",
+        decode: decodeGuildSyncDispatch,
+        cache: (value, body, sinks, type) =>
+            guildCache(body, sinks, type, value.kind === "available" ? value.snapshot : undefined),
+        project: (value, sinks) => {
+            if (value.kind === "unavailable") {
+                sinks.emit("guildSync", value.sync, sinks.bytes)
+                return
+            }
+            if (value.voice) {
+                const [guildBytes, voiceBytes] = splitGuildCreateBytes(sinks.bytes, value.rawVoiceStates, value.rawBody)
+                sinks.emit("guildSync", value.sync, guildBytes)
+                sinks.presence?.guildCreate(value.sync.id)
+                sinks.emit("voiceStateSnapshot", value.voice, voiceBytes)
+                return
+            }
+            sinks.emit("guildSync", value.sync, sinks.bytes)
+            sinks.presence?.guildCreate(value.sync.id)
+        },
+    }),
+    GUILD_MEMBER_LIST_UPDATE: entry({
+        event: "guildMemberListUpdate",
+        decode: decodeGuildMemberListUpdate,
+        project: (update, sinks) => sinks.emit("guildMemberListUpdate", update),
+    }),
+    THREAD_MEMBER_LIST_UPDATE: entry({
+        event: "threadMemberListUpdate",
+        decode: decodeThreadMemberListUpdate,
+        project: (update, sinks) => sinks.emit("threadMemberListUpdate", update),
+    }),
+    STAGE_AUDIENCE_LIST_UPDATE: entry({
+        event: "stageAudienceListUpdate",
+        decode: decodeStageAudienceListUpdate,
+        project: (update, sinks) => sinks.emit("stageAudienceListUpdate", update),
     }),
     ...Object.fromEntries(
         (["GUILD_UPDATE", "GUILD_DELETE"] as const).map((type) => [
@@ -253,8 +294,7 @@ const entries: Record<string, DispatchEntry<unknown>> = {
     }),
     VOICE_STATE_UPDATE: entry({
         event: "voiceStateUpdate",
-        // Private calls use the same dispatch name with an explicit null guild ID
-        decode: (body) => (record(body) && body.guild_id === null ? ignored : decodeVoiceState(body)),
+        decode: (body) => decodeVoiceState(body),
         project: (voiceState, sinks) => sinks.emit("voiceStateUpdate", voiceState),
     }),
     // Voice grants and peer signals deliver directly and never write a cache

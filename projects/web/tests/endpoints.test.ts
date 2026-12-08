@@ -508,7 +508,7 @@ test("a downloaded file must match its pin, and a mismatch is never cached", asy
 test("a route whose general rule would mislead carries its own fallback and note", () => {
     const operation = (method: string, path: string, tokens: string[]) => ({ key: routeKey(method, path), method, path, summary: path, tokens })
     const kept = [
-        operation("GET", "/users/check-tag", []),
+        operation("GET", "/applications/@me", []),
         operation("POST", "/channels/{channel_id}/attachments", ["botToken"]),
         operation("POST", "/channels/{channel_id}/attachments/complete", ["botToken"]),
         operation("POST", "/channels/{channel_id}/attachments/abort", ["botToken"]),
@@ -521,8 +521,8 @@ test("a route whose general rule would mislead carries its own fallback and note
     const row = (path: string) => rows.find((route) => route.path === path)!
 
     // Route exceptions can override fallback and supply an explanatory note
-    assert.equal(row("/users/check-tag").fallback, "rest")
-    assert.ok(row("/users/check-tag").note)
+    assert.equal(row("/applications/@me").fallback, "rest")
+    assert.ok(row("/applications/@me").note)
     // Sending attachments uses these three without any raw request, so their rows have to say so
     assert.notEqual(row("/channels/{channel_id}/attachments").note, undefined)
     assert.notEqual(row("/channels/{channel_id}/attachments/complete").note, undefined)
@@ -642,11 +642,24 @@ test("voice server routes need a voice server credential, not no token", () => {
 test("every bot route on the generated map without a method says why a bot doesn't need one", () => {
     // Read from the map the build generates, so a route Fluxer adds after a pin move fails here until it gets a method or a note
     const generated = JSON.parse(readFileSync(new URL("../content/reference/endpoints.json", import.meta.url), "utf8"))
-    const rows = (generated.areas as { routes: { method: string; path: string; methods: unknown[]; fallback?: string; note?: string }[] }[]).flatMap((area) => area.routes)
+    const rows = (generated.areas as { routes: { method: string; path: string; methods: { name: string }[]; fallback?: string; note?: string }[] }[]).flatMap((area) => area.routes)
     const unexplained = rows
         .filter((route) => !route.methods.length && (route.fallback === "rest" || route.fallback === "typedCall") && !route.note)
         .map((route) => `${route.method} ${route.path}`)
     assert.deepEqual(unexplained, [])
+
+    const methodsFor = (method: string, path: string) =>
+        rows.find((route) => route.method === method && route.path === path)?.methods.map((item) => item.name)
+    assert.deepEqual(methodsFor("GET", "/gifts/{code}"), ["client.gifts.fetch"])
+    assert.deepEqual(methodsFor("GET", "/users/check-tag"), ["client.users.checkTag"])
+    assert.deepEqual(methodsFor("GET", "/experiments"), ["client.instance.fetchExperiments"])
+    assert.deepEqual(methodsFor("POST", "/users/@me/channels"), ["client.directMessages.open", "client.directMessages.openGroup"])
+    assert.ok(methodsFor("PATCH", "/guilds/{guild_id}/members/{user_id}")?.includes("client.members.edit"))
+    assert.deepEqual(methodsFor("PUT", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"), ["client.messages.addReaction"])
+    assert.deepEqual(methodsFor("DELETE", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"), ["client.messages.removeReaction"])
+    assert.deepEqual(methodsFor("DELETE", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/{target_id}"), ["client.messages.removeUserReaction"])
+    assert.deepEqual(methodsFor("DELETE", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}"), ["client.messages.clearReaction"])
+    assert.deepEqual(methodsFor("DELETE", "/channels/{channel_id}/messages/{message_id}/reactions"), ["client.messages.clearReactions"])
 })
 
 test("sidebarPages rejects unclosed quotes without looping infinitely", () => {

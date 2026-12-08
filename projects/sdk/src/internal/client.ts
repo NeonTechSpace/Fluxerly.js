@@ -16,6 +16,7 @@ import type * as Fiber from "effect/Fiber"
 import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type { BotApplicationOperation } from "#sdk/application"
+import type { GiftOperation } from "#sdk/gifts"
 import type {
     Attachment,
     AttachmentDownloadFailure,
@@ -35,11 +36,12 @@ import type {
     ConnectionState,
     RequestOptions,
 } from "#sdk/client"
-import { ClientClosedError, type ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
-import type { ForumUnreadsRequest, GatewaySendFailure, GuildSubscriptionsInput } from "#sdk/gateway"
+import { ClientClosedError, ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
+import type { ForumUnreadsRequest, GatewayReadyInfo, GatewaySendFailure, GuildSubscriptionsInput } from "#sdk/gateway"
 import {
     GuildOperationError,
     type Guild,
+    type GuildLeaveOptions,
     type GuildMember,
     type GuildOperation,
     type GuildRole,
@@ -71,6 +73,7 @@ import { UserOperationError, type DirectMessageChannel, type User, type UserOper
 import type { VoiceFailure, VoiceJoinInput, VoiceStateUpdateInput } from "#sdk/voice"
 import type { WebhookOperation } from "#sdk/webhooks"
 import type { BotApplicationRequest } from "./application.js"
+import type { GiftRequest } from "./gifts.js"
 import type { MessageCache } from "./cache.js"
 import { CacheChangeHub } from "./cache-changes.js"
 import { exportClientSnapshot, importClientSnapshot } from "./cache-snapshot.js"
@@ -81,7 +84,12 @@ import { clientServices } from "./client-registry.js"
 import type { Configuration } from "./configuration.js"
 import type { CountOwner } from "./counts.js"
 import { inputId } from "./decode/primitives.js"
-import { validateVoiceJoin, validateVoiceLeave, validateVoiceStateUpdate } from "./decode/voice.js"
+import {
+    validateVoiceJoin,
+    validateVoiceLeave,
+    validateVoiceLeaveCall,
+    validateVoiceStateUpdate,
+} from "./decode/voice.js"
 import { suspendInput } from "./defects.js"
 import { failures, mapFailureCause, withDeadline } from "./effect-failures.js"
 import { EventBus } from "./events.js"
@@ -106,7 +114,7 @@ import type { ScheduledTasks } from "./scheduled-tasks.js"
 import { singleflightKey, type Singleflight } from "./singleflight.js"
 import { defaultTransport, type Transport } from "./transport/index.js"
 import type { UserCache } from "./user-cache.js"
-import { directMessageFetch, userFetch, type UserRequest } from "./users.js"
+import { directMessageFetch, userFetch, userFetchSelf, type UserRequest } from "./users.js"
 import type { VoiceStateCache } from "./voice-cache.js"
 import {
     getCachedChannelVoiceStates,
@@ -293,11 +301,15 @@ export class ClientOwner<M extends MessageCore = Message> {
     trackMessageCollector(collector: MessageCollector<M>) {
         this.#messageCollectors.add(collector)
         // A collector that ends while the client closes stays until shutdown has collected its cleanup outcome
-        return () => void (this.#state.closingOrClosed() || this.#messageCollectors.delete(collector))
+        return () => {
+            if (!this.#state.closingOrClosed()) this.#messageCollectors.delete(collector)
+        }
     }
     trackReactionCollector(collector: ReactionCollector) {
         this.#reactionCollectors.add(collector)
-        return () => void (this.#state.closingOrClosed() || this.#reactionCollectors.delete(collector))
+        return () => {
+            if (!this.#state.closingOrClosed()) this.#reactionCollectors.delete(collector)
+        }
     }
 
     get state(): ConnectionState {
@@ -407,7 +419,7 @@ export class ClientOwner<M extends MessageCore = Message> {
         return this.#identity.resolveSelfUserId({
             logical: this.logical,
             logging: this.logging,
-            fetchSelf: () => this.user("users.fetchSelf", () => userFetch("@me")),
+            fetchSelf: () => this.user("users.fetchSelf", () => userFetchSelf()),
         })
     }
 
@@ -431,6 +443,9 @@ export class ClientOwner<M extends MessageCore = Message> {
         options?: RequestOptions,
     ) {
         return this.#open((token) => this.rest.application(token, operation, build, options))
+    }
+    gift<A>(operation: GiftOperation, build: () => GiftRequest<A> | InputValidationFailure, options?: RequestOptions) {
+        return this.#open((token) => this.rest.gift(token, operation, build, options))
     }
     gatewayBot(options?: RequestOptions) {
         return this.#open((token) => this.rest.gatewayBot(token, options))
@@ -470,11 +485,39 @@ export class ClientOwner<M extends MessageCore = Message> {
     ): Effect.Effect<void, GatewaySendFailure> {
         return updateSubscriptionsOperation({ state: this.#state }, subscriptions, options, allowSignal)
     }
-    /** Request joining a community voice channel by sending opcode 4 on the community's owning shard */
+    #resolveLocalShardId(shardId: number | undefined): number | undefined | ConfigurationError {
+        if (shardId !== undefined) {
+            if (typeof shardId !== "number" || !Number.isSafeInteger(shardId) || shardId < 0)
+                return new ConfigurationError("shardId", "Shard IDs must be non-negative integers")
+            return shardId
+        }
+        if (this.#state.shards.has(0)) return 0
+        if (this.#state.shards.size === 1) return this.#state.shards.keys().next().value
+        return 0
+    }
+    /** Read the frozen READY metadata snapshot for a local shard, or undefined before READY or when closed */
+    gatewayGetReadyInfo(shardId?: number): Effect.Effect<GatewayReadyInfo | undefined, ConfigurationError> {
+        return Effect.suspend(() => {
+            const resolved = this.#resolveLocalShardId(shardId)
+            if (resolved instanceof ConfigurationError) return Effect.fail(resolved)
+            if (this.#state.closingOrClosed() || resolved === undefined) return Effect.succeed(undefined)
+            return Effect.succeed(this.#identity.getReadyInfo(resolved))
+        })
+    }
+    /** Read the current gateway session ID for a local shard, or undefined before READY or when closed */
+    gatewayGetSessionId(shardId?: number): Effect.Effect<string | undefined, ConfigurationError> {
+        return Effect.suspend(() => {
+            const resolved = this.#resolveLocalShardId(shardId)
+            if (resolved instanceof ConfigurationError) return Effect.fail(resolved)
+            if (this.#state.closingOrClosed() || resolved === undefined) return Effect.succeed(undefined)
+            return Effect.succeed(this.#state.shards.get(resolved)?.session.id)
+        })
+    }
+    /** Request joining a community voice channel or private call by sending opcode 4 on the target shard */
     voiceJoin(input: VoiceJoinInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
         return ops.sendVoiceState(this.#operations, "voice.join", () => validateVoiceJoin(input), options)
     }
-    /** Join a community voice channel and await Fluxer's matching voiceServerUpdate grant or refusal */
+    /** Join a community voice channel or private call and await Fluxer's matching voiceServerUpdate grant or refusal */
     voiceJoinAndWait(input: VoiceJoinInput, options?: unknown, allowSignal = false) {
         return joinVoiceAndWait({ state: this.#state, events: this.events }, input, options, allowSignal)
     }
@@ -486,27 +529,40 @@ export class ClientOwner<M extends MessageCore = Message> {
             getRtcRegions: () => this.#identity.getRtcRegions(),
         })
     }
-    /** Look up one cached voice state by guildId and connectionId */
-    voiceGetState(guildId: string, connectionId: string) {
+    /** Look up one cached voice state by guildId (or null for private calls) and connectionId */
+    voiceGetState(guildId: string | null, connectionId: string) {
         return getCachedVoiceState({ state: this.#state, voiceStates: this.voiceStates }, guildId, connectionId)
     }
     /** Look up all cached voice states for a community */
     voiceGetGuildStates(guildId: string) {
         return getCachedGuildVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId)
     }
-    /** Look up all cached voice states for a community channel */
-    voiceGetChannelStates(guildId: string, channelId: string) {
+    /** Look up all cached voice states for a community voice channel or private call channel */
+    voiceGetChannelStates(guildId: string | null, channelId: string) {
         return getCachedChannelVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId, channelId)
     }
-    /** Look up all cached voice states for a user in a community */
-    voiceGetUserStates(guildId: string, userId: string) {
+    /** Look up all cached voice states for a user in a community or in private calls */
+    voiceGetUserStates(guildId: string | null, userId: string) {
         return getCachedUserVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId, userId)
     }
     /** Request leaving voice in a community by sending opcode 4 with channel_id null on the owning shard */
     voiceLeave(guildId: string, options?: unknown): Effect.Effect<void, VoiceFailure> {
         return ops.sendVoiceState(this.#operations, "voice.leave", () => validateVoiceLeave(guildId), options)
     }
-    /** Request updating, moving or disconnecting the bot's voice state on the community's owning shard */
+    /** Request leaving one private call connection by sending opcode 4 with guild_id null and channel_id null on shard 0 */
+    voiceLeaveCall(connectionId: string, options?: unknown): Effect.Effect<void, VoiceFailure> {
+        return ops.sendVoiceState(
+            this.#operations,
+            "voice.leaveCall",
+            () => validateVoiceLeaveCall(connectionId),
+            options,
+        )
+    }
+    /** Request disconnecting every voice connection on one shard or across all ready local shards */
+    voiceDisconnectAll(options?: unknown, allowSignal = false): Effect.Effect<void, VoiceFailure> {
+        return ops.disconnectAllVoiceOperation(this.#operations, options, allowSignal)
+    }
+    /** Request updating, moving or disconnecting the bot's voice state on the target shard */
     voiceUpdateState(input: VoiceStateUpdateInput, options?: unknown): Effect.Effect<void, VoiceFailure> {
         return ops.sendVoiceState(this.#operations, "voice.updateState", () => validateVoiceStateUpdate(input), options)
     }
@@ -932,8 +988,8 @@ export class ClientOwner<M extends MessageCore = Message> {
             Effect.tap((member) => Effect.sync(() => this.#identity.recordSelfMemberUserId(member.userId))),
         )
     }
-    leaveGuild(guildId: string, options?: RequestOptions) {
-        return this.guild("guilds.leave", () => guildLeave(guildId), options).pipe(
+    leaveGuild(guildId: string, options?: GuildLeaveOptions) {
+        return this.guild("guilds.leave", () => guildLeave(guildId, options), options).pipe(
             Effect.tap(() => Effect.sync(() => this.presence.forgetMembers(inputId(guildId) ?? guildId))),
         )
     }

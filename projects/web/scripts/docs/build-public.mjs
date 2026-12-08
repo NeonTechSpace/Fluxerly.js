@@ -1,7 +1,8 @@
 // Builds the public site from the published versions' snapshots in released/, which scripts/fetch-releases.js imports. The newest version
-// (Stable, otherwise Nightly) is the site: its docs live at /docs/ and only they are indexed. Every other version gets its own
-// docs, reference and search under its own address: /docs/nightly/ and /docs/<exact Stable version>/. They are told to stay out of
-// search results, so one page never competes with itself. /docs/latest/ and the newest version's own address redirect to /docs/.
+// (Stable, otherwise Nightly) is the site: its docs live at /docs/ and only they are indexed. Every other served version gets its own
+// docs, reference and search under its own address: /docs/nightly/ (only when Nightly is strictly newer than Stable) and
+// /docs/<exact Stable version>/. They are told to stay out of search results, so one page never competes with itself. /docs/latest/,
+// the newest version's own address, and /docs/nightly/ when Stable is newer than or equal to Nightly redirect to /docs/.
 // The version menu marks the versions npm marks as deprecated, read fresh from npm's registry on every build, so a later deprecation
 // shows with the next build. A build that can't read it stops, rather than leave a deprecation out. --registry FILE reads that
 // document from a file instead, which the version check uses for its made-up versions
@@ -11,7 +12,13 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFi
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { cpuBudget, parallelLanes, runBounded } from "../../../scripts/concurrency.mjs"
-import { channelTargets, compareVersions, npmVersionStatus, parseVersion, validateSnapshot } from "../versions.js"
+import {
+    compareVersions,
+    npmVersionStatus,
+    parseVersion,
+    planDocsChannels,
+    validateSnapshot,
+} from "../versions.js"
 import { prepareNightlySdkDir, selectPlaygroundNightly } from "../playground-channels.mjs"
 import { snapshotContent } from "./snapshot-content.mjs"
 import { writeSearchWords } from "./search-words.mjs"
@@ -316,6 +323,51 @@ export async function runPublicPipeline({
     }
 }
 
+// Computes served version entries, secondary build targets and static redirects from published snapshots and npm status
+export function planPublicBuild({ versions, deprecated = {}, removed = {} }) {
+    const { servedChannels, newest, nightly, nightlyAhead, nightlyMatchesStable } = planDocsChannels(versions)
+    if (!newest)
+        throw new Error(
+            "A public build needs at least one published version with a current docs snapshot in released/",
+        )
+    // Older Stable versions keep their own addresses, listed after the channels
+    const others = versions
+        .filter(
+            (version) =>
+                parseVersion(version).channel === "stable" &&
+                !servedChannels.some((target) => target.version === version),
+        )
+        .sort(compareVersions)
+        .reverse()
+        .map((version) => ({ version, label: version, path: version }))
+    const baseOf = (target) => (target.version === newest.version ? "/docs/" : `/docs/${target.path}/`)
+    const hasLiveNewerNightly = Boolean(
+        nightlyAhead && nightly && !deprecated[nightly.version] && !removed[nightly.version],
+    )
+    const versionEntry = (target) => ({
+        label: target.label,
+        version: target.version,
+        base: baseOf(target),
+        ...(deprecated[target.version] ? { deprecated: deprecated[target.version] } : {}),
+        ...(removed[target.version] ? { removed: removed[target.version] } : {}),
+        ...(target.label === "Nightly" && hasLiveNewerNightly ? { aheadOfStable: true } : {}),
+        ...(target.label === "Stable" && nightlyMatchesStable ? { nightlyMatchesStable: true } : {}),
+    })
+    const shown = servedChannels.map(versionEntry)
+    const olderEntries = others.map(versionEntry)
+    const builds = [...servedChannels.slice(1), ...others]
+    const redirects = [
+        "/docs/latest /docs/ 302",
+        "/docs/latest/* /docs/:splat 302",
+        `/docs/${newest.path} /docs/ 302`,
+        `/docs/${newest.path}/* /docs/:splat 302`,
+        ...(newest.label === "Stable" && !nightlyAhead
+            ? ["/docs/nightly /docs/ 302", "/docs/nightly/* /docs/:splat 302"]
+            : []),
+    ]
+    return { newest, servedChannels, others, shown, olderEntries, builds, redirects, nightlyAhead, nightlyMatchesStable }
+}
+
 async function main() {
     const option = (name, fallback) => {
         const at = process.argv.indexOf(name)
@@ -334,18 +386,9 @@ async function main() {
     if (snapshots.size === 0)
         throw new Error("A public build needs at least one published version with a current docs snapshot in released/")
 
-    const channels = channelTargets([...snapshots.keys()])
-    const newest = channels[0]
-    // Older Stable versions keep their own addresses, listed after the channels
-    const others = [...snapshots.keys()]
-        .filter(
-            (version) =>
-                parseVersion(version).channel === "stable" && !channels.some((target) => target.version === version),
-        )
-        .sort(compareVersions)
-        .reverse()
-        .map((version) => ({ version, label: version, path: version }))
-    const baseOf = (target) => (target.version === newest.version ? "/docs/" : `/docs/${target.path}/`)
+    const snapshotVersions = [...snapshots.keys()]
+    const initialPlan = planPublicBuild({ versions: snapshotVersions })
+    const servedVersions = [...initialPlan.servedChannels, ...initialPlan.others].map((target) => target.version)
 
     /** The package's registry document, which says which versions are deprecated. Read on every build, since a deprecation can come at any time.
      * npm's short form for installs carries each version's deprecation too, and stays small while the full document grows with every nightly */
@@ -364,8 +407,8 @@ async function main() {
     let removed
     try {
         registry = await readRegistry()
-        ;({ deprecated, removed } = npmVersionStatus(registry, [...snapshots.keys()], {
-            required: channels.map((target) => target.version),
+        ;({ deprecated, removed } = npmVersionStatus(registry, servedVersions, {
+            required: initialPlan.servedChannels.map((target) => target.version),
         }))
     } catch (error) {
         throw new Error(
@@ -373,6 +416,11 @@ async function main() {
             { cause: error },
         )
     }
+    const { newest, shown, olderEntries, builds, redirects } = planPublicBuild({
+        versions: snapshotVersions,
+        deprecated,
+        removed,
+    })
     // Optional Nightly SDK channel for the Playground: built only when npm @nightly is strictly newer than Stable
     let playgroundNightlyDir = ""
     let playgroundNightlyVersion = ""
@@ -383,15 +431,6 @@ async function main() {
             playgroundNightlyVersion = nightlyTarget.version
         }
     }
-    const versionEntry = (target) => ({
-        label: target.label,
-        version: target.version,
-        base: baseOf(target),
-        ...(deprecated[target.version] ? { deprecated: deprecated[target.version] } : {}),
-        ...(removed[target.version] ? { removed: removed[target.version] } : {}),
-    })
-    const shown = channels.map(versionEntry)
-    const builds = [...channels.slice(1), ...others]
 
     await rm(out, { recursive: true, force: true })
     // Astro moves files into its output, so the builds stay on the project's own disk
@@ -437,7 +476,7 @@ async function main() {
             DOCS_VERSION: target.version,
             DOCS_SNAPSHOT_COMMIT: snapshots.get(target.version).sourceCommit,
             DOCS_VERSIONS: JSON.stringify(shown),
-            DOCS_OLDER_VERSIONS: JSON.stringify(others.map(versionEntry)),
+            DOCS_OLDER_VERSIONS: JSON.stringify(olderEntries),
             ...(isNewest ? {} : { PUBLIC_DOCS_BASE: `/docs/${target.path}/` }),
             // npm's plain install follows `latest`, so only the newest Stable's pages can rely on it. Every other page names its exact version
             ...(isNewest && target.label === "Stable" ? {} : { DOCS_PACKAGE_SPEC: `${packageName}@${target.version}` }),
@@ -469,9 +508,6 @@ async function main() {
         },
         writeMetadata: async () => {
             // Addresses that lead to the newest version, and those that must stay out of search results
-            const redirects = ["/docs/latest /docs/ 302", "/docs/latest/* /docs/:splat 302"]
-            const newestAddress = `/docs/${newest.path}`
-            redirects.push(`${newestAddress} /docs/ 302`, `${newestAddress}/* /docs/:splat 302`)
             await writeFile(join(out, "_redirects"), `${redirects.join("\n")}\n`)
             const hidden = builds
                 .map((target) => `/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)

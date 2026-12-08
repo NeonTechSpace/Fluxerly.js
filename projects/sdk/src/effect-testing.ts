@@ -161,10 +161,13 @@ export interface TestRoute {
     /** Requests this registration answered so far, in order */
     requests(): readonly TestRequest[]
     /**
-     * Succeed with the next request this registration answers. Each run returns a different request, in order, so a
-     * request that arrived before the run is returned at once.
-     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test. With timeoutMs it fails with TestTimeoutError when no request arrives in time.
-     * It dies with ClientClosedError when the test client shuts down first, and interruption ends the wait.
+     * Wait for the next request this registration answers. Each invocation returns a different request, in order, so a
+     * request that arrived earlier is returned at once.
+     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test
+     *
+     * @remarks
+     * With timeoutMs it fails with TestTimeoutError when no request arrives in time.
+     * Dies with ClientClosedError when the test client shuts down first, and interruption ends the wait.
      * Invalid options are a defect carrying ConfigurationError
      */
     next(options?: TestWaitOptions): Effect.Effect<TestRequest, TestTimeoutError>
@@ -291,7 +294,7 @@ export type TestClientOptions<
  * @category Testing
  */
 export interface TestClient<M extends MessageCore = Message> {
-    /** The client under test, created with the native createClient. Use it exactly as in the application */
+    /** The client under test, created with createClient. Use it exactly as in the application */
     readonly client: Client<M>
     /** A fixture set of its own, whose IDs do not depend on other tests. READY reports its botUser() by default */
     readonly fixtures: Fixtures
@@ -302,44 +305,53 @@ export interface TestClient<M extends MessageCore = Message> {
     /** Attached seeded test world when created with the world option, otherwise undefined */
     readonly world: TestWorld | undefined
     /**
-     * Connect the client to the test gateway and succeed once every shard it owns is READY, like client.connect.
-     * Running it again while connected succeeds without opening another socket. With gateway.ignoredEvents set to "auto",
-     * register handlers before running this Effect, because Identify chooses filtering from those registrations.
-     * It fails with the connect failure, such as ConnectionError when a handler closed the connection
+     * Connect the client to the test gateway and complete once every shard it owns is READY, like client.connect.
+     * Repeating while connected completes without opening another socket. With gateway.ignoredEvents set to "auto",
+     * register handlers first, because Identify chooses the session's filtering from those registrations
+     *
+     * @remarks
+     * Fails with the connect failure, such as ConnectionError when a handler closed the connection
      */
     ready(): Effect.Effect<void, ConnectError>
     /**
-     * Deliver one gateway dispatch to a connected shard when run, with the next sequence number.
+     * Deliver one gateway dispatch to a connected shard, with the next sequence number.
      * The type is the Fluxer wire dispatch name, such as MESSAGE_CREATE or GUILD_MEMBER_ADD, and the payload is the wire
      * body in snake_case, so it passes through the SDK's real decoders, cache updates and handlers. With the
      * client's cache option enabled, handlers receive EventContext.previous exactly as against Fluxer, and every
      * accepted dispatch advances client.lastReceipt.
-     * Handlers run afterwards on their own schedule. Start client.waitFor before emitting to await delivery.
+     * Handlers run afterwards on their own schedule. Set up client.waitFor before emitting to await delivery.
      * Unknown types are delivered too unless explicitly suppressed, and malformed payloads follow the client's
      * gateway.onMalformedDispatch policy.
-     * Dies with ConfigurationError without consuming a sequence when the session's Identify filtering would suppress
-     * the dispatch. Suppressed MESSAGE_CREATE still arrives for a direct bot mention, @here or @everyone. Role-only
-     * mentions, direct-message delivery and bot authorship alone do not exempt it. Generated MESSAGE_REACTION_ADD_MANY is
-     * gated by MESSAGE_REACTION_ADD, not its generated name. Register handlers before ready when gateway.ignoredEvents
-     * is "auto", or remove the source type from the explicit list (use [] to disable suppression). Resume keeps the list.
-     * READY and RESUMED are reserved for the handshake. Dies with ConfigurationError before ready or for a shard this
-     * client does not own
+     * Suppressed MESSAGE_CREATE still arrives for a direct bot mention, @here or @everyone. Role-only mentions,
+     * direct-message delivery and bot authorship alone do not exempt it. Generated MESSAGE_REACTION_ADD_MANY is gated by
+     * MESSAGE_REACTION_ADD, not its generated name. Register handlers before ready when gateway.ignoredEvents is "auto",
+     * or remove the source type from the explicit list (use [] to disable suppression). Resume keeps the current list.
+     * READY and RESUMED are reserved for the handshake
+     *
+     * @remarks
+     * Delivers when the Effect runs. Dies with ConfigurationError without consuming a sequence when the session's
+     * Identify filtering would suppress the dispatch, before ready or for a shard this client does not own
      */
     emit(type: string, payload: unknown, options?: TestEmitOptions): Effect.Effect<void>
     /**
-     * Deliver one opcode 12 Gateway Error frame to a connected shard when run, as Fluxer does when it refuses a voice
-     * join. The data is the frame's d with Fluxer's field names, such as
+     * Deliver one opcode 12 Gateway Error frame to a connected shard, as Fluxer does when it refuses a voice join.
+     * The data is the frame's d with Fluxer's field names, such as
      * { code: "VOICE_CHANNEL_FULL", message: "Voice channel is full" }, and reaches gatewayError subscriptions, never raw
      * ones, without a sequence number. The frame goes to shard 0 unless options.shardId names another shard.
-     * Handlers run afterwards on their own schedule. Dies with ConfigurationError before ready, for a shard this client
-     * does not own and for data that is not JSON-serializable
+     * Handlers run afterwards on their own schedule
+     *
+     * @remarks
+     * Delivers when the Effect runs. Dies with ConfigurationError before ready, for a shard this client does not own and
+     * for data that is not JSON-serializable
      */
     emitGatewayError(data: GatewayErrorData, options?: TestEmitOptions): Effect.Effect<void>
     /**
-     * Close one shard's connection from the gateway side with a close code when run. The SDK then recovers as it would
+     * Close one shard's connection from the gateway side with a close code. The SDK then recovers as it would
      * against Fluxer, resuming with RESUMED for a resumable code, or ends the connection lifetime for a fatal one.
-     * With endSession set, the client identifies a new session instead of resuming.
-     * Dies with ConfigurationError when that shard is not connected
+     * With endSession set, the client identifies a new session instead of resuming
+     *
+     * @remarks
+     * Closes the connection when the Effect runs. Dies with ConfigurationError when that shard is not connected
      */
     disconnect(options?: TestDisconnectOptions): Effect.Effect<void>
     /** HTTP requests the client sent so far, in order, excluding the discovery bootstrap and without credentials */
@@ -348,7 +360,10 @@ export interface TestClient<M extends MessageCore = Message> {
     commands(): readonly TestGatewayCommand[]
     /**
      * Log records the client produced so far, in order, at the logging option's level and categories, default Info.
-     * The records also reach any sinks in the logging option. Nothing reaches the Effect logger
+     * The records also reach any sinks in the logging option
+     *
+     * @remarks
+     * Nothing reaches the Effect logger
      */
     logs(): readonly LogRecord[]
     /** The client's running totals, the same as client.diagnostics().counters */
@@ -356,31 +371,40 @@ export interface TestClient<M extends MessageCore = Message> {
     /**
      * Error records of failures no application code handled so far, in order, such as an event handler, command or
      * client.schedule task run that failed while no onError hook was registered, whether the error came from the
-     * application or from a Fluxer rejection. Assert expected failures here, because shutdown fails for
-     * unhandled failures that failures() has not returned.
+     * application or from a Fluxer rejection. Assert expected failures here, because shutdown reports unhandled
+     * failures that failures() has not returned.
      * Failures are captured whatever the logging level, categories and deduplication, so each one appears here and
      * counts for shutdown even when logs() leaves it out
+     *
+     * @remarks
+     * Shutdown fails for unreported failures
      */
     failures(): readonly LogRecord[]
     /**
-     * Succeed once the client has settled: No event handler or command is running or has a received event waiting for
+     * Wait until the client has settled: No event handler or command is running or has a received event waiting for
      * it, no client.schedule task run is running, no REST request is queued or waiting for its test response, and no new
-     * log record, request or gateway command appeared for a few event loop turns. Run it after emit to assert that the
+     * log record, request or gateway command appeared for a few event loop turns. Use it after emit to assert that the
      * bot did nothing, or before inspecting results.
      * Open waits and collectors do not count as work, and onError hooks are not awaited. A scheduled task waiting for its
      * time does not count either, so advance the clock that drives the client's timers to run it.
-     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test. With timeoutMs it fails with TestTimeoutError when the client is still busy after it.
-     * It dies with ClientClosedError after shutdown. Invalid options are a defect carrying ConfigurationError.
+     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test.
      * The wait's own timers, including timeoutMs, stay real when a test fakes timers.
-     * The SDK runs on setImmediate, so fake timers must leave it real, otherwise idle dies with ConfigurationError
-     * instead of settling while no handler can run
+     * The SDK runs on setImmediate, so fake timers must leave it real
+     *
+     * @remarks
+     * With timeoutMs it fails with TestTimeoutError when the client is still busy after it.
+     * Dies with ClientClosedError after shutdown. Invalid options are a defect carrying ConfigurationError, and faking
+     * setImmediate dies with ConfigurationError instead of settling while no handler can run
      */
     idle(options?: TestWaitOptions): Effect.Effect<void, TestTimeoutError>
     /**
-     * Shut the client down, then close the test transport. It fails with UnhandledTestFailuresError when application
-     * code failed without a handler and failures() did not return that failure, so a broken handler fails the test.
-     * Each failure is reported once, so running it again succeeds.
-     * Closing the creating scope does the same, and dies with UnhandledTestFailuresError for failures not reported yet
+     * Shut the client down, then close the test transport. Reports UnhandledTestFailuresError when application code
+     * failed without a handler and failures() did not return that failure, so a broken handler fails the test.
+     * Each failure is reported once, so repeating it succeeds
+     *
+     * @remarks
+     * Fails with UnhandledTestFailuresError for unreported failures. Closing the creating scope does the same, and dies
+     * with UnhandledTestFailuresError for failures not reported yet
      */
     shutdown(): Effect.Effect<void, UnhandledTestFailuresError>
 }
@@ -679,15 +703,17 @@ export type TestBotOptions<
  */
 export interface TestBot<M extends MessageCore = Message> extends Omit<TestClient<M>, "ready" | "shutdown"> {
     /**
-     * Run the bot's setup Effect once, then connect to the test gateway and succeed once every shard it owns is READY.
-     * Running it again runs setup no more and succeeds without opening another socket while connected.
+     * Run the bot's setup once, then connect to the test gateway and complete once every shard it owns is READY.
+     * Repeating it runs setup no more and completes without opening another socket while connected
+     *
+     * @remarks
      * A failed setup fails with ApplicationError whose source is "runBot setup", before connecting, and a failed
      * connection fails with its connect failure
      */
     ready(): Effect.Effect<void, ConnectError | ApplicationError>
     /**
-     * Deliver a message with this content from a human user, wait until the bot has settled as idle does, and succeed
-     * with the messages the bot sent meanwhile, in send order, or an empty list when it sent nothing. Run ready first.
+     * Deliver a message with this content from a human user, wait until the bot has settled as idle does, and return
+     * the messages the bot sent meanwhile, in send order, or an empty list when it sent nothing. Run ready first.
      * Each entry is a message send (POST /channels/:id/messages) in wire shape, built from the request body with the
      * fields the automatic reply echoes, so it shows what the bot sent even when a rest.respond handler answered,
      * including a send that handler rejected.
@@ -697,11 +723,15 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      * field replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
      * without form feed (U+000C) or U+202E and with surrounding whitespace trimmed, so "!ping " arrives as "!ping".
      * Use emit with fixtures.message to deliver content unchanged. Like idle, say has no deadline unless
-     * options.timeoutMs is set, then fails with TestTimeoutError when the bot is still busy after it, and dies with
+     * options.timeoutMs is set
+     *
+     * @remarks
+     * Fails with TestTimeoutError when options.timeoutMs elapses while the bot is still busy, and dies with
      * ClientClosedError after shutdown. A command that waits for another message or for TestClock keeps say pending, so
      * for a conversation register a rest.respond route for the bot's question, deliver the first message with emit and
-     * await the route's next(), then answer with say, or advance TestClock and run idle. It dies with ConfigurationError for content that is not a string, invalid
-     * options, before ready and when gateway filtering would suppress the message, as emit does
+     * await the route's next(), then answer with say, or advance TestClock and run idle. Dies with ConfigurationError
+     * for content that is not a string, invalid options, before ready and when gateway filtering would suppress the
+     * message, as emit does
      *
      * @example
      * ```ts
@@ -724,12 +754,14 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
     /**
      * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
      * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
-     * does, and succeed with the messages the bot sent meanwhile in send order. Run ready first.
+     * does, and return the messages the bot sent meanwhile in send order. Run ready first.
      * Accepts a Unicode emoji such as "👍", "name:id", "<:name:id>" or "<a:name:id>".
      * Passing options.persona requires an attached world and uses that persona's account, membership and default
-     * channel. Like idle and say, react has no deadline unless options.timeoutMs is set, then fails with
-     * TestTimeoutError when the bot is still busy after it, and dies with ClientClosedError after shutdown.
-     * Invalid targets, emojis or options are a defect carrying ConfigurationError
+     * channel. Like idle and say, react has no deadline unless options.timeoutMs is set
+     *
+     * @remarks
+     * Fails with TestTimeoutError when options.timeoutMs elapses while the bot is still busy, and dies with
+     * ClientClosedError after shutdown. Invalid targets, emojis or options are a defect carrying ConfigurationError
      */
     react(
         target: TestReactionTarget,
@@ -737,11 +769,13 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
         options?: TestReactOptions,
     ): Effect.Effect<readonly WireMessage[], TestTimeoutError>
     /**
-     * Shut the client down, close the test transport, and run any bot teardown Effect once. Fails with
-     * UnhandledTestFailuresError when application code failed without a handler and failures() did not return that
-     * failure, or with ApplicationError whose source is "runBot teardown" when teardown fails. Each failure is
-     * reported once, so running it again succeeds. Closing the creating scope does the same, dying with any
-     * unreported failure
+     * Shut the client down, close the test transport, and run any bot teardown once. Reports UnhandledTestFailuresError
+     * when application code failed without a handler and failures() did not return that failure, or ApplicationError
+     * whose source is "runBot teardown" when teardown fails. Each failure is reported once, so repeating it succeeds
+     *
+     * @remarks
+     * Fails with UnhandledTestFailuresError or ApplicationError. Closing the creating scope does the same, dying with
+     * any unreported failure
      */
     shutdown(): Effect.Effect<void, UnhandledTestFailuresError | ApplicationError>
 }

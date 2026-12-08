@@ -1203,7 +1203,10 @@ describe("cache snapshot seeded property and adversarial fuzzing", () => {
                         expect(guildShardId(role.guildId, 2), `${context}: unowned role hydrated`).toBe(0)
                     }
                     for (const vs of stores.voiceStates!.entries(100)) {
-                        expect(guildShardId(vs.guildId, 2), `${context}: unowned voiceState hydrated`).toBe(0)
+                        expect(
+                            vs.guildId === null ? 0 : guildShardId(vs.guildId, 2),
+                            `${context}: unowned voiceState hydrated`,
+                        ).toBe(0)
                     }
                 }
             }

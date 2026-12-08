@@ -35,7 +35,7 @@ Fluxer leaves the post settings out of some payloads, such as the `guildChannelD
 - `defaultReactionEmoji`: The reaction the Fluxer app shows on each post, or null
 - `defaultSortOrder`: A `ForumSortOrder` value, or null
 - `defaultForumLayout`: A `ForumLayout` value, on a forum channel only
-- `defaultTagSetting`: How a post search matches tags, `"match_some"` or `"match_all"`
+- `defaultTagSetting`: How a post search matches tags, `ForumTagSettings.MatchSome` (`"match_some"`) or `ForumTagSettings.MatchAll` (`"match_all"`)
 - `defaultAutoArchiveMinutes` and `defaultThreadRateLimitPerUser`: Defaults for new posts. Fluxer stores the archive period but does not apply it to a new post
 - `flags`: `ChannelFlags.RequireTag`, and `ChannelFlags.HideMediaDownloadOptions` on a media channel
 
@@ -87,7 +87,7 @@ These settings are specific to forum and media channels, and the SDK rejects a s
 - `topic`: Posting guidelines of up to 4,096 characters, where other channels allow 1,024
 - `availableTags`: Up to 20 tags. A tag has a `name` of 1 to 50 characters that no other tag of the channel uses, an optional `moderated` flag, and at most one of `emojiId`, a custom emoji of the community, and `emojiName`, a single Unicode emoji
 - `defaultReactionEmoji`: The reaction on each post, with the same two emoji fields
-- `defaultSortOrder`, `defaultForumLayout` and `defaultTagSetting`: The defaults that `ForumSortOrder`, `ForumLayout` and the tag setting names describe. A media channel has no layout
+- `defaultSortOrder`, `defaultForumLayout` and `defaultTagSetting`: The defaults that `ForumSortOrder`, `ForumLayout` and `ForumTagSettings` describe. A media channel has no layout
 - `flags`: `ChannelFlags.RequireTag` makes every post carry a tag, which needs at least one tag that is not `moderated`. `ChannelFlags.HideMediaDownloadOptions` is valid on a media channel only
 
 ## Set thread defaults on any thread parent

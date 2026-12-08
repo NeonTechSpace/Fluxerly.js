@@ -78,13 +78,12 @@ export async function inspectInstance(client: Client) {
 The resolved object exposes every service fact the SDK needs from discovery:
 
 - **Server versions (`version` and `apiCodeVersion`):** The server version string (or `null` when omitted) and the discovery code-version number (not the `/v1` API path version)
-- **Service bases (`endpoints`):** Validated bases for `apiPublic`, `gateway`, `media`, `staticCdn`, `webapp` and `invite`
+- **Service bases (`endpoints`):** Validated bases for `apiPublic`, `gateway`, `media`, `staticCdn`, `webapp` and `invite`, plus optional instance endpoints such as `api`, `apiClient`, `apiTransport`, `uploadRelay`, `marketing`, `docs`, `admin` and `gift`
 - **Instance limits (`limits`):** Instance limit rules advertised by discovery (`version`, `traitDefinitions`, `rules` and `defaultsHash`), or `null` when omitted
-- **Feature flags (`presignedAttachmentUploads`, `proxyAttachmentsThroughApi` and `discoveryEnabled`):** Feature flags captured when the client resolved the instance
-- **Domain migration (`domainMigration`):** Domain-migration notice when announced, or `null`
+- **Instance configuration and branding:** Optional typed discovery sections including `branding`, `community`, `services`, `captcha`, `gif`, `sso`, `registration`, `push`, `notices`, `appPublic`, `agePolicy`, `federation`, `oauth2` and `guildBadges`, alongside `presignedAttachmentUploads`, `proxyAttachmentsThroughApi`, `discoveryEnabled` and `domainMigration`
 - **URL builders (`assets` and `links`):** Pure URL builders bound to this instance's media, static CDN and web application bases instead of hosted Fluxer
 
-A `WebhookClient` exposes the same `webhook.instance.resolve()` helper. Neither method refreshes discovery after the first successful resolution, so an operator's endpoint change takes effect only on a new client
+A `WebhookClient` exposes the same `webhook.instance.resolve()` helper. Neither method refreshes discovery after the first successful resolution, so an operator's endpoint change takes effect only on a new client. On a bot client, `client.instance.fetchBadges({ version? })` reads community badges (passing `version` lets Fluxer serve a cached catalog), and `client.instance.fetchExperiments({ etag? })` fetches active feature experiments with conditional `If-None-Match` / HTTP 304 support (`modified: false` when unchanged)
 
 ## Verify credentials and build install links
 

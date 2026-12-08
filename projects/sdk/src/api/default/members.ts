@@ -6,6 +6,7 @@ import type {
     MemberSearchIterationLimits,
 } from "#sdk/member-search"
 import type {
+    MemberEdit,
     MemberProfileEdit,
     GuildMember,
     MemberReference,
@@ -40,7 +41,7 @@ import type {
  *
  * Writes retry only confirmed HTTP 429 rejection.
  * Cancellation cannot undo a dispatched change.
- * The setRoles, editSelf, setNickname, addRole and removeRole methods accept AuditedRequestOptions.
+ * The edit, setRoles, editSelf, setNickname, addRole and removeRole methods accept AuditedRequestOptions.
  * Member reads and searches reject auditReason. Moderation methods keep their more specific audited option types
  *
  * @category Guilds and members
@@ -199,6 +200,20 @@ export interface Members {
     ): AsyncIterable<
         Result<MemberSearchHit, GuildOperationFailure | PaginationError | CancelledError | ConfigurationError>
     >
+    /**
+     * Atomically change one or more moderator-controlled fields on a community member in a single PATCH request.
+     * Omitted fields remain unchanged, and an empty input or unknown key fails locally.
+     * Fluxer checks the permissions and role hierarchy required for each included field, such as ManageNicknames,
+     * ManageRoles, MuteMembers, DeafenMembers, MoveMembers or ModerateMembers.
+     * The returned frozen member reflects HTTP, not a gateway event.
+     * Shared moderation deadlines, auditReason validation, confirmed HTTP 429 retries and member-cache invalidation apply.
+     * A lost response or cancellation can leave the change applied, so fetch the member before deciding to retry
+     */
+    edit(
+        member: MemberReference,
+        input: MemberEdit,
+        options?: AuditedRequestOptions,
+    ): ResultAsync<GuildMember, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Change this bot's community profile, not its global account or another member.
      * Omitted fields stay unchanged, and null clears an override. An empty string clears nickname, bio, pronouns,

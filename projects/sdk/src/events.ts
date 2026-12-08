@@ -7,8 +7,9 @@ import type { InviteMetadata } from "./invites.js"
 import type { AuditLogEntry } from "./audit-logs.js"
 import type { GuildChannel, GuildThreadChannel, ThreadMember } from "./channels.js"
 import type { GatewayDispatchPayloads, GatewayErrorData } from "./gateway-payloads.js"
-import type { ForumUnreads } from "./gateway.js"
+import type { ForumUnreads, GatewayReadyInfo } from "./gateway.js"
 import type { StageCounts, StageCountsUpdate, StageInstance, StageVoiceStatesSync, VoiceJoinQueued } from "./stages.js"
+import type { DirectMessageChannel, User } from "./users.js"
 import type { VoiceServerUpdate, VoiceSignal } from "./voice.js"
 
 /** Notice that the webhooks in a channel changed.
@@ -128,8 +129,47 @@ export interface GuildHealthUpdate {
     readonly degraded: boolean
 }
 
+/**
+ * Member entry carried inside a GUILD_CREATE or GUILD_SYNC snapshot.
+ * Startup GUILD_CREATE bursts send each member's user with only id, leaving username, isBot and user omitted until a
+ * later full snapshot or member fetch supplies them. Full snapshots such as GUILD_SYNC and post-startup joins include
+ * username and isBot
+ *
+ * @category Events and collectors
+ */
+export interface GuildSnapshotMember extends Omit<GuildMember, "username" | "isBot" | "user"> {
+    /** Account username, omitted in startup GUILD_CREATE bursts where Fluxer sends only user.id */
+    readonly username?: string
+    /** Account bot flag, omitted in startup GUILD_CREATE bursts where Fluxer sends only user.id */
+    readonly isBot?: boolean
+    /** Complete public account decoded from user, omitted when Fluxer sends only a partial user */
+    readonly user?: User
+}
+
+/**
+ * Snapshot collections carried by GUILD_CREATE and available GUILD_SYNC dispatches.
+ * Each collection is frozen in received order and omitted when absent or malformed on the wire.
+ * Malformed threads and members are skipped individually rather than dropping the community snapshot
+ *
+ * @category Events and collectors
+ */
+export interface GuildSnapshotCollections {
+    /** Community channels included in the snapshot, omitted when absent or malformed */
+    readonly channels?: readonly GuildChannel[]
+    /** Community roles included in the snapshot, omitted when absent or malformed */
+    readonly roles?: readonly GuildRole[]
+    /** Custom emojis included in the snapshot, omitted when absent or malformed */
+    readonly emojis?: readonly GuildEmoji[]
+    /** Custom stickers included in the snapshot, omitted when absent or malformed */
+    readonly stickers?: readonly GuildSticker[]
+    /** Active threads included in the snapshot, omitted when absent or non-array */
+    readonly threads?: readonly GuildThreadChannel[]
+    /** Community members included in the snapshot, omitted when absent or non-array */
+    readonly members?: readonly GuildSnapshotMember[]
+}
+
 /** Frozen community data received with an availability event, plus information about whether this is a new join.
- * The event keeps the Guild fields. REST results and cached Guild values do not gain join state.
+ * The event keeps the Guild fields and snapshot collections. REST results and cached Guild values do not gain join state.
  * Subscribe before connecting to receive startup availability events. The `connect` call does not wait for them
  *
  * Join classification requires a Fluxer bot gateway implementing the unavailable-marker distinction.
@@ -156,7 +196,7 @@ export interface GuildHealthUpdate {
  *
  * @category Events and collectors
  */
-export interface GuildCreate extends Guild {
+export interface GuildCreate extends Guild, GuildSnapshotCollections {
     /** True when the outer GUILD_CREATE omits unavailable, false when it supplies literal false.
      * On a supporting bot gateway, true identifies the first create for a community joined during this session
      * and absent from READY. It remains true if temporary unavailability preceded that first create.
@@ -184,6 +224,52 @@ export interface GuildCreate extends Guild {
     /** Stage listener and speaker counts in this community supplied on startup or guild availability, when present */
     readonly stageCounts?: readonly StageCounts[]
 }
+
+/**
+ * Available community snapshot delivered by GUILD_SYNC in response to opcode 14 Lazy Request `sync: true`.
+ * Replaces the community's cached guild, roles, emojis, stickers, channels, threads and voice states before delivery,
+ * matching GUILD_CREATE
+ *
+ * @category Events and collectors
+ */
+export interface GuildSyncAvailable extends Guild, GuildSnapshotCollections {
+    /** Discriminator indicating the community is available and carries full snapshot data */
+    readonly unavailable: false
+    /** Members of the community when Fluxer delivered this sync, when present */
+    readonly memberCount?: number
+    /** Online members of the community when Fluxer delivered this sync, when present */
+    readonly onlineCount?: number
+    /** ISO 8601 time the bot joined the community, null when none, or absent when omitted */
+    readonly joinedAt?: string | null
+    /** Active stage instances in this community, when present */
+    readonly stageInstances?: readonly StageInstance[]
+    /** Stage listener and speaker counts in this community, when present */
+    readonly stageCounts?: readonly StageCounts[]
+}
+
+/**
+ * Unavailable community notice delivered by GUILD_SYNC in response to opcode 14 Lazy Request `sync: true`.
+ * Clears the community's cached guild, roles, emojis, stickers, members, channels, messages and voice states before
+ * delivery, matching GUILD_DELETE
+ *
+ * @category Events and collectors
+ */
+export interface GuildSyncUnavailable {
+    /** Decimal ID of the unavailable community */
+    readonly id: string
+    /** Discriminator indicating the community is currently unavailable */
+    readonly unavailable: true
+    /** Whether Fluxer marked this unavailable community as hidden, omitted when absent */
+    readonly unavailableHidden?: boolean
+}
+
+/**
+ * Frozen GUILD_SYNC dispatch delivered in response to opcode 14 Lazy Request `sync: true`.
+ * Narrow on `unavailable` to distinguish a full community snapshot from an unavailable notice
+ *
+ * @category Events and collectors
+ */
+export type GuildSync = GuildSyncAvailable | GuildSyncUnavailable
 
 /** Payload types for community availability, configuration and visibility events.
  * A create event can mean an existing community became available, rather than a new community was created
@@ -301,7 +387,259 @@ export interface ObservedCustomStatusEmoji {
 export type ObservedPresenceStatus = "online" | "idle" | "dnd" | "offline" | "invisible" | "unknown"
 
 /**
- * One account's voice connection as observed in a community, without audio or video access.
+ * Presence snapshot embedded in member list updates, thread member list updates and thread member additions
+ *
+ * @category Events and collectors
+ */
+export interface MemberListPresence {
+    /** Account status reported by Fluxer, or unknown for an unrecognized value */
+    readonly status: ObservedPresenceStatus
+    /** Whether Fluxer reported a mobile client */
+    readonly mobile: boolean
+    /** Whether Fluxer reported the account as away from keyboard */
+    readonly afk: boolean
+    /** Account custom status, or null when absent or offline */
+    readonly customStatus: ObservedCustomStatus | null
+}
+
+/**
+ * Group header row inside a GUILD_MEMBER_LIST_UPDATE dispatch
+ *
+ * @category Events and collectors
+ */
+export interface MemberListGroup {
+    /** Hoisted role ID, "online" or "offline" */
+    readonly id: string
+    /** Number of members currently in this group */
+    readonly count: number
+}
+
+/**
+ * One row inside a GUILD_MEMBER_LIST_UPDATE operation: Either a group header or a member with its embedded presence
+ *
+ * @category Events and collectors
+ */
+export interface MemberListItem {
+    /** Group header row when this position is a group header */
+    readonly group?: MemberListGroup
+    /** Community member snapshot when this position is a member row */
+    readonly member?: GuildMember
+    /** Embedded presence snapshot attached to the member row, or null when omitted */
+    readonly presence?: MemberListPresence | null
+}
+
+/**
+ * One list mutation inside a GUILD_MEMBER_LIST_UPDATE dispatch.
+ * Mode `MemberListOps.Sync` emits `SYNC`, while `MemberListOps.Ordered` can also emit `INSERT`, `UPDATE`, `DELETE` and
+ * `INVALIDATE`
+ *
+ * @category Events and collectors
+ */
+export type MemberListOperation =
+    | {
+          /** Replace every row in the inclusive range */
+          readonly op: "SYNC"
+          /** Inclusive zero-based [start, end] viewport range */
+          readonly range: readonly [number, number]
+          /** Replacement rows for the range */
+          readonly items: readonly MemberListItem[]
+      }
+    | {
+          /** Insert one row at index */
+          readonly op: "INSERT"
+          /** Zero-based list index */
+          readonly index: number
+          /** Row to insert */
+          readonly item: MemberListItem
+      }
+    | {
+          /** Update one row at index */
+          readonly op: "UPDATE"
+          /** Zero-based list index */
+          readonly index: number
+          /** Replacement row */
+          readonly item: MemberListItem
+      }
+    | {
+          /** Remove one row at index */
+          readonly op: "DELETE"
+          /** Zero-based list index */
+          readonly index: number
+      }
+    | {
+          /** Invalidate rows in the inclusive range */
+          readonly op: "INVALIDATE"
+          /** Inclusive zero-based [start, end] range to clear */
+          readonly range: readonly [number, number]
+      }
+
+/**
+ * Frozen GUILD_MEMBER_LIST_UPDATE dispatch delivered for an opcode 14 memberListChannels subscription
+ *
+ * @category Events and collectors
+ */
+export interface GuildMemberListUpdate {
+    /** Community that owns the member list */
+    readonly guildId: string
+    /** List identifier reported by Fluxer, matching channelId */
+    readonly id: string
+    /** Channel that the member list belongs to */
+    readonly channelId: string
+    /** Total members in the list */
+    readonly memberCount: number
+    /** Online members in the list */
+    readonly onlineCount: number
+    /** Group headers in list order */
+    readonly groups: readonly MemberListGroup[]
+    /** Ordered operations to apply to the subscribed viewport */
+    readonly ops: readonly MemberListOperation[]
+}
+
+/**
+ * One member entry inside a THREAD_MEMBER_LIST_UPDATE dispatch
+ *
+ * @category Events and collectors
+ */
+export interface ThreadMemberListItem {
+    /** Decimal user ID of the thread member */
+    readonly userId: string
+    /** ISO 8601 timestamp when the user joined the thread */
+    readonly joinedAt: string
+    /** Thread member flags bitfield */
+    readonly flags: number
+    /** Community member snapshot for the user, or null when the community has none */
+    readonly member: GuildMember | null
+    /** Presence snapshot for the user, with offline status when not visibly online */
+    readonly presence: MemberListPresence
+}
+
+/**
+ * Frozen THREAD_MEMBER_LIST_UPDATE dispatch delivered for an opcode 14 threadMemberLists subscription
+ *
+ * @category Events and collectors
+ */
+export interface ThreadMemberListUpdate {
+    /** Community that holds the thread */
+    readonly guildId: string
+    /** Decimal ID of the thread */
+    readonly threadId: string
+    /** Thread members, at most 1,000, frozen in received order */
+    readonly members: readonly ThreadMemberListItem[]
+}
+
+/**
+ * Partial user summary inside a STAGE_AUDIENCE_LIST_UPDATE item.
+ * Fields that are null, 0, false or uncached on Fluxer are omitted
+ *
+ * @category Events and collectors
+ */
+export interface StageAudienceUser {
+    /** Account username, omitted when uncached */
+    readonly username?: string
+    /** Four-digit discriminator, omitted when uncached */
+    readonly discriminator?: string
+    /** Account display name, omitted when null or uncached */
+    readonly globalName?: string
+    /** Account avatar hash, omitted when null or uncached */
+    readonly avatar?: string
+    /** 24-bit RGB avatar accent color, omitted when null, 0 or uncached */
+    readonly avatarColor?: number
+    /** True when the account is a bot, omitted when false or uncached */
+    readonly isBot?: true
+    /** Public user flags bitfield, omitted when 0 or uncached */
+    readonly flags?: number
+}
+
+/**
+ * One audience member entry inside a STAGE_AUDIENCE_LIST_UPDATE operation
+ *
+ * @category Events and collectors
+ */
+export interface StageAudienceListItem {
+    /** Decimal user ID of the audience member */
+    readonly userId: string
+    /** Member's voice connection ID */
+    readonly connectionId: string
+    /** Whether the member is suppressed. False while the member has an open invite to speak */
+    readonly isSuppressed: boolean
+    /** ISO 8601 timestamp when the member raised a hand or was invited to speak, omitted otherwise */
+    readonly requestToSpeakTimestamp?: string
+    /** True when the member is a stage moderator, omitted otherwise */
+    readonly isModerator?: boolean
+    /** Partial user summary, empty when uncached */
+    readonly user: StageAudienceUser
+    /** Member's nickname in the community, omitted when absent */
+    readonly nickname?: string
+    /** Member's community avatar hash, omitted when absent */
+    readonly avatar?: string
+}
+
+/**
+ * One viewport operation inside a STAGE_AUDIENCE_LIST_UPDATE dispatch
+ *
+ * @category Events and collectors
+ */
+export interface StageAudienceListOperation {
+    /** Operation kind, always SYNC */
+    readonly op: "SYNC"
+    /** Inclusive zero-based [start, end] range replaced by items */
+    readonly range: readonly [number, number]
+    /** Replacement audience items for the range */
+    readonly items: readonly StageAudienceListItem[]
+}
+
+/**
+ * Frozen STAGE_AUDIENCE_LIST_UPDATE dispatch delivered for an opcode 14 stageAudience subscription
+ *
+ * @category Events and collectors
+ */
+export interface StageAudienceListUpdate {
+    /** Community that owns the stage channel */
+    readonly guildId: string
+    /** Decimal ID of the stage channel */
+    readonly channelId: string
+    /** Total members currently in the stage audience */
+    readonly count: number
+    /** Ordered viewport operations to apply */
+    readonly ops: readonly StageAudienceListOperation[]
+}
+
+/**
+ * Frozen shard-ready event emitted each time a local shard accepts a new-session gateway READY dispatch.
+ * Session credentials are omitted here: Read the shard's session ID explicitly with client.gateway.getSessionId.
+ * When cache.directMessages is enabled, READY.private_channels also seeds the direct-message cache before delivery
+ *
+ * @category Events and collectors
+ */
+export interface ShardReadyEvent extends GatewayReadyInfo {
+    /** Direct-message and group-DM channels decoded from READY.private_channels */
+    readonly privateChannels: readonly DirectMessageChannel[]
+}
+
+/**
+ * Frozen RATE_LIMITED gateway dispatch delivered when Fluxer refuses an Identify (opcode 2) or Request Guild Members
+ * (opcode 8) command due to gateway rate limits
+ *
+ * @category Events and collectors
+ */
+export interface GatewayRateLimited {
+    /** Local shard that received the RATE_LIMITED dispatch */
+    readonly shardId: number
+    /** Refused gateway opcode, such as GatewayOpcode.Identify (2) or GatewayOpcode.RequestGuildMembers (8) */
+    readonly opcode: number
+    /** Wait reported by Fluxer in milliseconds before retrying */
+    readonly retryAfterMs: number
+    /** Target community ID from meta.guild_id when present, such as for opcode 8 */
+    readonly guildId?: string
+    /** Request correlation nonce from meta.nonce when present, such as for opcode 8 */
+    readonly nonce?: string
+    /** Deep-frozen metadata object supplied by Fluxer in d.meta */
+    readonly meta: Readonly<Record<string, unknown>>
+}
+
+/**
+ * One account's voice connection as observed in a community or private call, without audio or video access.
+ * A null `guildId` identifies a direct-message or group-DM call voice state.
  * A null `channelId` reports a disconnect. Moving channels can produce a disconnect followed by a join with a new connectionId.
  * Fluxer filters delivery by channel visibility, and connection gaps can miss changes.
  * This frozen observation updates the opt-in voice-state cache when cache.voiceStates is enabled, and otherwise is not
@@ -310,8 +648,8 @@ export type ObservedPresenceStatus = "online" | "idle" | "dnd" | "offline" | "in
  * @category Events and collectors
  */
 export interface VoiceState {
-    /** Community that owns this voice connection */
-    readonly guildId: string
+    /** Community that owns this voice connection, or null for a direct-message or group-DM call */
+    readonly guildId: string | null
     /** Observed voice channel ID, or null for a disconnect */
     readonly channelId: string | null
     /** Connected account's user ID */
@@ -347,9 +685,10 @@ export interface VoiceState {
      */
     readonly isE2eeCapable: boolean
     /**
-     * Whether this connection exchanges media peer-to-peer and not through LiveKit. A channel or call is peer-to-peer
-     * when every voice state in it has this flag. Fluxer sets it to false on all of them when it converts the channel or
-     * call to LiveKit, which cannot be undone until the channel or call has emptied. An omitted flag reads as false
+     * Whether this connection exchanges media peer-to-peer rather than through a media server. A channel or call is
+     * peer-to-peer when every voice state in it has this flag. Fluxer sets it to false on all of them when it converts
+     * the channel or call to server-relayed media, which cannot be undone until the channel or call has emptied. An
+     * omitted flag reads as false
      */
     readonly isPeerToPeer: boolean
     /**
@@ -364,13 +703,25 @@ export interface VoiceState {
      */
     readonly viewerStreamKeys: readonly string[]
     /**
-     * The participant's community member data as Fluxer attached it to this voice state, omitted when Fluxer sends none.
+     * The participant's community member data as Fluxer attached it to this voice state, null for a private call, or
+     * omitted when Fluxer sends none.
      * Fluxer refreshes it when the voice state changes, so it can lag behind later nickname or role edits.
      * It is a frozen observation and neither reads nor writes any member cache, unlike the member on message, reaction and
      * typing events, which Fluxer reads from current state at dispatch. A member that does not decode rejects the whole
      * voice state, while those events only omit their member
      */
-    readonly member?: GuildMember
+    readonly member?: GuildMember | null
+}
+
+/**
+ * Community-scoped VoiceState narrowed to a non-null community ID, used by community-only snapshots, stage syncs and
+ * community voice-state reads
+ *
+ * @category Events and collectors
+ */
+export interface GuildVoiceState extends VoiceState {
+    /** Community that owns this voice connection */
+    readonly guildId: string
 }
 
 /**
@@ -385,7 +736,7 @@ export interface VoiceStateSnapshot {
     /** Community whose availability data supplied these connections */
     readonly guildId: string
     /** Frozen voice connections in received order, including an explicitly supplied empty array */
-    readonly voiceStates: readonly VoiceState[]
+    readonly voiceStates: readonly GuildVoiceState[]
 }
 
 /**
@@ -416,13 +767,18 @@ export interface EntranceSoundPlay {
 
 /**
  * One participant's connection in a private call, as observed when the call was created or updated.
- * The fields match VoiceState without a community and member, since calls take place in private channels and Fluxer
- * attaches no community member there.
+ * Unified with VoiceState with `guildId: null` and `member: null`, since calls take place in private channels and
+ * Fluxer attaches no community member there.
  * Fluxer's region_id and server_id entry fields are internal routing data and are not projected
  *
  * @category Events and collectors
  */
-export interface CallVoiceState extends Omit<VoiceState, "guildId" | "member"> {}
+export interface CallVoiceState extends VoiceState {
+    /** Always null for a private call */
+    readonly guildId: null
+    /** Always null for a private call */
+    readonly member: null
+}
 
 /**
  * Current state of an active private-channel call: Its ringing set, participants and voice region.
@@ -541,6 +897,16 @@ export interface ThreadMemberUpdate extends ThreadMember {
 }
 
 /**
+ * One account added to a thread in THREAD_MEMBERS_UPDATE, pairing ThreadMember with its optional embedded presence
+ *
+ * @category Events and collectors
+ */
+export interface ThreadMemberAddition extends ThreadMember {
+    /** Embedded presence snapshot supplied by Fluxer for the joined user, or null when absent */
+    readonly presence: MemberListPresence | null
+}
+
+/**
  * Accounts that joined or left one thread, including the bot itself
  *
  * @category Events and collectors
@@ -552,11 +918,10 @@ export interface ThreadMembersUpdate {
     readonly guildId: string
     /** Approximate number of thread members after the change, capped at 50 */
     readonly memberCount: number
-    /** Members who joined, each with their community membership when Fluxer has one for the account. Empty when none joined.
-     * Fluxer also sends each joined member's presence, which this event leaves out. To get their later presence updates,
-     * select them with presence.setMembers and listen to presenceUpdate
+    /** Members who joined, each with their community membership and embedded presence when Fluxer supplies them. Empty
+     * when none joined
      */
-    readonly added: readonly ThreadMember[]
+    readonly added: readonly ThreadMemberAddition[]
     /** Decimal IDs of the accounts that left. Empty when none left */
     readonly removedUserIds: readonly string[]
 }
@@ -585,7 +950,7 @@ export interface ThreadMembersUpdate {
  *
  * @category Events and collectors
  */
-export interface PreviousSnapshots<M extends MessageCore = Message> {
+export interface PreviousSnapshots<out M extends MessageCore = Message> {
     /** The edited message from the message cache, with this client's selected message fields. Like every cached
      * message it has no member or other field that only messageCreate carries. A lost gateway connection clears cached
      * messages even when the session resumes
@@ -645,7 +1010,7 @@ export type PreviousSnapshot<
  *
  * @category Events and collectors
  */
-export interface EventContext<K extends EventName = EventName, M extends MessageCore = MessageCore> {
+export interface EventContext<out K extends EventName = EventName, out M extends MessageCore = MessageCore> {
     /**
      * Local shard whose gateway connection received the event. A client without a sharding plan uses shard 0 until
      * Fluxer requires more shards and it moves to automatic sharding
@@ -736,9 +1101,61 @@ export interface EventInvocationOf<K extends EventName, M extends MessageCore = 
  *
  * @category Events and collectors
  */
-export type EventInvocation<M extends MessageCore = Message> = {
-    readonly [K in EventName]: EventInvocationOf<K, M>
-}[EventName]
+export type EventInvocation<M extends MessageCore = Message> =
+    | {
+          readonly [
+              K in Exclude<EventName, "messageCreate" | "messageUpdate" | "messageDelete" | "messageDeleteBulk">
+          ]: {
+              /** Event name the subscription was registered for */
+              readonly event: K
+              /** Frozen event payload the handler receives */
+              readonly payload: EventMap<MessageCore>[K]
+              /** Shard, its session epoch, receipt number, received size of the frame that carried the event and the previous snapshot */
+              readonly context: EventContext<K, MessageCore>
+              /** Identifier of the subscription whose handler this invocation runs, such as messageCreate#3 */
+              readonly subscriptionId: string
+          }
+      }[Exclude<EventName, "messageCreate" | "messageUpdate" | "messageDelete" | "messageDeleteBulk">]
+    | {
+          /** Event name the subscription was registered for */
+          readonly event: "messageCreate"
+          /** Frozen event payload the handler receives */
+          readonly payload: M
+          /** Shard, its session epoch, receipt number, received size of the frame that carried the event and the previous snapshot */
+          readonly context: EventContext<"messageCreate", M>
+          /** Identifier of the subscription whose handler this invocation runs, such as messageCreate#3 */
+          readonly subscriptionId: string
+      }
+    | {
+          /** Event name the subscription was registered for */
+          readonly event: "messageUpdate"
+          /** Frozen event payload the handler receives */
+          readonly payload: M
+          /** Shard, its session epoch, receipt number, received size of the frame that carried the event and the previous snapshot */
+          readonly context: EventContext<"messageUpdate", M>
+          /** Identifier of the subscription whose handler this invocation runs, such as messageCreate#3 */
+          readonly subscriptionId: string
+      }
+    | {
+          /** Event name the subscription was registered for */
+          readonly event: "messageDelete"
+          /** Frozen event payload the handler receives */
+          readonly payload: MessageDeletion
+          /** Shard, its session epoch, receipt number, received size of the frame that carried the event and the previous snapshot */
+          readonly context: EventContext<"messageDelete", M>
+          /** Identifier of the subscription whose handler this invocation runs, such as messageCreate#3 */
+          readonly subscriptionId: string
+      }
+    | {
+          /** Event name the subscription was registered for */
+          readonly event: "messageDeleteBulk"
+          /** Frozen event payload the handler receives */
+          readonly payload: MessageBulkDeletion
+          /** Shard, its session epoch, receipt number, received size of the frame that carried the event and the previous snapshot */
+          readonly context: EventContext<"messageDeleteBulk", M>
+          /** Identifier of the subscription whose handler this invocation runs, such as messageCreate#3 */
+          readonly subscriptionId: string
+      }
 
 /** Event names and payload types accepted by on, onMany, events, subscribe and waitFor.
  * Register listeners before triggering an action to observe its event.
@@ -751,7 +1168,7 @@ export type EventInvocation<M extends MessageCore = Message> = {
  *
  * @category Events and collectors
  */
-export interface EventMap<M extends MessageCore = Message> extends GuildLifecycleEvents {
+export interface EventMap<out M extends MessageCore = Message> extends GuildLifecycleEvents {
     /** Community-server lag or recovery, without a disconnection, availability change, cache invalidation or automatic reconnect */
     readonly guildHealthUpdate: GuildHealthUpdate
     /** Current public account data, without private account settings.
@@ -958,6 +1375,25 @@ export interface EventMap<M extends MessageCore = Message> extends GuildLifecycl
     readonly stageVoiceStatesSync: StageVoiceStatesSync
     /** Stage channel join admission queued the bot's voice join request and reported when to resend opcode 4 */
     readonly voiceJoinQueued: VoiceJoinQueued
+    /** Community member list viewport update delivered for an opcode 14 memberListChannels subscription */
+    readonly guildMemberListUpdate: GuildMemberListUpdate
+    /** Thread member list snapshot delivered for an opcode 14 threadMemberLists subscription */
+    readonly threadMemberListUpdate: ThreadMemberListUpdate
+    /** Stage audience list viewport update delivered for an opcode 14 stageAudience subscription */
+    readonly stageAudienceListUpdate: StageAudienceListUpdate
+    /** Community sync snapshot or unavailable notice delivered for an opcode 14 `sync: true` request.
+     * Available snapshots replace cached community resources and voice states matching guildCreate. Unavailable notices
+     * clear cached community resources, messages and voice states matching guildDelete
+     */
+    readonly guildSync: GuildSync
+    /** Per-shard session-ready metadata emitted when a local shard accepts a new-session gateway READY dispatch.
+     * When cache.directMessages is enabled, READY.private_channels seeds the direct-message cache before delivery
+     */
+    readonly shardReady: ShardReadyEvent
+    /** Gateway rate-limit notice emitted when Fluxer refuses an Identify (opcode 2) or Request Guild Members (opcode 8)
+     * command
+     */
+    readonly rateLimited: GatewayRateLimited
     /** Every received gateway dispatch in its wire form, including types this SDK version does not decode.
      * When documented is true, comparing t with a dispatch type gives d the type the SDK describes from Fluxer's documentation and source.
      * The body is not part of the SDK's compatibility contract. See RawDispatchEvent
@@ -989,8 +1425,8 @@ export interface RawDispatch {
     readonly shardId: number
     /** Upper-case dispatch type, such as MESSAGE_CREATE */
     readonly t: string
-    /** Session sequence number of the dispatch */
-    readonly s: number
+    /** Session sequence number of the dispatch, or null for a pre-session sequence-less RATE_LIMITED dispatch */
+    readonly s: number | null
     /** Unvalidated dispatch body */
     readonly d: unknown
 }
@@ -1052,7 +1488,7 @@ export interface UndocumentedRawDispatch extends RawDispatch {
  * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
  * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,
  * VOICE_P2P_UNAVAILABLE, VOICE_TOKEN_FAILED and stage-channel refusals such as STAGE_FULL,
- * STAGE_CHANNELS_UNAVAILABLE, STAGE_CLIENT_UNSUPPORTED and STAGE_UNAVAILABLE, while other refused joins get no frame.
+ * STAGE_CHANNELS_UNAVAILABLE and STAGE_CLIENT_UNSUPPORTED, while other refused joins get no frame.
  * The connection stays open, and the frame does not stop or reconnect the shard
  *
  * The frame is not a dispatch: It has no t or s, raw subscribers never receive it, Resume does not replay it, and a
@@ -1108,9 +1544,29 @@ export interface EventEntryOf<K extends EventName, M extends MessageCore = Messa
  *
  * @category Events and collectors
  */
-export type EventEntry<K extends EventName = EventName, M extends MessageCore = Message> = {
-    readonly [E in K]: EventEntryOf<E, M>
-}[K]
+export type EventEntry<K extends EventName = EventName, M extends MessageCore = Message> = ({
+    readonly [E in Exclude<EventName, "messageCreate" | "messageUpdate">]: {
+        /** Name of the event that arrived */
+        readonly event: E
+        /** Frozen payload for `event` */
+        readonly payload: EventMap<MessageCore>[E]
+    }
+} & {
+    /** Event entry for a created message */
+    readonly messageCreate: {
+        /** Name of the event that arrived */
+        readonly event: "messageCreate"
+        /** Frozen payload for `event` */
+        readonly payload: M
+    }
+    /** Event entry for an updated message */
+    readonly messageUpdate: {
+        /** Name of the event that arrived */
+        readonly event: "messageUpdate"
+        /** Frozen payload for `event` */
+        readonly payload: M
+    }
+})[K]
 
 /** Limit the waiting queue for one event subscription or collector.
  * Each registration owns its own queue. Filling it stops that registration, or drops events for a handler whose overflow policy drops them, and never affects unrelated subscriptions.
@@ -1131,12 +1587,43 @@ export interface EventBufferOptions {
  *
  * @category Events and collectors
  */
-export interface EventWithContext<K extends EventName = EventName, M extends MessageCore = Message> {
-    /** Frozen event payload */
-    readonly payload: EventMap<M>[K]
-    /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
-    readonly context: EventContext<K, M>
-}
+export type EventWithContext<K extends EventName = EventName, M extends MessageCore = Message> = ({
+    readonly [E in Exclude<EventName, "messageCreate" | "messageUpdate" | "messageDelete" | "messageDeleteBulk">]: {
+        /** Frozen event payload */
+        readonly payload: EventMap<MessageCore>[E]
+        /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+        readonly context: EventContext<E, MessageCore>
+    }
+} & {
+    /** Event payload and context for a created message */
+    readonly messageCreate: {
+        /** Frozen event payload */
+        readonly payload: M
+        /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+        readonly context: EventContext<"messageCreate", M>
+    }
+    /** Event payload and context for an updated message */
+    readonly messageUpdate: {
+        /** Frozen event payload */
+        readonly payload: M
+        /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+        readonly context: EventContext<"messageUpdate", M>
+    }
+    /** Event payload and context for a deleted message */
+    readonly messageDelete: {
+        /** Frozen event payload */
+        readonly payload: MessageDeletion
+        /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+        readonly context: EventContext<"messageDelete", M>
+    }
+    /** Event payload and context for a bulk message deletion */
+    readonly messageDeleteBulk: {
+        /** Frozen event payload */
+        readonly payload: MessageBulkDeletion
+        /** Shard, its session epoch, receipt number, received frame size and previous cache snapshot */
+        readonly context: EventContext<"messageDeleteBulk", M>
+    }
+})[K]
 
 /**
  * Settings for `client.subscribe`, adding opt-in delivery context alongside the queue limits of EventBufferOptions
@@ -1155,7 +1642,7 @@ export interface EventSubscribeOptions extends EventBufferOptions {
  *
  * @category Events and collectors
  */
-export interface EventWaitOptions<K extends EventName, M extends MessageCore = Message> extends EventBufferOptions {
+export interface EventWaitOptions<K extends EventName, in M extends MessageCore = Message> extends EventBufferOptions {
     /** Return true to complete with this event, false to keep waiting. Omit to accept the first event.
      * Runs synchronously and can run while the gateway receives events. Keep it short, since deadlines cannot preempt blocking JavaScript.
      * A throw or non-boolean return fails with EventWaitError reason filter. A thrown value is the error's cause.

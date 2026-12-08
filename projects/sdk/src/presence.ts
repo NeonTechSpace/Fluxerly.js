@@ -62,6 +62,10 @@ export interface PresenceInput {
     readonly status: PresenceStatus
     /** New custom status, null to clear it, or omission to retain the latest custom-status request made by this client */
     readonly customStatus?: CustomStatusInput | null
+    /** Whether the session reports itself as away from keyboard. Defaults to false when omitted */
+    readonly afk?: boolean
+    /** Whether the session reports itself as a mobile client. Defaults to false when omitted */
+    readonly mobile?: boolean
 }
 
 /** The SDK rejected a status update or member-presence selection before changing its saved settings.

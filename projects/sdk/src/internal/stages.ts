@@ -4,7 +4,7 @@
  * while REST builders validate inputs before dispatch and share channel or guild rate-limit ownership.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import type { VoiceState } from "#sdk/events"
+import type { GuildVoiceState } from "#sdk/events"
 import type { MemberReference } from "#sdk/guilds"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import {
@@ -106,7 +106,7 @@ export function decodeStageVoiceStatesSync(value: unknown): StageVoiceStatesSync
     )
         return undefined
     const connectionIds = new Set<string>()
-    const voiceStates: VoiceState[] = []
+    const voiceStates: GuildVoiceState[] = []
     for (const item of value.voice_states as readonly unknown[]) {
         const state = decodeVoiceState(item, value.guild_id)
         if (!state || state.channelId !== value.channel_id || connectionIds.has(state.connectionId)) return undefined
@@ -306,7 +306,7 @@ export function stageInstanceDelete(
 }
 
 /** Build the GET /guilds/{guild_id}/voice-states/@me request */
-export function voiceStateFetchSelf(rawGuildId: string): GuildRequest<VoiceState> | InputValidationFailure {
+export function voiceStateFetchSelf(rawGuildId: string): GuildRequest<GuildVoiceState> | InputValidationFailure {
     const guildId = inputId(rawGuildId)
     if (guildId === undefined)
         return inputValidationFailure(
@@ -325,7 +325,7 @@ export function voiceStateFetchSelf(rawGuildId: string): GuildRequest<VoiceState
 }
 
 /** Build the GET /guilds/{guild_id}/voice-states/{user_id} request */
-export function voiceStateFetchUser(target: MemberReference): GuildRequest<VoiceState> | InputValidationFailure {
+export function voiceStateFetchUser(target: MemberReference): GuildRequest<GuildVoiceState> | InputValidationFailure {
     const ids = memberIds(target)
     if (ids instanceof InputValidationFailure) return ids
     const { guildId, userId } = ids

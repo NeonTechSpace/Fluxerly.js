@@ -114,12 +114,13 @@ export function resolveReactionEmoji(value: ReactionEmojiInput): ResolvedReactio
                     "name",
                     "id",
                     "animated",
-                    ...(snapshot ? ["guildId", "creatorId"] : []),
+                    ...(snapshot ? ["guildId", "creatorId", "nsfw"] : []),
                     ...(metadata ? ["allowCloning"] : []),
                 ].includes(key),
         )
     )
         return undefined
+    if (snapshot && value.nsfw !== undefined && typeof value.nsfw !== "boolean") return undefined
     const rawId = value.id
     if (animated !== undefined && (typeof animated !== "boolean" || rawId === undefined)) return undefined
     const nameValue = value.name
@@ -177,13 +178,15 @@ export function decodeReaction(event: keyof typeof reactionEvents, value: unknow
         !record(value) ||
         !identifier(value.channel_id) ||
         !identifier(value.message_id) ||
-        (value.guild_id !== undefined && !identifier(value.guild_id))
+        (value.guild_id !== undefined && !identifier(value.guild_id)) ||
+        (value.session_id !== undefined && (typeof value.session_id !== "string" || value.session_id.length === 0))
     )
         return undefined
     const target: ReactionTarget = {
         id: value.message_id,
         channelId: value.channel_id,
         ...(value.guild_id === undefined ? {} : { guildId: value.guild_id as string }),
+        ...(value.session_id === undefined ? {} : { sessionId: value.session_id }),
     }
     if (event === "MESSAGE_REACTION_REMOVE_ALL") return Object.freeze(target)
     if (event === "MESSAGE_REACTION_ADD_MANY") {

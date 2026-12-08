@@ -25,7 +25,7 @@ import { CancelledError, ConfigurationError, SdkDefect } from "#sdk/errors"
 import type { Message } from "#sdk/messages"
 import { type Instance } from "./instance.js"
 import { executeOperation, fromExit, runShutdown } from "#sdk/internal/binding/execute"
-import type { RequestOptions, WebhookMessageOperationOptions } from "./options.js"
+import type { RequestOptions, WebhookMessageOperationOptions, WebhookSendOptions } from "./options.js"
 
 /**
  * Send and manage messages with one incoming webhook's token, without a bot token or gateway.
@@ -80,9 +80,9 @@ export interface WebhookClient extends AsyncDisposable {
      */
     delete(options?: RequestOptions): ResultAsync<void, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
-     * Send a webhook message and return the created message after Fluxer's HTTP response.
+     * Send a webhook message and return the created message after Fluxer's HTTP response, or void when options.wait is false.
      * A plain string sends only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
-     * The SDK uses wait=true, and mentions are disabled by default.
+     * The wait option defaults to true (wait=true, HTTP 200), while wait: false sends wait=false (HTTP 204), and mentions are disabled by default.
      * A supplied nonce requests best-effort duplicate suppression for five minutes, not exactly-once delivery. It is shared across all channels for this webhook, and repeating it with threadName fails, as WebhookForumPostOptions explains.
      * Without a nonce, none is sent unless a forward source supplies one, and a nonce on both the message and its forward source fails before dispatch.
      * Reply references can include files. When replying to a message authored by another account, Fluxer omits referencedMessage from the returned message and keeps only users mentioned in content in mentions.
@@ -111,8 +111,22 @@ export interface WebhookClient extends AsyncDisposable {
      */
     send(
         input: WebhookMessageInput | MessageBuilder<true> | string,
-        options?: RequestOptions,
+        options?: WebhookSendOptions & { readonly wait?: true },
     ): ResultAsync<Message, WebhookOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Send a webhook message with wait=false, succeeding with void after HTTP 204 without returning the created message
+     */
+    send(
+        input: WebhookMessageInput | MessageBuilder<true> | string,
+        options: WebhookSendOptions & { readonly wait: false },
+    ): ResultAsync<void, WebhookOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Send a webhook message with a dynamic wait option, returning Message when wait is true or omitted and void when wait is false
+     */
+    send(
+        input: WebhookMessageInput | MessageBuilder<true> | string,
+        options?: WebhookSendOptions,
+    ): ResultAsync<Message | void, WebhookOperationFailure | CancelledError | ConfigurationError>
     /**
      * Fetch a message authored by this webhook in its current channel, using a decimal message ID.
      * Targeting a message authored by another account fails with notFound (UNKNOWN_MESSAGE).
@@ -205,12 +219,12 @@ function buildWebhookClient(ownerEffect: ReturnType<typeof makeWebhookClient>): 
                 "webhooks.deleteToken",
                 options,
             ),
-        send: (input: WebhookMessageInput | MessageBuilder<true> | string, options?: RequestOptions) =>
+        send: ((input: WebhookMessageInput | MessageBuilder<true> | string, options?: WebhookSendOptions) =>
             executeOperation(
-                owner.run("webhooks.send", () => webhookSend(owner.id, input), options),
+                owner.run("webhooks.send", () => webhookSend(owner.id, input, options), options),
                 "webhooks.send",
                 options,
-            ),
+            )) as WebhookClient["send"],
         fetchMessage: (id: string, options?: WebhookMessageOperationOptions) =>
             executeOperation(
                 owner.run("webhooks.fetchMessage", () => webhookMessageFetch(owner.id, id, options), options),

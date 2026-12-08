@@ -484,7 +484,7 @@ test.each(modes)("%s rejects invalid writes before dispatch and whole malformed 
     for (const input of [
         {},
         { type: ChannelType.Voice },
-        { parentId: "12" },
+        { parentId: "bad" },
         { name: undefined },
         { rateLimitPerUser: -1 },
         { bitrate: 7_999 },

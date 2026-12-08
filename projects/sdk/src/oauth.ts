@@ -16,6 +16,7 @@ import {
 } from "./api-errors.js"
 import { FluxerlyError, operationDetails } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
+import type { SelfUser, UserConnection } from "./users.js"
 
 /**
  * Choose which account data the user may share, or request bot installation, in authorizationUrl
@@ -236,28 +237,19 @@ export interface OAuthAuthorization {
 }
 
 /**
+ * Authenticated account snapshot returned by OAuthClient.fetchUser from GET /users/@me, extending User with private
+ * fields supplied for the access token's granted scopes
+ *
+ * @category OAuth
+ */
+export type OAuthUser = SelfUser
+
+/**
  * One connection returned by fetchConnections with the connections scope, as an immutable value
  *
  * @category OAuth
  */
-export interface OAuthConnection {
-    /** Provider connection identifier, which may be empty and is not necessarily a decimal account ID */
-    readonly id: string
-    /** Connection kind accepted by this SDK's response parser, currently bsky, domain or oauth */
-    readonly type: string
-    /** Provider connection name, which may be empty */
-    readonly name: string
-    /** Whether Fluxer reports that the connection is verified */
-    readonly verified: boolean
-    /** Provider visibility bitfield, preserved as a nonnegative 32-bit integer without interpreting its flags */
-    readonly visibilityFlags: number
-    /** Provider sort-order value, preserved without reordering the returned list */
-    readonly sortOrder: number
-    /** For oauth connections, the instance connection provider ID, or null while that provider is unavailable or for other connection types. Fluxer names it provider_id */
-    readonly providerId: string | null
-    /** Link to the connected account or domain, or null when there is none */
-    readonly url: string | null
-}
+export type OAuthConnection = UserConnection
 
 /** Token-check result when Fluxer does not report the credential as active for this application.
  * This does not distinguish an unknown, expired or revoked token from a token issued to another client

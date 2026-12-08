@@ -5,9 +5,9 @@ import type { AuditedRequestOptions } from "#sdk/client"
 import { InputValidationFailure } from "#sdk/input-validation"
 import type { MessageCore, MessageReference } from "#sdk/messages"
 import type { MessagePinsPage, MessagePinsQuery } from "#sdk/pins"
-import type { ReactionEmojiInput, ReactionUsersPage, ReactionUsersQuery } from "#sdk/reactions"
+import type { ReactionEmojiInput, ReactionRequestOptions, ReactionUsersPage, ReactionUsersQuery } from "#sdk/reactions"
 import { auditSettings } from "#sdk/internal/audit"
-import { inputId } from "#sdk/internal/decode/primitives"
+import { inputId, record } from "#sdk/internal/decode/primitives"
 import { snapshotReference } from "#sdk/internal/message"
 import type { MessageDecoder } from "#sdk/internal/message-fields"
 import { decodePinsPage, encodePinsQuery } from "#sdk/internal/pins"
@@ -70,6 +70,7 @@ export function buildReactionRequest(
     target: MessageReference,
     emoji: ReactionEmojiInput | undefined,
     rawUserId?: string,
+    options?: ReactionRequestOptions,
 ): BuiltRequest<void> | RestFailure {
     const encoded = operation === "clearReactions" ? "" : encodeReactionEmoji(emoji as ReactionEmojiInput)
     const ref = snapshotReference(target)
@@ -88,6 +89,28 @@ export function buildReactionRequest(
             "format",
             "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
+    const supportsSession =
+        operation === "addReaction" || operation === "removeReaction" || operation === "removeUserReaction"
+    let sessionId: string | undefined
+    if (supportsSession && options !== undefined) {
+        if (!record(options)) return localInputFailure("options", "type", "Reaction options must be an object")
+        const rawSessionId = options.sessionId
+        if (rawSessionId !== undefined) {
+            if (
+                typeof rawSessionId !== "string" ||
+                rawSessionId.length < 1 ||
+                rawSessionId.length > 64 ||
+                // oxlint-disable-next-line no-control-regex -- rejects control characters in session IDs
+                /[\x00-\x1f\x7f]/.test(rawSessionId)
+            )
+                return localInputFailure(
+                    "options.sessionId",
+                    "format",
+                    "Reaction sessionId must be a string of 1 through 64 characters without control characters",
+                )
+            sessionId = rawSessionId
+        }
+    }
     const suffix =
         operation === "clearReactions"
             ? ""
@@ -99,11 +122,12 @@ export function buildReactionRequest(
             method: operation === "addReaction" ? "PUT" : "DELETE",
             channel: ref.channelId,
             bucket: "reaction",
-            path: `/channels/${ref.channelId}/messages/${ref.id}/reactions${suffix}`,
+            path: `/channels/${ref.channelId}/messages/${ref.id}/reactions${suffix}${sessionId === undefined ? "" : `?session_id=${encodeURIComponent(sessionId)}`}`,
             body: undefined,
             status: 204,
             decode: async () => {},
         },
+        ...(supportsSession ? { optionKeys: [...operationOptionKeys, "sessionId"] } : {}),
     }
 }
 

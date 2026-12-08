@@ -24,6 +24,23 @@ export function retainedVersions(versions) {
     return versions.filter((version) => parseVersion(version).channel === "stable" || targets.has(version))
 }
 
+/**
+ * Plans active channel state for a public docs build. Stable owns /docs/ whenever present.
+ * Nightly is built at /docs/nightly/ only when no Stable exists yet or Nightly is strictly newer than Stable,
+ * otherwise Nightly matches Stable and redirects to /docs/
+ * @param {string[]} versions
+ */
+export function planDocsChannels(versions) {
+    const channels = channelTargets(versions)
+    const newest = channels[0] ?? null
+    const stable = channels.find((target) => target.label === "Stable") ?? null
+    const nightly = channels.find((target) => target.label === "Nightly") ?? null
+    const nightlyAhead = Boolean(stable && nightly && compareVersions(nightly.version, stable.version) > 0)
+    const nightlyMatchesStable = Boolean(stable && nightly && !nightlyAhead)
+    const servedChannels = nightlyMatchesStable ? channels.filter((target) => target.label !== "Nightly") : channels
+    return { channels, servedChannels, newest, stable, nightly, nightlyAhead, nightlyMatchesStable }
+}
+
 export function validateSnapshot(snapshot) {
     if (snapshot?.schemaVersion !== snapshotSchema || !/^[a-f0-9]{40}$/.test(snapshot.sourceCommit)) throw new Error("Invalid docs provenance")
     parseVersion(snapshot.version)

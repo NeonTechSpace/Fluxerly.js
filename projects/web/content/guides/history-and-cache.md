@@ -124,7 +124,7 @@ When several handlers may miss the cache for the same key at once, call `getOrFe
 
 To keep enabled caches warm across restarts, configure `cache.snapshotStore` with `createFileCacheSnapshotStore` or a custom `CacheSnapshotStore`, or transfer state manually with `client.cache.exportSnapshot()` and `client.cache.importSnapshot()`, as [warm caches across restarts](/docs/sharding/#warm-caches-across-restarts-with-snapshots) shows
 
-A cached channel's `lastMessageId` is kept from when the channel was observed. Sending messages or creating posts does not update it, so fetch the channel with `client.channels.fetch` for a current value
+A cached channel's `lastMessageId` is kept from when the channel was observed. Sending messages or creating posts does not update it, so fetch the channel with `client.channels.fetch` for a current value. When enabled, `cache.users` strips private `SelfUser` fields from `users.fetchSelf()` so cached user entries and snapshots stay public-only, `cache.directMessages` seeds from `READY.private_channels` at startup, and `guildSync` snapshots refresh or clear community caches just like `guildCreate` and `guildDelete`
 
 ## Check whether the limits fit
 

@@ -1,4 +1,12 @@
-import type { User, UserProfile, UserProfileQuery, UserOperationFailure } from "#sdk/users"
+import type {
+    SelfUser,
+    User,
+    UserOperationFailure,
+    UserProfile,
+    UserProfileQuery,
+    UserTagCheckInput,
+    UserTagCheckResult,
+} from "#sdk/users"
 import type * as Effect from "effect/Effect"
 import type { RequestOptions } from "#sdk/client"
 
@@ -42,8 +50,9 @@ export interface Users {
      */
     getOrFetch(id: string, options?: RequestOptions): Effect.Effect<User, UserOperationFailure>
     /**
-     * Fetch a user's privacy-filtered profile, optionally for the community specified in query.guildId.
-     * The frozen result includes only documented identity, profile and public badge fields.
+     * Fetch a user's privacy-filtered profile, optionally with community context, mutual friends or mutual communities.
+     * The frozen result includes documented identity, profile, community member, badge, connection, mutual and premium
+     * fields returned by Fluxer.
      * The isLimited field reports Fluxer's privacy restriction, not missing community membership.
      * A guildProfile of null means no contextual profile was supplied, not proof the user is outside the community.
      * No gateway connection, hidden member fetch or account or profile cache use is performed, and each call issues a separate read.
@@ -66,10 +75,21 @@ export interface Users {
         options?: RequestOptions,
     ): Effect.Effect<UserProfile, UserOperationFailure>
     /**
-     * Fetch the authenticated bot's public account data remotely.
-     * Private account fields are excluded.
-     * With the user cache enabled, the bot's ID is unknown until the response arrives, so some concurrent user cache changes keep the result out of the cache.
-     * Examples are another users.fetch or users.fetchSelf call, a user update event and a lost gateway connection
+     * Fetch the authenticated account snapshot from GET /users/@me, including SelfUser private fields when Fluxer
+     * supplies them.
+     * With the user cache enabled, only public User fields are stored so cached reads and snapshots never retain
+     * private fields. Because the bot's ID is unknown until the response arrives, some concurrent user cache changes
+     * keep the result out of the cache, such as another users.fetch or users.fetchSelf call, a user update event or a
+     * lost gateway connection
      */
-    fetchSelf(options?: RequestOptions): Effect.Effect<User, UserOperationFailure>
+    fetchSelf(options?: RequestOptions): Effect.Effect<SelfUser, UserOperationFailure>
+    /**
+     * Check whether a username and discriminator tag combination is already taken via GET /users/check-tag.
+     * Validates username (1 through 32 ASCII letters, digits or underscores) and discriminator (1 through 4 ASCII digits)
+     * locally before sending. Results are frozen and never cached
+     */
+    checkTag(
+        input: UserTagCheckInput,
+        options?: RequestOptions,
+    ): Effect.Effect<UserTagCheckResult, UserOperationFailure>
 }

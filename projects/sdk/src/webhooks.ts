@@ -262,6 +262,8 @@ export type WebhookMessageOptions = {
     readonly flags?: number
     /** Which mentions may notify people. By default, mention text does not enable notifications */
     readonly allowedMentions?: AllowedMentions
+    /** Whether to send this webhook message as text-to-speech, default false */
+    readonly tts?: boolean
     /** Override the sender name for this message only, using 1–80 UTF-16 code units after U+000C and U+202E removal
      * and surrounding-whitespace trimming. The original string is sent unchanged. Null or an empty string keeps the
      * webhook's own name
@@ -315,8 +317,7 @@ export interface WebhookForumPostOptions {
  * Fluxer rejects missing or cross-channel reply or forward targets, and forwards must reference a message posted by
  * this webhook or Fluxer answers `UNKNOWN_MESSAGE` (reason `notFound`). Replies to another author's message omit
  * `referencedMessage` from the returned message and strip non-content mentions from `mentions`. New messages do not
- * require the destination channel ID.
- * Fluxer never sends a webhook message as text-to-speech, so a tts property fails with reason input before dispatch, like any other unknown property
+ * require the destination channel ID
  *
  * To post into a thread, set threadId. To start a new post in a forum or media channel, set threadName and optionally
  * appliedTagIds on a new message. A webhook in a forum or media channel needs one of threadId and threadName, and the
@@ -389,6 +390,18 @@ export interface WebhookMessageEdit {
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
     /** Which mentions in the edited message may notify people. Notifications are disabled by default for this edit */
     readonly allowedMentions?: AllowedMentions
+}
+
+/**
+ * Request settings for sending a message through a webhook client
+ *
+ * @category Options
+ */
+export interface WebhookSendOptions extends RequestOptions {
+    /** Whether to wait for Fluxer to return the created Message (HTTP 200), default true. Set false to send
+     * wait=false and resolve with void after HTTP 204
+     */
+    readonly wait?: boolean
 }
 
 /**

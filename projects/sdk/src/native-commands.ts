@@ -85,7 +85,7 @@ import type { RequestOptions } from "./client.js"
  *
  * @category Commands
  */
-export interface PrefixCommandContext<M extends MessageCore = Message> {
+export interface PrefixCommandContext<out M extends MessageCore = Message> {
     /** Client supplied to `attach`, available for explicit Effect operations. The application still owns its connection and shutdown */
     readonly client: Client<M>
     /** Frozen incoming message with the attached client's selected fields. The router does not fetch omitted fields */
@@ -155,7 +155,7 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
  */
 export interface PrefixCommandExecutionContext<
     S extends CommandArgumentSchema = {},
-    M extends MessageCore = Message,
+    out M extends MessageCore = Message,
 > extends PrefixCommandContext<M> {
     /** Frozen values keyed by schema names, such as `values.count`, or an empty object when no schema is supplied. Not available to pre-parse guards or rejection callbacks */
     readonly values: CommandArgumentValues<S>
@@ -166,7 +166,7 @@ export interface PrefixCommandExecutionContext<
  *
  * @category Commands
  */
-export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> {
+export interface PrefixCommandUnmatchedContext<out M extends MessageCore = Message> {
     /** Attached client for explicit feedback operations, without transferring its lifetime to the router */
     readonly client: Client<M>
     /** Incoming frozen message with the client's selected fields only */

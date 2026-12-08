@@ -9,6 +9,7 @@
     "GUILD_CREATE": { "object": "guild-ready-object" },
     "GUILD_MEMBER_ADD": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
     "GUILD_MEMBER_UPDATE": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
+    "GUILD_SYNC": { "object": "guild-ready-object" },
     "GUILD_UPDATE": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
     "INVITE_CREATE": { "fields": [] },
     "MESSAGE_UPDATE": {

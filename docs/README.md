@@ -217,9 +217,9 @@ Fluxerly is tested against the lowest version in that range and against its Effe
 
 ## Stage channels and voice
 
-Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work out of the box. Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen and disconnect), voice notes and audio or video attachments also work today
+Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work out of the box for both community channels and private calls (`guildId: null`). Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen, disconnect and atomic `members.edit`), voice notes and audio or video attachments also work today
 
-Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer. Bots that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
+Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Built-in audio and video transport waits for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer. Bots that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
 
 ## Repository activity
 

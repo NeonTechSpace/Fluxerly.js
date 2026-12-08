@@ -1,5 +1,5 @@
 /**
- * Typed gateway command workflows: Opcode 28 REQUEST_FORUM_UNREADS and full 10-field opcode 14 LAZY_REQUEST.
+ * Typed gateway command workflows: Opcode 28 REQUEST_FORUM_UNREADS and full opcode 14 LAZY_REQUEST.
  * Invariant: Caller inputs are validated and copied once before touching any shard, every upstream Fluxer bound and
  * the 16,384-byte client payload ceiling are enforced locally, and multi-guild opcode 14 updates verify shard
  * ownership and readiness across every referenced community before handing any frame to a socket.
@@ -10,9 +10,11 @@ import type { ConnectionState } from "#sdk/client"
 import { ClientClosedError } from "#sdk/errors"
 import {
     GatewaySendError,
+    MemberListOps,
     type ForumUnreadsRequest,
     type GatewaySendFailure,
     type GuildSubscriptionsInput,
+    type MemberListOpsMode,
 } from "#sdk/gateway"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { fieldsOnce, inputGatewayId, record } from "./decode/primitives.js"
@@ -38,8 +40,10 @@ const maxSubscriptionStageWatchPerGuild = 2
 const subscriptionFields = [
     "active",
     "sync",
+    "syncNonce",
     "typing",
     "memberListChannels",
+    "memberListOps",
     "members",
     "focusedChannelId",
     "threads",
@@ -96,6 +100,16 @@ function validateChannelRangeMap(
     if (!record(value))
         return inputValidationFailure(prefix, "type", `${limits.mapLabel} must be an object keyed by channel ID`)
     const entries = Object.entries(value)
+    // Fluxer doc/code disagreement at 303b2e97: gateway/commands.md describes an empty object `{}` as dropping a
+    // stage_audience subscription, while Fluxer's server code (member_list/audience_list.gleam and lazy request
+    // decoding) unsubscribes a channel via `{ [channelId]: [] }` and does not treat `{}` as a clear. Reject `{}`
+    // locally and accept `{ [channelId]: [] }` for both memberListChannels and stageAudience
+    if (entries.length === 0)
+        return inputValidationFailure(
+            prefix,
+            "required",
+            `${limits.mapLabel} must include at least one channel entry. Pass { [channelId]: [] } to unsubscribe from a channel`,
+        )
     if (entries.length > limits.maxChannels)
         return inputValidationFailure(
             prefix,
@@ -119,11 +133,11 @@ function validateChannelRangeMap(
                 "type",
                 `${limits.rangeLabel} for a channel must be an array of [start, end] pairs`,
             )
-        if (rawRanges.length === 0 || rawRanges.length > limits.maxRanges)
+        if (rawRanges.length > limits.maxRanges)
             return inputValidationFailure(
                 `${prefix}.${channelId}`,
                 "length",
-                `Each channel must subscribe to between 1 and ${limits.maxRanges} ${limits.rangeLabel.toLowerCase()}`,
+                `Each channel can subscribe to at most ${limits.maxRanges} ${limits.rangeLabel.toLowerCase()}`,
             )
         const ranges: Array<readonly [number, number]> = []
         for (let index = 0; index < rawRanges.length; index++) {
@@ -194,6 +208,37 @@ function validateOptional<T>(
     return value === undefined ? undefined : validate(value)
 }
 
+function validateOptionalSyncNonce(value: unknown, path: string): number | undefined | InputValidationFailure {
+    if (value === undefined) return undefined
+    if (typeof value !== "number" || !Number.isSafeInteger(value))
+        return inputValidationFailure(
+            path,
+            typeof value === "number" ? "range" : "type",
+            `The option ${path} must be a safe integer`,
+        )
+    return value
+}
+
+function validateOptionalMemberListOps(
+    value: unknown,
+    path: string,
+): MemberListOpsMode | undefined | InputValidationFailure {
+    if (value === undefined) return undefined
+    if (typeof value !== "number")
+        return inputValidationFailure(
+            path,
+            "type",
+            `The option ${path} must be MemberListOps.Sync (0) or MemberListOps.Ordered (1)`,
+        )
+    if (value !== MemberListOps.Sync && value !== MemberListOps.Ordered)
+        return inputValidationFailure(
+            path,
+            "allowedValue",
+            `The option ${path} must be MemberListOps.Sync (0) or MemberListOps.Ordered (1)`,
+        )
+    return value
+}
+
 function validateOptionalFocusedChannel(
     value: unknown,
     path: string,
@@ -230,6 +275,7 @@ function validateGuildSubscriptionEntry(
     const checks: ReadonlyArray<readonly [keyof GatewayGuildSubscription, () => unknown]> = [
         ["active", () => validateOptionalBoolean(read("active"), `subscriptions.${guildId}.active`)],
         ["sync", () => validateOptionalBoolean(read("sync"), `subscriptions.${guildId}.sync`)],
+        ["sync_nonce", () => validateOptionalSyncNonce(read("syncNonce"), `subscriptions.${guildId}.syncNonce`)],
         ["typing", () => validateOptionalBoolean(read("typing"), `subscriptions.${guildId}.typing`)],
         [
             "member_list_channels",
@@ -243,6 +289,10 @@ function validateGuildSubscriptionEntry(
                         rangeLabel: "Member-list ranges",
                     }),
                 ),
+        ],
+        [
+            "member_list_ops",
+            () => validateOptionalMemberListOps(read("memberListOps"), `subscriptions.${guildId}.memberListOps`),
         ],
         [
             "members",

@@ -8,6 +8,7 @@ import { ConfigurationError } from "#sdk/errors"
 import { InputValidationFailure } from "#sdk/input-validation"
 import { unsupportedKeyHint } from "../suggest.js"
 import { record } from "../decode/primitives.js"
+import { validateCoordinates } from "../decode/voice.js"
 import { presenceInput, type FrozenPresence } from "../presence.js"
 import { IdentifyFlag, maxIgnoredEvents } from "../protocol/gateway.js"
 import { automaticNeeds, cacheNeeds, protectedDispatchTypes, type FilterCacheKind } from "./event-dispatches.js"
@@ -18,6 +19,14 @@ import { automaticNeeds, cacheNeeds, protectedDispatchTypes, type FilterCacheKin
  * within the remaining 1,536 bytes
  */
 const maxIgnoredEventsBytes = 2_560
+
+/** Optional extra properties encoded into Identify d.properties */
+export interface GatewayIdentifyProperties {
+    readonly e2ee_capable?: boolean
+    readonly mobile?: boolean
+    readonly latitude?: number | string
+    readonly longitude?: number | string
+}
 
 /** Validated gateway settings */
 export interface GatewayConfiguration {
@@ -32,6 +41,8 @@ export interface GatewayConfiguration {
     readonly automaticNeeds: ReadonlySet<string>
     /** Bidirectional transport compression mode, defaulting to uncompressed JSON text frames */
     readonly compress: "zstd-stream" | false
+    /** Optional extra Identify d.properties fields */
+    readonly properties: GatewayIdentifyProperties | undefined
 }
 
 const dispatchName = /^[A-Za-z0-9_]{1,64}$/
@@ -41,7 +52,17 @@ export function gatewayConfiguration(
     value: unknown,
     cacheKinds: readonly FilterCacheKind[],
 ): GatewayConfiguration | ConfigurationError {
-    const allowed = ["onMalformedDispatch", "ignoredEvents", "flags", "presence", "compress"]
+    const allowed = [
+        "onMalformedDispatch",
+        "ignoredEvents",
+        "flags",
+        "presence",
+        "compress",
+        "e2eeCapable",
+        "mobile",
+        "latitude",
+        "longitude",
+    ]
     if (value !== undefined && !record(value))
         return new ConfigurationError("gateway", "Gateway settings must be an object")
     const unsupported = value === undefined ? undefined : Object.keys(value).find((key) => !allowed.includes(key))
@@ -77,6 +98,28 @@ export function gatewayConfiguration(
     const compress = settings.compress ?? false
     if (compress !== false && compress !== "zstd-stream")
         return new ConfigurationError("compress", 'The option "gateway.compress" must be "zstd-stream" or false')
+    const e2eeCapable = settings.e2eeCapable
+    if (e2eeCapable !== undefined && typeof e2eeCapable !== "boolean")
+        return new ConfigurationError("e2eeCapable", 'The option "gateway.e2eeCapable" must be true or false')
+    const mobile = settings.mobile
+    if (mobile !== undefined && typeof mobile !== "boolean")
+        return new ConfigurationError("mobile", 'The option "gateway.mobile" must be true or false')
+    const coordinates = validateCoordinates(settings.latitude, settings.longitude)
+    if (coordinates instanceof InputValidationFailure)
+        return new ConfigurationError(
+            coordinates.detail.path === "longitude" ? "longitude" : "latitude",
+            `The option "gateway.${coordinates.detail.path}" is invalid: ${coordinates.detail.explanation}`,
+        )
+    const properties: GatewayIdentifyProperties | undefined =
+        e2eeCapable !== undefined || mobile !== undefined || coordinates.latitude !== undefined
+            ? Object.freeze({
+                  ...(e2eeCapable === undefined ? {} : { e2ee_capable: e2eeCapable }),
+                  ...(mobile === undefined ? {} : { mobile }),
+                  ...(coordinates.latitude === undefined
+                      ? {}
+                      : { latitude: coordinates.latitude, longitude: coordinates.longitude }),
+              })
+            : undefined
     return Object.freeze({
         onMalformedDispatch,
         ignoredEvents,
@@ -84,6 +127,7 @@ export function gatewayConfiguration(
         presence,
         automaticNeeds: automaticNeeds(cacheKinds),
         compress,
+        properties,
     })
 }
 

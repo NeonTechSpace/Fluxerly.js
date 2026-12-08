@@ -99,10 +99,7 @@ export interface Message extends MessageReference {
      * Fluxer names it edited_timestamp
      */
     readonly editedAt?: string | null
-    /** Fluxer's integer message type, when supplied, such as MessageType.Reply. Values added by Fluxer in the future are retained.
-     * Fluxer's call field on a call message is not kept, as MessageType.Call explains. The raw event or a raw
-     * client.rest.request read of the message returns it
-     */
+    /** Fluxer's integer message type, when supplied, such as MessageType.Reply. Values added by Fluxer in the future are retained */
     readonly type?: number
     /** Fluxer's integer flag set, when supplied. Unrecognized bits are retained, and absence does not mean zero */
     readonly flags?: number
@@ -176,6 +173,8 @@ export interface Message extends MessageReference {
      * while the thread exists, on a message with MessageFlags.HasThread. Reading this field performs no request
      */
     readonly thread?: GuildThreadChannel
+    /** Call summary attached to a call system message, null when explicitly absent, or omitted when Fluxer supplied none */
+    readonly call?: MessageCall | null
     /**
      * The author's community membership as Fluxer attached it to a messageCreate or messageUpdate event, read from the
      * community's current state at dispatch time. It is a frozen observation completed with the author's username and bot
@@ -323,6 +322,37 @@ export interface MessageReactionSummary {
     /** Whether the observing bot had reacted. Fluxer always sends this field. Null and absence still preserve distinct values from older or custom instances */
     readonly me?: boolean | null
 }
+
+/** Call summary attached to a call system message
+ *
+ * @category Messages
+ */
+export interface MessageCall {
+    /** Decimal user IDs of accounts that participated in the call */
+    readonly participants: readonly string[]
+    /** ISO 8601 timestamp when the call ended, or null while ongoing or unspecified. Fluxer names it ended_timestamp */
+    readonly endedAt: string | null
+}
+
+/** Known numeric values of MessageContextReference.type
+ *
+ * @category Messages
+ */
+export const MessageReferenceTypes: Readonly<{
+    /** Default reference such as a reply, crosspost or follow notice */
+    Default: 0
+    /** Forwarded message reference */
+    Forward: 1
+}> = Object.freeze({
+    Default: 0,
+    Forward: 1,
+})
+
+/** One known reference kind from MessageReferenceTypes
+ *
+ * @category Messages
+ */
+export type MessageReferenceType = (typeof MessageReferenceTypes)[keyof typeof MessageReferenceTypes]
 
 /** Received source context for a reply, forward, published copy or channel-follow notice.
  * A channel-follow notice identifies the followed announcement channel without a source message ID.
@@ -528,9 +558,7 @@ export const MessageType: Readonly<{
     readonly RecipientAdd: 1
     /** A notice that a user was removed from a group conversation or a thread */
     readonly RecipientRemove: 2
-    /** A call in a private conversation. The SDK does not keep Fluxer's call participants or end time, because it does
-     * not support calls
-     */
+    /** A call in a private conversation, whose participant IDs and end time appear in Message.call when supplied */
     readonly Call: 3
     /** A notice that a group conversation or thread was renamed */
     readonly ChannelNameChange: 4

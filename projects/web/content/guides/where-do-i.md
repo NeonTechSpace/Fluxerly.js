@@ -25,7 +25,7 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Send an embed](/docs/messages/#build-an-embed) with [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/)
 - [Assemble messages and attachments with `MessageBuilder`](/docs/api/js-ts/messagebuilder/)
 - [Attach or download a file](/docs/messages/#upload-a-small-generated-file)
-- [Send a direct message](/docs/messages/#send-a-requested-direct-message)
+- [Send a direct message or open a group DM](/docs/messages/#send-a-requested-direct-message)
 - [Send a voice note](/docs/messages/#mark-media-as-explicit-or-send-a-voice-note)
 - [Start a thread in a channel](/docs/threads/#create-a-thread)
 - [Start a post in a forum channel](/docs/forum-channels/#start-posts)
@@ -63,7 +63,9 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Check whether the bot or a moderator outranks a member](/docs/api/js-ts/guilds-and-members/#members-fetchcanmanage)
 - [Give a member a role](/docs/guilds-and-permissions/#grant-a-configured-opt-in-role)
 - [Give a role an icon](/docs/guilds-and-permissions/#give-a-role-an-icon)
-- [Kick, ban or time out a member](/docs/guilds-and-permissions/#moderate-members)
+- [Kick, ban, time out or edit a member](/docs/guilds-and-permissions/#moderate-members)
+- [Manage stage channels and voice signaling](/docs/guilds-and-permissions/#manage-stage-channels)
+- [Look up a gift code](/docs/api/js-ts/invites-and-webhooks/#gifts-fetch), [check a username tag](/docs/api/js-ts/users-and-dms/#users-checktag) or [read instance experiments](/docs/api/js-ts/client-and-lifecycle/#instance-fetchexperiments)
 - [Look up member and role methods](/docs/api/js-ts/guilds-and-members/#members)
 
 ## Data and cache

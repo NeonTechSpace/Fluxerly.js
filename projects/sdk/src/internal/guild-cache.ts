@@ -16,7 +16,7 @@ import type { CacheDiagnostic } from "#sdk/client"
 import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
 import type { GuildEmoji, GuildSticker } from "#sdk/expressions"
 import type { User } from "#sdk/users"
-import type { EventMap, EventName } from "#sdk/events"
+import type { EventMap, EventName, GuildSnapshotMember } from "#sdk/events"
 import type { ResourceCacheSettings } from "#sdk/cache"
 import {
     decodeDispatchMember,
@@ -27,6 +27,7 @@ import {
     dispatchMemberTarget,
 } from "./guilds.js"
 import { expressionItems } from "./expressions.js"
+import type { DecodedGuildSnapshot } from "./subscription-events.js"
 import type { LogicalScheduler } from "./logical-scheduler.js"
 import type { CacheChangeHub } from "./cache-changes.js"
 import { retentionAge } from "./retention-age.js"
@@ -753,7 +754,7 @@ export class GuildCache {
         } else if ((event === "guildRoleCreate" || event === "guildRoleUpdate") && "permissions" in value) {
             markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
             this.#observe("roles", value)
-        } else if (event === "guildRoleUpdateBulk" && "roles" in value) {
+        } else if (event === "guildRoleUpdateBulk" && "roles" in value && "guildId" in value) {
             markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
             for (const role of value.roles) {
                 markBoundedKey(this.#liveTouchedGuilds.roles, role.guildId)
@@ -805,9 +806,10 @@ export class GuildCache {
 
     /**
      * Apply a raw guild lifecycle or expression dispatch. The bot's own account, from READY, completes its membership in a
-     * startup GUILD_CREATE, which lists member users by ID only
+     * startup GUILD_CREATE, which lists member users by ID only. When pre-decoded collections are supplied, they are
+     * reused directly without decoding the wire arrays a second time
      */
-    guildEvent(event: string, value: unknown, self?: User) {
+    guildEvent(event: string, value: unknown, self?: User, decoded?: DecodedGuildSnapshot) {
         if (this.#closed) return
         if (event === "GUILD_EMOJIS_UPDATE" || event === "GUILD_STICKERS_UPDATE") {
             if (!record(value) || !identifier(value.guild_id)) this.gap()
@@ -819,29 +821,36 @@ export class GuildCache {
             this.gap()
             return
         }
-        if (event === "GUILD_DELETE") {
+        if (event === "GUILD_DELETE" || (event === "GUILD_SYNC" && value.unavailable === true)) {
             for (const kind of kinds) this.#evict({ kind, guildId: value.id })
         } else {
-            const guild = event === "GUILD_CREATE" ? decodeGuildSnapshot(value) : decodeGuild(value)
+            const isSnapshot = event === "GUILD_CREATE" || event === "GUILD_SYNC"
+            const guild = isSnapshot ? decodeGuildSnapshot(value) : decodeGuild(value)
             if (guild) this.#observe("guilds", guild)
             else this.#evict({ kind: "guilds", guildId: value.id })
             // A snapshot that fills no roles leaves an earlier list unproven
-            if (event === "GUILD_CREATE") this.#completeRoles.delete(value.id)
-            if (guild && event === "GUILD_CREATE") this.#seed(value.id, value, self)
+            if (isSnapshot) this.#completeRoles.delete(value.id)
+            if (guild && isSnapshot) this.#seed(value.id, value, self, decoded)
         }
     }
 
     /**
-     * Replace a guild's roles, emojis and stickers with the complete collections of its GUILD_CREATE snapshot. Its
-     * members, the bot's own and those in voice channels, are stored one by one without replacing the guild's others.
-     * A startup snapshot strips each member's user to its ID, and READY lists no other users for a bot, so only the
-     * bot's own member, completed from self, is stored from it
+     * Replace a guild's roles, emojis and stickers with the complete collections of its GUILD_CREATE or GUILD_SYNC
+     * snapshot. Its members, the bot's own and those in voice channels, are stored one by one without replacing the
+     * guild's others. A startup snapshot strips each member's user to its ID, and READY lists no other users for a
+     * bot, so only the bot's own member, completed from self, is stored from it
      */
-    #seed(guildId: string, snapshot: Readonly<Record<string, unknown>>, self: User | undefined) {
+    #seed(
+        guildId: string,
+        snapshot: Readonly<Record<string, unknown>>,
+        self: User | undefined,
+        decoded?: DecodedGuildSnapshot,
+    ) {
         const collections = {
-            roles: () => decodeRoles(snapshot.roles, guildId),
-            emojis: () => expressionItems("emojis", snapshot.emojis, guildId),
-            stickers: () => expressionItems("stickers", snapshot.stickers, guildId),
+            roles: () => (decoded ? decoded.collections.roles : decodeRoles(snapshot.roles, guildId)),
+            emojis: () => (decoded ? decoded.collections.emojis : expressionItems("emojis", snapshot.emojis, guildId)),
+            stickers: () =>
+                decoded ? decoded.collections.stickers : expressionItems("stickers", snapshot.stickers, guildId),
         }
         for (const kind of ["roles", "emojis", "stickers"] as const) {
             this.#evict({ kind, guildId })
@@ -851,13 +860,21 @@ export class GuildCache {
             for (const item of items ?? []) this.#observe(kind, item)
             if (kind === "roles" && items) this.#markRolesComplete(guildId, items as readonly GuildRole[])
         }
-        if (this.settings.members && Array.isArray(snapshot.members))
-            for (const item of snapshot.members as readonly unknown[]) {
-                const member = decodeMember(withSelfUser(item, self), guildId)
-                // allow-silent: A malformed member, or another user's that a startup snapshot stripped to its ID, is only left out
-                // of the member cache, and handlers still receive the community
-                if (member) this.#observe("members", member)
+        if (this.settings.members) {
+            if (decoded?.collections.members !== undefined) {
+                for (const item of decoded.collections.members) {
+                    const member = completeSnapshotMember(item, self)
+                    if (member) this.#observe("members", member)
+                }
+            } else if (Array.isArray(snapshot.members)) {
+                for (const item of snapshot.members as readonly unknown[]) {
+                    const member = decodeMember(withSelfUser(item, self), guildId)
+                    // allow-silent: A malformed member, or another user's that a startup snapshot stripped to its ID, is only left out
+                    // of the member cache, and handlers still receive the community
+                    if (member) this.#observe("members", member)
+                }
             }
+        }
     }
 
     gap(affects?: (guildId: string | null | undefined) => boolean) {
@@ -898,6 +915,17 @@ export class GuildCache {
         }
         this.#requests.clear()
     }
+}
+
+/** Complete a pre-decoded snapshot member for the member cache, filling the bot's own stripped user from self */
+function completeSnapshotMember(member: GuildSnapshotMember, self: User | undefined): GuildMember | undefined {
+    if (member.username !== undefined) return member as GuildMember
+    if (self === undefined || member.userId !== self.id) return undefined
+    return Object.freeze({
+        ...member,
+        username: self.username,
+        isBot: member.isBot ?? self.isBot,
+    })
 }
 
 /** A member whose user is stripped to the bot's own ID, with the user filled from the bot's account, or the member unchanged */

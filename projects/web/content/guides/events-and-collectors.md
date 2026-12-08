@@ -25,7 +25,7 @@ export function observeGuildJoins(client: Client, rememberGuild: (id: string) =>
 
 The `client.on` method returns a subscription. Call its `close()` method when the handler is no longer needed
 
-The event carries the community itself, not its channels, roles or emoji. To find a channel by name when the bot joins, call `client.channels.fetchAll(guild.id)` in the handler. With `cache: { channels: true }`, the community's channels are also kept from the event, so `client.channels.get(id)` reads one without a request
+The event carries the community itself together with the snapshot collections Fluxer includes (`channels`, `roles`, `emojis`, `stickers`, `threads` and `members`), each omitted when absent on the wire. Startup `members` entries omit `username` and `isBot` until a full snapshot or `members.fetch` supplies them. With enabled caches such as `cache: { channels: true }`, those collections also populate the local caches automatically, and `client.channels.fetchAll(guild.id)` remains available whenever a fresh server read is needed
 
 The event can also carry `memberCount`, `onlineCount` and `joinedAt`, as Fluxer reported them when it delivered the event. They are a snapshot that neither `guildUpdate` nor the guild cache refreshes, so call `guilds.fetchCounts` for current totals. Here `onlineCount` is the guild-wide figure every recipient receives, while `guilds.fetchCounts` counts only the online members the bot can see, so the two can differ
 
@@ -128,7 +128,7 @@ export function welcomeNewThreads(client: Client) {
 }
 ```
 
-The other five are `threadUpdate`, with the thread after a change such as a rename, archive or lock, `threadDelete`, with the deleted thread's ID and parent, `threadListSync`, with the bot's active threads after Fluxer replaced them for a community or some of its channels, `threadMemberUpdate`, with changes to the bot's own membership of a thread, and `threadMembersUpdate`, with the accounts that joined or left a thread
+The other five are `threadUpdate`, with the thread after a change such as a rename, archive or lock, `threadDelete`, with the deleted thread's ID and parent, `threadListSync`, with the bot's active threads after Fluxer replaced them for a community or some of its channels, `threadMemberUpdate`, with changes to the bot's own membership of a thread, and `threadMembersUpdate`, with the accounts that joined (`added`, where each `ThreadMemberAddition` includes optional `presence`) or left a thread
 
 Deleting a text, announcement, forum or media channel also deletes its threads, and Fluxer sends no `threadDelete` for them. To notice that, handle `guildChannelDelete` and treat every thread whose `parentId` is the deleted channel as gone
 
@@ -238,10 +238,12 @@ In a command, the context's `paginate(pages)` lets the command's author flip by 
 
 ## Request forum unreads and guild subscriptions
 
-Fluxerly also exposes typed gateway commands for forum unread counts (opcode 28) and per-community lazy subscriptions (opcode 14):
+Fluxerly exposes typed gateway commands and decoded reply events for forum unread counts (opcode 28), per-community lazy subscriptions (opcode 14), per-shard readiness and gateway rate limits:
 
 - **Forum unreads (opcode 28):** Subscribe to `forumUnreads` (`FORUM_UNREADS`), then call `client.gateway.requestForumUnreads({ guildId, channelId, threads })` with 1 through 40 unique `{ threadId, ackMessageId? }` entries. Automatic `gateway.ignoredEvents: "auto"` keeps `FORUM_UNREADS` enabled, and Fluxer silently rate-limits this opcode to 5 requests per 5 seconds while capping returned counts at 25
-- **Guild subscriptions (opcode 14):** Call `client.gateway.updateSubscriptions(subscriptions)` to update Fluxer's community subscription fields (`active`, `sync`, `typing`, `memberListChannels`, `members`, `focusedChannelId`, `threads`, `threadMemberLists`, `stageAudience` and `stageWatch`). The SDK validates Fluxer's payload limits locally (at most 50 member-list channels per community with up to 10 ranges per channel, 1,000 members, 10 thread member lists, 1 `stageAudience` stage channel with up to 3 ranges, 2 `stageWatch` stage channels, range bounds `0 <= start <= end <= 100,000` with span `<= 99` and 16,384 encoded bytes) and routes each community to its owning shard
+- **Guild subscriptions (opcode 14):** Call `client.gateway.updateSubscriptions(subscriptions)` to update Fluxer's twelve community subscription fields (`active`, `sync`, `syncNonce`, `typing`, `memberListChannels`, `memberListOps` via `MemberListOps`, `members`, `focusedChannelId`, `threads`, `threadMemberLists`, `stageAudience` and `stageWatch`). Pass `{ [channelId]: [] }` inside `memberListChannels` or `stageAudience` to unsubscribe from a channel (an empty map `{}` is rejected locally because Fluxer's server rejects it even where older docs show `{}`). The SDK validates Fluxer's bounds locally (at most 50 member-list channels per community with up to 10 ranges per channel, 1,000 members, 10 thread member lists, 1 `stageAudience` stage channel with up to 3 ranges, 2 `stageWatch` stage channels, range bounds `0 <= start <= end <= 100,000` with span `<= 99` and 16,384 encoded bytes) and routes each community to its owning shard
+- **Decoded subscription replies:** Subscribe to `guildSync` (whose available snapshots refresh enabled community caches like `guildCreate` and whose unavailable notices clear them like `guildDelete`), `guildMemberListUpdate`, `threadMemberListUpdate` and `stageAudienceListUpdate`. Automatic `gateway.ignoredEvents: "auto"` keeps all four dispatches enabled so post-connect subscriptions receive replies without pre-connect listeners
+- **Per-shard READY and rate limits:** Subscribe to `shardReady` to receive each shard's READY metadata (including `privateChannels`, which also seeds `cache.directMessages` when enabled) or read it synchronously later with `client.gateway.getReadyInfo(shardId?)` and `client.gateway.getSessionId(shardId?)` (keep session IDs out of logs). Subscribe to `rateLimited` to observe gateway `RATE_LIMITED` notices for opcode 2 Identify or opcode 8 Request Guild Members with `retryAfterMs`
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"

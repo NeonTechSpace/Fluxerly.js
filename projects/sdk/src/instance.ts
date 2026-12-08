@@ -1,4 +1,5 @@
 import type { AssetHelpers } from "./assets.js"
+import type { RequestOptions } from "./client.js"
 import type { LinkHelpers } from "./helpers.js"
 
 /**
@@ -41,17 +42,356 @@ export interface InstanceEndpoints {
     readonly webapp: string
     /** Invite base for instance-specific invite and vanity URLs */
     readonly invite: string
+    /** Base URL for authenticated API requests when advertised by discovery */
+    readonly api?: string
+    /** Base URL for client API requests when advertised by discovery */
+    readonly apiClient?: string
+    /** Base URL that desktop clients use for API requests when advertised by discovery */
+    readonly apiTransport?: string
+    /** Base URL for proxied attachment and preview uploads when advertised by discovery */
+    readonly uploadRelay?: string
+    /** Base URL for the marketing website when advertised by discovery */
+    readonly marketing?: string
+    /** Base URL for the documentation website when advertised by discovery */
+    readonly docs?: string
+    /** Base URL for the admin panel when advertised by discovery */
+    readonly admin?: string
+    /** Base URL for gift links when advertised by discovery */
+    readonly gift?: string
 }
 
 /**
- * The selected server's service addresses and matching URL helpers.
+ * Built-in community badge kind controlled by instance discovery settings
+ *
+ * @category Client and lifecycle
+ */
+export type InstanceBuiltInGuildBadge = "verified" | "partnered" | "discoverable"
+
+/**
+ * Custom image overrides advertised by discovery for built-in community badges
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceBuiltInGuildBadgeImages {
+    /** URL of the verified community badge image, or null to use built-in artwork */
+    readonly verified: string | null
+    /** URL of the partnered community badge image, or null to use built-in artwork */
+    readonly partnered: string | null
+    /** URL of the discoverable community badge image, or null to use built-in artwork */
+    readonly discoverable: string | null
+}
+
+/**
+ * One custom community badge included inline in the instance discovery document
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceDiscoveryGuildBadge {
+    /** Decimal badge ID, as listed in Guild.badgeIds */
+    readonly id: string
+    /** Badge name */
+    readonly name: string
+    /** Text shown under the name, or null when absent */
+    readonly description: string | null
+    /** URL of the badge image */
+    readonly assetUrl: string
+    /** URL the badge links to, or null when absent */
+    readonly href: string | null
+    /** Display position as a decimal string when supplied by discovery */
+    readonly position?: string
+}
+
+/**
+ * Administrator notice announced in instance discovery, such as planned maintenance
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceNotice {
+    /** Identifier that changes whenever the notice text changes */
+    readonly id: string
+    /** Notice text written by the instance administrator */
+    readonly message: string
+    /** Optional link shown with the notice, or null when absent */
+    readonly url: string | null
+    /** ISO 8601 start time, or null when active immediately */
+    readonly startsAt: string | null
+    /** ISO 8601 end time, or null when the notice has no scheduled end */
+    readonly endsAt: string | null
+}
+
+/**
+ * CAPTCHA configuration advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceCaptcha {
+    /** CAPTCHA provider name, such as none or altcha */
+    readonly provider: string
+}
+
+/**
+ * GIF provider metadata advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceGif {
+    /** Stable machine identifier of the active GIF provider */
+    readonly provider: string
+    /** Human-readable provider name */
+    readonly displayName: string
+    /** Whether clients must show provider attribution */
+    readonly attributionRequired: boolean
+}
+
+/**
+ * Single sign-on configuration advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceSso {
+    /** Whether SSO is enabled for this instance */
+    readonly enabled: boolean
+    /** Whether SSO is required for all accounts */
+    readonly enforced: boolean
+    /** Whether SSO sign-ins set the username from the provider */
+    readonly usernameFromProvider: boolean
+    /** Display name of the SSO provider, or null when absent */
+    readonly displayName: string | null
+    /** Custom SSO sign-in button label, or null for the default label */
+    readonly buttonLabel: string | null
+    /** OAuth redirect URI configured for SSO */
+    readonly redirectUri: string
+    /** Account trait marking SSO-linked accounts when advertised */
+    readonly providerTrait?: string
+    /** Whether an SSO provider is configured when advertised */
+    readonly available?: boolean
+}
+
+/**
+ * Public account registration policy advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceRegistration {
+    /** Public registration mode, such as open, approval or closed */
+    readonly mode: string
+    /** Whether admin-issued registration URLs are accepted */
+    readonly adminRegistrationUrlsEnabled: boolean
+}
+
+/**
+ * Community topology and direct-message policy advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceCommunity {
+    /** Whether this instance runs in single-community mode */
+    readonly singleCommunity: boolean
+    /** Stock community ID when single-community mode is enabled, or null otherwise */
+    readonly singleCommunityGuildId: string | null
+    /** Whether direct messages are disabled instance-wide */
+    readonly directMessagesDisabled: boolean
+    /** Whether friend requests are disabled instance-wide when advertised */
+    readonly friendsDisabled?: boolean
+    /** Whether personal notes are enabled when advertised */
+    readonly personalNotesEnabled?: boolean
+    /** Whether ordinary accounts may create communities */
+    readonly guildCreateAccess: boolean
+}
+
+/**
+ * External OAuth or OpenID Connect connection provider advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceConnectionProvider {
+    /** Provider identifier */
+    readonly id: string
+    /** Display name of the provider */
+    readonly name: string
+    /** Provider icon URL, or null when absent */
+    readonly iconUrl: string | null
+}
+
+/**
+ * Optional third-party integrations advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceServices {
+    /** Whether the GIF picker is enabled */
+    readonly gifEnabled: boolean
+    /** Whether YouTube link enrichment is enabled */
+    readonly youtubeEnabled: boolean
+    /** Whether Bluesky profile connections are enabled */
+    readonly blueskyEnabled: boolean
+    /** OAuth and OpenID Connect providers available for profile connections */
+    readonly connectionProviders: readonly InstanceConnectionProvider[]
+}
+
+/**
+ * Push notification settings advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstancePush {
+    /** VAPID public key for web push notifications, or null when absent */
+    readonly publicVapidKey: string | null
+    /** Delivery mode such as direct, external_relay or hybrid when advertised */
+    readonly deliveryMode?: string
+    /** API path used to resolve push event payloads when advertised */
+    readonly eventResolutionPath?: string
+    /** External push relay URL, or null when absent */
+    readonly externalRelayUrl?: string | null
+    /** Signing key hashes trusted for the external push relay, or null when absent */
+    readonly relaySigningKeyHashes?: readonly string[] | null
+}
+
+/**
+ * Public branding settings advertised under app_public in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceBranding {
+    /** Public product name shown by client applications */
+    readonly productName: string
+    /** Full application icon URL, or null */
+    readonly iconUrl: string | null
+    /** Compact application symbol URL, or null */
+    readonly symbolUrl: string | null
+    /** Application logo URL, or null */
+    readonly logoUrl: string | null
+    /** Application wordmark URL, or null */
+    readonly wordmarkUrl: string | null
+    /** Browser favicon URL, or null */
+    readonly faviconUrl: string | null
+    /** Dark-theme browser favicon URL, or null */
+    readonly faviconDarkUrl: string | null
+    /** Browser theme color, or null */
+    readonly themeColor: string | null
+    /** Public status page URL, or null */
+    readonly statusPageUrl: string | null
+    /** Whether the status page uses Instatus */
+    readonly statusPageInstatus: boolean
+    /** Public incident history URL, or null */
+    readonly statusPageIncidentHistoryUrl: string | null
+    /** Display name of the premium tier */
+    readonly premiumProductName: string
+    /** URL describing the premium tier, or null */
+    readonly premiumInfoUrl: string | null
+    /** Sign-in backdrop image URL, or null */
+    readonly signInBackdropUrl: string | null
+    /** Hex color used on the premium page, or null */
+    readonly premiumPageColor: string | null
+    /** Premium showcase expressions image URL, or null */
+    readonly premiumShowcaseExpressionsUrl: string | null
+    /** Premium showcase profile image URL, or null */
+    readonly premiumShowcaseProfileUrl: string | null
+    /** Premium showcase stream image URL, or null */
+    readonly premiumShowcaseStreamUrl: string | null
+    /** Premium showcase upload image URL, or null */
+    readonly premiumShowcaseUploadUrl: string | null
+    /** Custom stylesheet applied on self-hosted instances, or null */
+    readonly customCss: string | null
+    /** Custom Markdown note shown for oversized uploads, or null */
+    readonly uploadLimitMessage: string | null
+    /** Extra trusted domain hostnames or wildcard patterns */
+    readonly trustedDomains: readonly string[]
+}
+
+/**
+ * Initial self-hosted setup state advertised under app_public in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceSetup {
+    /** Whether initial administrator setup is complete */
+    readonly configured: boolean
+    /** Admin panel URL to continue setup, or null */
+    readonly adminUrl: string | null
+    /** Whether the sign-in method is locked, present while not yet configured */
+    readonly accountIdentityLocked?: boolean
+    /** Reason the sign-in method is locked, or null while unlocked */
+    readonly accountIdentityLockReason?: string | null
+    /** Whether registration requires a setup token, present while not yet configured */
+    readonly setupTokenRequired?: boolean
+    /** Detected installation method, or null when unknown */
+    readonly installMethod?: string | null
+    /** Terminal command that prints the setup token, or null when unknown */
+    readonly setupCommand?: string | null
+}
+
+/**
+ * Legal and policy links advertised under app_public in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceLegal {
+    /** Terms of service URL, or null */
+    readonly termsUrl: string | null
+    /** Privacy policy URL, or null */
+    readonly privacyUrl: string | null
+    /** Community guidelines URL, or null */
+    readonly guidelinesUrl: string | null
+}
+
+/**
+ * Public registration field policy advertised under app_public in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceAppPublicRegistration {
+    /** Whether public registration collects and validates date of birth */
+    readonly collectDateOfBirth: boolean
+}
+
+/**
+ * Public web application metadata advertised under app_public in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceAppPublic {
+    /** Public branding configuration */
+    readonly branding: InstanceBranding
+    /** Initial setup state */
+    readonly setup: InstanceSetup
+    /** Legal and policy links */
+    readonly legal: InstanceLegal
+    /** Registration field collection policy */
+    readonly registration: InstanceAppPublicRegistration
+}
+
+/**
+ * One regional age-policy entry advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceAgePolicyGeo {
+    /** ISO 3166-1 alpha-2 country code */
+    readonly countryCode: string
+    /** ISO 3166-2 subdivision code, or null for the entire country */
+    readonly regionCode: string | null
+    /** Policy action for the region, such as restrict or block */
+    readonly action: string
+}
+
+/**
+ * Regional age-policy configuration advertised in instance discovery
+ *
+ * @category Client and lifecycle
+ */
+export interface InstanceAgePolicy {
+    /** Regions with an age policy */
+    readonly geos: readonly InstanceAgePolicyGeo[]
+}
+
+/**
+ * The selected server's service addresses, discovery metadata and matching URL helpers.
  * This frozen result is retained for one client, not refreshed on each later resolve.
  * Use assets and links to build URLs for this instance rather than the hosted default.
  * These helpers make no requests, inspect no credentials and do not refresh discovery or change caches.
- * Built-in badge images and hidden badge kinds from discovery are not kept, because few bots draw community badges.
- * For discovery fields not included here, read `/.well-known/fluxer` from the selected instance's root with fetch and no Authorization header.
- * This address is outside `/v1`, so client.rest.request from the [raw-request guide](https://fluxerly.neontechspace.com/docs/raw-requests-and-events/) cannot read it.
- * Check the response before using it, keep a copy and honor Retry-After
+ * Optional discovery sections added by newer Fluxer servers are preserved when present and omitted when an older
+ * self-hosted instance does not advertise them
  *
  * @category Client and lifecycle
  */
@@ -91,6 +431,40 @@ export interface ResolvedInstance {
      * Deeply frozen when present. A malformed limits object makes the discovery document invalid
      */
     readonly limits: InstanceLimits | null
+    /** Deployment codename advertised by discovery when present */
+    readonly codename?: string
+    /** Cache-busting version of the instance's custom community badge catalog when present */
+    readonly customBadgesVersion?: string
+    /** Custom community badges embedded inline in discovery when present */
+    readonly guildBadges?: readonly InstanceDiscoveryGuildBadge[]
+    /** Whether guildBadges contains only a subset and additional IDs should be fetched with instance.fetchBadges */
+    readonly guildBadgesPartial?: boolean
+    /** Custom artwork overrides for built-in community badges when advertised */
+    readonly builtInGuildBadgeImages?: InstanceBuiltInGuildBadgeImages
+    /** Built-in community badges hidden by this instance when advertised */
+    readonly hiddenBuiltInGuildBadges?: readonly InstanceBuiltInGuildBadge[]
+    /** Allowed voice server origins advertised by discovery when present */
+    readonly voiceOrigins?: readonly string[]
+    /** Active administrator notice banner, or null when none is active, omitted when absent */
+    readonly notice?: InstanceNotice | null
+    /** CAPTCHA configuration advertised by discovery when present */
+    readonly captcha?: InstanceCaptcha
+    /** GIF provider configuration advertised by discovery when present */
+    readonly gif?: InstanceGif
+    /** Single sign-on configuration advertised by discovery when present */
+    readonly sso?: InstanceSso
+    /** Public registration policy advertised by discovery when present */
+    readonly registration?: InstanceRegistration
+    /** Community topology and direct-message policy advertised by discovery when present */
+    readonly community?: InstanceCommunity
+    /** Optional third-party integrations advertised by discovery when present */
+    readonly services?: InstanceServices
+    /** Push notification settings advertised by discovery when present */
+    readonly push?: InstancePush
+    /** Public web application branding, setup and policy metadata when advertised */
+    readonly appPublic?: InstanceAppPublic
+    /** Regional age-policy configuration when advertised */
+    readonly agePolicy?: InstanceAgePolicy
 }
 
 /**
@@ -163,8 +537,8 @@ export type InstanceResolveError =
     | import("./errors.js").ConfigurationError
 
 /** Select community badges for client.instance.fetchBadges: Either up to 100 badge IDs, such as a Guild's badgeIds,
- * or one page of every community badge on the instance. Unknown keys and invalid values fail locally.
- * The query accepts only ids, after and limit. To send the catalog's version field, use client.rest.request with GET /instance/badges and query.version
+ * or one page of every community badge on the instance, with an optional catalog version tag. Unknown keys and invalid
+ * values fail locally
  *
  * @category Client and lifecycle
  */
@@ -177,6 +551,8 @@ export type InstanceBadgeQuery = InstanceBadgeLookup | InstanceBadgePageQuery
 export interface InstanceBadgeLookup {
     /** 1 through 100 decimal badge IDs. Fluxer leaves out unknown and deleted IDs */
     readonly ids: readonly string[]
+    /** Optional catalog version tag (1 through 64 characters) that allows Fluxer to serve a cached badge list */
+    readonly version?: string
     /** Not accepted with ids. Look up specific IDs or page through every badge */
     readonly after?: never
     /** Not accepted with ids. Look up specific IDs or page through every badge */
@@ -192,6 +568,8 @@ export interface InstanceBadgePageQuery {
     readonly after?: string
     /** Maximum badges in the page, an integer from 1 through 200, default 100 */
     readonly limit?: number
+    /** Optional catalog version tag (1 through 64 characters) that allows Fluxer to serve a cached badge list */
+    readonly version?: string
     /** Not accepted with pagination options. Look up specific IDs or page through every badge */
     readonly ids?: never
 }
@@ -229,3 +607,115 @@ export interface InstanceBadgePage {
     /** Pass as after to read the next page. Null on the last page and for a lookup by ids */
     readonly nextAfter: string | null
 }
+
+/**
+ * Request options for client.instance.fetchExperiments, adding conditional ETag validation
+ *
+ * @category Options
+ */
+export interface ExperimentFetchOptions extends RequestOptions {
+    /** Previously returned ETag header value, sent as If-None-Match so Fluxer may answer HTTP 304 when unchanged */
+    readonly etag?: string
+}
+
+/**
+ * Domain migration experiment assignment returned by GET /experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface DomainMigrationExperimentAssignment {
+    /** Whether the domain migration experiment is enabled for this caller */
+    readonly enabled: boolean
+}
+
+/**
+ * Channel threads experiment assignment returned by GET /experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface ChannelThreadsExperimentAssignment {
+    /** Always true when channel threads are active for this caller */
+    readonly active: true
+    /** Non-negative configuration version for the active thread rollout */
+    readonly configVersion: number
+}
+
+/**
+ * Plutonium page experiment assignment returned by GET /experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface PlutoniumPageExperimentAssignment {
+    /** Whether the plutonium page experiment is enabled for this caller */
+    readonly enabled: boolean
+}
+
+/**
+ * Peer-to-peer voice experiment assignment returned by GET /experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceP2pExperimentAssignment {
+    /** Whether peer-to-peer voice is enabled for this caller */
+    readonly enabled: boolean
+    /** Maximum peer-to-peer voice participants permitted for this caller */
+    readonly maxParticipants: number
+}
+
+/**
+ * Guild visits experiment assignment returned by GET /experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface GuildVisitsExperimentAssignment {
+    /** Whether guild visits are enabled for this caller */
+    readonly enabled: boolean
+}
+
+/**
+ * Experiment assignments returned by client.instance.fetchExperiments.
+ * Known assignments are projected to typed camelCase properties while raw preserves the frozen wire map for forward
+ * compatibility with newer server experiments
+ *
+ * @category Client and lifecycle
+ */
+export interface ExperimentAssignments {
+    /** Domain migration assignment when active */
+    readonly domainMigration?: DomainMigrationExperimentAssignment
+    /** Channel threads assignment when active */
+    readonly channelThreads?: ChannelThreadsExperimentAssignment
+    /** Plutonium page assignment when active */
+    readonly plutoniumPage?: PlutoniumPageExperimentAssignment
+    /** Peer-to-peer voice assignment when active */
+    readonly voiceP2p?: VoiceP2pExperimentAssignment
+    /** Guild visits assignment when active */
+    readonly guildVisits?: GuildVisitsExperimentAssignment
+    /** Deeply frozen raw assignment object returned by Fluxer */
+    readonly raw: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Conditional response from client.instance.fetchExperiments.
+ * Narrow on modified to distinguish an unchanged HTTP 304 answer from a full HTTP 200 assignments payload
+ *
+ * @category Client and lifecycle
+ */
+export type ExperimentFetchResult =
+    | {
+          /** False when Fluxer answered HTTP 304 Not Modified for the supplied etag */
+          readonly modified: false
+          /** Response ETag header value, or null when absent */
+          readonly etag: string | null
+      }
+    | {
+          /** True when Fluxer answered HTTP 200 with experiment assignments */
+          readonly modified: true
+          /** Response ETag header value for subsequent conditional fetches, or null when absent */
+          readonly etag: string | null
+          /** Recommended polling interval in seconds */
+          readonly pollIntervalSeconds: number
+          /** Maximum poll jitter as a percentage from 0 through 50 */
+          readonly pollJitterPercent: number
+          /** Typed and raw experiment assignments returned by Fluxer */
+          readonly assignments: ExperimentAssignments
+      }

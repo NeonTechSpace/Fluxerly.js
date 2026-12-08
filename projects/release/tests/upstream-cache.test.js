@@ -8,6 +8,7 @@ import test from "node:test"
 import {
     pruneSha256Cache,
     readLimitedResponse,
+    readPinHashes,
     readVerifiedSha256,
     sha256EntryPath,
     sha256Hex,
@@ -100,6 +101,8 @@ test("runUpstream --update seeds the shared SHA-256 cache alongside Git blob cop
         "openapi.json": '{"openapi":"3.1.0","paths":{}}',
         "gateway/events.md": "### READY\n",
         "rate_limits/index.ts": 'export const bucket = "channel:read::channel_id"\n',
+        "source/limits.ts": "export const max = 25\n",
+        "voice/guide.md": "# Voice\n",
         [endpointDocsConfig]: "export default {}",
         [`${endpointDocsDirectory}/index.md`]: "# HTTP API\n",
     }
@@ -143,15 +146,32 @@ test("runUpstream --update seeds the shared SHA-256 cache alongside Git blob cop
             files: { openapi: { path: "openapi.json", sha256: sha(docs["openapi.json"]) } },
             gatewayDocs: { path: "gateway", sha256: "0".repeat(64) },
             rateLimits: { path: "rate_limits", sha256: "0".repeat(64) },
+            sourceFacts: [{ path: "source/limits.ts", sha256: sha(docs["source/limits.ts"]) }],
+            voice: [{ path: "voice/guide.md", sha256: "0".repeat(64) }],
         }),
     )
 
     await runUpstream(["--update", commitB], { source, manifestFile, copiesFolder })
 
     const updated = JSON.parse(readFileSync(manifestFile, "utf8"))
-    const expectedHashes = [updated.files.openapi.sha256, ...updated.endpointDocs.map((entry) => entry.sha256)].sort()
+    const expectedHashes = [
+        updated.files.openapi.sha256,
+        ...updated.endpointDocs.map((entry) => entry.sha256),
+        sha(files[commitB]["gateway/events.md"]),
+        sha(files[commitB]["rate_limits/index.ts"]),
+        sha(files[commitB]["source/limits.ts"]),
+        sha(files[commitB]["voice/guide.md"]),
+    ].sort()
     assert.deepEqual(readdirSync(sha256StoreDir(copiesFolder)).sort(), expectedHashes)
+    const pinIndex = await readPinHashes(copiesFolder, commitB)
+    assert.equal(pinIndex?.["gateway/events.md"], sha(files[commitB]["gateway/events.md"]))
+    assert.equal(pinIndex?.["rate_limits/index.ts"], sha(files[commitB]["rate_limits/index.ts"]))
+    assert.equal(pinIndex?.["source/limits.ts"], sha(files[commitB]["source/limits.ts"]))
+    assert.equal(pinIndex?.["voice/guide.md"], sha(files[commitB]["voice/guide.md"]))
     const cachedOpenapi = await readVerifiedSha256(copiesFolder, updated.files.openapi.sha256)
     assert.equal(cachedOpenapi.corrupted, false)
     assert.equal(cachedOpenapi.bytes?.toString("utf8"), files[commitB]["openapi.json"])
+    const cachedGateway = await readVerifiedSha256(copiesFolder, sha(files[commitB]["gateway/events.md"]))
+    assert.equal(cachedGateway.corrupted, false)
+    assert.equal(cachedGateway.bytes?.toString("utf8"), files[commitB]["gateway/events.md"])
 })

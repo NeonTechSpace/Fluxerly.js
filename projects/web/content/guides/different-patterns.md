@@ -22,7 +22,7 @@ export const bot = defineBot({
 if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot })
 ```
 
-There is no `ready` event. Put pre-connect work in `setup` on `runBot`, or watch `client.observeState` once connected, as [running code once connected](/docs/starter-lifetime/#run-code-once-the-bot-is-connected) shows. When the application needs direct control over startup, shutdown or REST-only scripts that never open a gateway connection, call `createClient({ token })` and then `client.run()`:
+There is no single global `ready` event across all shards. Put pre-connect work in `setup` on `runBot`, handle per-shard `shardReady` (or read `client.gateway.getReadyInfo()`) for shard READY metadata, or watch `client.observeState` once every shard is connected, as [running code once connected](/docs/starter-lifetime/#run-code-once-the-bot-is-connected) shows. When the application needs direct control over startup, shutdown or REST-only scripts that never open a gateway connection, call `createClient({ token })` and then `client.run()`:
 
 ```ts
 import { createClient, orThrow } from "@neontechspace/fluxerly"
@@ -107,7 +107,7 @@ Local misuse, such as an unknown option key or malformed ID, still throws `Confi
 
 ## Keep caches opt-in and explicit
 
-Fluxerly does not populate hidden global caches by default. Enable each category explicitly under `cache` (`guilds`, `channels`, `roles`, `members`, `messages` or `voiceStates`) with explicit bounds
+Fluxerly does not populate hidden global caches by default. Enable each category explicitly under `cache` (`guilds`, `channels`, `roles`, `members`, `users`, `directMessages`, `messages` or `voiceStates`) with explicit bounds
 
 Method names always distinguish local memory from network I/O: `get` reads local cache synchronously and returns `undefined` when absent or disabled, `fetch` always sends a REST request to Fluxer, and `getOrFetch` checks the enabled cache first while coalescing concurrent cold fetches into one request. See [history and cache](/docs/history-and-cache/) and [cache configuration](/docs/configuration/#cache)
 

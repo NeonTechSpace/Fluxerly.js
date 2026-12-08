@@ -382,6 +382,8 @@ export interface ClassifyContext {
     readonly preparation: boolean
     /** The request accepts Fluxer's temporarily-disabled-feature rejection as a successful fallback */
     readonly hasFeatureFallback: boolean
+    /** The request accepts HTTP 304 Not Modified as a successful conditional read */
+    readonly allowNotModified?: boolean
     /** The operation's shared outcome, updated when Fluxer confirms a rejection */
     readonly progress: { outcome: Outcome }
     readonly signal: AbortSignal
@@ -549,7 +551,7 @@ export async function classifyResponse(response: Response, context: ClassifyCont
         }
     }
     context.responded()
-    if (response.ok) return { kind: "accepted" }
+    if (response.ok || (context.allowNotModified && response.status === 304)) return { kind: "accepted" }
     let apiRead: ApiErrorRead | undefined
     if (response.status === 403 && context.hasFeatureFallback) {
         apiRead = await readApiError(response, context.signal)

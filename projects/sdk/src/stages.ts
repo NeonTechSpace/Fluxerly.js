@@ -1,5 +1,5 @@
 import type { AuditedRequestOptions } from "./client.js"
-import type { VoiceState } from "./events.js"
+import type { GuildVoiceState } from "./events.js"
 
 /**
  * Visibility level of a live stage instance.
@@ -133,7 +133,7 @@ export interface StageVoiceStatesSync {
     /** Decimal stage channel ID */
     readonly channelId: string
     /** Frozen replacement voice states for this stage channel, empty when stopping observation or leaving */
-    readonly voiceStates: readonly VoiceState[]
+    readonly voiceStates: readonly GuildVoiceState[]
 }
 
 /**

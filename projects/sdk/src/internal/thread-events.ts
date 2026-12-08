@@ -6,11 +6,13 @@
  * fluxer_gateway/src/fluxer_gateway/threads/payload.gleam and fluxer_api ThreadDispatch.ts at 66cede64.
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
-import { ChannelType, type GuildThreadChannel, type ThreadMember } from "#sdk/channels"
+import { ChannelType, type GuildThreadChannel } from "#sdk/channels"
 import type {
+    MemberListPresence,
     ThreadCreateEvent,
     ThreadDeletion,
     ThreadListSync,
+    ThreadMemberAddition,
     ThreadMembersUpdate,
     ThreadMemberUpdate,
 } from "#sdk/events"
@@ -18,6 +20,7 @@ import type { ForumUnreadEntry, ForumUnreads } from "#sdk/gateway"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { decodeThread, decodeThreadList, decodeThreadMember } from "./channel-decode.js"
 import { count, fieldsOnce, identifier, inputGatewayId, record } from "./decode/primitives.js"
+import { decodeMemberListPresence } from "./presence.js"
 import { maxClientPayloadBytes, Opcode } from "./protocol/gateway.js"
 
 const threadTypes: ReadonlySet<unknown> = new Set([
@@ -80,8 +83,8 @@ export function decodeThreadListSync(value: unknown): ThreadListSync | undefined
 }
 
 /**
- * Joined and departed thread members. Fluxer leaves out an empty added_members or removed_member_ids, and adds a
- * presence to each added member, which is not projected
+ * Joined and departed thread members. Fluxer leaves out an empty added_members or removed_member_ids, and attaches an
+ * optional embedded presence to each added member
  */
 export function decodeThreadMembersUpdate(value: unknown): ThreadMembersUpdate | undefined {
     if (
@@ -93,11 +96,17 @@ export function decodeThreadMembersUpdate(value: unknown): ThreadMembersUpdate |
         (value.removed_member_ids !== undefined && !identifiers(value.removed_member_ids))
     )
         return undefined
-    const added: ThreadMember[] = []
+    const added: ThreadMemberAddition[] = []
     for (const item of (value.added_members as readonly unknown[] | undefined) ?? []) {
         const member = decodeThreadMember(item, value.guild_id, value.id)
-        if (!member) return undefined
-        added.push(member)
+        if (!member || !record(item)) return undefined
+        let presence: MemberListPresence | null = null
+        if (item.presence !== undefined && item.presence !== null) {
+            const decodedPresence = decodeMemberListPresence(item.presence)
+            if (!decodedPresence) return undefined
+            presence = decodedPresence
+        }
+        added.push(Object.freeze({ ...member, presence }))
     }
     return Object.freeze({
         threadId: value.id,

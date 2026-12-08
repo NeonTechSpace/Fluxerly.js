@@ -99,7 +99,16 @@ const applicationWire = (ownerId: string) => ({
     description: null,
     bot_public: true,
     bot_require_code_grant: false,
-    owner: { id: ownerId, username: "owner" },
+    verify_key: "compatibility-placeholder",
+    owner: {
+        id: ownerId,
+        username: "owner",
+        discriminator: "0001",
+        global_name: null,
+        avatar: null,
+        avatar_color: null,
+        flags: 0,
+    },
 })
 
 /** A guild text channel whose wire data carries no permission_overwrites field */

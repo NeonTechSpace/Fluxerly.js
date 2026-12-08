@@ -64,7 +64,7 @@ export interface Subscription {
  */
 export interface EventSubscription<
     K extends EventName = "messageCreate",
-    M extends MessageCore = Message,
+    out M extends MessageCore = Message,
 > extends Subscription {
     /**
      * Wait for the next event, returning Ok(payload), or Ok(null) after normal closure.
@@ -86,7 +86,7 @@ export interface EventSubscription<
  */
 export interface EventSubscriptionWithContext<
     K extends EventName = "messageCreate",
-    M extends MessageCore = Message,
+    out M extends MessageCore = Message,
 > extends Subscription {
     /**
      * Wait for the next event, returning Ok({ payload, context }), or Ok(null) after normal closure.
@@ -173,7 +173,7 @@ export interface EventHandlerOptions<T = unknown> extends HandlerOptions<T> {
  *
  * @category Events and collectors
  */
-export interface EventWaitOptions<K extends EventName, M extends MessageCore = Message>
+export interface EventWaitOptions<K extends EventName, in M extends MessageCore = Message>
     extends EventBufferOptions, OperationOptions {
     /** Return true to complete with this event, false to keep waiting. Omit to accept the first event.
      * Runs synchronously and can run while the gateway receives events. Keep it short, since deadlines cannot preempt blocking JavaScript.

@@ -20,7 +20,16 @@ import type { GuildRequest } from "./guilds.js"
 const maxLookupIds = 100
 const maxPageLimit = 200
 const defaultPageLimit = 100
+const maxVersionLength = 64
 const position = /^-?[0-9]{1,19}$/
+
+const validVersion = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maxVersionLength &&
+    value.isWellFormed() &&
+    // oxlint-disable-next-line no-control-regex -- rejects control characters in badge version tags
+    !/[\x00-\x1f\x7f]/u.test(value)
 
 function decodeBadge(value: unknown): InstanceBadge | undefined {
     if (
@@ -48,12 +57,19 @@ function decodeBadge(value: unknown): InstanceBadge | undefined {
 export function instanceBadges(query: unknown): GuildRequest<InstanceBadgePage> | InputValidationFailure {
     const input = query === undefined ? {} : query
     if (!record(input)) return inputValidationFailure("query", "type", "Badge query must be an object")
-    const unsupported = unsupportedKeyFailure(input, ["ids", "after", "limit"], "query", "the badge query")
+    const unsupported = unsupportedKeyFailure(input, ["ids", "after", "limit", "version"], "query", "the badge query")
     if (unsupported) return unsupported
     const field = fieldsOnce(input)
     const ids = field("ids")
     const after = field("after")
     const limit = field("limit")
+    const version = field("version")
+    if (version !== undefined && !validVersion(version))
+        return inputValidationFailure(
+            "query.version",
+            "format",
+            `Badge version must be a non-empty string of at most ${maxVersionLength} characters without control characters`,
+        )
     const parameters = new URLSearchParams()
     let maximum: number
     if (ids !== undefined) {
@@ -85,6 +101,7 @@ export function instanceBadges(query: unknown): GuildRequest<InstanceBadgePage> 
         if (limit !== undefined) parameters.set("limit", String(limit))
         maximum = (limit as number | undefined) ?? defaultPageLimit
     }
+    if (version !== undefined) parameters.set("version", version)
     const search = parameters.toString()
     return {
         guildId: "instance",

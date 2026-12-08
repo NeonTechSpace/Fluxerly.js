@@ -47,37 +47,13 @@
         "category": "answers a request, checked through the request",
         "reason": "Delivered to the owner of a pending guild count request, not to event handlers"
     },
-    "GUILD_CREATE channels": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the channels are held by the channel cache"
-    },
-    "GUILD_CREATE emojis": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the emojis are held by the emoji cache"
-    },
     "GUILD_CREATE id": {
         "category": "paired with another field",
         "reason": "Must equal properties.id and the guild ID of the voice states, so a replacement alone is rejected"
     },
-    "GUILD_CREATE members": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the members are held by the member cache"
-    },
     "GUILD_CREATE presences": {
         "category": "always empty, null or false here",
         "reason": "Documented always empty, and presences arrive as PRESENCE_UPDATE"
-    },
-    "GUILD_CREATE roles": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the roles are held by the role cache"
-    },
-    "GUILD_CREATE stickers": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the stickers are held by the sticker cache"
-    },
-    "GUILD_CREATE threads": {
-        "category": "cache-only",
-        "reason": "The guildCreate event carries the guild snapshot, and the threads are held by the channel cache"
     },
     "GUILD_CREATE unavailable_hidden": {
         "category": "always empty, null or false here",
@@ -99,13 +75,33 @@
         "category": "answers a request, checked through the request",
         "reason": "Delivered to the owner of a pending member request, not to event handlers"
     },
-    "GUILD_MEMBER_LIST_UPDATE": {
-        "category": "unhandled user-session event",
-        "reason": "Member list subscription of a Lazy Request, which the SDK never sends"
+    "GUILD_MEMBER_LIST_UPDATE ops[].op": {
+        "category": "always empty, null or false here",
+        "reason": "In a SYNC operation carrying range and items, op is fixed to SYNC and other strings are rejected"
     },
-    "GUILD_SYNC": {
-        "category": "unhandled user-session event",
-        "reason": "Answers a Lazy Request sync, which the SDK never sends"
+    "GUILD_SYNC id": {
+        "category": "paired with another field",
+        "reason": "Must equal properties.id and the guild ID of the voice states, so a replacement alone is rejected"
+    },
+    "GUILD_SYNC presences": {
+        "category": "always empty, null or false here",
+        "reason": "Documented always empty, and presences arrive as PRESENCE_UPDATE"
+    },
+    "GUILD_SYNC unavailable": {
+        "category": "always empty, null or false here",
+        "reason": "Available GUILD_SYNC snapshots carry unavailable false or absent, while unavailable true switches to the unavailable GuildSync variant without voiceStateSnapshot"
+    },
+    "GUILD_SYNC unavailable_hidden": {
+        "category": "always empty, null or false here",
+        "reason": "Only present when unavailable is true, and available GUILD_SYNC snapshots carry unavailable false or absent"
+    },
+    "GUILD_SYNC visiting": {
+        "category": "always empty, null or false here",
+        "reason": "Visits start only through user-only routes (DefaultUserOnly in GuildVisitController.ts), so a bot never visits a guild"
+    },
+    "GUILD_SYNC voice_states[].guild_id": {
+        "category": "paired with another field",
+        "reason": "The snapshot decoder requires it to equal the guild ID, so a replacement alone is rejected"
     },
     "GUILD_UPDATE guild_id": {
         "category": "paired with another field",
@@ -115,14 +111,6 @@
         "category": "unhandled user-account event",
         "reason": "Read state of the signed-in user's account"
     },
-    "MESSAGE_REACTION_ADD session_id": {
-        "category": "intentionally dropped",
-        "reason": "The requesting session's gateway identifier in a private channel, which is session bookkeeping rather than reaction data"
-    },
-    "MESSAGE_REACTION_REMOVE session_id": {
-        "category": "intentionally dropped",
-        "reason": "The requesting session's gateway identifier in a private channel, which is session bookkeeping rather than reaction data"
-    },
     "OPERATOR_PASS_UPDATE": {
         "category": "unhandled user-account event",
         "reason": "Operator Passes and Pass it on offers of the signed-in user's account"
@@ -130,10 +118,6 @@
     "PASSIVE_UPDATES": {
         "category": "unhandled user-session event",
         "reason": "Sent only to passive user sessions, and a bot session is never passive"
-    },
-    "RATE_LIMITED": {
-        "category": "answers a request, checked through the request",
-        "reason": "Handled during session handshake for opcode 2 Identify limits and delivered to the owner of a pending member request for opcode 8, not to event handlers"
     },
     "READY": {
         "category": "session control outside the dispatch table",
@@ -171,9 +155,9 @@
         "category": "unhandled user-account event",
         "reason": "Live session list of the signed-in user's account"
     },
-    "STAGE_AUDIENCE_LIST_UPDATE": {
-        "category": "unhandled user-session event",
-        "reason": "Stage audience list subscription of a Lazy Request, which the SDK never sends"
+    "STAGE_AUDIENCE_LIST_UPDATE ops[].op": {
+        "category": "always empty, null or false here",
+        "reason": "Documented always SYNC, and other strings are rejected"
     },
     "STAGE_VOICE_STATES_SYNC voice_states[].channel_id": {
         "category": "paired with another field",
@@ -182,14 +166,6 @@
     "STAGE_VOICE_STATES_SYNC voice_states[].guild_id": {
         "category": "paired with another field",
         "reason": "The sync decoder requires every voice state to belong to the synced guild, so a replacement alone is rejected"
-    },
-    "THREAD_MEMBERS_UPDATE added_members[].presence": {
-        "category": "intentionally dropped",
-        "reason": "A comment in thread-events.ts states the presence added to each member is not projected"
-    },
-    "THREAD_MEMBER_LIST_UPDATE": {
-        "category": "unhandled user-session event",
-        "reason": "Thread member list subscription of a Lazy Request, which the SDK never sends"
     },
     "USER_CONNECTIONS_UPDATE": {
         "category": "unhandled user-account event",

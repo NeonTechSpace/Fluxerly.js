@@ -9,15 +9,17 @@ import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type { ClientClosedError } from "#sdk/errors"
+import type { ShardReadyEvent } from "#sdk/events"
+import type { GatewayReadyInfo } from "#sdk/gateway"
 import type { LinkHelpers } from "#sdk/helpers"
-import type { User, UserOperationError } from "#sdk/users"
+import type { DirectMessageChannel, User, UserOperationError } from "#sdk/users"
 import type { RtcRegion } from "#sdk/voice"
 import { identifier, record } from "../decode/primitives.js"
 import { decodeRtcRegions } from "../decode/voice.js"
 import type { ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
 import type { ShardPlan } from "../sharding.js"
-import { decodeUser } from "../users.js"
+import { decodeDirectMessage, decodeUser } from "../users.js"
 
 /** Tracks the bot account identity, READY community counts and instance installation links for one client */
 export class BotIdentity {
@@ -41,6 +43,8 @@ export class BotIdentity {
     #readyName: string | undefined
     /** Each shard's community count from its latest READY, for the connected record */
     readonly #readyCommunities = new Map<number, number>()
+    /** Per-shard READY metadata snapshots, excluding session credentials and private channel lists */
+    readonly #readyInfo = new Map<number, GatewayReadyInfo>()
     /** Voice regions advertised by the latest READY that carried a valid rtc_regions list */
     #rtcRegions: readonly RtcRegion[] = Object.freeze([])
     /** Links for the discovered instance, so the connected record can offer an installation link */
@@ -73,21 +77,103 @@ export class BotIdentity {
 
     /**
      * Keep the bot account ID from a READY body's user, so mention prefixes need no REST read, its public account for
-     * users.getSelf when the user is complete, so an incomplete one keeps the previous account, and the bot's username
-     * and the shard's community count for the connected record. For a bot, READY lists each community as unavailable
+     * users.getSelf when the user is complete, so an incomplete one keeps the previous account, the bot's username and
+     * the shard's community count for the connected record, and the per-shard GatewayReadyInfo snapshot. Returns the
+     * frozen ShardReadyEvent including any decoded privateChannels so the caller can seed cache.directMessages and
+     * emit shardReady
      */
-    observeReady(body: unknown, shardId: number): void {
-        const user = record(body) && record(body.user) ? body.user : undefined
+    observeReady(body: unknown, shardId: number, sessionEpoch = 0): ShardReadyEvent {
+        const payload = record(body) ? body : undefined
+        const user = payload && record(payload.user) ? payload.user : undefined
         if (identifier(user?.id) && user.id !== "0") this.#selfUserId = user.id
         const self = decodeUser(user)
-        if (self !== undefined && self.id !== "0") this.#selfUser = self
+        const eventUser = self !== undefined && self.id !== "0" ? self : undefined
+        if (eventUser !== undefined) this.#selfUser = eventUser
         if (typeof user?.username === "string" && user.username.length > 0) this.#readyName = user.username
-        if (record(body) && Array.isArray(body.guilds)) this.#readyCommunities.set(shardId, body.guilds.length)
+        const guildCount = payload && Array.isArray(payload.guilds) ? payload.guilds.length : undefined
+        if (guildCount !== undefined) this.#readyCommunities.set(shardId, guildCount)
         else this.#readyCommunities.delete(shardId)
-        if (record(body) && body.rtc_regions !== undefined) {
-            const regions = decodeRtcRegions(body.rtc_regions)
-            if (regions !== undefined) this.#rtcRegions = regions
+        const regions = payload && payload.rtc_regions !== undefined ? decodeRtcRegions(payload.rtc_regions) : undefined
+        if (regions !== undefined) this.#rtcRegions = regions
+        const version =
+            payload && typeof payload.v === "number" && Number.isSafeInteger(payload.v) && payload.v >= 0
+                ? payload.v
+                : undefined
+        const countryCode =
+            payload && typeof payload.country_code === "string" && payload.country_code.length > 0
+                ? payload.country_code
+                : undefined
+        const geoipCountryCode =
+            payload && (payload.geoip_country_code === null || typeof payload.geoip_country_code === "string")
+                ? payload.geoip_country_code
+                : undefined
+        const latitude =
+            payload && typeof payload.latitude === "string" && payload.latitude.length > 0
+                ? payload.latitude
+                : payload && typeof payload.latitude === "number" && Number.isFinite(payload.latitude)
+                  ? String(payload.latitude)
+                  : undefined
+        const longitude =
+            payload && typeof payload.longitude === "string" && payload.longitude.length > 0
+                ? payload.longitude
+                : payload && typeof payload.longitude === "number" && Number.isFinite(payload.longitude)
+                  ? String(payload.longitude)
+                  : undefined
+        const stageChannels = payload?.stage_channels === true
+        const shardTuple =
+            payload &&
+            Array.isArray(payload.shard) &&
+            payload.shard.length === 2 &&
+            typeof payload.shard[0] === "number" &&
+            Number.isSafeInteger(payload.shard[0]) &&
+            payload.shard[0] >= 0 &&
+            typeof payload.shard[1] === "number" &&
+            Number.isSafeInteger(payload.shard[1]) &&
+            payload.shard[1] >= 1
+                ? (Object.freeze([payload.shard[0], payload.shard[1]]) as readonly [number, number])
+                : undefined
+        const info: GatewayReadyInfo = Object.freeze({
+            shardId,
+            sessionEpoch,
+            ...(version === undefined ? {} : { version }),
+            ...(eventUser === undefined ? {} : { user: eventUser }),
+            ...(guildCount === undefined ? {} : { guildCount }),
+            rtcRegions: regions ?? Object.freeze([]),
+            ...(countryCode === undefined ? {} : { countryCode }),
+            ...(geoipCountryCode === undefined ? {} : { geoipCountryCode }),
+            ...(latitude === undefined ? {} : { latitude }),
+            ...(longitude === undefined ? {} : { longitude }),
+            stageChannels,
+            ...(shardTuple === undefined ? {} : { shard: shardTuple }),
+        })
+        this.#readyInfo.set(shardId, info)
+        const privateChannels: DirectMessageChannel[] = []
+        if (payload && Array.isArray(payload.private_channels)) {
+            for (const entry of payload.private_channels as readonly unknown[]) {
+                const decoded = decodeDirectMessage(entry)
+                if (decoded !== undefined) privateChannels.push(decoded)
+            }
         }
+        return Object.freeze({
+            ...info,
+            privateChannels: Object.freeze(privateChannels),
+        })
+    }
+
+    /** Per-shard READY metadata snapshot from the latest READY, or undefined when not yet ready */
+    getReadyInfo(shardId: number): GatewayReadyInfo | undefined {
+        return this.#readyInfo.get(shardId)
+    }
+
+    /** Clear one shard's READY metadata when it drops its session for a fresh Identify */
+    clearShardReadyInfo(shardId: number): void {
+        this.#readyInfo.delete(shardId)
+    }
+
+    /** Clear all per-shard READY metadata on shutdown or resharding */
+    clearReadyInfo(): void {
+        this.#readyInfo.clear()
+        this.#readyCommunities.clear()
     }
 
     /**

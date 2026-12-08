@@ -1,9 +1,37 @@
 ---
-"@neontechspace/fluxerly": minor
+"@neontechspace/fluxerly": major
 ---
 
-Align the SDK with Fluxer commit `303b2e973f`:
+Complete Fluxer parity alignment at commit `303b2e973f`, adding private-call voice signaling, decoded opcode 14 subscription events, atomic member edits, gift lookups, experiment fetches, group DM creation, expanded constants and media-proxy transforms, and updating `ws` from `8.23.0` to `8.23.1`
 
-- Add `Permissions.ModerateStage` (`1n << 55n`), its `"Moderate stage"` label, and non-stage channel masking in `permissions.calculate`, and update stage and voice moderation permission hints
-- Handle Fluxer's sequence-less pre-`READY` `RATE_LIMITED` gateway dispatch (opcode `2`) followed by close `4008` by waiting `retry_after` before re-identifying instead of counting it as a protocol failure
-- Update channel webhook permission requirement hints to channel scope and refresh pinned Fluxer REST and gateway schemas (`GeolocationResponse.ageBlurGeos`, `UserPrivateResponse.date_of_birth_skippable`) to Fluxer commit `303b2e973f`
+### Breaking changes
+
+- `VoiceState.guildId` widens from `string` to `string | null` and `VoiceState.member` widens to `GuildMember | null | undefined` so one voice-state shape covers both community channels and private calls, while `GuildVoiceState` (`guildId: string`) and `CallVoiceState` (`guildId: null`) narrow each case
+  Affected: Code that reads `voiceState.guildId` as a non-null `string` on `voiceStateUpdate` or `voice.getState` / `getChannelStates` / `getUserStates`, or assumes `voiceState.member` cannot be `null`
+  Migration: Narrow on `state.guildId !== null` for community states, or use `GuildVoiceState` returned by `voice.getGuildStates`, `fetchSelfState`, `fetchUserState`, `stageVoiceStatesSync` and `voiceStateSnapshot`
+- `RawDispatch.s`, `RawDispatchEvent.s` and `UndocumentedRawDispatch.s` widen from `number` to `number | null` to represent sequence-less gateway dispatches such as pre-`READY` `RATE_LIMITED` notices
+  Affected: Code that treats `dispatch.s` on `raw` event handlers as `number` without checking for `null`
+  Migration: Guard `dispatch.s !== null` before using `dispatch.s` as a sequence number
+- The `client.gateway.updateSubscriptions` method rejects an empty map `{}` inside `memberListChannels` or `stageAudience` locally as an input error, matching Fluxer's server validation
+  Affected: Code that passed `memberListChannels: {}` or `stageAudience: {}` to unsubscribe
+  Migration: Pass `{ [channelId]: [] }` inside `memberListChannels` or `stageAudience` to unsubscribe from that channel
+- `GuildEmoji` and `GuildSticker` add required `nsfw: boolean` and inherit `id`, `name` and `animated` from `ExpressionBase`, while `ExpressionMetadata` (from `emojis.fetchSource` and `stickers.fetchSource`) now extends `ExpressionBase` instead of `GuildEmoji` and omits `creatorId`
+  Affected: Code constructing `GuildEmoji` or `GuildSticker` fixtures without `nsfw`, or reading `creatorId` on `ExpressionMetadata`
+  Migration: Supply `nsfw` on `GuildEmoji` and `GuildSticker` fixtures and remove `creatorId` reads on `ExpressionMetadata`
+- `ChannelType` adds `DM: 1` and `GroupDM: 3`, while `GuildChannelBase.type` narrows to `GuildChannelType | "unknown"`
+  Affected: Code assigning `(typeof ChannelType)[keyof typeof ChannelType]` directly to a community channel type without narrowing out `DM` and `GroupDM`
+  Migration: Use `GuildChannelType` for community channel types and `ChannelType.DM` / `ChannelType.GroupDM` for private conversations
+- The `api-errors.ts` module removes three obsolete entries absent from Fluxer's server constants: `APPLICATION_NOT_OWNED` (`applicationNotOwned`), `ATTACHMENT_FIELDS_REQUIRED` and validation-only `CANNOT_SEND_EMPTY_MESSAGE` (top-level API code `CANNOT_SEND_EMPTY_MESSAGE` / `emptyMessage` stays)
+  Affected: Code matching `apiCode === "applicationNotOwned"` or switching exhaustively on `ApiErrorCode`, `ApiProviderCode` or `ValidationErrorCode`
+  Migration: Remove branches for `applicationNotOwned`, `APPLICATION_NOT_OWNED`, `ATTACHMENT_FIELDS_REQUIRED` and validation-level `CANNOT_SEND_EMPTY_MESSAGE`
+- Required interface members, union additions and expanded snapshots for callers implementing fakes or switching exhaustively: `Client.gifts` (`Gifts.fetch`), `DirectMessages.openGroup`, `GatewayCommands.getReadyInfo` / `getSessionId`, `Instance.fetchExperiments`, `Members.edit`, `Users.checkTag`, `Voice.leaveCall` / `disconnectAll`, `Operation` / `VoiceOperation` / `EventName` union additions (`guildSync`, `guildMemberListUpdate`, `threadMemberListUpdate`, `stageAudienceListUpdate`, `shardReady`, `rateLimited`), `ThreadMembersUpdate.added` element type `ThreadMemberAddition`, required `BotApplication.verifyKey` and `BotApplication.owner` (`User`), and `Users.fetchSelf` / `OAuthClient.fetchUser` returning `SelfUser` (`OAuthUser`)
+  Affected: Custom interface fakes, test fixtures constructing `BotApplication` or `ThreadMembersUpdate` without the new required fields, and exhaustive switches over `Operation`, `VoiceOperation` or `EventName`
+  Migration: Add the new methods to custom fakes (or use `createTestClient`), supply the new required fields in fixtures and handle the new union members
+
+### New features and parity improvements
+
+- **Permissions and stage channels:** Add `Permissions.ModerateStage` (`1n << 55n`) with its `"Moderate stage"` label and non-stage channel masking in `permissions.calculate`, update stage and voice moderation permission hints, and scope channel webhook permission hints to channel level
+- **Voice signaling and private calls:** Support private-call voice signaling (`guildId: null` on shard 0), `voice.leaveCall`, `voice.disconnectAll`, opcode 4 fields (`viewerStreamKeys`, paired `latitude`/`longitude`, `isMobile`, `p2p`), `gateway.e2eeCapable` for receiving `VoiceServerUpdate.e2eeKey` and private-call entries (`dm:connectionId`) in `cache.voiceStates` (signaling and state only, with no LiveKit audio transport)
+- **Gateway subscriptions, readiness and rate limits:** Decode all four opcode 14 subscription reply events (`guildSync` with cache refresh and invalidation, `guildMemberListUpdate`, `threadMemberListUpdate`, `stageAudienceListUpdate`) across all 12 subscription fields (`syncNonce`, `memberListOps`), expose `GUILD_CREATE` snapshot collections (`channels`, `roles`, `emojis`, `stickers`, `threads`, `members`) and `THREAD_MEMBERS_UPDATE` member presence, add `shardReady` (with `READY.private_channels` DM cache seeding), synchronous `gateway.getReadyInfo` / `getSessionId` and `rateLimited` (including waiting `retry_after` on sequence-less pre-`READY` `RATE_LIMITED` dispatches before close `4008`), export `GatewayOpcode`, `GatewayCloseCode`, `IdentifyFlags` and `MemberListOps`, and add `PresenceInput` `afk`/`mobile` plus `GatewayOptions` Identify properties (`e2eeCapable`, `mobile`, `latitude`/`longitude`)
+- **REST operations, constants and media transforms:** Add `client.gifts.fetch` (`GiftDurationTypes`), atomic `client.members.edit`, `client.directMessages.openGroup` (`editGroup` `nsfw`, `close`/`removeRecipient` `silent` and `deleteMessages`), `channels.edit` `parentId`, `channels.delete` and `guilds.leave` `deleteMessages`, `client.users.checkTag`, full `users.fetchProfile` (mutuals, `guildMember`, connections), `SelfUser` / `OAuthUser` (stripped to public `User` fields in `cache.users`), `client.instance.fetchExperiments` (ETag and HTTP 304), `instance.fetchBadges` `version`, expanded `instance.resolve` discovery metadata, expanded `application.fetch`, `WebhookClient.send` (`tts`, `wait: false`), `threads.search` (`slop`, `documentsIndexed`), `memberIdsPreview`, `Message.call`, reaction `sessionId`, attachment download and stream transform options (`width`, `height`, `format`, `quality`, `animated`, `download`, `effort`) with multi-segment filename support, expanded `assets` (`directMessageIcon`, `webhookAvatar`, `profileBadge`, `displayMemberBanner`, `AssetQualities`, `quality`, `download`), `Guild` image dimensions, `GuildFeatures`, `MessageAttachmentFlags`, `EmbedMediaFlags`, `MessageEmbedTypes`, `MessageReferenceTypes`, `ThreadMemberFlags`, `ForumTagSettings`, `ConnectionTypes`, `ConnectionVisibilityFlags`, `UserPremiumTypes`, `UserAuthenticatorTypes` and refreshed Fluxer `303b2e973f` error mappings and REST/gateway schemas
+- **Dependencies:** Update `ws` from `8.23.0` to `8.23.1`

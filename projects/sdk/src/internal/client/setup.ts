@@ -410,6 +410,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         messageFields: configuration.messageFields,
         clientFingerprint,
         identifyGate,
+        onReshard: () => identity.clearReadyInfo(),
         shardHost: () => shardHost,
         guild,
         channel,
@@ -426,7 +427,15 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         sockets: transport.sockets,
         state,
         sharding,
-        readyUser: (body, shardId) => identity.observeReady(body, shardId),
+        onNewSession: (shardId) => identity.clearShardReadyInfo(shardId),
+        readyUser: (body, shardId, sessionEpoch) => {
+            const ready = identity.observeReady(body, shardId, sessionEpoch)
+            for (const channel of ready.privateChannels) {
+                const guard = userCache.begin("directMessages", { id: channel.id })
+                userCache.complete(guard, [channel])
+            }
+            return ready
+        },
         onPendingGatewayFrame,
     })
     const operations: ClientOperationHost<M> = {
@@ -467,6 +476,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         singleflight,
         finish: () =>
             state.finish(() => {
+                identity.clearReadyInfo()
                 Deferred.doneUnsafe(typingClosed, Effect.void)
                 events.stop()
                 rest.stop()

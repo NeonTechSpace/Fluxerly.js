@@ -22,6 +22,7 @@ import type { GatewayGuildSubscriptions, GatewayPresenceUpdate } from "../presen
 import { CloseCode, Opcode, opcodeName } from "../protocol/gateway.js"
 import { SocketState, type GatewaySocket } from "../transport/index.js"
 import type { Session } from "./session.js"
+import type { GatewayIdentifyProperties } from "./options.js"
 import { ZstdCodecError, type ZstdCodec } from "./zstd.js"
 
 /** Paced sends one session may make in any rolling commandWindowMs window, leaving 100 of Fluxer's 600 for control */
@@ -486,6 +487,8 @@ export interface IdentifyFields {
     readonly ignoredEvents?: readonly string[] | undefined
     /** Session flags bitfield. Omitted when zero */
     readonly flags?: number | undefined
+    /** Extra client properties merged into Identify d.properties */
+    readonly properties?: GatewayIdentifyProperties | undefined
 }
 
 /** The commands a session sends after HELLO, and those it lends to presence, count and member-chunk owners */
@@ -535,7 +538,12 @@ export function gatewayCommands(
             const fields = identify?.() ?? {}
             control(Opcode.identify, {
                 token: Redacted.value(token),
-                properties: { os: platform(), browser: "Fluxerly.js", device: "Fluxerly.js" },
+                properties: {
+                    os: platform(),
+                    browser: "Fluxerly.js",
+                    device: "Fluxerly.js",
+                    ...fields.properties,
+                },
                 ...(shard ? { shard } : {}),
                 ...(fields.presence ? { presence: fields.presence } : {}),
                 ...(fields.ignoredEvents?.length ? { ignored_events: fields.ignoredEvents } : {}),

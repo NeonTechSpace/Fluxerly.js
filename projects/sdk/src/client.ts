@@ -172,7 +172,7 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
          * Reads without a target ID, lost gateway connections, clear and shutdown can prevent older responses from restoring the whole category
          */
         readonly users?: boolean | ResourceCacheSettings<User>
-        /** Cache private conversations from explicit reads and complete channel events, without automatically listing them.
+        /** Cache private conversations from explicit reads, READY private_channels and complete channel events, without automatically listing them.
          * A local lookup makes the item less likely to be removed for capacity, but does not extend its age limit.
          * Targeted reads, mutations and channel events conflict only for the same conversation.
          * Full-list reads, opening by user ID, account updates, connection gaps, clear and shutdown can prevent older responses from restoring the whole category
@@ -258,8 +258,9 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
          * Shutdown releases this client's references, not messages still held by the application
          */
         readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
-        /** Cache community voice states keyed by guildId:connectionId from guild create snapshots and voice state updates.
-         * One user can hold multiple simultaneous connections in the same community, so keys use connectionId rather than userId.
+        /** Cache community and private-call voice states keyed by guildId:connectionId (or dm:connectionId for private calls) from guild create or guild sync snapshots, private call events and voice state updates.
+         * One user can hold multiple simultaneous connections in the same community or private call, so keys use connectionId rather than userId.
+         * Starting a new session on shard 0 clears cached private-call voice states, and starting a new session on any shard clears the communities owned by that shard.
          * Omission or false disables this category
          */
         readonly voiceStates?: boolean | ResourceCacheSettings<VoiceState>
@@ -373,11 +374,13 @@ export interface GatewayOptions {
      * The value "auto" computes the list at each new-session Identify from the events registered at that moment,
      * through on, onMany, subscribe, waitFor, collectors and command routers: Every dispatch type that delivers no registered
      * event is suppressed, except those enabled cache categories, presence member selection (GUILD_CREATE), cache
-     * clearing (GUILD_DELETE), voice signaling (VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED) and forum unread replies
+     * clearing (GUILD_DELETE), voice signaling (VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED), opcode 14 subscription replies
+     * (GUILD_MEMBER_LIST_UPDATE, THREAD_MEMBER_LIST_UPDATE, STAGE_AUDIENCE_LIST_UPDATE and GUILD_SYNC) and forum unread replies
      * (FORUM_UNREADS) need, READY, RESUMED, request replies and types this SDK version does not decode.
-     * VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to a session that explicitly joins voice, and
+     * VOICE_SERVER_UPDATE and VOICE_JOIN_QUEUED are sent only to a session that explicitly joins voice, opcode 14
+     * subscription replies arrive only after updateSubscriptions, and
      * FORUM_UNREADS is sent only in answer to opcode 28, so keeping them adds no idle traffic and lets post-connect
-     * voice joins and forum unread requests receive replies without a pre-connect listener. MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after
+     * voice joins, subscriptions and forum unread requests receive replies without a pre-connect listener. MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE are always kept, because reaction pages started after
      * Identify read clicks from them, so bots in busy guilds save less than the registrations alone suggest. A raw
      * subscriber disables suppression entirely. The tradeoff: A handler registered after a session started does not
      * receive suppressed types until that shard's next new session, which a Resume does not start, so register handlers
@@ -414,6 +417,19 @@ export interface GatewayOptions {
      * Defaults to false (uncompressed JSON text frames)
      */
     readonly compress?: "zstd-stream" | false
+    /**
+     * Advertise end-to-end voice encryption capability in Identify d.properties (e2ee_capable), which lets Fluxer
+     * include VoiceServerUpdate.e2eeKey on grants for encrypted channels.
+     * The SDK handles voice signaling only and does not open a media or audio transport connection while Fluxer's own
+     * voice engine is not yet shipped. Omitted on the wire unless supplied
+     */
+    readonly e2eeCapable?: boolean
+    /** Advertise a mobile client in Identify d.properties (mobile). Omitted on the wire unless supplied */
+    readonly mobile?: boolean
+    /** Client latitude in degrees (-90 through 90, as a finite number or numeric string of at most 32 characters) sent in Identify d.properties for automatic voice region selection. Must be paired with longitude */
+    readonly latitude?: number | string
+    /** Client longitude in degrees (-180 through 180, as a finite number or numeric string of at most 32 characters) sent in Identify d.properties for automatic voice region selection. Must be paired with latitude */
+    readonly longitude?: number | string
 }
 
 /**

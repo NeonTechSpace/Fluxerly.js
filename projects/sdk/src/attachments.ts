@@ -1,3 +1,4 @@
+import type { AssetQuality } from "./assets.js"
 import { operationDetails } from "./errors.js"
 import type { ClientClosedError } from "./errors.js"
 import {
@@ -10,6 +11,38 @@ import {
 } from "./api-errors.js"
 import { FluxerlyError, type OperationErrorOptions, type OperationOutcome, type OperationReason } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
+
+/**
+ * Platform attachment bitflags defined by Fluxer on Attachment.flags
+ *
+ * @category Messages
+ */
+export const MessageAttachmentFlags: Readonly<{
+    /** Attachment is marked as a spoiler (1 << 3) */
+    IsSpoiler: 8
+    /** Attachment is marked as containing explicit media (1 << 4) */
+    ContainsExplicitMedia: 16
+    /** Attachment is animated media such as a GIF or animated WebP (1 << 5) */
+    IsAnimated: 32
+}> = Object.freeze({
+    IsSpoiler: 8,
+    ContainsExplicitMedia: 16,
+    IsAnimated: 32,
+})
+
+/**
+ * One named attachment bitfield value from MessageAttachmentFlags
+ *
+ * @category Messages
+ */
+export type MessageAttachmentFlag = (typeof MessageAttachmentFlags)[keyof typeof MessageAttachmentFlags]
+
+/**
+ * Output image encodings accepted as a media-proxy format query parameter on attachment downloads
+ *
+ * @category Messages
+ */
+export type AttachmentTransformFormat = "webp" | "png" | "jpeg" | "jpg" | "avif" | "gif"
 
 /** The result of reading an attachment stream: A byte chunk, or done true when the stream ends.
  * This type accepts Node's native ReadableStream without requiring browser types.
@@ -415,6 +448,20 @@ export interface AttachmentDownloadOptions {
      * the original deadline. Defaults to false
      */
     readonly refreshOnExpiry?: boolean
+    /** Requested media-proxy width in pixels, an integer from 1 through 8,192. Appended as the width query parameter on GET */
+    readonly width?: number
+    /** Requested media-proxy height in pixels, an integer from 1 through 8,192. Appended as the height query parameter on GET */
+    readonly height?: number
+    /** Requested media-proxy output encoding. Appended as the format query parameter on GET */
+    readonly format?: AttachmentTransformFormat
+    /** Requested media-proxy quality level from AssetQualities. Appended as the quality query parameter on GET */
+    readonly quality?: AssetQuality
+    /** Request animation preservation or a still frame. Appended as the animated query parameter on GET */
+    readonly animated?: boolean
+    /** Request Content-Disposition attachment download headers. Appended as the download query parameter on GET */
+    readonly download?: boolean
+    /** Requested encoder compression effort, an integer from 0 through 9. Appended as the effort query parameter on GET */
+    readonly effort?: number
 }
 
 /**

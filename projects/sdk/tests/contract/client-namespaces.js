@@ -10,6 +10,7 @@ export const clientNamespaces = Object.freeze(
         { type: "Discovery", member: "discovery" },
         { type: "Presence", member: "presence" },
         { type: "CurrentBotApplication", member: "application" },
+        { type: "Gifts", member: "gifts" },
         { type: "Users", member: "users" },
         { type: "DirectMessages", member: "directMessages", typeArguments: "<M>" },
         { type: "Webhooks", member: "webhooks" },

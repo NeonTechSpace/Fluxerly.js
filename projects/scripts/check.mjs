@@ -1,15 +1,16 @@
 // @ts-check
-// Runs the workspace checks side by side: node scripts/check.mjs [--changed | --all] [sdk|web|release|contributions ...]
+// Runs the workspace checks side by side: node scripts/check.mjs [--changed | --all | --preset <name>] [--fail-fast] [sdk|web|release|contributions ...]
 // Each step starts as soon as the steps it reads from have passed, so independent checks share the machine instead of
 // waiting in line. Without a name it runs every group except public, which checks the deployed site instead of the local
 // one. A named group skips steps of other groups, so the web and public groups expect a built SDK, as their package
 // checks always have. With --changed, only the fast affected checks for uncommitted and branch changes run. With --all,
 // the slower offline npm-consumer, browser-screen and published-versions checks join the same deduplicated graph. With
-// CHECK_RESULTS_FILE set, the run also writes each check's result, time and first error line as JSON for the job summary
-// action
+// --preset, a focused inner-loop graph (parity, sdk-fast, web-fast or docs-gate) runs. With --fail-fast, the first
+// failed step cancels remaining queued and running siblings immediately. With CHECK_RESULTS_FILE set, the run also writes
+// each check's result, time and first error line as JSON for the job summary action
 import { execFileSync, spawn } from "node:child_process"
-import { writeFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { existsSync, globSync, statSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { cpuBudget } from "./concurrency.mjs"
 
@@ -22,6 +23,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url))
  *   group: string,
  *   folder: string,
  *   script?: string,
+ *   pnpm?: string[],
  *   node?: string[],
  *   after?: string[],
  *   alone?: boolean,
@@ -132,6 +134,14 @@ const steps = [
     },
     { name: "sdk types", group: "sdk", folder: "sdk", script: "test:types", weight: 3, priority: 65 },
     {
+        name: "sdk parity",
+        group: "sdk",
+        folder: ".",
+        node: ["sdk/scripts/fluxer-parity.mjs", "--summary"],
+        weight: 1,
+        priority: 45,
+    },
+    {
         name: "sdk packaging",
         group: "sdk",
         folder: "sdk",
@@ -229,40 +239,64 @@ const steps = [
 ]
 
 /**
+ * @param {import("node:child_process").ChildProcess} child
+ */
+function terminateChild(child) {
+    if (child.exitCode !== null || child.killed) return
+    if (process.platform !== "win32" && typeof child.pid === "number") {
+        try {
+            process.kill(-child.pid, "SIGTERM")
+            return
+        } catch {
+            // Fall through to direct child termination when the process group is already gone
+        }
+    }
+    try {
+        child.kill("SIGTERM")
+    } catch {
+        // Ignore already-exited children
+    }
+}
+
+/**
+ * Resolves the executable, arguments and shell setting for one step
+ * @param {Step} step
+ */
+function resolveStepInvocation(step) {
+    if (step.node) return { command: process.execPath, spawnArgs: step.node, shell: false }
+    if (!step.script && !step.pnpm) throw new Error(`Check step ${step.name} must define script, pnpm or node`)
+    // Inside pnpm, npm_execpath is pnpm's own entry, which starts without a shell on every platform
+    const pnpm = process.env.npm_execpath
+    const [runner, runnerArgs] =
+        pnpm?.endsWith(".js") || pnpm?.endsWith(".cjs") ? [process.execPath, [pnpm]] : ["pnpm", []]
+    const args = step.pnpm ?? ["run", /** @type {string} */ (step.script)]
+    return {
+        command: runner,
+        spawnArgs: [...runnerArgs, ...args],
+        shell: runner === "pnpm" && process.platform === "win32",
+    }
+}
+
+/**
  * @param {Step} step
  * @param {string} cwd
- * @param {NodeJS.ProcessEnv} [extraEnv]
+ * @param {{ env?: NodeJS.ProcessEnv, detached?: boolean, onSpawn?: (child: import("node:child_process").ChildProcess) => void }} [options]
  */
-function run(step, cwd, extraEnv = {}) {
-    /** @type {string} */
-    let command
-    /** @type {string[]} */
-    let spawnArgs
-    let shell = false
-    if (step.node) {
-        command = process.execPath
-        spawnArgs = step.node
-    } else {
-        if (!step.script) throw new Error(`Check step ${step.name} must define script or node`)
-        // Inside pnpm, npm_execpath is pnpm's own entry, which starts without a shell on every platform
-        const pnpm = process.env.npm_execpath
-        const [runner, runnerArgs] =
-            pnpm?.endsWith(".js") || pnpm?.endsWith(".cjs") ? [process.execPath, [pnpm]] : ["pnpm", []]
-        command = runner
-        spawnArgs = [...runnerArgs, "run", step.script]
-        shell = command === "pnpm" && process.platform === "win32"
-    }
+function run(step, cwd, options = {}) {
+    const { command, spawnArgs, shell } = resolveStepInvocation(step)
     return new Promise((done) => {
         const child = spawn(command, spawnArgs, {
             cwd,
             env: {
                 ...process.env,
-                ...extraEnv,
+                ...options.env,
                 FORCE_COLOR: process.env.FORCE_COLOR ?? (process.stdout.isTTY ? "1" : "0"),
             },
+            detached: Boolean(options.detached) && process.platform !== "win32",
             shell,
             windowsHide: true,
         })
+        options.onSpawn?.(child)
         /** @type {Buffer[]} */
         const output = []
         child.stdout.on("data", (chunk) => output.push(chunk))
@@ -275,26 +309,78 @@ function run(step, cwd, extraEnv = {}) {
 /** @param {number} ms */
 const seconds = (ms) => `${Math.round(ms / 1000)}s`
 
-/** The command that runs one step again, from the workspace folder @param {Step} step */
-export const commandOf = (step) =>
-    step.node
-        ? `node ${step.node.join(" ")}`
-        : `pnpm ${step.folder === "." ? "" : `--dir ${step.folder} `}run ${step.script}`
+/** @param {string} arg */
+const formatArg = (arg) => (/[\s"'$`\\]/.test(arg) ? JSON.stringify(arg) : arg)
 
+/** The command that runs one step again, from the workspace folder @param {Step} step */
+export const commandOf = (step) => {
+    const dir = step.folder === "." ? "" : `--dir ${step.folder} `
+    if (step.node) {
+        const prefix = step.folder === "." ? "" : `cd ${step.folder} && `
+        return `${prefix}node ${step.node.map(formatArg).join(" ")}`
+    }
+    if (step.pnpm) return `pnpm ${dir}${step.pnpm.map(formatArg).join(" ")}`
+    return `pnpm ${dir}run ${step.script}`
+}
+
+// oxlint-disable-next-line no-control-regex -- Colors from the tools are removed so failure excerpts read as plain text
+const ansiPattern = /\u001b\[[0-9;]*m/g
 // Lines that only report that a script exited or that something passed, so they never say what went wrong
-const exitNoise = /^(>|ELIFECYCLE|WARN|Command failed|.*exit code \d+|[✓✔√])|^\s*$/
+const exitNoise = /^(?:>|ELIFECYCLE|WARN|Command failed|.*exit code \d+|[✓✔√])|^\s*$/
+const strongFailureLine = /^(?:FAIL\s+\S|✖\s|not ok\s+\d+|AssertionError(?::|\s|$))|\bAssertionError(?::|\s|$)/
+const typedFailureLine = /\berror TS\d+:|\bERR_[A-Z_]+\b|^[×✗x]\s+|^(?:Type|Reference|Syntax|Range)?Error:/
 const errorLine = /\b(FAIL|not ok|error|Error|ERR_[A-Z_]+|failed)\b|^\s*[✖×✗x]\s/
+
+/**
+ * Strips ANSI escapes and filters exit noise from command output
+ * @param {string} output
+ */
+function usefulLines(output) {
+    const plain = output.replace(ansiPattern, "")
+    const raw = plain.split(/\r?\n/).map((line) => line.trimEnd())
+    return raw.filter((line) => {
+        const trimmed = line.trim()
+        return Boolean(trimmed) && !exitNoise.test(trimmed)
+    })
+}
+
+/**
+ * Finds the highest-signal failing line index, preferring Vitest FAIL, AssertionError and node --test failure markers
+ * over generic banners
+ * @param {string[]} lines
+ */
+function primaryFailureIndex(lines) {
+    const trimmed = lines.map((line) => line.trim())
+    for (const pattern of [strongFailureLine, typedFailureLine, errorLine]) {
+        const index = trimmed.findIndex((line) => pattern.test(line))
+        if (index >= 0) return index
+    }
+    return -1
+}
 
 /**
  * The first line of a failed step's output that says what went wrong, such as a failing test, a type error or a lint rule
  * @param {string} output
  */
 export function failureLine(output) {
-    // oxlint-disable-next-line no-control-regex -- Colors from the tools are removed so the line reads as plain text
-    const plain = output.replace(/\u001b\[[0-9;]*m/g, "")
-    const lines = plain.split(/\r?\n/).map((line) => line.trim())
-    const useful = lines.filter((line) => line && !exitNoise.test(line))
-    return (useful.find((line) => errorLine.test(line)) ?? useful.at(-1) ?? "No output").slice(0, 300)
+    const useful = usefulLines(output).map((line) => line.trim())
+    const index = primaryFailureIndex(useful)
+    return (index >= 0 ? useful[index] : (useful.at(-1) ?? "No output")).slice(0, 300)
+}
+
+/**
+ * Extracts a concise failure excerpt centered around the primary error line for live terminal output
+ * @param {string} output
+ * @param {number} [maxLines]
+ */
+export function failureExcerpt(output, maxLines = 10) {
+    const limit = Math.max(1, maxLines)
+    const useful = usefulLines(output)
+    if (useful.length === 0) return ["No output"]
+    const index = primaryFailureIndex(useful)
+    const start =
+        index >= 0 ? Math.max(0, Math.min(index - 1, useful.length - limit)) : Math.max(0, useful.length - limit)
+    return useful.slice(start, start + limit).map((line) => line.slice(0, 240))
 }
 
 /**
@@ -386,12 +472,10 @@ export function selectedSteps(groups, options = {}) {
 }
 
 /**
- * Builds the deduplicated dependency graph for the selected check steps
- * @param {string[]} [groups]
- * @param {{ all?: boolean }} [options]
+ * Validates and builds the deduplicated dependency graph for a step list
+ * @param {Step[]} selected
  */
-export function planCheckDag(groups = [], options = {}) {
-    const selected = selectedSteps(groups, options)
+function buildDag(selected) {
     /** @type {Set<string>} */
     const names = new Set()
     for (const step of selected) {
@@ -419,16 +503,301 @@ export function planCheckDag(groups = [], options = {}) {
 }
 
 /**
- * @param {string[]} groups
+ * Builds the deduplicated dependency graph for the selected check steps
+ * @param {string[]} [groups]
  * @param {{ all?: boolean }} [options]
  */
-async function check(groups, options = {}) {
-    const { steps: selected, names, nodes } = planCheckDag(groups, options)
-    const started = Date.now()
-    // Precompute transitive dependents so dispatch-time scaling never reserves slots for steps blocked on the active step
+export function planCheckDag(groups = [], options = {}) {
+    return buildDag(selectedSteps(groups, options))
+}
+
+/**
+ * Checks whether projects/sdk/dist is missing or older than any SDK TypeScript source or manifest file
+ * @param {string} [root]
+ */
+export function sdkBuildNeeded(root = workspace) {
+    const sdkDir = join(root, "sdk")
+    const entryJs = join(sdkDir, "dist/index.js")
+    const entryDts = join(sdkDir, "dist/index.d.ts")
+    if (!existsSync(entryJs) || !existsSync(entryDts)) return true
+    // Incremental sdk/scripts/build.js refreshes dist/index.js on every build, even when only internal files change
+    const distMtime = statSync(entryJs).mtimeMs
+    for (const configFile of ["package.json", "tsconfig.json"]) {
+        const full = join(sdkDir, configFile)
+        if (existsSync(full) && statSync(full).mtimeMs > distMtime) return true
+    }
+    for (const source of globSync("src/**/*.ts", { cwd: sdkDir })) {
+        const normalized = source.replaceAll("\\", "/")
+        const stem = normalized.replace(/^src\//, "dist/").replace(/\.ts$/, "")
+        if (!existsSync(join(sdkDir, `${stem}.js`)) || !existsSync(join(sdkDir, `${stem}.d.ts`))) return true
+        if (statSync(join(sdkDir, normalized)).mtimeMs > distMtime) return true
+    }
+    return false
+}
+
+const parityContractFiles = [
+    "tests/contract/rest-routes.test.ts",
+    "tests/contract/openapi-conformance.test.ts",
+    "tests/contract/gateway-docs.test.ts",
+    "tests/contract/gateway-types.test.ts",
+    "tests/contract/conformance-fields-inventory.test.ts",
+]
+
+const fastContractFallbackFiles = [
+    "tests/contract/rest-routes.test.ts",
+    "tests/contract/openapi-conformance.test.ts",
+    "tests/contract/gateway-types.test.ts",
+    "tests/contract/conformance-fields-inventory.test.ts",
+]
+
+const sdkUnitProjects = ["--project", "sdk", "--project", "sdk-shared-reset", "--project", "sdk-isolated"]
+const shapeSnapshotPath = "projects/sdk/tests/contract/conformance-fields-shapes.snapshot.txt"
+
+/**
+ * Returns a clear notice when the public shape snapshot changed without a matching changeset file
+ * @param {string[]} [files]
+ */
+export function docsGateChangesetNotice(files = changedFiles()) {
+    if (!files.includes(shapeSnapshotPath)) return null
+    const hasChangeset = files.some((file) => /^projects\/\.changeset\/(?!README\.md$).+\.md$/.test(file))
+    if (hasChangeset) return null
+    return `Notice: Public shape snapshot ${shapeSnapshotPath} changed without a projects/.changeset/*.md file`
+}
+
+/**
+ * @typedef {{
+ *   files?: string[],
+ *   workspaceRoot?: string,
+ *   repoDir?: string,
+ *   baseRef?: string,
+ *   buildSdk?: boolean,
+ *   hasFluxerParity?: boolean,
+ *   webDistExists?: boolean,
+ * }} PresetOptions
+ */
+
+/**
+ * @param {PresetOptions} options
+ */
+function planParityPreset(options) {
+    const workspaceRoot = options.workspaceRoot ?? workspace
+    const needBuild = options.buildSdk ?? sdkBuildNeeded(workspaceRoot)
+    const hasFluxerParity =
+        options.hasFluxerParity ?? existsSync(join(workspaceRoot, "sdk/tests/contract/fluxer-parity.test.ts"))
+    const parityTests = [...parityContractFiles, ...(hasFluxerParity ? ["tests/contract/fluxer-parity.test.ts"] : [])]
+    /** @type {Step[]} */
+    const selected = [
+        ...(needBuild
+            ? [{ name: "sdk build", group: "sdk", folder: "sdk", script: "build", weight: 3, priority: 100 }]
+            : []),
+        {
+            name: "sdk parity tests",
+            group: "sdk",
+            folder: "sdk",
+            pnpm: ["exec", "vitest", "run", ...parityTests],
+            after: ["sdk build"],
+            weight: 3,
+            priority: 90,
+        },
+        {
+            name: "sdk pin test",
+            group: "sdk",
+            folder: "sdk",
+            pnpm: ["exec", "vitest", "run", "tests/unit/triage-command.test.ts", "-t", "fluxer-pin matches manifest"],
+            after: ["sdk build"],
+            weight: 1,
+            priority: 85,
+        },
+        {
+            name: "web parity tests",
+            group: "web",
+            folder: "web",
+            node: [
+                "--import",
+                "../scripts/no-fluxer-network.mjs",
+                "--test",
+                "tests/fluxer-pin.test.ts",
+                "tests/endpoints.test.ts",
+            ],
+            after: ["sdk build"],
+            weight: 1,
+            priority: 85,
+        },
+    ]
+    return buildDag(selected)
+}
+
+/**
+ * @param {PresetOptions} options
+ */
+function planSdkFastPreset(options) {
+    const workspaceRoot = options.workspaceRoot ?? workspace
+    const repoDir = options.repoDir ?? repoRoot
+    const files = options.files ?? changedFiles(repoDir)
+    const hasSdkChanges = files.some((file) => file.startsWith("projects/sdk/"))
+    const hasFluxerParity =
+        options.hasFluxerParity ?? existsSync(join(workspaceRoot, "sdk/tests/contract/fluxer-parity.test.ts"))
+    const base = options.baseRef ?? (hasSdkChanges ? diffBase(repoDir) : "HEAD")
+    const vitestArgs = hasSdkChanges
+        ? ["exec", "vitest", "run", ...sdkUnitProjects, "--changed", base, "--passWithNoTests"]
+        : [
+              "exec",
+              "vitest",
+              "run",
+              ...sdkUnitProjects,
+              ...fastContractFallbackFiles,
+              ...(hasFluxerParity ? ["tests/contract/fluxer-parity.test.ts"] : []),
+          ]
+    /** @type {Step[]} */
+    const selected = [
+        { name: "sdk build", group: "sdk", folder: "sdk", script: "build", weight: 3, priority: 100 },
+        { name: "sdk types", group: "sdk", folder: "sdk", script: "test:types", weight: 3, priority: 90 },
+        {
+            name: "sdk public contract",
+            group: "sdk",
+            folder: "sdk",
+            script: "test:public-contract",
+            after: ["sdk build"],
+            weight: 2,
+            priority: 80,
+        },
+        { name: "sdk fast tests", group: "sdk", folder: "sdk", pnpm: vitestArgs, weight: 3, priority: 85 },
+    ]
+    return buildDag(selected)
+}
+
+/**
+ * @param {PresetOptions} options
+ */
+function planWebFastPreset(options) {
+    const workspaceRoot = options.workspaceRoot ?? workspace
+    const repoDir = options.repoDir ?? repoRoot
+    const files = options.files ?? changedFiles(repoDir)
+    const needBuild = options.buildSdk ?? sdkBuildNeeded(workspaceRoot)
+    const webDistExists = options.webDistExists ?? existsSync(join(workspaceRoot, "web/dist/index.html"))
+    const includePlaygroundTs = files.some(
+        (file) =>
+            file.includes("playground-ts") ||
+            file.includes("playground-presets") ||
+            file.startsWith("projects/sdk/src/"),
+    )
+    const webTests = globSync("tests/*.test.{ts,js}", { cwd: join(workspaceRoot, "web") })
+        .map((path) => path.replaceAll("\\", "/"))
+        .filter((path) => includePlaygroundTs || !/^tests\/playground-ts.*\.test\.ts$/.test(path))
+        .toSorted()
+    const prepareStep = webDistExists
+        ? {
+              name: "web generate",
+              group: "web",
+              folder: "web",
+              script: "generate",
+              after: ["sdk build"],
+              weight: 2,
+              priority: 95,
+          }
+        : {
+              name: "web build",
+              group: "web",
+              folder: "web",
+              script: "build",
+              after: ["sdk build"],
+              weight: 3,
+              priority: 95,
+          }
+    /** @type {Step[]} */
+    const selected = [
+        ...(needBuild
+            ? [{ name: "sdk build", group: "sdk", folder: "sdk", script: "build", weight: 3, priority: 100 }]
+            : []),
+        prepareStep,
+        {
+            name: "web types",
+            group: "web",
+            folder: "web",
+            script: webDistExists ? "check:types" : "check:types:nosync",
+            after: [prepareStep.name],
+            weight: 2,
+            priority: 85,
+        },
+        {
+            name: "web fast tests",
+            group: "web",
+            folder: "web",
+            node: ["--import", "../scripts/no-fluxer-network.mjs", "--test", ...webTests],
+            after: [prepareStep.name],
+            weight: 2,
+            priority: 80,
+        },
+    ]
+    return buildDag(selected)
+}
+
+function planDocsGatePreset() {
+    /** @type {Step[]} */
+    const selected = [
+        { name: "sdk build", group: "sdk", folder: "sdk", script: "build", weight: 3, priority: 100 },
+        {
+            name: "sdk public contract",
+            group: "sdk",
+            folder: "sdk",
+            script: "test:public-contract",
+            after: ["sdk build"],
+            weight: 2,
+            priority: 85,
+        },
+        {
+            name: "web generate",
+            group: "web",
+            folder: "web",
+            script: "generate",
+            after: ["sdk build"],
+            weight: 2,
+            priority: 90,
+        },
+        { name: "docs links", group: "contributions", folder: ".", script: "lint:docs-links", weight: 1, priority: 50 },
+        {
+            name: "agent docs sync",
+            group: "contributions",
+            folder: ".",
+            node: ["scripts/sync-agent-docs.mjs", "--check"],
+            weight: 1,
+            priority: 50,
+        },
+        { name: "repo dashes", group: "contributions", folder: ".", script: "lint:dashes", weight: 1, priority: 40 },
+        { name: "sdk lint dashes", group: "sdk", folder: "sdk", script: "lint:dashes", weight: 1, priority: 40 },
+        {
+            name: "web dashes",
+            group: "web",
+            folder: "web",
+            node: ["../scripts/em-dashes.mjs", "."],
+            weight: 1,
+            priority: 40,
+        },
+    ]
+    return buildDag(selected)
+}
+
+/**
+ * Builds the dependency graph for a fast inner-loop preset
+ * @param {string} preset
+ * @param {PresetOptions} [options]
+ */
+export function planPresetDag(preset, options = {}) {
+    if (preset === "parity") return planParityPreset(options)
+    if (preset === "sdk-fast") return planSdkFastPreset(options)
+    if (preset === "web-fast") return planWebFastPreset(options)
+    if (preset === "docs-gate") return planDocsGatePreset()
+    throw new Error(`Unknown check preset ${preset}. Presets: parity, sdk-fast, web-fast, docs-gate`)
+}
+
+/**
+ * Computes transitive dependents for every step in a planned DAG
+ * @param {ReturnType<typeof buildDag>} dag
+ */
+function buildDescendantsMap(dag) {
     /** @type {Map<string, string[]>} */
-    const directDependents = new Map(selected.map((step) => [step.name, []]))
-    for (const { step, after } of nodes) {
+    const directDependents = new Map(dag.steps.map((step) => [step.name, []]))
+    for (const { step, after } of dag.nodes) {
         for (const dep of after) directDependents.get(dep)?.push(step.name)
     }
     /** @type {Map<string, Set<string>>} */
@@ -446,7 +815,23 @@ async function check(groups, options = {}) {
         descendantsByName.set(name, found)
         return found
     }
-    for (const step of selected) descendantsOf(step.name)
+    for (const step of dag.steps) descendantsOf(step.name)
+    return descendantsOf
+}
+
+/**
+ * Executes a planned check DAG with live failure excerpts and optional fail-fast cancellation
+ * @param {ReturnType<typeof buildDag>} dag
+ * @param {{ failFast?: boolean, cwd?: string, log?: (line: string) => void, resultsFile?: string }} [options]
+ */
+export async function runDag(dag, options = {}) {
+    const { steps: selected, names } = dag
+    const failFast = Boolean(options.failFast)
+    const cwdRoot = options.cwd ?? workspace
+    const log = options.log ?? console.log
+    const resultsFile = options.resultsFile ?? process.env.CHECK_RESULTS_FILE
+    const started = Date.now()
+    const descendantsOf = buildDescendantsMap(dag)
     // Every step's result exists before any step starts, so a step waits for the steps it needs wherever they are listed
     const results = new Map(selected.map((step) => [step.name, Promise.withResolvers()]))
     /** @type {{ name: string, output: string }[]} */
@@ -455,6 +840,13 @@ async function check(groups, options = {}) {
     const skipped = []
     /** @type {Map<string, { name: string, result: string, ms: number, command: string, error?: string, blockedBy?: string }>} */
     const report = new Map()
+    /** @type {Map<string, import("node:child_process").ChildProcess>} */
+    const runningChildren = new Map()
+    /** @type {Set<string>} */
+    const cancelledByFailFast = new Set()
+    /** @type {string | undefined} */
+    let firstFailure
+
     // Slot budget scales from availableParallelism(): Gentle on 2 to 4 cores, capped near 65% on multi-core local hosts,
     // and full-runner on CI. Non-exclusive steps fill free slots ahead of waiting exclusive steps so builds and lints
     // never stall behind an exclusive test suite, while exclusive steps still run in FIFO order once all slots are free
@@ -462,6 +854,7 @@ async function check(groups, options = {}) {
     let free = total
     const unfinished = new Set(selected.map((step) => step.name))
     const active = new Set()
+
     /** @param {Step} step */
     const siblingAllocationFor = (step) => {
         const blockedOnSelf = descendantsOf(step.name)
@@ -480,9 +873,20 @@ async function check(groups, options = {}) {
         }
         return { free, siblingDemand, hasHeavySibling }
     }
-    /** @type {{ step: Step, need: number, exclusive: boolean, priority: number, go: (allocated: { need: number, env: NodeJS.ProcessEnv }) => void }[]} */
+
+    /** @type {{ step: Step, need: number, exclusive: boolean, priority: number, go: (allocated: { need: number, env: NodeJS.ProcessEnv } | null) => void }[]} */
     const queue = []
+    const drainQueueOnFailFast = () => {
+        while (queue.length > 0) {
+            const item = queue.shift()
+            item?.go(null)
+        }
+    }
     const pump = () => {
+        if (failFast && firstFailure) {
+            drainQueueOnFailFast()
+            return
+        }
         while (queue.length > 0) {
             let best = -1
             for (let index = 0; index < queue.length; index++) {
@@ -498,7 +902,7 @@ async function check(groups, options = {}) {
             next.go({ need: allocated.need, env: allocated.env })
         }
     }
-    /** @param {Step} step @param {number} need @param {boolean} exclusive @param {number} priority @returns {Promise<{ need: number, env: NodeJS.ProcessEnv }>} */
+    /** @param {Step} step @param {number} need @param {boolean} exclusive @param {number} priority @returns {Promise<{ need: number, env: NodeJS.ProcessEnv } | null>} */
     const slot = (step, need, exclusive, priority) =>
         new Promise((go) => (queue.push({ step, need, exclusive, priority, go }), pump()))
     /** @param {string} name @param {number} need */
@@ -508,32 +912,72 @@ async function check(groups, options = {}) {
         free += need
         pump()
     }
+    /** @param {Step} step @param {string} blockedBy */
+    const recordSkipped = (step, blockedBy) => {
+        unfinished.delete(step.name)
+        skipped.push(step.name)
+        report.set(step.name, {
+            name: step.name,
+            result: "skipped",
+            ms: 0,
+            command: commandOf(step),
+            blockedBy,
+        })
+        pump()
+        return false
+    }
+    /** @param {string} failedName */
+    const triggerFailFast = (failedName) => {
+        if (!failFast || firstFailure) return
+        firstFailure = failedName
+        drainQueueOnFailFast()
+        for (const [siblingName, child] of runningChildren) {
+            if (siblingName === failedName) continue
+            cancelledByFailFast.add(siblingName)
+            terminateChild(child)
+        }
+    }
+
+    const forwardSignal = () => {
+        for (const child of runningChildren.values()) terminateChild(child)
+    }
+    if (failFast) {
+        process.on("SIGINT", forwardSignal)
+        process.on("SIGTERM", forwardSignal)
+    }
 
     /** @param {Step} step @returns {Promise<boolean>} */
     const start = async (step) => {
         const before = (step.after ?? []).filter((name) => names.has(name))
         const passed = await Promise.all(before.map((name) => results.get(name)?.promise))
-        if (passed.includes(false)) {
-            unfinished.delete(step.name)
-            skipped.push(step.name)
-            report.set(step.name, {
-                name: step.name,
-                result: "skipped",
-                ms: 0,
-                command: commandOf(step),
-                blockedBy: before[passed.indexOf(false)],
-            })
-            pump()
-            return false
-        }
+        if (passed.includes(false)) return recordSkipped(step, before[passed.indexOf(false)])
+        if (failFast && firstFailure) return recordSkipped(step, firstFailure)
         const { need: baseNeed, exclusive } = stepResources(step, total)
-        const { need, env } = await slot(step, baseNeed, exclusive, step.priority ?? 0)
+        const allocated = await slot(step, baseNeed, exclusive, step.priority ?? 0)
+        if (!allocated) return recordSkipped(step, firstFailure ?? "fail-fast")
         const from = Date.now()
-        const { code, output } = await run(step, resolve(workspace, step.folder), env).finally(() =>
-            release(step.name, need),
-        )
+        const { code, output } = await run(step, resolve(cwdRoot, step.folder), {
+            env: allocated.env,
+            detached: failFast,
+            onSpawn: (child) => {
+                runningChildren.set(step.name, child)
+                if (failFast && firstFailure) {
+                    cancelledByFailFast.add(step.name)
+                    terminateChild(child)
+                }
+            },
+        }).finally(() => {
+            runningChildren.delete(step.name)
+            release(step.name, allocated.need)
+        })
+        if (cancelledByFailFast.has(step.name)) return recordSkipped(step, firstFailure ?? "fail-fast")
         const ms = Date.now() - from
-        console.log(`${code === 0 ? "passed" : "FAILED"}  ${step.name}  ${seconds(ms)}`)
+        log(`${code === 0 ? "passed" : "FAILED"}  ${step.name}  ${seconds(ms)}`)
+        if (code !== 0) {
+            for (const line of failureExcerpt(output)) log(`  | ${line}`)
+            failed.push({ name: step.name, output })
+            triggerFailFast(step.name)
+        }
         report.set(step.name, {
             name: step.name,
             result: code === 0 ? "passed" : "failed",
@@ -541,27 +985,68 @@ async function check(groups, options = {}) {
             command: commandOf(step),
             ...(code === 0 ? {} : { error: failureLine(output) }),
         })
-        if (code !== 0) failed.push({ name: step.name, output })
         return code === 0
     }
-    await Promise.all(selected.map((step) => start(step).then((passed) => results.get(step.name)?.resolve(passed))))
 
-    for (const { name, output } of failed) console.log(`\n--- ${name} ---\n${output.trimEnd()}`)
+    try {
+        await Promise.all(selected.map((step) => start(step).then((passed) => results.get(step.name)?.resolve(passed))))
+    } finally {
+        if (failFast) {
+            process.off("SIGINT", forwardSignal)
+            process.off("SIGTERM", forwardSignal)
+        }
+    }
+
+    for (const { name, output } of failed) log(`\n--- ${name} ---\n${output.trimEnd()}`)
     const summary = [
         `${selected.length - failed.length - skipped.length} of ${selected.length} checks passed in ${seconds(Date.now() - started)}`,
     ]
     if (failed.length > 0) summary.push(`Failed: ${failed.map(({ name }) => name).join(", ")}`)
-    if (skipped.length > 0) summary.push(`Not run because a step they need failed: ${skipped.join(", ")}`)
-    console.log(`\n${summary.join("\n")}`)
-    if (process.env.CHECK_RESULTS_FILE)
+    if (skipped.length > 0) {
+        summary.push(
+            failFast && firstFailure
+                ? `Stopped early after ${firstFailure} failed. Not run: ${skipped.join(", ")}`
+                : `Not run because a step they need failed: ${skipped.join(", ")}`,
+        )
+    }
+    log(`\n${summary.join("\n")}`)
+    if (resultsFile)
         writeFileSync(
-            process.env.CHECK_RESULTS_FILE,
+            resultsFile,
             JSON.stringify({
                 total: Date.now() - started,
                 checks: selected.flatMap((step) => report.get(step.name) ?? []),
             }) + "\n",
         )
     return failed.length === 0 && skipped.length === 0
+}
+
+/**
+ * @param {string[]} groups
+ * @param {{ all?: boolean, failFast?: boolean }} [options]
+ */
+async function check(groups, options = {}) {
+    return runDag(planCheckDag(groups, options), { failFast: options.failFast })
+}
+
+/**
+ * Resolves the merge-base commit with main when available, falling back to HEAD
+ * @param {string} [root]
+ */
+function diffBase(root = repoRoot) {
+    for (const main of ["origin/main", "main"]) {
+        try {
+            const base = execFileSync("git", ["merge-base", "HEAD", main], {
+                cwd: root,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+            }).trim()
+            if (base) return base
+        } catch {
+            // The next candidate, and finally HEAD, still covers uncommitted changes
+        }
+    }
+    return "HEAD"
 }
 
 /**
@@ -573,22 +1058,7 @@ export function changedFiles(root = repoRoot) {
         execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
             .split("\0")
             .filter(Boolean)
-    let from = "HEAD"
-    for (const main of ["origin/main", "main"]) {
-        try {
-            const base = execFileSync("git", ["merge-base", "HEAD", main], {
-                cwd: root,
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "pipe"],
-            }).trim()
-            if (base) {
-                from = base
-                break
-            }
-        } catch {
-            // The next candidate, and finally HEAD, still covers uncommitted changes
-        }
-    }
+    const from = diffBase(root)
     const names = new Set([
         ...(from === "HEAD" ? [] : read(["diff", "--name-only", "-z", from])),
         ...read(["diff", "--name-only", "-z", "HEAD"]),
@@ -624,12 +1094,18 @@ export function changedGroups(files = changedFiles()) {
         if (file.startsWith("projects/release/") || file.startsWith("projects/.changeset/")) groups.add("release")
         if (
             file.startsWith("projects/sdk/") ||
+            file.startsWith("projects/release/upstream/") ||
             /^projects\/(?:cspell|pnpm-)/.test(file) ||
             /^projects\/scripts\/sync-agent-docs\.(?:mjs|d\.mts)$/.test(file)
         )
             groups.add("sdk")
         if (
             file.startsWith("projects/web/") ||
+            file.startsWith("projects/sdk/src/") ||
+            file.startsWith("projects/sdk/examples/") ||
+            file === "projects/sdk/package.json" ||
+            file === "projects/sdk/CHANGELOG.md" ||
+            file.startsWith("projects/release/upstream/") ||
             file === "projects/sdk/agents/SKILL.md" ||
             /^projects\/scripts\/sync-agent-docs\.(?:mjs|d\.mts)$/.test(file)
         )
@@ -639,18 +1115,64 @@ export function changedGroups(files = changedFiles()) {
     return [...groups]
 }
 
+/**
+ * Parses CLI flags and positional check groups
+ * @param {string[]} args
+ */
+export function parseCheckArgs(args) {
+    let changed = false
+    let all = false
+    let failFast = false
+    /** @type {string | undefined} */
+    let preset
+    /** @type {string[]} */
+    const requested = []
+    for (let index = 0; index < args.length; index++) {
+        const arg = args[index]
+        if (arg === "--changed") changed = true
+        else if (arg === "--all") all = true
+        else if (arg === "--fail-fast") failFast = true
+        else if (arg === "--preset") {
+            const value = args[++index]
+            if (!value || value.startsWith("-")) throw new Error("Missing value after --preset")
+            if (preset) throw new Error("Pass --preset at most once")
+            preset = value
+        } else if (arg.startsWith("--preset=")) {
+            const value = arg.slice("--preset=".length)
+            if (!value) throw new Error("Missing value after --preset=")
+            if (preset) throw new Error("Pass --preset at most once")
+            preset = value
+        } else if (arg.startsWith("-")) {
+            throw new Error(`Unknown check option ${arg}`)
+        } else {
+            requested.push(arg)
+        }
+    }
+    if (changed && (requested.length > 0 || all || preset))
+        throw new Error("Use --changed without --all, --preset or explicit group names")
+    if (preset && (requested.length > 0 || all)) throw new Error("Use --preset without --all or explicit group names")
+    return { changed, all, failFast, preset, requested }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    const args = process.argv.slice(2)
-    const changed = args.includes("--changed")
-    const all = args.includes("--all")
-    const requested = args.filter((arg) => arg !== "--changed" && arg !== "--all")
-    if (changed && (requested.length > 0 || all)) throw new Error("Use --changed without --all or explicit group names")
-    const groups = changed ? changedGroups() : requested
-    if (changed && groups.length === 0) {
-        console.log("No changed files to check")
-        process.exitCode = 0
+    const { changed, all, failFast, preset, requested } = parseCheckArgs(process.argv.slice(2))
+    if (preset) {
+        const files = changedFiles()
+        const dag = planPresetDag(preset, { files })
+        const ok = await runDag(dag, { failFast })
+        if (preset === "docs-gate") {
+            const notice = docsGateChangesetNotice(files)
+            if (notice) console.log(`\n${notice}`)
+        }
+        process.exitCode = ok ? 0 : 1
     } else {
-        if (changed) console.log(`Changed groups: ${groups.join(", ")}`)
-        process.exitCode = (await check(groups, { all })) ? 0 : 1
+        const groups = changed ? changedGroups() : requested
+        if (changed && groups.length === 0) {
+            console.log("No changed files to check")
+            process.exitCode = 0
+        } else {
+            if (changed) console.log(`Changed groups: ${groups.join(", ")}`)
+            process.exitCode = (await check(groups, { all, failFast })) ? 0 : 1
+        }
     }
 }

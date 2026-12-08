@@ -4,6 +4,7 @@
  * and no roster is retained. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import type {
+    MemberListPresence,
     ObservedCustomStatus,
     ObservedCustomStatusEmoji,
     ObservedPresenceStatus,
@@ -43,8 +44,8 @@ export interface FrozenPresence extends Omit<PresenceInput, "customStatus"> {
 
 export interface GatewayPresenceUpdate {
     readonly status: PresenceStatus
-    readonly afk: false
-    readonly mobile: false
+    readonly afk: boolean
+    readonly mobile: boolean
     readonly custom_status?: {
         readonly text?: string
         readonly emoji_id?: string
@@ -57,8 +58,10 @@ export interface GatewayPresenceUpdate {
 export interface GatewayGuildSubscription {
     readonly active?: boolean
     readonly sync?: boolean
+    readonly sync_nonce?: number
     readonly typing?: boolean
     readonly member_list_channels?: Readonly<Record<string, readonly (readonly [number, number])[]>>
+    readonly member_list_ops?: 0 | 1
     readonly members?: readonly string[]
     readonly focused_channel_id?: string | null
     readonly threads?: boolean
@@ -119,6 +122,28 @@ function observedCustomStatus(value: unknown): ObservedCustomStatus | null {
             ? null
             : Object.freeze({ id, name, animated: id !== null && value.emoji_animated === true })
     return Object.freeze({ text, emoji, expiresAt })
+}
+
+/**
+ * Decode an embedded presence snapshot attached to a member list, thread member list or thread member addition row.
+ * Unlike PRESENCE_UPDATE, Fluxer can omit `user` and `custom_status` in embedded presence objects
+ */
+export function decodeMemberListPresence(value: unknown): MemberListPresence | undefined {
+    if (
+        !record(value) ||
+        typeof value.status !== "string" ||
+        value.status.length < 1 ||
+        !value.status.isWellFormed() ||
+        typeof value.mobile !== "boolean" ||
+        typeof value.afk !== "boolean"
+    )
+        return undefined
+    return Object.freeze({
+        status: observedStatus(value.status),
+        mobile: value.mobile,
+        afk: value.afk,
+        customStatus: observedCustomStatus(value.custom_status),
+    })
 }
 
 /** Decode the stable subset of an inbound provider presence without retaining it */
@@ -267,7 +292,12 @@ function iso8601(value: string) {
  */
 export function presenceInput(value: unknown): FrozenPresence | InputValidationFailure {
     if (!record(value)) return inputValidationFailure("input", "type", "Presence input must be an object")
-    const unsupported = unsupportedKeyFailure(value, ["status", "customStatus"], "input", "the presence input")
+    const unsupported = unsupportedKeyFailure(
+        value,
+        ["status", "customStatus", "afk", "mobile"],
+        "input",
+        "the presence input",
+    )
     if (unsupported) return unsupported
     const statusInput = value.status
     if (typeof statusInput !== "string")
@@ -279,21 +309,31 @@ export function presenceInput(value: unknown): FrozenPresence | InputValidationF
             "Presence status must be online, idle, dnd, or invisible",
         )
     const status = statusInput as PresenceStatus
+    const afk = value.afk
+    if (afk !== undefined && typeof afk !== "boolean")
+        return inputValidationFailure("afk", "type", "Presence afk must be a boolean")
+    const mobile = value.mobile
+    if (mobile !== undefined && typeof mobile !== "boolean")
+        return inputValidationFailure("mobile", "type", "Presence mobile must be a boolean")
     const custom = value.customStatus
-    if (custom === undefined) return Object.freeze({ status })
-    if (custom === null) return Object.freeze({ status, customStatus: null })
+    const flags = {
+        ...(afk === undefined ? {} : { afk }),
+        ...(mobile === undefined ? {} : { mobile }),
+    }
+    if (custom === undefined) return Object.freeze({ status, ...flags })
+    if (custom === null) return Object.freeze({ status, ...flags, customStatus: null })
     const frozenCustomStatus = customStatus(custom)
     return frozenCustomStatus instanceof InputValidationFailure
         ? frozenCustomStatus
-        : Object.freeze({ status, customStatus: frozenCustomStatus })
+        : Object.freeze({ status, ...flags, customStatus: frozenCustomStatus })
 }
 
 export function presenceUpdate(value: FrozenPresence): GatewayPresenceUpdate {
     const customStatus = value.customStatus
     return Object.freeze({
         status: value.status,
-        afk: false,
-        mobile: false,
+        afk: value.afk ?? false,
+        mobile: value.mobile ?? false,
         ...(customStatus === undefined
             ? {}
             : {
@@ -396,7 +436,7 @@ export class PresenceOwner implements PresenceGatewayOwner {
         if (next instanceof InputValidationFailure) return next
         this.#intent =
             next.customStatus === undefined && this.#intent?.customStatus !== undefined
-                ? Object.freeze({ status: next.status, customStatus: this.#intent.customStatus })
+                ? Object.freeze({ ...next, customStatus: this.#intent.customStatus })
                 : next
         this.#version += 1
         for (const session of this.#sessions.values()) {
@@ -782,5 +822,7 @@ function activePresence(intent: FrozenPresence): FrozenPresence {
         intent.customStatus.expiresAt === undefined
     )
         return intent
-    return Date.parse(intent.customStatus.expiresAt) > Date.now() ? intent : Object.freeze({ status: intent.status })
+    if (Date.parse(intent.customStatus.expiresAt) > Date.now()) return intent
+    const { customStatus: _expired, ...rest } = intent
+    return Object.freeze(rest)
 }

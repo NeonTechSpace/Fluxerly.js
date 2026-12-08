@@ -240,14 +240,12 @@ export const routeExceptions = new Map([
     ["POST /auth/logout", { fallback: "rest", note: "Does nothing for a bot. Its token has no session to end and stays valid" }],
     // fluxer_api/src/api/channel/services/ChannelService.ts gives a bot a zero wait, and the channel already holds the setting
     ["GET /channels/{}/slowmode", { fallback: "rest", note: "Does nothing useful for a bot. A bot always gets a zero wait, and the channel's rateLimitPerUser holds the setting" }],
-    // Read state, the direct message list's order, message preloading, personal notes and feature flags of a person's app
-    ...["DELETE /channels/{}/messages/ack", "POST /channels/{}/pins/ack", "PUT /users/@me/channels/{}/pin", "DELETE /users/@me/channels/{}/pin", "POST /users/@me/preload-messages", "GET /experiments"].map((route) => [
+    // Read state, the direct message list's order, message preloading and personal notes of a person's app
+    ...["DELETE /channels/{}/messages/ack", "POST /channels/{}/pins/ack", "PUT /users/@me/channels/{}/pin", "DELETE /users/@me/channels/{}/pin", "POST /users/@me/preload-messages"].map((route) => [
         route,
         { fallback: "rest", note: "Only for people's chat apps. A bot has no use for it" },
     ]),
     ["POST /channels/{}/messages/purge", { fallback: "rest", note: "Only for the caller's personal notes channel. A bot has no use for it" }],
-    // Usernames are chosen in people's chat apps. Fluxer documents the route for bots, so the typed raw call stays available
-    ["GET /users/check-tag", { fallback: "rest", note: "Used by people's chat apps to check a new username. Use client.rest.call if a bot needs it" }],
     // fluxer_api/src/api/channel/controllers/ChannelController.ts guards it with a captcha check that has no bot exemption, and
     // GroupDmOperationsService.ts requires a friendship, which a bot cannot ask for
     ["PUT /channels/{}/recipients/{}", { fallback: "rest", note: "Needs a friendship with the person, and a solved captcha where Fluxer turns captcha on, which the SDK cannot send. Otherwise use client.rest.call" }],

@@ -73,6 +73,10 @@ export type Request<A> = {
     body: EncodedBody | undefined
     /** Required success status. Another 2xx status is a response failure */
     status?: number
+    /** Accept HTTP 304 Not Modified as a successful conditional read alongside status */
+    allowNotModified?: true
+    /** Conditional If-None-Match header value */
+    ifNoneMatch?: string
     /** Decode an accepted response. A thrown RestFailure keeps its reason, other throws become response failures */
     decode: (response: Response, instance: InstanceEndpointContext, signal: AbortSignal) => Promise<A>
     /** Rate-limit group that separates routes sharing a major resource, such as "history" or "pins" */
@@ -233,6 +237,7 @@ function requestHeaders(
     return {
         ...(request.webhookId ? {} : { Authorization: `Bot ${Redacted.value(token)}` }),
         ...(request.auditReason === undefined ? {} : { "X-Audit-Log-Reason": auditHeader(request.auditReason) }),
+        ...(request.ifNoneMatch === undefined ? {} : { "If-None-Match": request.ifNoneMatch }),
         ...(request.features === undefined ? {} : { "X-Fluxer-Features": request.features.join(",") }),
         ...(state.multipartHeaders
             ? state.multipartHeaders
@@ -577,6 +582,7 @@ export function runAttempt<A, M extends MessageCore>(
                                 multipart: state.putUpload === undefined && state.upload !== undefined,
                                 preparation: request.preparation === true,
                                 hasFeatureFallback: request.featureDisabled !== undefined,
+                                allowNotModified: request.allowNotModified === true,
                                 progress,
                                 signal: state.controller.signal,
                                 cleanupDefects: state.cleanupDefects,
@@ -619,7 +625,11 @@ export function runAttempt<A, M extends MessageCore>(
                         if (classified.kind === "retry") return { ...classified, bucket }
                         if (classified.kind === "featureDisabled")
                             return { kind: "success", value: request.featureDisabled!() }
-                        if (request.status !== undefined && response.status !== request.status)
+                        if (
+                            request.status !== undefined &&
+                            response.status !== request.status &&
+                            !(request.allowNotModified === true && response.status === 304)
+                        )
                             throw new RestFailure({
                                 reason: "response",
                                 outcome: progress.outcome,

@@ -4,6 +4,7 @@ import type {
     PermissionOverwrite,
     GuildChannel,
     ChannelCreate,
+    ChannelDeleteOptions,
     ChannelEdit,
     ChannelPosition,
     ChannelFollowInput,
@@ -178,7 +179,7 @@ export interface Channels {
     /**
      * Change only the supplied channel settings and return the frozen server snapshot.
      * An empty input or unknown field fails locally.
-     * Use reorder to change a parent or position. Supply type to convert between Text and Announcement, alone or with other settings.
+     * Supply parentId to change the parent category, or use reorder for bulk moves and sibling positions. Supply type to convert between Text and Announcement, alone or with other settings.
      * Fluxer requires ManageChannels and rejects converting a text channel that receives follows with CHANNEL_HAS_FOLLOWED_CHANNELS.
      * A thread ID follows Fluxer's thread rules instead, where renaming or archiving another member's thread, changing its
      * slowmode or flags, or any change in a locked thread needs ManageThreads in the parent channel. Prefer threads.edit for threads.
@@ -207,13 +208,14 @@ export interface Channels {
     ): Effect.Effect<GuildChannel, ChannelOperationFailure>
     /**
      * Delete a community channel, succeeding with no value after HTTP 204.
+     * Pass deleteMessages: true to also request deletion of the authenticated account's messages in the channel.
      * No gateway event is awaited and no prior channel existence is proven.
      * The SDK does not fetch the ID first.
      * Fluxer deletes the channel's invites, webhooks, attachments and messages, and detaches a category's children, before it deletes the channel itself.
      * A channel that still exists after a failure may already have lost any of these.
      * A lost response or timeout after dispatch can leave it deleted
      */
-    delete(channelId: string, options?: AuditedRequestOptions): Effect.Effect<void, ChannelOperationFailure>
+    delete(channelId: string, options?: ChannelDeleteOptions): Effect.Effect<void, ChannelOperationFailure>
     /**
      * Submit community-channel moves, succeeding with no value after HTTP 204.
      * Fluxer takes at most 10,000 moves in one call, and a longer list fails before sending.

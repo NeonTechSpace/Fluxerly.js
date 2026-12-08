@@ -1,11 +1,13 @@
 // @ts-check
 
 // Markdown escaping, drift summary rendering, source commit listing and GitHub comment capping
+import { watchedPathAreas } from "./manifest.js"
 
 /**
  * @typedef {import("./manifest.js").Baseline} Baseline
  * @typedef {import("./manifest.js").SurfaceChanges} SurfaceChanges
  * @typedef {Awaited<ReturnType<typeof import("./check.js").checkUpstream>>} CheckResult
+ * @typedef {{ sha: string, subject: string, paths?: string[], areas?: string[] }} WatchedCommit
  */
 
 const listLimit = 30
@@ -35,32 +37,37 @@ function escape(value) {
 /**
  * @param {string} label
  * @param {string[]} names
- * @param {string} [indent]
+ * @param {{ indent?: string, full?: boolean }} [options]
  */
-function nameList(label, names, indent = "") {
+function nameList(label, names, { indent = "", full = false } = {}) {
     if (!names.length) return []
-    const shown = names.slice(0, listLimit).map(escape).join(", ")
+    const limit = full ? names.length : listLimit
+    const shown = names.slice(0, limit).map(escape).join(", ")
     return [
-        `${indent}- ${label} (${names.length}): ${shown}${names.length > listLimit ? `, and ${names.length - listLimit} more` : ""}`,
+        `${indent}- ${label} (${names.length}): ${shown}${names.length > limit ? `, and ${names.length - limit} more` : ""}`,
     ]
 }
 
 /**
  * @param {string} label
  * @param {{ name: string, details: string[] }[]} entries
+ * @param {{ full?: boolean }} [options]
  */
-function detailedList(label, entries) {
+function detailedList(label, entries, { full = false } = {}) {
     if (!entries.length) return []
+    const entryLimit = full ? entries.length : detailedLimit
+    const itemLimit = full ? Infinity : detailLimit
     const lines = [`- ${label} (${entries.length}):`]
-    for (const { name, details } of entries.slice(0, detailedLimit)) {
-        const more = details.length > detailLimit ? `, plus ${details.length - detailLimit} more` : ""
-        lines.push(`  - ${escape(name)}: ${details.slice(0, detailLimit).map(escape).join(", ")}${more}`)
+    for (const { name, details } of entries.slice(0, entryLimit)) {
+        const shownDetails = Number.isFinite(itemLimit) ? details.slice(0, itemLimit) : details
+        const more = details.length > shownDetails.length ? `, plus ${details.length - shownDetails.length} more` : ""
+        lines.push(`  - ${escape(name)}: ${shownDetails.map(escape).join(", ")}${more}`)
     }
     lines.push(
         ...nameList(
             "Not detailed",
-            entries.slice(detailedLimit).map(({ name }) => name),
-            "  ",
+            entries.slice(entryLimit).map(({ name }) => name),
+            { indent: "  ", full },
         ),
     )
     return lines
@@ -69,22 +76,27 @@ function detailedList(label, entries) {
 /**
  * @param {string} title
  * @param {SurfaceChanges} changes
+ * @param {{ full?: boolean }} [options]
  */
-function surfaceReport(title, { application, userOnly }) {
+function surfaceReport(title, { application, userOnly }, options = {}) {
+    const { full = false } = options
     const reachable = [
-        ...nameList("Added", application.added),
-        ...nameList("Removed", application.removed),
-        ...detailedList("Changed", application.changed),
-        ...nameList("Wording only", application.wordingOnly),
+        ...nameList("Added", application.added, { full }),
+        ...nameList("Removed", application.removed, { full }),
+        ...detailedList("Changed", application.changed, { full }),
+        ...nameList("Wording only", application.wordingOnly, { full }),
     ]
     const other = [
-        ...nameList("Added", userOnly.added),
-        ...nameList("Removed", userOnly.removed),
-        ...nameList(
-            "Changed",
-            userOnly.changed.map(({ name }) => name),
-        ),
-        ...nameList("Wording only", userOnly.wordingOnly),
+        ...nameList("Added", userOnly.added, { full }),
+        ...nameList("Removed", userOnly.removed, { full }),
+        ...(full
+            ? detailedList("Changed", userOnly.changed, { full })
+            : nameList(
+                  "Changed",
+                  userOnly.changed.map(({ name }) => name),
+                  { full },
+              )),
+        ...nameList("Wording only", userOnly.wordingOnly, { full }),
     ]
     if (!reachable.length && !other.length) return []
     return [
@@ -98,8 +110,10 @@ function surfaceReport(title, { application, userOnly }) {
 /**
  * Lists the result for each watched document and describes what changed
  * @param {CheckResult} result
+ * @param {{ full?: boolean }} [options]
  */
-function changeReport(result) {
+function changeReport(result, options = {}) {
+    const { full = false } = options
     // Changed documents come first, so the rows to review are not buried among the unchanged ones
     const documents = [
         ...Object.values(result.files).map((file) => [escape(file.path), file.changed, ""]),
@@ -135,7 +149,7 @@ function changeReport(result) {
             "",
             "Review the SDK limits and checks that cite each changed file",
             "",
-            ...nameList("Changed", facts),
+            ...nameList("Changed", facts, { full }),
             "",
         )
     const sourceTrees = (result.sourceTrees ?? []).filter((entry) => entry.files)
@@ -146,9 +160,9 @@ function changeReport(result) {
             "Review added, removed or changed files in each watched source folder",
             "",
             ...sourceTrees.flatMap(({ path, files }) => [
-                ...nameList(`Files added in ${escape(path)}`, files?.added ?? []),
-                ...nameList(`Files removed from ${escape(path)}`, files?.removed ?? []),
-                ...nameList(`Files changed in ${escape(path)}`, files?.changed ?? []),
+                ...nameList(`Files added in ${escape(path)}`, files?.added ?? [], { full }),
+                ...nameList(`Files removed from ${escape(path)}`, files?.removed ?? [], { full }),
+                ...nameList(`Files changed in ${escape(path)}`, files?.changed ?? [], { full }),
             ]),
             "",
         )
@@ -160,9 +174,9 @@ function changeReport(result) {
             "Review whether bot voice, its transport or its contract changed",
             "",
             ...voice.flatMap(({ path, files }) => [
-                ...nameList(`Files added in ${escape(path)}`, files?.added ?? []),
-                ...nameList(`Files removed from ${escape(path)}`, files?.removed ?? []),
-                ...nameList(`Files changed in ${escape(path)}`, files?.changed ?? []),
+                ...nameList(`Files added in ${escape(path)}`, files?.added ?? [], { full }),
+                ...nameList(`Files removed from ${escape(path)}`, files?.removed ?? [], { full }),
+                ...nameList(`Files changed in ${escape(path)}`, files?.changed ?? [], { full }),
             ]),
             "",
         )
@@ -172,28 +186,28 @@ function changeReport(result) {
             "",
             "Their names mention voice, RTC, media, WebTransport, QUIC, DAVE, LiveKit or an SFU. Consider watching them",
             "",
-            ...nameList("Added", result.newVoiceFolders),
+            ...nameList("Added", result.newVoiceFolders, { full }),
             "",
         )
     if (result.openapi) {
-        const endpoints = surfaceReport("REST endpoints", result.openapi.endpoints)
-        const schemas = surfaceReport("Component schemas", result.openapi.schemas)
+        const endpoints = surfaceReport("REST endpoints", result.openapi.endpoints, { full })
+        const schemas = surfaceReport("Component schemas", result.openapi.schemas, { full })
         if (endpoints.length || schemas.length)
             lines.push("Access groups follow OpenAPI metadata. Runtime credentials and permissions may differ", "")
         lines.push(...endpoints, ...schemas)
         if (result.openapi.other.length)
-            lines.push("### Other OpenAPI sections", "", ...nameList("Changed", result.openapi.other), "")
+            lines.push("### Other OpenAPI sections", "", ...nameList("Changed", result.openapi.other, { full }), "")
         if (!endpoints.length && !schemas.length && !result.openapi.other.length)
             lines.push("### OpenAPI", "", "- Only formatting changed", "")
     }
     if (result.gateway) {
         const details = [
-            ...nameList("Files added", result.gateway.files.added),
-            ...nameList("Files removed", result.gateway.files.removed),
-            ...nameList("Sections added", result.gateway.added),
-            ...nameList("Sections removed", result.gateway.removed),
-            ...detailedList("Field tables changed", result.gateway.fields),
-            ...nameList("Text only", result.gateway.textOnly),
+            ...nameList("Files added", result.gateway.files.added, { full }),
+            ...nameList("Files removed", result.gateway.files.removed, { full }),
+            ...nameList("Sections added", result.gateway.added, { full }),
+            ...nameList("Sections removed", result.gateway.removed, { full }),
+            ...detailedList("Field tables changed", result.gateway.fields, { full }),
+            ...nameList("Text only", result.gateway.textOnly, { full }),
         ]
         lines.push(
             "### Gateway events and other named sections",
@@ -206,8 +220,8 @@ function changeReport(result) {
         lines.push(
             "### Rate-limit buckets with resource parameters",
             "",
-            ...nameList("Added", result.buckets.added),
-            ...nameList("Removed", result.buckets.removed),
+            ...nameList("Added", result.buckets.added, { full }),
+            ...nameList("Removed", result.buckets.removed, { full }),
             "",
         )
     }
@@ -218,8 +232,9 @@ function changeReport(result) {
  * @param {CheckResult} result
  * @param {Pick<Baseline, "kind" | "reason">} [baseline]
  * @param {CheckResult} [sincePin] Comparison of the same upstream commit with the repository pin
+ * @param {{ full?: boolean }} [options]
  */
-export function renderReport(result, baseline = { kind: "repository-pin" }, sincePin) {
+export function renderReport(result, baseline = { kind: "repository-pin" }, sincePin, options = {}) {
     const kind = baseline.kind === "previous-run" ? "Previous run" : "Repository pin"
     const lines = [
         "## Upstream Fluxer drift",
@@ -231,7 +246,7 @@ export function renderReport(result, baseline = { kind: "repository-pin" }, sinc
         `Baseline: ${kind} at ${escape(result.pinnedCommit.slice(0, 10))}, upstream now at ${escape(result.commit.slice(0, 10))}`,
         "",
         ...(baseline.reason ? [`Why this baseline: ${escape(baseline.reason)}`, ""] : []),
-        ...changeReport(result),
+        ...changeReport(result, options),
     ]
     if (sincePin)
         lines.push(
@@ -241,27 +256,74 @@ export function renderReport(result, baseline = { kind: "repository-pin" }, sinc
                 ? "Watched documents differ from the repository pin"
                 : "Watched documents match the repository pin",
             "",
-            ...changeReport(sincePin),
+            ...changeReport(sincePin, options),
         )
     return lines.join("\n")
 }
 
 /**
- * @param {string} repository
- * @param {{ sha: string, subject: string }[]} commits
+ * Groups watched commits by bot-impact area in canonical review order
+ * @param {readonly WatchedCommit[]} commits
  */
-export function sourceReport(repository, commits) {
+export function groupCommitsByArea(commits) {
+    /** @type {Map<string, WatchedCommit[]>} */
+    const grouped = new Map()
+    for (const commit of commits) {
+        const areas = commit.areas?.length ? commit.areas : ["Other"]
+        for (const area of areas) {
+            let list = grouped.get(area)
+            if (!list) {
+                list = []
+                grouped.set(area, list)
+            }
+            list.push(commit)
+        }
+    }
+    const order = watchedPathAreas.map(({ area }) => area)
+    const remaining = [...grouped.keys()].filter((area) => !order.includes(area)).sort()
+    return [...order, ...remaining]
+        .filter((area) => grouped.has(area))
+        .map((area) => ({ area, commits: /** @type {WatchedCommit[]} */ (grouped.get(area)) }))
+}
+
+/**
+ * @param {string} repository
+ * @param {readonly WatchedCommit[]} commits
+ * @param {{ full?: boolean }} [options]
+ */
+export function sourceReport(repository, commits, { full = false } = {}) {
     if (!commits.length) return ["## Source changes to review", "", "No commit touched a watched path"]
     return [
         "## Source changes to review",
         "",
         "Bot impact has not been checked",
         "",
-        ...commits.map(
-            ({ sha, subject }) =>
-                `- [${sha.slice(0, 10)}](https://github.com/${repository}/commit/${sha}) ${escape(subject.slice(0, subjectLimit))}`,
-        ),
+        ...commits.map(({ sha, subject }) => {
+            const text = full ? subject : subject.slice(0, subjectLimit)
+            return `- [${sha.slice(0, 10)}](https://github.com/${repository}/commit/${sha}) ${escape(text)}`
+        }),
     ]
+}
+
+/**
+ * Renders watched commits grouped by bot-impact area for local triage with --commits
+ * @param {string} repository
+ * @param {readonly WatchedCommit[]} commits
+ * @param {{ full?: boolean }} [options]
+ */
+export function groupedSourceReport(repository, commits, { full = false } = {}) {
+    if (!commits.length) return ["## Source changes to review", "", "No commit touched a watched path"]
+    const sections = groupCommitsByArea(commits).flatMap(({ area, commits: areaCommits }) => [
+        `### ${area} (${areaCommits.length})`,
+        "",
+        ...areaCommits.map(({ sha, subject }) => {
+            const text = full ? subject : subject.slice(0, subjectLimit)
+            return `- [${sha.slice(0, 10)}](https://github.com/${repository}/commit/${sha}) ${escape(text)}`
+        }),
+        "",
+    ])
+    while (sections.at(-1) === "") sections.pop()
+    return ["## Source changes to review", "", "Bot impact has not been checked", "", ...sections]
 }
 
 /**

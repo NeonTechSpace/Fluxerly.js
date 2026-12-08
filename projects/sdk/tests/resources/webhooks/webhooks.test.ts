@@ -1443,3 +1443,59 @@ test.each(modes)(
         expect(bothRevealCalls).toBe(0)
     },
 )
+
+test.each(modes)(
+    "%s webhook.send supports wait=false (HTTP 204 void), wait=true (HTTP 200 Message) and rejects non-boolean wait",
+    async (mode) => {
+        const requests: string[] = []
+        stubFetchWithHostedDiscovery(async (url: string) => {
+            requests.push(url)
+            const wait = new URL(url).searchParams.get("wait")
+            if (wait === "false") return new Response(null, { status: 204 })
+            return Response.json(message({ content: "waited" }))
+        })
+        const scope = Scope.makeUnsafe()
+        const client =
+            mode === "default"
+                ? createWebhookClient({ id: "100", token: secret })
+                : await Effect.runPromise(
+                      createNativeWebhook({ id: "100", token: secret }).pipe(Effect.provideService(Scope.Scope, scope)),
+                  )
+        onTestFinished(async () => {
+            if (mode === "default") await (client as ReturnType<typeof createWebhookClient>).shutdown()
+            await Effect.runPromise(Scope.close(scope, Exit.void))
+        })
+
+        // Omitted wait defaults to wait=true and returns Message
+        const waited = await settle(client.send({ content: "hello" }))
+        expect(waited.id).toBe("400")
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("true")
+
+        // Explicit wait: true returns Message
+        const explicitTrue = await settle(client.send({ content: "hello" }, { wait: true }))
+        expect(explicitTrue.id).toBe("400")
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("true")
+
+        // Explicit wait: false sends wait=false, accepts HTTP 204 and resolves to undefined
+        const fireAndForget: void = await settle(client.send({ content: "hello" }, { wait: false }))
+        expect(fireAndForget).toBeUndefined()
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("false")
+
+        // Dynamic boolean narrows cleanly to Message | void
+        const dynamicFlag: boolean = false
+        const dynamicResult = await settle(client.send({ content: "hello" }, { wait: dynamicFlag }))
+        expect(dynamicResult).toBeUndefined()
+
+        // Invalid wait fails locally before dispatch
+        const beforeInvalid = requests.length
+        const badWait = await expectErr(client.send({ content: "hello" }, { wait: "false" as never }))
+        expect(badWait).toMatchObject({
+            _tag: "WebhookOperationError",
+            operation: "webhooks.send",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "options.wait", constraint: "type" },
+        })
+        expect(requests).toHaveLength(beforeInvalid)
+    },
+)

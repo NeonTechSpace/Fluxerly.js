@@ -72,6 +72,9 @@ interface CollectorAdapter<
  */
 const guildId = (value: unknown): string | undefined => inputGatewayId(value)
 
+/** Read the stack getter so V8 formats and caches the string, releasing captured call frames */
+const formatErrorStack = (error: Error): string | undefined => error.stack
+
 /** Why a collector limit option is invalid, naming the option and, for the timers, the largest accepted value */
 export function collectorBudgetMessage(key: string): string {
     return `The collector option ${JSON.stringify(key)} must be a positive safe integer${key === "timeoutMs" || key === "idleMs" ? " of at most 2147483647 ms" : ""}`
@@ -286,7 +289,7 @@ export class CollectorEngine<
             if ((error.reason === "handler" || error.reason === "filter") && this.#failures) {
                 // The result keeps this error. Serializing its stack now releases the frames V8 captured with it, whose
                 // closures would otherwise keep the failed item and callbacks alive for as long as the result is held
-                void error.stack
+                formatErrorStack(error)
                 this.#failures.report({
                     kind: error.reason === "filter" ? "filter" : "collector",
                     error: error.cause ?? error,

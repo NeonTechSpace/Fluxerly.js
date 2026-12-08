@@ -379,7 +379,7 @@ describeBothApis("gateway session", (mode) => {
                 },
             })
             expect(counters(client).protocolFailures).toBe(0)
-            expect(raw).toEqual([])
+            expect(raw).toEqual(["RATE_LIMITED null"])
             expect(logs.withCode("lifecycle.connectionEnded").at(-1)).toMatchObject({
                 closeCode: 4008,
                 fields: { reason: "closed", classification: "RateLimitError" },
@@ -475,7 +475,8 @@ describeBothApis("gateway session", (mode) => {
         expect(server.commandsWithOp(Opcode.identify)).toHaveLength(waitsSeconds.length + 2)
         expect(counters(client).protocolFailures).toBe(0)
         expect(logs.withCode("lifecycle.connectionEnded")).toEqual([])
-        expect(raw.some((entry) => entry.startsWith("RATE_LIMITED"))).toBe(false)
+        // Pre-READY opcode-2 RATE_LIMITED dispatches surface on raw with sequence null
+        expect(raw.filter((entry) => entry === "RATE_LIMITED null")).toHaveLength(waitsSeconds.length)
     })
 
     test("fails startup with RateLimitError immediately when Identify retry_after exceeds remaining startup budget", async () => {

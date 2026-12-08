@@ -110,26 +110,45 @@ async function webhook(mode: Mode) {
     )
 }
 
-test.each(modes)("%s webhook sends, replies and forwards reject tts before dispatch", async (mode) => {
+test.each(modes)("%s webhook sends, replies and forwards send tts and reject non-boolean tts", async (mode) => {
     const client = await webhook(mode)
-    const fetch = stubFetchWithHostedDiscovery(async () => Response.json(messageWire({ webhook_id: "100" })))
+    const bodies: Record<string, unknown>[] = []
+    const fetch = stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        bodies.push(body)
+        return Response.json(messageWire({ webhook_id: "100", tts: body.tts ?? false }))
+    })
     const target = { channelId: "300", id: "399" }
 
-    // Fluxer never sends a webhook message as text-to-speech, so the input type and runtime validation omit tts
-    // @ts-expect-error tts is not part of WebhookMessageInput
-    const typed = client.send({ content: "Spoken", tts: true })
-    for (const operation of [
-        typed,
-        client.send({ content: "Spoken", tts: false, messageReference: { type: "reply", target } } as never),
-        client.send({ messageReference: { type: "forward", source: target }, tts: true } as never),
+    for (const invalid of [
+        client.send({ content: "Spoken", tts: "yes" } as never),
+        client.send({ content: "Spoken", tts: 1, messageReference: { type: "reply", target } } as never),
+        client.send({ messageReference: { type: "forward", source: { source: target } }, tts: null } as never),
     ])
-        await expect(settle<unknown, unknown>(operation)).rejects.toMatchObject({
+        await expect(settle<unknown, unknown>(invalid)).rejects.toMatchObject({
             reason: "input",
             outcome: "notDispatched",
-            inputValidation: { path: "input", constraint: "allowedFields" },
+            inputValidation: { path: "tts", constraint: "type" },
         })
     expect(hostedOperationCalls(fetch)).toHaveLength(0)
 
-    expect((await settle(client.send({ content: "Plain" }))).webhookId).toBe("100")
-    expect(hostedOperationCalls(fetch)).toHaveLength(1)
+    const sent = await settle(client.send({ content: "Spoken", tts: true }))
+    const replied = await settle(
+        client.send({ content: "Spoken", tts: false, messageReference: { type: "reply", target } }),
+    )
+    const forwarded = await settle(
+        client.send({ messageReference: { type: "forward", source: { source: target } }, tts: true }),
+    )
+    const plain = await settle(client.send({ content: "Plain" }))
+
+    expect(bodies.map((body) => body.tts)).toEqual([true, false, true, undefined])
+    expect(bodies.at(-1)).not.toHaveProperty("tts")
+    expect([sent.tts, replied.tts, forwarded.tts, plain.tts]).toEqual([true, false, true, false])
+    expect([sent.webhookId, replied.webhookId, forwarded.webhookId, plain.webhookId]).toEqual([
+        "100",
+        "100",
+        "100",
+        "100",
+    ])
+    expect(hostedOperationCalls(fetch)).toHaveLength(4)
 })

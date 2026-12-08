@@ -655,6 +655,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         description: "Offline Fluxerly.js test world bot",
         bot_public: true,
         bot_require_code_grant: false,
+        verify_key: "test-world-verify-key",
         owner: ownerUser,
     })
 

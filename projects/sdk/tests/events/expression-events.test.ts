@@ -64,7 +64,7 @@ test("default expression subscriptions project full frozen collections without w
     const stickerUpdate = await settle(stickers.next())
     expect(emojiUpdate).toEqual({
         guildId: "200",
-        items: [{ guildId: "200", id: "100", name: "Fixture", animated: false }],
+        items: [{ guildId: "200", id: "100", name: "Fixture", animated: false, nsfw: false }],
     })
     expect(stickerUpdate).toEqual({
         guildId: "200",
@@ -74,6 +74,7 @@ test("default expression subscriptions project full frozen collections without w
                 id: "101",
                 name: "Fixture",
                 animated: false,
+                nsfw: false,
                 description: "Fixture sticker",
                 tags: ["fixture"],
             },
@@ -129,6 +130,7 @@ test("native expression subscriptions invalidate an enabled cache before handler
                                 id: "101",
                                 name: "Fixture",
                                 animated: false,
+                                nsfw: false,
                                 description: "Fixture sticker",
                                 tags: ["fixture"],
                             },

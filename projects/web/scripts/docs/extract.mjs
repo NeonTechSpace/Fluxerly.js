@@ -187,6 +187,105 @@ async function convert() {
     }
 }
 
+// Permissions metadata for the interactive invite link builder, derived directly from the built SDK so bits and labels never drift
+const permissionGroupMap = {
+    ViewChannel: "Messages & Channels",
+    SendMessages: "Messages & Channels",
+    ReadMessageHistory: "Messages & Channels",
+    EmbedLinks: "Messages & Channels",
+    AttachFiles: "Messages & Channels",
+    AddReactions: "Messages & Channels",
+    ManageMessages: "Messages & Channels",
+    PinMessages: "Messages & Channels",
+    SendTtsMessages: "Messages & Channels",
+    MentionEveryone: "Messages & Channels",
+    UseExternalEmojis: "Messages & Channels",
+    UseExternalStickers: "Messages & Channels",
+    BypassSlowmode: "Messages & Channels",
+    ViewChannelMembers: "Messages & Channels",
+    SendMessagesInThreads: "Threads",
+    CreatePublicThreads: "Threads",
+    CreatePrivateThreads: "Threads",
+    ManageThreads: "Threads",
+    KickMembers: "Moderation & Members",
+    BanMembers: "Moderation & Members",
+    ModerateMembers: "Moderation & Members",
+    ManageNicknames: "Moderation & Members",
+    ChangeNickname: "Moderation & Members",
+    ViewAuditLog: "Moderation & Members",
+    CreateInstantInvite: "Community & Administration",
+    ManageChannels: "Community & Administration",
+    ManageRoles: "Community & Administration",
+    ManageWebhooks: "Community & Administration",
+    ManageGuild: "Community & Administration",
+    ManageExpressions: "Community & Administration",
+    CreateExpressions: "Community & Administration",
+    Administrator: "Community & Administration",
+    Connect: "Voice",
+    Speak: "Voice",
+    Stream: "Voice",
+    UseVad: "Voice",
+    PrioritySpeaker: "Voice",
+    MuteMembers: "Voice",
+    DeafenMembers: "Voice",
+    MoveMembers: "Voice",
+    RequestToSpeak: "Voice",
+    ModerateStage: "Voice",
+    UpdateRtcRegion: "Voice",
+}
+
+const permissionGroupOrder = [
+    "Messages & Channels",
+    "Threads",
+    "Moderation & Members",
+    "Community & Administration",
+    "Voice",
+]
+
+const invitePresets = [
+    { id: "starter", label: "Starter Bot", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory"] },
+    { id: "rich-replies", label: "Rich Replies", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "EmbedLinks", "AttachFiles", "AddReactions"] },
+    { id: "moderation", label: "Moderation", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "ManageMessages", "KickMembers", "BanMembers", "ModerateMembers"] },
+]
+
+function bitIndexOf(flag, name) {
+    if (typeof flag !== "bigint" || flag <= 0n || (flag & (flag - 1n)) !== 0n) {
+        throw new Error(`Permission ${name} is not a single-bit bigint flag`)
+    }
+    let bit = 0
+    let remaining = flag
+    while (remaining > 1n) {
+        remaining >>= 1n
+        bit += 1
+    }
+    return bit
+}
+
+export function buildPermissionsCatalogue(Permissions, permissionBits) {
+    if (!Permissions || typeof permissionBits?.label !== "function") {
+        throw new Error("The SDK dist/index.js no longer exports Permissions and permissionBits.label")
+    }
+    const entries = Object.entries(Permissions)
+    const unmapped = entries.map(([name]) => name).filter((name) => !Object.hasOwn(permissionGroupMap, name))
+    if (unmapped.length) {
+        fail("Permissions keys are missing from permissionGroupMap in scripts/docs/extract.mjs", unmapped)
+    }
+    const items = entries.map(([name, value]) => ({
+        name,
+        label: permissionBits.label(name),
+        bit: bitIndexOf(value, name),
+        value: value.toString(),
+        group: permissionGroupMap[name],
+    }))
+    const groups = [...permissionGroupOrder]
+    const knownNames = new Set(items.map((item) => item.name))
+    for (const preset of invitePresets) {
+        const missing = preset.permissions.filter((name) => !knownNames.has(name))
+        if (missing.length) fail(`Invite preset ${preset.id} references unknown permissions`, missing)
+    }
+    return { groups, presets: invitePresets, permissions: items }
+}
+
 async function main() {
 const output = join(resolve(process.env.DOCS_CONTENT ?? join(site, "content")), "reference")
 const project = await convert()
@@ -740,102 +839,11 @@ function errorUrl(name) {
     return undefined
 }
 
-// Permissions metadata for the interactive invite link builder, derived directly from the built SDK so bits and labels never drift
-const permissionGroupMap = {
-    ViewChannel: "Messages & Channels",
-    SendMessages: "Messages & Channels",
-    ReadMessageHistory: "Messages & Channels",
-    EmbedLinks: "Messages & Channels",
-    AttachFiles: "Messages & Channels",
-    AddReactions: "Messages & Channels",
-    ManageMessages: "Messages & Channels",
-    PinMessages: "Messages & Channels",
-    SendTtsMessages: "Messages & Channels",
-    MentionEveryone: "Messages & Channels",
-    UseExternalEmojis: "Messages & Channels",
-    UseExternalStickers: "Messages & Channels",
-    BypassSlowmode: "Messages & Channels",
-    ViewChannelMembers: "Messages & Channels",
-    SendMessagesInThreads: "Threads",
-    CreatePublicThreads: "Threads",
-    CreatePrivateThreads: "Threads",
-    ManageThreads: "Threads",
-    KickMembers: "Moderation & Members",
-    BanMembers: "Moderation & Members",
-    ModerateMembers: "Moderation & Members",
-    ManageNicknames: "Moderation & Members",
-    ChangeNickname: "Moderation & Members",
-    ViewAuditLog: "Moderation & Members",
-    CreateInstantInvite: "Community & Administration",
-    ManageChannels: "Community & Administration",
-    ManageRoles: "Community & Administration",
-    ManageWebhooks: "Community & Administration",
-    ManageGuild: "Community & Administration",
-    ManageExpressions: "Community & Administration",
-    CreateExpressions: "Community & Administration",
-    Administrator: "Community & Administration",
-    Connect: "Voice",
-    Speak: "Voice",
-    Stream: "Voice",
-    UseVad: "Voice",
-    PrioritySpeaker: "Voice",
-    MuteMembers: "Voice",
-    DeafenMembers: "Voice",
-    MoveMembers: "Voice",
-    RequestToSpeak: "Voice",
-    ModerateStage: "Voice",
-    UpdateRtcRegion: "Voice",
-}
-
-const permissionGroupOrder = [
-    "Messages & Channels",
-    "Threads",
-    "Moderation & Members",
-    "Community & Administration",
-    "Voice",
-]
-
-const invitePresets = [
-    { id: "starter", label: "Starter Bot", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory"] },
-    { id: "rich-replies", label: "Rich Replies", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "EmbedLinks", "AttachFiles", "AddReactions"] },
-    { id: "moderation", label: "Moderation", permissions: ["ViewChannel", "SendMessages", "ReadMessageHistory", "ManageMessages", "KickMembers", "BanMembers", "ModerateMembers"] },
-]
-
-function bitIndexOf(flag, name) {
-    if (typeof flag !== "bigint" || flag <= 0n || (flag & (flag - 1n)) !== 0n) {
-        throw new Error(`Permission ${name} is not a single-bit bigint flag`)
-    }
-    let bit = 0
-    let remaining = flag
-    while (remaining > 1n) {
-        remaining >>= 1n
-        bit += 1
-    }
-    return bit
-}
-
 async function permissionsMetadata() {
     const sdkEntry = join(sdk, "dist/index.js")
     if (!existsSync(sdkEntry)) fail("The SDK build is missing dist/index.js. Build the SDK first", [sdkEntry])
     const { Permissions, permissionBits } = await import(pathToFileURL(sdkEntry).href)
-    if (!Permissions || typeof permissionBits?.label !== "function") {
-        throw new Error("The SDK dist/index.js no longer exports Permissions and permissionBits.label")
-    }
-    const items = Object.entries(Permissions).map(([name, value]) => ({
-        name,
-        label: permissionBits.label(name),
-        bit: bitIndexOf(value, name),
-        value: value.toString(),
-        group: permissionGroupMap[name] ?? "Other",
-    }))
-    const groups = [...permissionGroupOrder]
-    if (items.some((item) => item.group === "Other")) groups.push("Other")
-    const knownNames = new Set(items.map((item) => item.name))
-    for (const preset of invitePresets) {
-        const missing = preset.permissions.filter((name) => !knownNames.has(name))
-        if (missing.length) fail(`Invite preset ${preset.id} references unknown permissions`, missing)
-    }
-    return { groups, presets: invitePresets, permissions: items }
+    return buildPermissionsCatalogue(Permissions, permissionBits)
 }
 
 const codeCatalogue = await codes()

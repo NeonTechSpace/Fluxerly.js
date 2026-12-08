@@ -812,6 +812,7 @@ test.each(modes)("%s resolves discovery with Fluxer's age policy and desktop tra
     const resolved = await settle(value.instance.resolve())
     expect(resolved.endpoints).toEqual({
         apiPublic: "https://api.community.example/root",
+        apiTransport: "https://transport.community.example/api",
         gateway: "wss://gateway.community.example/socket",
         media: "https://media.community.example",
         staticCdn: "https://static.community.example",
@@ -1025,3 +1026,127 @@ test.each(modes)(
         }
     },
 )
+
+test.each(modes)("%s resolves extended InstanceEndpoints and optional discovery metadata sections", async (mode) => {
+    vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+            Response.json(
+                document({
+                    version: "2026.12.0",
+                    codename: "aurora",
+                    custom_badges_version: "b42",
+                    endpoints: {
+                        ...document().endpoints,
+                        api: "https://api-internal.community.example",
+                        api_client: "https://client.community.example",
+                        api_transport: "https://transport.community.example",
+                        upload_relay: "https://upload.community.example",
+                        marketing: "https://community.example",
+                        docs: "https://docs.community.example",
+                        admin: "https://admin.community.example",
+                        gift: "https://gift.community.example",
+                    },
+                    guild_badges: [
+                        {
+                            id: "50",
+                            name: "Founders",
+                            description: "Early supporters",
+                            asset_url: "https://static.community.example/badges/founders.webp",
+                            href: "https://community.example/founders",
+                            position: "1",
+                        },
+                    ],
+                    guild_badges_partial: true,
+                    built_in_guild_badge_images: {
+                        verified: "https://static.community.example/verified.png",
+                        partnered: null,
+                        discoverable: null,
+                    },
+                    hidden_built_in_guild_badges: ["partnered"],
+                    voice_origins: ["https://voice.community.example"],
+                    notice: {
+                        id: "n1",
+                        message: "Maintenance tonight",
+                        url: "https://status.community.example",
+                        starts_at: "2026-12-08T20:00:00.000Z",
+                        ends_at: null,
+                    },
+                    captcha: { provider: "altcha" },
+                    gif: { provider: "klipy", display_name: "Klipy", attribution_required: true },
+                    sso: {
+                        enabled: true,
+                        enforced: false,
+                        username_from_provider: true,
+                        display_name: "Community SSO",
+                        button_label: null,
+                        redirect_uri: "https://sso.community.example/callback",
+                    },
+                    age_policy: { geos: [{ country_code: "GB", region_code: null, action: "restrict" }] },
+                }),
+            ),
+        ),
+    )
+    const value = await client(mode)
+    const resolved = await settle(value.instance.resolve())
+    expect(resolved.version).toBe("2026.12.0")
+    expect(resolved.codename).toBe("aurora")
+    expect(resolved.customBadgesVersion).toBe("b42")
+    expect(resolved.endpoints).toEqual({
+        apiPublic: "https://api.community.example/root",
+        gateway: "wss://gateway.community.example/socket",
+        media: "https://media.community.example",
+        staticCdn: "https://static.community.example",
+        webapp: "https://app.community.example",
+        invite: "https://join.community.example",
+        api: "https://api-internal.community.example",
+        apiClient: "https://client.community.example",
+        apiTransport: "https://transport.community.example",
+        uploadRelay: "https://upload.community.example",
+        marketing: "https://community.example",
+        docs: "https://docs.community.example",
+        admin: "https://admin.community.example",
+        gift: "https://gift.community.example",
+    })
+    expect(resolved.guildBadges).toEqual([
+        {
+            id: "50",
+            name: "Founders",
+            description: "Early supporters",
+            assetUrl: "https://static.community.example/badges/founders.webp",
+            href: "https://community.example/founders",
+            position: "1",
+        },
+    ])
+    expect(resolved.guildBadgesPartial).toBe(true)
+    expect(resolved.builtInGuildBadgeImages).toEqual({
+        verified: "https://static.community.example/verified.png",
+        partnered: null,
+        discoverable: null,
+    })
+    expect(resolved.hiddenBuiltInGuildBadges).toEqual(["partnered"])
+    expect(resolved.voiceOrigins).toEqual(["https://voice.community.example"])
+    expect(resolved.notice).toEqual({
+        id: "n1",
+        message: "Maintenance tonight",
+        url: "https://status.community.example",
+        startsAt: "2026-12-08T20:00:00.000Z",
+        endsAt: null,
+    })
+    expect(resolved.captcha).toEqual({ provider: "altcha" })
+    expect(resolved.gif).toEqual({ provider: "klipy", displayName: "Klipy", attributionRequired: true })
+    expect(resolved.sso).toEqual({
+        enabled: true,
+        enforced: false,
+        usernameFromProvider: true,
+        displayName: "Community SSO",
+        buttonLabel: null,
+        redirectUri: "https://sso.community.example/callback",
+    })
+    expect(resolved.agePolicy).toEqual({
+        geos: [{ countryCode: "GB", regionCode: null, action: "restrict" }],
+    })
+    expect(Object.isFrozen(resolved.endpoints)).toBe(true)
+    expect(Object.isFrozen(resolved.guildBadges)).toBe(true)
+    expect(Object.isFrozen(resolved.notice)).toBe(true)
+})
