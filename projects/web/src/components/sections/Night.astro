@@ -1198,11 +1198,16 @@ const oceanPlankton = [
 
         let settle = 0
         let deferredTimer = 0
+        let deferredIdle = 0
         let pendingRebuild = false
         const ensureBuilt = () => {
             if (deferredTimer) {
                 window.clearTimeout(deferredTimer)
                 deferredTimer = 0
+            }
+            if (deferredIdle && window.cancelIdleCallback) {
+                window.cancelIdleCallback(deferredIdle)
+                deferredIdle = 0
             }
             if (!built) build()
         }
@@ -1373,8 +1378,8 @@ const oceanPlankton = [
             wakeSignal()
         }
         subscribeExperience(onTimeChange)
-        // Below-the-fold layout and SVG bead setup cost ~160 ms on load. Defer it until the hero's live
-        // sky has mounted, the visitor scrolls, or a fallback timer fires so the hero starts unblocked
+        // Below-the-fold layout and SVG bead setup cost ~100 ms on load. Defer it until after the hero's live
+        // ocean fade-in settles, the visitor scrolls, or a fallback timer fires so the hero starts unblocked
         const heroEl = document.querySelector<HTMLElement>("[data-hero]")
         const nearFold = isStill() || window.scrollY > 0 || location.hash.length > 1 || !heroEl || heroEl.dataset.scene === "live" || night.getBoundingClientRect().top < window.innerHeight - 2
         if (nearFold) {
@@ -1384,11 +1389,28 @@ const oceanPlankton = [
             window.addEventListener(
                 "fluxerly:hero-ready",
                 () => {
-                    if (!built) window.setTimeout(ensureBuilt, 120)
+                    if (built) return
+                    // Wait past the ocean canvas's 450 ms fade-in so UpdateLayoutTree never lands mid-reveal
+                    if (deferredTimer) window.clearTimeout(deferredTimer)
+                    deferredTimer = window.setTimeout(() => {
+                        deferredTimer = 0
+                        if (built) return
+                        if (window.requestIdleCallback) {
+                            deferredIdle = window.requestIdleCallback(
+                                () => {
+                                    deferredIdle = 0
+                                    ensureBuilt()
+                                },
+                                { timeout: 1200 },
+                            )
+                        } else {
+                            ensureBuilt()
+                        }
+                    }, 650)
                 },
                 { once: true },
             )
-            deferredTimer = window.setTimeout(ensureBuilt, 1500)
+            deferredTimer = window.setTimeout(ensureBuilt, 4000)
         }
     }
 </script>

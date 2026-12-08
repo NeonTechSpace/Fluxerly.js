@@ -15,6 +15,9 @@
   Cache-Control: public, max-age=300, stale-while-revalidate=86400
   X-Robots-Tag: noindex
 
+/playground/
+  Link: </fonts/jetbrains-mono.woff2>; rel=preload; as=font; type=font/woff2; crossorigin
+
 /playground/runtime.js
   Cache-Control: public, max-age=0, must-revalidate
 

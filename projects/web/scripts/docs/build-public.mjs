@@ -113,6 +113,30 @@ export function moveLinks(html, base) {
     )
 }
 
+// Extracts hashed homepage font and stylesheet URLs from dist/index.html into a Cloudflare Early Hints block
+// so dist/_headers stays synced with every build without hardcoding hashed /_astro/ filenames in public/_headers
+export function buildHomeEarlyHints(indexHtml) {
+    const hints = []
+    const seen = new Set()
+    const headEnd = indexHtml.indexOf("</head>")
+    const head = headEnd >= 0 ? indexHtml.slice(0, headEnd) : indexHtml
+    const linkTags = head.matchAll(/<link\b[^>]*>/gi)
+    for (const [tag] of linkTags) {
+        const href = /\bhref="(\/_astro\/[^"]+)"/i.exec(tag)?.[1]
+        if (!href || seen.has(href)) continue
+        const isFontPreload = /\brel="preload"/i.test(tag) && /\bas="font"/i.test(tag) && href.endsWith(".woff2")
+        const isStylesheet = /\brel="stylesheet"/i.test(tag) && href.endsWith(".css")
+        if (isFontPreload) {
+            seen.add(href)
+            hints.push(`  Link: <${href}>; rel=preload; as=font; type=font/woff2; crossorigin`)
+        } else if (isStylesheet) {
+            seen.add(href)
+            hints.push(`  Link: <${href}>; rel=preload; as=style`)
+        }
+    }
+    return hints.length > 0 ? `/\n${hints.join("\n")}\n` : ""
+}
+
 // Appends Disallow rules for every non-newest version emitted into the public build inside the User-agent: * block,
 // preserving valid RFC 9309 group structure and deduplicating against static entries in public/robots.txt
 export function updatePublicRobots(robotsText, builds) {
@@ -452,7 +476,10 @@ async function main() {
             const hidden = builds
                 .map((target) => `/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)
                 .join("\n")
-            if (hidden) await appendFile(join(out, "_headers"), `\n${hidden}`)
+            const homeIndex = await readFile(join(out, "index.html"), "utf8").catch(() => null)
+            const homeHints = homeIndex ? buildHomeEarlyHints(homeIndex) : ""
+            const extraHeaders = [homeHints, hidden].filter(Boolean).join("\n")
+            if (extraHeaders) await appendFile(join(out, "_headers"), `\n${extraHeaders}`)
             const robotsPath = join(out, "robots.txt")
             const robotsText = await readFile(robotsPath, "utf8").catch(() => null)
             if (robotsText !== null) {

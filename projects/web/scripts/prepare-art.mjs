@@ -17,7 +17,7 @@ const canvas = 2048
 // Tight box around the visible mascot inside the 2048 canvas, with a small margin.
 // src/lib/art.ts mirrors these numbers.
 const crop = { left: 450, top: 98, width: 1168, height: 1676 }
-const webp = (quality) => ({ quality, alphaQuality: 100, effort: 6, smartSubsample: true })
+const webp = (quality, alphaQuality = 88) => ({ quality, alphaQuality, effort: 6, smartSubsample: true })
 const rawCanvas = { width: canvas, height: canvas, channels: 4 }
 
 const pixels = async (input) => (await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })).data
@@ -173,19 +173,33 @@ async function writeIcons() {
             await sharp(cut)
                 .resize(width, height, { kernel: "lanczos3" })
                 .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
-                .webp(webp(90))
+                .webp(webp(84))
                 .toFile(art(`icons/${slug}-${longest}.webp`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
     }
 }
 
-// The icons that move part by part, listed with their motions in scripts/icon-parts/parts.json. Each part is cut at the scale of the
-// 640 icon and to its own box, and src/lib/icon-parts.json says where it sits as shares of the icon's square. Under them lie the
+// The icons that move part by part, listed with their motions in scripts/icon-parts/parts.json. Each part is cut at a square
+// sized to the icon's widest display on the site (a multiple of 80 so pad = partSize / 80 matches the whole icon's 1/80 margin)
+// and to its own box, and src/lib/icon-parts.json says where it sits as shares of the icon's square. Under them lie the
 // outline, which is what the whole icon has around the stacked parts, and the icon's shadow, baked so nothing blurs as it moves
 const shadowSize = 320
 const outlineReach = 12
 const shadowRoom = 0.25
+const largePartIcons = new Set(["effect-plug", "neonflux-bot"])
+const mediumPartIcons = new Set([
+    "commands-key",
+    "data-database",
+    "first-reply-radio",
+    "logs-scroll",
+    "production-server",
+    "results-signpost",
+    "sdk-package",
+    "testing-flask",
+    "toolbox",
+])
+const partSizeOf = (slug) => (largePartIcons.has(slug) ? 480 : mediumPartIcons.has(slug) ? 400 : 320)
 
 async function writeParts() {
     const parts = JSON.parse(await readFile(new URL("./icon-parts/parts.json", import.meta.url), "utf8"))
@@ -199,11 +213,12 @@ async function writeParts() {
         await mkdir(art(`icons/parts/${slug}`), { recursive: true })
         const { info: trim } = await sharp(whole).trim({ threshold: 0 }).toBuffer({ resolveWithObject: true })
         const box = { left: -trim.trimOffsetLeft, top: -trim.trimOffsetTop, width: trim.width, height: trim.height }
-        const pad = 8
-        const scale = (640 - 2 * pad) / Math.max(box.width, box.height)
+        const partSize = partSizeOf(slug)
+        const pad = partSize / 80
+        const scale = (partSize - 2 * pad) / Math.max(box.width, box.height)
         const shown = { width: Math.round(box.width * scale), height: Math.round(box.height * scale) }
-        const frame = { left: (640 - shown.width) / 2, top: (640 - shown.height) / 2 }
-        const share = (value) => Math.round((value / 640) * 100000) / 100000
+        const frame = { left: (partSize - shown.width) / 2, top: (partSize - shown.height) / 2 }
+        const share = (value) => Math.round((value / partSize) * 100000) / 100000
 
         // What the whole icon has around the stacked parts, as a layer under them
         const stacked = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
@@ -253,7 +268,7 @@ async function writeParts() {
             const { data, info } = await sharp(sized).trim({ threshold: 0 }).toBuffer({ resolveWithObject: true })
             const left = -(info.trimOffsetLeft ?? 0)
             const top = -(info.trimOffsetTop ?? 0)
-            await sharp(data).webp(webp(90)).toFile(art(`icons/parts/${slug}/${entry.name}.webp`))
+            await sharp(data).webp(webp(84)).toFile(art(`icons/parts/${slug}/${entry.name}.webp`))
             const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height) }
             if (entry.move) {
                 const around = entry.move.around ?? [box.left + box.width / 2, box.top + box.height / 2]
@@ -273,8 +288,8 @@ async function writeParts() {
         // The shadow the whole icon casts on the page: its shape, dropped a little and softened once here
         const inner = Math.round(shadowSize / (1 + 2 * shadowRoom))
         const room = Math.round((shadowSize - inner) / 2)
-        const fit = (inner * shown.width) / 640
-        const fitTall = (inner * shown.height) / 640
+        const fit = (inner * shown.width) / partSize
+        const fitTall = (inner * shown.height) / partSize
         const shape = await sharp(whole).extract(box).resize(Math.round(fit), Math.round(fitTall)).ensureAlpha().extractChannel(3).toBuffer()
         const offset = Math.round(inner * 0.08)
         const black = await sharp({ create: { width: shadowSize, height: shadowSize, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
@@ -313,6 +328,10 @@ const faceParts = [
 const mistBox = { left: 537, top: 682, width: 992, height: 992 }
 const mistParts = ["galaxy-cyan", "galaxy-well", "galaxy-violet"].map(layer)
 
+// Matches face.ts's 1.5x pixel-ratio cap: 595 px wide covers screens up to 2560x1300 at 1.5x while face-shader.ts
+// reads every layer through normalized 0..1 UVs from its logical 2048-canvas box in src/lib/art.ts
+const faceScale = 0.6
+
 async function writeFace() {
     await mkdir(art("face"), { recursive: true })
     for (const { name, layers, box } of faceParts) {
@@ -320,8 +339,10 @@ async function writeFace() {
             .composite(layers.map((input) => ({ input: layer(input) })))
             .png()
             .toBuffer()
-        await sharp(cut).extract(box).webp(webp(92)).toFile(art(`face/${name}.webp`))
-        console.log(`wrote face/${name}.webp (${box.width}x${box.height})`)
+        const width = Math.round(box.width * faceScale)
+        const height = Math.round(box.height * faceScale)
+        await sharp(cut).extract(box).resize(width, height, { kernel: "lanczos3" }).webp(webp(84)).toFile(art(`face/${name}.webp`))
+        console.log(`wrote face/${name}.webp (${width}x${height})`)
     }
     // The soft light of the waves, baked once at a quarter of its box. It stays close to the strokes, a glow on each line, never one
     // haze between them that reads as a lit ball
@@ -339,14 +360,16 @@ async function writeFace() {
         .composite(mistParts.map((input) => ({ input })))
         .png()
         .toBuffer()
+    const mistSize = 384
     await sharp(light)
         .extract(mistBox)
         .blur(3)
-        .resize(mistBox.width / 2, mistBox.height / 2, { kernel: "lanczos3" })
-        .webp({ quality: 88, alphaQuality: 90, effort: 6, smartSubsample: true })
+        .resize(mistSize, mistSize, { kernel: "lanczos3" })
+        .webp({ quality: 82, alphaQuality: 85, effort: 6, smartSubsample: true })
         .toFile(art("face/mist.webp"))
-    console.log(`wrote face/mist.webp (${mistBox.width / 2}x${mistBox.height / 2})`)
-    // The glass: what the atmosphere covers and the cap and the bow leave open. The picture ends here
+    console.log(`wrote face/mist.webp (${mistSize}x${mistSize})`)
+    // The glass: what the atmosphere covers and the cap and the bow leave open. The picture ends here.
+    // Mitchell + lossless WebP keeps the visor alpha mask free of ringing and strictly zero outside the glass
     const [sky, cap, bow] = await Promise.all(["atmosphere", "cap", "bow"].map((name) => pixels(layer(name))))
     const mask = Buffer.alloc(screenBox.width * screenBox.height * 4)
     for (let y = 0; y < screenBox.height; y++) {
@@ -357,10 +380,13 @@ async function writeFace() {
             mask[i + 3] = Math.round((sky[j] * (255 - cap[j]) * (255 - bow[j])) / (255 * 255))
         }
     }
+    const glassWidth = Math.round(screenBox.width * faceScale)
+    const glassHeight = Math.round(screenBox.height * faceScale)
     await sharp(mask, { raw: { width: screenBox.width, height: screenBox.height, channels: 4 } })
-        .webp({ quality: 90, alphaQuality: 100, effort: 6 })
+        .resize(glassWidth, glassHeight, { kernel: "mitchell" })
+        .webp({ lossless: true, effort: 6 })
         .toFile(art("face/glass.webp"))
-    console.log(`wrote face/glass.webp (${screenBox.width}x${screenBox.height})`)
+    console.log(`wrote face/glass.webp (${glassWidth}x${glassHeight})`)
 }
 
 // The conductor's inner universe carried into the space below the hero, so the page has depth: the two crescents and
@@ -392,7 +418,8 @@ async function writeDepth() {
             .raw()
             .toBuffer({ resolveWithObject: true })
         if (part.lift) for (let i = 3; i < data.length; i += 4) data[i] = Math.min(255, Math.round(data[i] * part.lift))
-        await sharp(data, { raw: info }).webp(webp(86)).toFile(art(`depth/${part.name}.webp`))
+        // Soft blurred alpha gradients compress smaller with lossless alpha than lossy alpha
+        await sharp(data, { raw: info }).webp(webp(84, 100)).toFile(art(`depth/${part.name}.webp`))
         console.log(`wrote depth/${part.name}.webp (${width + 2 * pad}x${height + 2 * pad})`)
     }
 }
@@ -433,9 +460,9 @@ async function writeBadgeGlow() {
     console.log(`wrote badge-glow.webp (${side}x${side})`)
 }
 
-// The hero draws the conductor between about 390 and 780 device pixels wide across the target screens, so the
-// mascot also comes at 876 and no screen downloads the largest for nothing. src/lib/art.ts lists the same widths
-const mascotWidths = [1168, 876, 584]
+// The hero draws the conductor between ~280 and ~1205 device pixels wide across target screens and pixel ratios, so
+// intermediate rungs keep phones, laptops and 1.5x desktops from overshooting into a much larger file. src/lib/art.ts lists the same widths
+const mascotWidths = [1168, 876, 680, 584, 440]
 
 // The share picture every page's link preview shows, from the dedicated OG master at the size link previews ask for, and the
 // favicon at the sizes browsers, phones and search results ask for, from the one drawing in public/favicon.svg
@@ -473,10 +500,10 @@ function fadeBottom(data, from = 0.85, to = 0.96) {
 // The conductor at the end of the page, with the cloth of its cap apart so the updraft can fill it, the fan and the fold over a
 // cap that stays on its head. Together they are the mascot again
 async function writeEnding() {
-    await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 92, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 84, [584])
     // Under the moving parts, which come from the face's own pictures: the conductor with those parts taken out
-    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 92, [584])
-    for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 92, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584])
+    for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 84, [584])
 }
 
 // The hero conductor's bow tie, which wiggles from its knot: the bow itself, and what lies under it, the frame's rim and nothing
@@ -486,23 +513,23 @@ async function writeBow() {
     const bow = await pixels(layer("bow"))
     const under = await stacked(["bow"])
     for (let i = 3; i < under.length; i += 4) under[i] = Math.round((under[i] * bow[i]) / 255)
-    await writeSizes(await sharp(layer("bow")).png().toBuffer(), "bow", 92, mascotWidths)
-    await writeSizes(await png(under), "bow-under", 92, mascotWidths)
+    await writeSizes(await sharp(layer("bow")).png().toBuffer(), "bow", 84, mascotWidths)
+    await writeSizes(await png(under), "bow-under", 84, mascotWidths)
 }
 
 // The conductor at a small size, written into the page itself, so it holds the conductor's place from the first frame and the whole
-// picture resolves out of it without a jump. Large enough to keep the frame's rim and glow, which a tinier one blurred away, and with
-// its edges at full alpha quality, since the night shows through them
+// picture resolves out of it without a jump. Compact enough to keep the inline HTML before #hero-end light while keeping the frame's
+// rim, glow and edges close enough to resolve invisibly
 async function writeMascotPreview() {
-    const picture = await sharp(fileURLToPath(new URL("../public/art/mascot-1168.webp", import.meta.url))).resize({ width: 240 }).webp({ quality: 60, alphaQuality: 100, effort: 6, smartSubsample: true }).toBuffer()
+    const picture = await sharp(fileURLToPath(new URL("../public/art/mascot-1168.webp", import.meta.url))).resize({ width: 180 }).webp({ quality: 55, alphaQuality: 85, effort: 6, smartSubsample: true }).toBuffer()
     await writeFile(fileURLToPath(new URL("../src/lib/mascot-preview.json", import.meta.url)), `${JSON.stringify({ src: `data:image/webp;base64,${picture.toString("base64")}` })}\n`)
     console.log(`wrote the conductor's preview, ${picture.length} bytes`)
 }
 
 const steps = {
-    mascot: () => writeSizes(finished, "mascot", 92, mascotWidths),
+    mascot: () => writeSizes(finished, "mascot", 84, mascotWidths),
     preview: writeMascotPreview,
-    glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 92),
+    glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84),
     face: writeFace,
     parts: writeParts,
     ending: writeEnding,

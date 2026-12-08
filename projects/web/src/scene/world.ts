@@ -174,9 +174,20 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
     return t * t * (3 - 2 * t)
 }
 
-const noiseSize = 256
+const noiseSize = 128
 const noiseBasePeriod = 16
 let cachedNoiseData: Uint8Array<ArrayBuffer> | null = null
+let preloadedWavesGlow: HTMLImageElement | null = null
+
+export function preloadWavesGlow(): HTMLImageElement | null {
+    if (!preloadedWavesGlow && typeof Image !== "undefined") {
+        const img = new Image()
+        img.decoding = "async"
+        img.src = mascotArt.wavesSmall
+        preloadedWavesGlow = img
+    }
+    return preloadedWavesGlow
+}
 
 const fract = (x: number) => x - Math.floor(x)
 
@@ -191,7 +202,7 @@ const hash12 = (x: number, y: number) => {
     return fract((px + py) * pz)
 }
 
-// Bakes a 256x256 tileable RGBA 4-octave value-noise fBm lookup table once per page load.
+// Bakes a 128x128 tileable RGBA 4-octave value-noise fBm lookup table lazily inside load() once per page load.
 // Period-wrapped integer grids keep RepeatWrapping + LinearFilter seamless across tile edges
 // while 16 base cells per tile match the original fbm(p) frequency when sampled at p / 16.0
 function getNoiseData(): Uint8Array<ArrayBuffer> {
@@ -265,6 +276,8 @@ export interface WorldOptions {
     // Still mode captures a single rest frame at dip = 0 and never enters the underwater dive,
     // so it skips allocating the refraction render target and compiling the submerge shader
     readonly still?: boolean
+    // Pre-started waves-glow image so world.load() never waits on a sequential fetch
+    readonly wavesImage?: HTMLImageElement | null
 }
 
 export function createWorld(hero: HTMLElement, options: WorldOptions = {}): World | null {
@@ -292,13 +305,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const pulseAlong = new Vector3(-1, -1, -1)
     const pulseStrength = new Vector3()
 
-    const noiseTexture = new DataTexture(getNoiseData(), noiseSize, noiseSize, RGBAFormat, UnsignedByteType)
-    noiseTexture.wrapS = RepeatWrapping
-    noiseTexture.wrapT = RepeatWrapping
-    noiseTexture.minFilter = LinearFilter
-    noiseTexture.magFilter = LinearFilter
-    noiseTexture.generateMipmaps = false
-    noiseTexture.needsUpdate = true
+    let noiseTexture: DataTexture | null = null
 
     const backdropUniforms = (ratio: number) => ({
         uSize: { value: size },
@@ -307,7 +314,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         uHalfWidth: { value: 0 },
         uRestHeight: { value: 0 },
         uDepthRatio: { value: ratio },
-        uNoise: { value: noiseTexture },
+        uNoise: { value: null as DataTexture | null },
     })
 
     // Far void and the horizon light
@@ -1214,7 +1221,34 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             texture.needsUpdate = true
             return texture
         }
-        const loading = Promise.all([fromHero("[data-mascot]", mascotArt.small), fromHero("[data-waves-glow]", mascotArt.wavesSmall)])
+        const loadWaves = async (): Promise<Texture> => {
+            if (stillOnly) {
+                // Still mode renders only restPose (uGlow = 0), so the waves-glow texture contributes zero
+                const blank = new DataTexture(new Uint8Array(4), 1, 1, RGBAFormat, UnsignedByteType)
+                blank.minFilter = LinearFilter
+                blank.magFilter = LinearFilter
+                blank.generateMipmaps = false
+                blank.needsUpdate = true
+                return blank
+            }
+            const domWaves = hero.querySelector<HTMLImageElement>("[data-waves-glow]")
+            if (domWaves) return fromHero("[data-waves-glow]", mascotArt.wavesSmall)
+            const preloaded = options.wavesImage ?? preloadedWavesGlow
+            if (preloaded) {
+                try {
+                    await preloaded.decode()
+                    if (preloaded.naturalWidth > 0 && preloaded.naturalHeight > 0) {
+                        const texture = new Texture(preloaded)
+                        texture.needsUpdate = true
+                        return texture
+                    }
+                } catch {
+                    // Fall back to TextureLoader when a preloaded image fails
+                }
+            }
+            return loader.loadAsync(mascotArt.wavesSmall)
+        }
+        const loading = Promise.all([fromHero("[data-mascot]", mascotArt.small), loadWaves()])
         const heroIcons = new Map<string, HTMLImageElement>()
         for (const img of hero.querySelectorAll<HTMLImageElement>("[data-sky-icon]")) {
             const slug = img.dataset.skyIcon
@@ -1274,6 +1308,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             throw new Error("released")
         }
         for (const texture of textures) {
+            if (texture instanceof DataTexture) continue
             texture.premultiplyAlpha = true
             texture.minFilter = LinearMipmapLinearFilter
             texture.magFilter = LinearFilter
@@ -1281,6 +1316,16 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         }
         twinMaterial.uniforms.uMap!.value = map
         twinMaterial.uniforms.uWaves!.value = waves
+        // Bake tileable fBm noise lazily inside load() once fetches and parallel shader compilation are underway
+        noiseTexture = new DataTexture(getNoiseData(), noiseSize, noiseSize, RGBAFormat, UnsignedByteType)
+        noiseTexture.wrapS = RepeatWrapping
+        noiseTexture.wrapT = RepeatWrapping
+        noiseTexture.minFilter = LinearFilter
+        noiseTexture.magFilter = LinearFilter
+        noiseTexture.generateMipmaps = false
+        noiseTexture.needsUpdate = true
+        sky.material.uniforms.uNoise!.value = noiseTexture
+        veil.material.uniforms.uNoise!.value = noiseTexture
         const companionTextures = await companionsLoading.catch(() => [])
         if (released) throw new Error("released")
         await compiled
@@ -1326,7 +1371,8 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         }
         for (const texture of textures) texture.dispose()
         textures = []
-        noiseTexture.dispose()
+        noiseTexture?.dispose()
+        noiseTexture = null
         faceTexture?.dispose()
         faceTexture = null
         faceCanvas = null

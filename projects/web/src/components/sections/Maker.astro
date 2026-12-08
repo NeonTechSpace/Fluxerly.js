@@ -109,235 +109,280 @@ const summary = summaryOf(history, view.total, view.word)
 </section>
 
 <script>
-    import { chartView, downloadHistory, formatCount, type ChartView, type DownloadHistory, type Reading } from "../../lib/downloads"
-    import { isNpmHistory, packageName } from "../../lib/npm-history"
+    import type { ChartView, DownloadHistory, Reading } from "../../lib/downloads"
 
-    const summaryOf = (series: DownloadHistory, view: ChartView) => {
-        const first = series.points[0]
-        const last = series.points.at(-1)
-        if (!first || !last) return `${view.total} npm ${view.word} of ${packageName}`
-        const peak = series.points.reduce((best, point) => (point.count > best.count ? point : best), first)
-        const prep = series.unit === "week" ? "in" : "on"
-        return `${view.total} npm ${view.word} of ${packageName} from ${first.label} to ${last.label}, peaking at ${formatCount(peak.count)} ${prep} ${peak.label}`
+    const mountDownloads = async (figures: HTMLElement[]) => {
+        const [{ chartView, downloadHistory, formatCount }, { isNpmHistory, packageName }] = await Promise.all([
+            import("../../lib/downloads"),
+            import("../../lib/npm-history"),
+        ])
+
+        const summaryOf = (series: DownloadHistory, view: ChartView) => {
+            const first = series.points[0]
+            const last = series.points.at(-1)
+            if (!first || !last) return `${view.total} npm ${view.word} of ${packageName}`
+            const peak = series.points.reduce((best, point) => (point.count > best.count ? point : best), first)
+            const prep = series.unit === "week" ? "in" : "on"
+            return `${view.total} npm ${view.word} of ${packageName} from ${first.label} to ${last.label}, peaking at ${formatCount(peak.count)} ${prep} ${peak.label}`
+        }
+
+        for (const figure of figures) {
+            const plot = figure.querySelector<HTMLElement>("[data-plot]")
+            const cross = figure.querySelector<HTMLElement>("[data-cross]")
+            const marker = figure.querySelector<HTMLElement>("[data-marker]")
+            const readout = figure.querySelector<HTMLElement>("[data-readout]")
+            const parts = {
+                label: figure.querySelector<HTMLElement>("[data-readout-label]"),
+                count: figure.querySelector<HTMLElement>("[data-readout-count]"),
+                total: figure.querySelector<HTMLElement>("[data-readout-total]"),
+            }
+            let readings: Reading[] = JSON.parse(figure.dataset.points ?? "[]")
+            if (!plot || !cross || !marker || !readout || readings.length === 0) continue
+            let shown = -1
+
+            // The line as the readings draw it, from the first day's zero to the newest total
+            let line: { x: number; y: number }[] = []
+            const setReadings = (next: Reading[]) => {
+                readings = next
+                line = [{ x: 0, y: 100 }, ...next]
+            }
+            setReadings(readings)
+
+            // Where the line is at a point across the plot, in percent from the top. The line only rises, so
+            // over any stretch it runs between its height at the stretch's left end and at its right end
+            const lineAt = (x: number) => {
+                const after = line.findIndex((point) => point.x >= x)
+                if (after <= 0) return after === 0 ? line[0].y : line[line.length - 1].y
+                const before = line[after - 1]
+                const point = line[after]
+                return before.y + ((point.y - before.y) * (x - before.x)) / (point.x - before.x || 1)
+            }
+
+            // The readout goes beside the hairline, in the first corner the line leaves free: the side with more
+            // room first, the top before the bottom
+            const place = (reading: Reading) => {
+                const width = plot.clientWidth
+                const height = plot.clientHeight
+                const boxWidth = readout.offsetWidth
+                const boxHeight = readout.offsetHeight
+                const at = (reading.x / 100) * width
+                const gap = 14
+                const sides = reading.x > 50 ? [at - gap - boxWidth, at + gap] : [at + gap, at - gap - boxWidth]
+                const lefts = sides.filter((left) => left >= 0 && left + boxWidth <= width)
+                if (lefts.length === 0) lefts.push(Math.max(0, Math.min(width - boxWidth, at - boxWidth / 2)))
+                const corners = lefts.flatMap((left) => [0, height - boxHeight].map((top) => ({ left, top })))
+                const free = corners.find(({ left, top }) => {
+                    const high = (lineAt(((left + boxWidth) / width) * 100) / 100) * height
+                    const low = (lineAt((left / width) * 100) / 100) * height
+                    return low < top - 8 || high > top + boxHeight + 8
+                })
+                const { left, top } = free ?? corners[0]
+                readout.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`
+            }
+
+            const onOutsidePointerDown = (event: PointerEvent) => {
+                if (!plot.contains(event.target as Node)) hide()
+            }
+            const onDocumentKeyDown = (event: KeyboardEvent) => {
+                if (event.key === "Escape") hide()
+            }
+
+            // One reading at a time: a hairline at its step, a dot on the line and the numbers beside it
+            const show = (index: number) => {
+                const wasHidden = shown < 0
+                shown = Math.max(0, Math.min(readings.length - 1, index))
+                const reading = readings[shown]!
+                for (const element of [cross, marker]) element.style.left = `${reading.x}%`
+                marker.style.top = `${reading.y}%`
+                parts.label!.textContent = reading.label
+                parts.count!.textContent = reading.count
+                parts.total!.textContent = reading.total
+                plot.toggleAttribute("data-reading", true)
+                place(reading)
+                if (wasHidden) {
+                    document.addEventListener("pointerdown", onOutsidePointerDown)
+                    document.addEventListener("keydown", onDocumentKeyDown)
+                }
+            }
+            const hide = () => {
+                if (shown < 0) return
+                shown = -1
+                plot.toggleAttribute("data-reading", false)
+                document.removeEventListener("pointerdown", onOutsidePointerDown)
+                document.removeEventListener("keydown", onDocumentKeyDown)
+            }
+
+            // The nearest step to the pointer, so the reader aims at a moment and never at the thin line
+            const nearest = (clientX: number) => {
+                const box = plot.getBoundingClientRect()
+                const at = ((clientX - box.left) / box.width) * 100
+                let found = 0
+                for (let index = 1; index < readings.length; index++) {
+                    if (Math.abs(readings[index].x - at) < Math.abs(readings[found].x - at)) found = index
+                }
+                return found
+            }
+            plot.addEventListener("pointermove", (event) => {
+                const index = nearest(event.clientX)
+                if (index !== shown) show(index)
+            })
+            // A tap shows its step and keeps it until the reader taps elsewhere
+            plot.addEventListener("pointerdown", (event) => show(nearest(event.clientX)))
+            plot.addEventListener("pointerleave", () => {
+                if (document.activeElement !== plot) hide()
+            })
+            plot.addEventListener("focus", () => {
+                if (shown < 0) show(readings.length - 1)
+            })
+            plot.addEventListener("blur", hide)
+            plot.addEventListener("keydown", (event) => {
+                const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key]
+                if (step) show(shown + step)
+                else if (event.key === "Home") show(0)
+                else if (event.key === "End") show(readings.length - 1)
+                else return
+                event.preventDefault()
+            })
+
+            // The line draws itself once, the first time the visitor sees it. Still and reduced motion show it whole
+            const seen = new IntersectionObserver(
+                (entries) => {
+                    if (!entries.some((entry) => entry.isIntersecting)) return
+                    figure.classList.add("is-drawn")
+                    seen.disconnect()
+                },
+                { threshold: 0.4 },
+            )
+            seen.observe(plot)
+
+            // A newer history replaces what the build drew, in place. Every part is set from the same view the
+            // build used. The chart keeps its box, so nothing around it moves. A line that has not drawn itself
+            // yet draws the new path, and one that has drawn is simply the new shape
+            const redraw = (series: DownloadHistory, view: ChartView) => {
+                const grid = figure.querySelector("[data-grid]")!
+                const base = grid.querySelector(".base")!
+                for (const old of grid.querySelectorAll("line:not(.base)")) old.remove()
+                for (const at of view.gridlines) {
+                    const gridline = document.createElementNS("http://www.w3.org/2000/svg", "line")
+                    for (const [name, value] of [
+                        ["x1", "0"],
+                        ["x2", "1000"],
+                        ["y1", String(at)],
+                        ["y2", String(at)],
+                    ])
+                        gridline.setAttribute(name, value)
+                    base.before(gridline)
+                }
+
+                // The value marks sit under the line in the stack, as the build puts them
+                const growth = figure.querySelector("[data-growth]")!
+                for (const old of plot.querySelectorAll("[data-tick]")) old.remove()
+                for (const tick of view.ticks) {
+                    const mark = document.createElement("span")
+                    mark.className = "tick"
+                    mark.style.top = tick.top
+                    mark.setAttribute("aria-hidden", "true")
+                    mark.toggleAttribute("data-tick", true)
+                    mark.textContent = tick.label
+                    growth.before(mark)
+                }
+
+                figure.querySelector("[data-area]")!.setAttribute("d", view.area)
+                figure.querySelector("[data-line]")!.setAttribute("d", view.line)
+                const bead = figure.querySelector<HTMLElement>("[data-bead]")!
+                bead.style.left = view.bead.left
+                bead.style.top = view.bead.top
+
+                figure.querySelector("[data-months]")!.replaceChildren(
+                    ...view.months.map((month) => {
+                        const mark = document.createElement("span")
+                        mark.style.left = month.left
+                        mark.textContent = month.label
+                        return mark
+                    }),
+                )
+
+                figure.querySelector("[data-total]")!.textContent = view.total
+                figure.querySelector("[data-total-word]")!.textContent = view.word
+                for (const name of figure.querySelectorAll("[data-unit]")) name.textContent = view.unit
+                plot.setAttribute("aria-label", view.plotLabel)
+                const summaryEl = figure.querySelector("[data-summary]")
+                if (summaryEl) summaryEl.textContent = summaryOf(series, view)
+
+                setReadings(view.readings)
+                // A reading that is open follows its step into the new numbers
+                if (shown >= 0) show(shown)
+            }
+
+            // Once the section is within about a screen of the viewport, the page asks the edge for the newest
+            // history, once. Under astro dev and a plain static serve the same address answers with the build's
+            // own snapshot (src/pages/api/npm-downloads.ts), so nothing changes there
+            const update = async () => {
+                try {
+                    const response = await fetch("/api/npm-downloads", { headers: { accept: "application/json" } })
+                    if (!response.ok) {
+                        console.warn("The npm download history answered", response.status)
+                        return
+                    }
+                    const history: unknown = await response.json()
+                    if (!isNpmHistory(history)) return
+                    const series = downloadHistory(history.days)
+                    const view = chartView(series)
+                    if (JSON.stringify(view.readings) !== figure.dataset.points) redraw(series, view)
+                } catch (error) {
+                    // Offline, or no endpoint here: the chart the build drew is still true as of its snapshot
+                    console.warn("The npm download history did not load", error)
+                }
+            }
+            void update()
+        }
     }
 
-    for (const figure of document.querySelectorAll<HTMLElement>("[data-downloads]")) {
-        const plot = figure.querySelector<HTMLElement>("[data-plot]")
-        const cross = figure.querySelector<HTMLElement>("[data-cross]")
-        const marker = figure.querySelector<HTMLElement>("[data-marker]")
-        const readout = figure.querySelector<HTMLElement>("[data-readout]")
-        const parts = {
-            label: figure.querySelector<HTMLElement>("[data-readout-label]"),
-            count: figure.querySelector<HTMLElement>("[data-readout-count]"),
-            total: figure.querySelector<HTMLElement>("[data-readout-total]"),
+    // Defer #why script setup and badge glow art until the visitor scrolls near the section or the main thread goes idle
+    const initMaker = () => {
+        const section = document.querySelector<HTMLElement>("#why")
+        if (!section) return
+        const badge = section.querySelector<HTMLElement>(".badge")
+        const figures = [...section.querySelectorAll<HTMLElement>("[data-downloads]")]
+        let mounted = false
+        const activate = () => {
+            if (mounted) return
+            mounted = true
+            badge?.setAttribute("data-glow", "")
+            if (figures.length > 0) void mountDownloads(figures)
         }
-        let readings: Reading[] = JSON.parse(figure.dataset.points ?? "[]")
-        if (!plot || !cross || !marker || !readout || readings.length === 0) continue
-        let shown = -1
-
-        // The line as the readings draw it, from the first day's zero to the newest total
-        let line: { x: number; y: number }[] = []
-        const setReadings = (next: Reading[]) => {
-            readings = next
-            line = [{ x: 0, y: 100 }, ...next]
-        }
-        setReadings(readings)
-
-        // Where the line is at a point across the plot, in percent from the top. The line only rises, so
-        // over any stretch it runs between its height at the stretch's left end and at its right end
-        const lineAt = (x: number) => {
-            const after = line.findIndex((point) => point.x >= x)
-            if (after <= 0) return after === 0 ? line[0].y : line[line.length - 1].y
-            const before = line[after - 1]
-            const point = line[after]
-            return before.y + ((point.y - before.y) * (x - before.x)) / (point.x - before.x || 1)
-        }
-
-        // The readout goes beside the hairline, in the first corner the line leaves free: the side with more
-        // room first, the top before the bottom
-        const place = (reading: Reading) => {
-            const width = plot.clientWidth
-            const height = plot.clientHeight
-            const boxWidth = readout.offsetWidth
-            const boxHeight = readout.offsetHeight
-            const at = (reading.x / 100) * width
-            const gap = 14
-            const sides = reading.x > 50 ? [at - gap - boxWidth, at + gap] : [at + gap, at - gap - boxWidth]
-            const lefts = sides.filter((left) => left >= 0 && left + boxWidth <= width)
-            if (lefts.length === 0) lefts.push(Math.max(0, Math.min(width - boxWidth, at - boxWidth / 2)))
-            const corners = lefts.flatMap((left) => [0, height - boxHeight].map((top) => ({ left, top })))
-            const free = corners.find(({ left, top }) => {
-                const high = (lineAt(((left + boxWidth) / width) * 100) / 100) * height
-                const low = (lineAt((left / width) * 100) / 100) * height
-                return low < top - 8 || high > top + boxHeight + 8
-            })
-            const { left, top } = free ?? corners[0]
-            readout.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`
-        }
-
-        const onOutsidePointerDown = (event: PointerEvent) => {
-            if (!plot.contains(event.target as Node)) hide()
-        }
-        const onDocumentKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") hide()
-        }
-
-        // One reading at a time: a hairline at its step, a dot on the line and the numbers beside it
-        const show = (index: number) => {
-            const wasHidden = shown < 0
-            shown = Math.max(0, Math.min(readings.length - 1, index))
-            const reading = readings[shown]!
-            for (const element of [cross, marker]) element.style.left = `${reading.x}%`
-            marker.style.top = `${reading.y}%`
-            parts.label!.textContent = reading.label
-            parts.count!.textContent = reading.count
-            parts.total!.textContent = reading.total
-            plot.toggleAttribute("data-reading", true)
-            place(reading)
-            if (wasHidden) {
-                document.addEventListener("pointerdown", onOutsidePointerDown)
-                document.addEventListener("keydown", onDocumentKeyDown)
-            }
-        }
-        const hide = () => {
-            if (shown < 0) return
-            shown = -1
-            plot.toggleAttribute("data-reading", false)
-            document.removeEventListener("pointerdown", onOutsidePointerDown)
-            document.removeEventListener("keydown", onDocumentKeyDown)
-        }
-
-        // The nearest step to the pointer, so the reader aims at a moment and never at the thin line
-        const nearest = (clientX: number) => {
-            const box = plot.getBoundingClientRect()
-            const at = ((clientX - box.left) / box.width) * 100
-            let found = 0
-            for (let index = 1; index < readings.length; index++) {
-                if (Math.abs(readings[index].x - at) < Math.abs(readings[found].x - at)) found = index
-            }
-            return found
-        }
-        plot.addEventListener("pointermove", (event) => {
-            const index = nearest(event.clientX)
-            if (index !== shown) show(index)
-        })
-        // A tap shows its step and keeps it until the reader taps elsewhere
-        plot.addEventListener("pointerdown", (event) => show(nearest(event.clientX)))
-        plot.addEventListener("pointerleave", () => {
-            if (document.activeElement !== plot) hide()
-        })
-        plot.addEventListener("focus", () => {
-            if (shown < 0) show(readings.length - 1)
-        })
-        plot.addEventListener("blur", hide)
-        plot.addEventListener("keydown", (event) => {
-            const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key]
-            if (step) show(shown + step)
-            else if (event.key === "Home") show(0)
-            else if (event.key === "End") show(readings.length - 1)
-            else return
-            event.preventDefault()
-        })
-
-        // The line draws itself once, the first time the visitor sees it. Still and reduced motion show it whole
-        const seen = new IntersectionObserver(
-            (entries) => {
-                if (!entries.some((entry) => entry.isIntersecting)) return
-                figure.classList.add("is-drawn")
-                seen.disconnect()
-            },
-            { threshold: 0.4 },
-        )
-        seen.observe(plot)
-
-        // A newer history replaces what the build drew, in place. Every part is set from the same view the
-        // build used. The chart keeps its box, so nothing around it moves. A line that has not drawn itself
-        // yet draws the new path, and one that has drawn is simply the new shape
-        const redraw = (series: DownloadHistory, view: ChartView) => {
-            const grid = figure.querySelector("[data-grid]")!
-            const base = grid.querySelector(".base")!
-            for (const old of grid.querySelectorAll("line:not(.base)")) old.remove()
-            for (const at of view.gridlines) {
-                const gridline = document.createElementNS("http://www.w3.org/2000/svg", "line")
-                for (const [name, value] of [
-                    ["x1", "0"],
-                    ["x2", "1000"],
-                    ["y1", String(at)],
-                    ["y2", String(at)],
-                ])
-                    gridline.setAttribute(name, value)
-                base.before(gridline)
-            }
-
-            // The value marks sit under the line in the stack, as the build puts them
-            const growth = figure.querySelector("[data-growth]")!
-            for (const old of plot.querySelectorAll("[data-tick]")) old.remove()
-            for (const tick of view.ticks) {
-                const mark = document.createElement("span")
-                mark.className = "tick"
-                mark.style.top = tick.top
-                mark.setAttribute("aria-hidden", "true")
-                mark.toggleAttribute("data-tick", true)
-                mark.textContent = tick.label
-                growth.before(mark)
-            }
-
-            figure.querySelector("[data-area]")!.setAttribute("d", view.area)
-            figure.querySelector("[data-line]")!.setAttribute("d", view.line)
-            const bead = figure.querySelector<HTMLElement>("[data-bead]")!
-            bead.style.left = view.bead.left
-            bead.style.top = view.bead.top
-
-            figure.querySelector("[data-months]")!.replaceChildren(
-                ...view.months.map((month) => {
-                    const mark = document.createElement("span")
-                    mark.style.left = month.left
-                    mark.textContent = month.label
-                    return mark
-                }),
-            )
-
-            figure.querySelector("[data-total]")!.textContent = view.total
-            figure.querySelector("[data-total-word]")!.textContent = view.word
-            for (const name of figure.querySelectorAll("[data-unit]")) name.textContent = view.unit
-            plot.setAttribute("aria-label", view.plotLabel)
-            const summaryEl = figure.querySelector("[data-summary]")
-            if (summaryEl) summaryEl.textContent = summaryOf(series, view)
-
-            setReadings(view.readings)
-            // A reading that is open follows its step into the new numbers
-            if (shown >= 0) show(shown)
-        }
-
-        // Once the section is within about a screen of the viewport, the page asks the edge for the newest
-        // history, once. Under astro dev and a plain static serve the same address answers with the build's
-        // own snapshot (src/pages/api/npm-downloads.ts), so nothing changes there
-        const update = async () => {
-            try {
-                const response = await fetch("/api/npm-downloads", { headers: { accept: "application/json" } })
-                if (!response.ok) {
-                    console.warn("The npm download history answered", response.status)
-                    return
-                }
-                const history: unknown = await response.json()
-                if (!isNpmHistory(history)) return
-                const series = downloadHistory(history.days)
-                const view = chartView(series)
-                if (JSON.stringify(view.readings) !== figure.dataset.points) redraw(series, view)
-            } catch (error) {
-                // Offline, or no endpoint here: the chart the build drew is still true as of its snapshot
-                console.warn("The npm download history did not load", error)
-            }
+        if (typeof IntersectionObserver === "undefined") {
+            activate()
+            return
         }
         const near = new IntersectionObserver(
             (entries) => {
                 if (!entries.some((entry) => entry.isIntersecting)) return
                 near.disconnect()
-                void update()
+                activate()
             },
             { rootMargin: "100% 0px" },
         )
-        near.observe(figure)
+        near.observe(section)
+    }
+
+    let armed = false
+    let idleId = 0
+    let timerId = 0
+    const armMaker = () => {
+        if (armed) return
+        armed = true
+        if (idleId && window.cancelIdleCallback) window.cancelIdleCallback(idleId)
+        if (timerId) window.clearTimeout(timerId)
+        window.removeEventListener("scroll", armMaker)
+        initMaker()
+    }
+    if (location.hash === "#why" || window.scrollY > 0) {
+        armMaker()
+    } else {
+        window.addEventListener("scroll", armMaker, { once: true, passive: true })
+        if (window.requestIdleCallback) idleId = window.requestIdleCallback(armMaker, { timeout: 2500 })
+        else timerId = window.setTimeout(armMaker, 1500)
     }
 </script>
 
@@ -397,6 +442,11 @@ const summary = summaryOf(history, view.total, view.word)
         content: "";
         position: absolute;
         inset: -32px;
+        background: radial-gradient(circle, rgb(236 196 110 / 0.22) 0%, rgb(236 196 110 / 0.08) 42%, transparent 72%);
+    }
+
+    /* Load the baked star-shaped glow only once #why nears the viewport so initial homepage load skips it */
+    .badge[data-glow]::before {
         background: url("/art/badge-glow.webp") center / 100% 100% no-repeat;
     }
 

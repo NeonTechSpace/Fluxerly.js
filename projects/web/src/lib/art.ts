@@ -43,10 +43,9 @@ export const faceArt = {
 } as const
 export type FacePartName = keyof typeof faceArt.parts
 
-// The conductor comes at three widths, so the browser can take the one nearest the size the hero draws it:
-// about 390 device pixels at 1920x1080, 730 at 2560x1329 at scale 1.5 and 780 at 3840x2160 with the page
-// zoom. scripts/prepare-art.mjs writes them
-export const mascotWidths = [584, 876, 1168] as const
+// The conductor comes at five widths so phones, laptops, 1.5x desktops and 4K displays each pick the rung nearest
+// their rendered device pixels without overshooting into a much larger file. scripts/prepare-art.mjs writes them
+export const mascotWidths = [440, 584, 680, 876, 1168] as const
 const mascotFile = (width: number) => `/art/mascot-${width}.webp`
 export const mascotSrcset = mascotWidths.map((width) => `${mascotFile(width)} ${width}w`).join(", ")
 // The width of the conductor's file at this address, or undefined for another picture
@@ -57,21 +56,34 @@ export const bowUnderFile = (width: number) => `/art/bow-under-${width}.webp`
 export const bowSrcset = mascotWidths.map((width) => `${bowFile(width)} ${width}w`).join(", ")
 
 // The conductor's box as Hero.astro lays it out, so the browser picks the picture nearest the size it draws
-// instead of the largest: the room between the eye line, at 38% of the height, and the 84px the hat keeps clear of
-// the header, divided by the eye line's share of the box's height: 45.7% of the height less 101px. A hero up to 860px
-// tall has its eye line at 33%: 39.7% less 101px. Never wider than four of the twelve columns. On a phone 52% of the
-// width up to 280px. The page zoom of wide screens is folded into the pixels, and into the heights that count as
-// short. The same list goes on the preload in Site.astro
+// instead of the largest: the room between the eye line (42% up to 700px tall, 33% up to 860px, 38% between 861 and
+// 939px, and 41.5% from 940px tall) and the 84px header clearance, divided by eyeLine * artRatio (0.831), never wider
+// than four of the twelve columns. Page zoom on wide screens is folded into both the pixel offsets and height breaks.
+// Stacked portrait and sideways-phone rules come first so upright screens never fall into the desktop branches.
+// The same list goes on the preload in Site.astro
 export const mascotSizes = [
+    "(max-height: 480px) min(34vw, calc(69.7vh - 56px))",
+    "(max-width: 340px) and (max-height: 600px) min(40vw, 16vh)",
+    "(max-width: 359px) and (max-height: 700px) min(46vw, 19vh)",
+    "(max-width: 899px) and (max-height: 700px) min(52vw, 22vh)",
+    "(max-aspect-ratio: 4/5) min(52vw, 27vh)",
+    "(min-width: 3200px) and (max-height: 1050px) min(calc(33.3vw - 72px), calc(50.5vh - 152px))",
     "(min-width: 3200px) and (max-height: 1290px) min(calc(33.3vw - 72px), calc(39.7vh - 152px))",
+    "(min-width: 3200px) and (min-height: 1410px) min(calc(33.3vw - 72px), calc(49.9vh - 152px))",
     "(min-width: 3200px) min(calc(33.3vw - 72px), calc(45.7vh - 152px))",
+    "(min-width: 2400px) and (max-height: 805px) min(calc(33.3vw - 55px), calc(50.5vh - 116px))",
     "(min-width: 2400px) and (max-height: 989px) min(calc(33.3vw - 55px), calc(39.7vh - 116px))",
+    "(min-width: 2400px) and (min-height: 1081px) min(calc(33.3vw - 55px), calc(49.9vh - 116px))",
     "(min-width: 2400px) min(calc(33.3vw - 55px), calc(45.7vh - 116px))",
+    "(min-width: 1920px) and (max-height: 700px) min(calc(33.3vw - 48px), calc(50.5vh - 101px))",
     "(min-width: 1920px) and (max-height: 860px) min(calc(33.3vw - 48px), calc(39.7vh - 101px))",
+    "(min-width: 1920px) and (min-height: 940px) min(calc(33.3vw - 48px), calc(49.9vh - 101px))",
     "(min-width: 1920px) min(calc(33.3vw - 48px), calc(45.7vh - 101px))",
+    "(min-width: 900px) and (max-height: 700px) min(30.8vw, calc(50.5vh - 101px))",
     "(min-width: 900px) and (max-height: 860px) min(30.8vw, calc(39.7vh - 101px))",
+    "(min-width: 900px) and (min-height: 940px) min(30.8vw, calc(49.9vh - 101px))",
     "(min-width: 900px) min(30.8vw, calc(45.7vh - 101px))",
-    "min(52vw, 280px)",
+    "min(52vw, 27vh)",
 ].join(", ")
 
 // The icons the site places, by name. scripts/prepare-art.mjs cuts each at these widths, 160 for small places such

@@ -10,7 +10,7 @@ import type { FaceMood } from "./face-life"
 import { setHeroFaceMoving } from "./face-turn"
 import { stackedQuery, underwaterFrame, UW_K_ARCH, UW_PITCH_TILT, type UnderwaterFrame } from "./layout"
 import { lastArrival, quietAt } from "./rhythm"
-import { createWorld, restPose, type Pose } from "./world"
+import { createWorld, preloadWavesGlow, restPose, type Pose } from "./world"
 import { currentFrameKey, hideFrame, showFrame, stillFrame } from "./still-frame"
 
 export interface HeroScene {
@@ -108,7 +108,7 @@ const smooth = (from: number, to: number, x: number) => {
 // Only the newest scene may move the DOM conductor, an older one may still be fading out
 let conductorOwner: object | null = null
 
-export function createHeroScene(hero: HTMLElement): HeroScene | null {
+export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement | null): HeroScene | null {
     const stagePin = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
     const drownedProbe = hero.querySelector<HTMLElement>("[data-drowned-band]")
     const slot = hero.querySelector<HTMLElement>("[data-scene-slot]")
@@ -125,7 +125,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     if (!slot || !conductor) return null
 
     const supportsScrollTimeline = typeof CSS !== "undefined" && CSS.supports("animation-timeline", "scroll()")
-    const world = createWorld(hero)
+    const world = createWorld(hero, { wavesImage: wavesImage ?? preloadWavesGlow() })
     if (!world) return null
     const canvas = world.canvas
     slot.append(canvas)
@@ -184,6 +184,8 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     let softwareTimer = 0
     let warmIdleId = 0
     let warmTimeoutId = 0
+    let partsIdleId = 0
+    let partsTimeoutId = 0
     let resizeRaf = 0
     const softwareFrameInterval = 80
     let needsRelayout = false
@@ -472,6 +474,15 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         if (warmTimeoutId) {
             window.clearTimeout(warmTimeoutId)
             warmTimeoutId = 0
+        }
+    }
+
+    const cancelDeferredParts = () => {
+        if (partsIdleId && window.cancelIdleCallback) window.cancelIdleCallback(partsIdleId)
+        partsIdleId = 0
+        if (partsTimeoutId) {
+            window.clearTimeout(partsTimeoutId)
+            partsTimeoutId = 0
         }
     }
 
@@ -1207,6 +1218,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
         stop()
         clearSoftwareTimer()
         cancelDeferredWarm()
+        cancelDeferredParts()
         if (rafId) {
             cancelAnimationFrame(rafId)
             rafId = 0
@@ -1268,17 +1280,45 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
     }
     canvas.addEventListener("webglcontextlost", onContextLost)
 
-    // Lazy-load and download face, cap and bow modules + textures in parallel with the sky while gating
-    // GPU compile, upload and DOM mount until after the sky renders its first live frame
     let faceStarted = false
-    const startFace = () => {
-        if (faceStarted || !faceSlot || released) return
+    let partsStarted = false
+
+    const startParts = () => {
+        if (partsStarted || disposed || released || conductorOwner !== owner) return
+        partsStarted = true
+        cancelDeferredParts()
+        world.loadParts().catch((reason) => {
+            if (!disposed && !released) console.warn("The sky's icons stay whole:", reason)
+        })
+    }
+
+    const scheduleParts = () => {
+        if (partsStarted || disposed || released || conductorOwner !== owner) return
+        cancelDeferredParts()
+        if (window.requestIdleCallback) partsIdleId = window.requestIdleCallback(startParts, { timeout: 600 })
+        else partsTimeoutId = window.setTimeout(startParts, 100)
+    }
+
+    type FaceModules = [typeof import("./face"), typeof import("./face-life"), typeof import("./cap"), typeof import("./bow")]
+
+    // Stage 2: download face, cap and bow after world.load() finishes uncontested, mount the living face
+    // immediately once its textures upload, and let cap and bow attach independently without blocking it
+    const startFace = (prefetched?: Promise<FaceModules> | null) => {
+        if (faceStarted || released) return
         faceStarted = true
-        void Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
+        if (!faceSlot) {
+            scheduleParts()
+            return
+        }
+        const modules = prefetched ?? Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
+        void modules
             .then(([{ createFace }, { createFaceLife }, { createCap }, { createBow }]) => {
                 if (disposed || released || conductorOwner !== owner) return
-                const made = createFace(faceSlot)
-                if (!made) return
+                const made = createFace(faceSlot, world.software)
+                if (!made) {
+                    scheduleParts()
+                    return
+                }
                 const madeLife = createFaceLife(seededRandom(4817), quietAt)
                 const madeCap = createCap(conductor)
                 const mascot = conductor.querySelector<HTMLImageElement>("[data-mascot]")
@@ -1286,57 +1326,89 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
                 pendingFace = made
                 pendingCap = madeCap
                 pendingBow = madeBow
-                const partHere = (madePart: Cap | Bow | null, name: string) =>
-                    madePart
-                        ? madePart.load(skyReady).then(
-                              () => true,
-                              (reason) => {
-                                  if (!disposed && !released) console.warn(`The conductor's ${name} stays as painted:`, reason)
-                                  madePart.release()
-                                  return false
-                              },
-                          )
-                        : false
-                return Promise.all([made.load(skyReady), partHere(madeCap, "cap"), partHere(madeBow, "bow tie")])
-                    .then(([, withCap, withBow]) => {
-                        if (disposed || released || conductorOwner !== owner) {
-                            made.release()
+                let faceFailed = false
+
+                void madeCap.load(skyReady).then(
+                    () => {
+                        if (disposed || released || conductorOwner !== owner || faceFailed) {
+                            if (pendingCap === madeCap) pendingCap = null
                             madeCap.release()
-                            madeBow?.release()
+                            return
+                        }
+                        if (pendingCap === madeCap) pendingCap = null
+                        cap = madeCap
+                        if (faceFrame) madeCap.render(faceFrame.state.cap)
+                    },
+                    (reason) => {
+                        if (!disposed && !released && !faceFailed) console.warn("The conductor's cap stays as painted:", reason)
+                        if (pendingCap === madeCap) pendingCap = null
+                        madeCap.release()
+                    },
+                )
+
+                if (madeBow) {
+                    void madeBow.load(skyReady).then(
+                        () => {
+                            if (disposed || released || conductorOwner !== owner || faceFailed) {
+                                if (pendingBow === madeBow) pendingBow = null
+                                madeBow.release()
+                                return
+                            }
+                            if (pendingBow === madeBow) pendingBow = null
+                            bow = madeBow
+                            if (faceFrame) madeBow.render(faceFrame.state.bow)
+                        },
+                        (reason) => {
+                            if (!disposed && !released && !faceFailed) console.warn("The conductor's bow tie stays as painted:", reason)
+                            if (pendingBow === madeBow) pendingBow = null
+                            madeBow.release()
+                        },
+                    )
+                }
+
+                return made.load(skyReady).then(
+                    () => {
+                        if (disposed || released || conductorOwner !== owner) {
+                            if (pendingFace === made) pendingFace = null
+                            made.release()
                             return
                         }
                         pendingFace = null
-                        pendingCap = null
-                        pendingBow = null
                         faceSlot.append(made.canvas)
                         life = madeLife
                         faceFrame = { time: 0, wake: 0, state: madeLife.update(faceMood), glow: 0, charge: 0, chargeLevel: 0, viewX: 0, viewY: 0 }
                         face = made
                         world.setFace(made.canvas)
                         syncFaceMoving(!(!disposed && !world.layout?.stacked && pose.dive >= 0.195 && pose.horizonScreenY < -8))
-                        if (withCap) cap = madeCap
-                        if (withBow) bow = madeBow
                         faceFrom = sceneTime
                         // Its first frame at rest, then it fades in over the painted glass, whose sharpness differs a little
                         if (inView && !document.hidden) tick(nowSeconds())
-                        requestAnimationFrame(() => (made.canvas.dataset.on = ""))
-                    })
-                    .catch((reason) => {
+                        requestAnimationFrame(() => {
+                            if (!disposed && !released && face === made) made.canvas.dataset.on = ""
+                        })
+                        // Stage 3: load multi-part companion sprites only after the living face has mounted
+                        scheduleParts()
+                    },
+                    (reason) => {
+                        faceFailed = true
                         if (!disposed && !released) console.warn("The conductor's face stays as painted:", reason)
                         if (pendingFace === made) pendingFace = null
                         if (pendingCap === madeCap) pendingCap = null
                         if (pendingBow === madeBow) pendingBow = null
+                        if (cap === madeCap) cap = null
+                        if (bow === madeBow) bow = null
                         made.release()
                         madeCap.release()
                         madeBow?.release()
-                    })
+                        scheduleParts()
+                    },
+                )
             })
             .catch((reason) => {
                 if (!disposed && !released) console.warn("The conductor's face stays as painted:", reason)
+                scheduleParts()
             })
     }
-
-    if (!world.software) startFace()
 
     world
         .load()
@@ -1350,19 +1422,22 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             measurePage()
             setImmersive(true)
             world.setInView(inView)
-            world.loadParts().catch((reason) => {
-                if (!disposed && !released) console.warn("The sky's icons stay whole:", reason)
-            })
             tick(nowSeconds())
             start()
             hero.dataset.scene = "live"
             window.dispatchEvent(new Event("fluxerly:hero-ready"))
             scheduleWarmUnderwater()
+            let faceModules: Promise<FaceModules> | null = null
+            if (!world.software && faceSlot) {
+                faceModules = Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
+                void faceModules.catch(() => {})
+            }
             // Let the first live sky frame paint before compiling face shaders and mounting live face layers
             requestAnimationFrame(() => {
                 if (!disposed && !released && conductorOwner === owner) {
                     signalSkyReady()
-                    if (world.software) window.setTimeout(startFace, 0)
+                    if (world.software) window.setTimeout(() => startFace(), 0)
+                    else startFace(faceModules)
                 }
             })
             // Once the live sky covers the Still frame, the frame stops costing a layer. Leaving repaints it
@@ -1384,6 +1459,7 @@ export function createHeroScene(hero: HTMLElement): HeroScene | null {
             disposed = true
             signalSkyReady()
             cancelDeferredWarm()
+            cancelDeferredParts()
             world.cancelWarm()
             if (pendingFace && pendingFace !== face) {
                 pendingFace.release()

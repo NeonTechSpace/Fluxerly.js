@@ -185,7 +185,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 }
                 return []
             }
-            const reuseDomImage = async (slug: string, targetWidth: 320 | 640): Promise<Texture | null> => {
+            const reuseDomImage = async (slug: string, needed: number): Promise<Texture | null> => {
                 const img = heroIcons?.get(slug)
                 if (!img || img.hidden) return null
                 try {
@@ -194,8 +194,9 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                     return null
                 }
                 if (img.naturalWidth < 1 || img.naturalHeight < 1) return null
-                // Trimmed art is narrower than its 320/640 box, so check the loaded variant by filename
-                if (targetWidth === 640 && !img.currentSrc.endsWith("-640.webp")) return null
+                // Trimmed art is narrower than its 320/640 box, so check the loaded variant by filename.
+                // Keep a decoded 320w DOM image when it covers the rendered height cleanly instead of re-fetching 640w
+                if (needed > smallArt * 1.15 && !img.currentSrc.endsWith("-640.webp")) return null
                 const held = document.createElement("canvas")
                 held.width = img.naturalWidth
                 held.height = img.naturalHeight
@@ -206,9 +207,9 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             }
             return Promise.all(
                 items.map(async (item) => {
-                    const needed = item.spec.size * stageHeight * pixelRatio * 1.15
+                    const needed = item.spec.size * stageHeight * pixelRatio
                     const targetWidth = needed > smallArt ? 640 : 320
-                    const texture = (await reuseDomImage(item.spec.slug, targetWidth)) ?? (await loader.loadAsync(iconSrc(item.spec.slug, targetWidth)))
+                    const texture = (await reuseDomImage(item.spec.slug, needed)) ?? (await loader.loadAsync(iconSrc(item.spec.slug, targetWidth)))
                     if (disposed) {
                         texture.dispose()
                         return texture
@@ -225,9 +226,10 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
 
         async loadParts(loader, onAddMesh, onInitTexture) {
             if (disposed || partsRequested) return
-            // On a screen with no room for them now, the icons and their parts come once it has room and is in view
+            // On a screen with no room for them now (or if whole icons are still pending from a stacked load),
+            // load the whole icons and their parts once there is room and the hero is in view
             const query = window.matchMedia(stackedQuery)
-            if (query.matches) {
+            if (waiting || query.matches) {
                 const unstacked = () => {
                     if (disposed || query.matches || !inView) return
                     stopWaiting?.()
@@ -235,15 +237,25 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                     waiting = null
                     // Nothing awaits this late load, so its failure is reported here, as the first load's is by its caller.
                     // A failed icon leaves the icons unplaced, so they can stay hidden, while failed parts leave them whole
-                    void whole?.(onInitTexture).then(
-                        () =>
-                            this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
-                                if (!disposed) console.warn("The sky's icons stay whole:", reason)
-                            }),
-                        (reason: unknown) => {
-                            if (!disposed) console.warn("The sky's icons could not load and can stay hidden:", reason)
-                        },
-                    )
+                    if (whole) {
+                        void whole(onInitTexture).then(
+                            () =>
+                                this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
+                                    if (!disposed) console.warn("The sky's icons stay whole:", reason)
+                                }),
+                            (reason: unknown) => {
+                                if (!disposed) console.warn("The sky's icons could not load and can stay hidden:", reason)
+                            },
+                        )
+                    } else {
+                        void this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
+                            if (!disposed) console.warn("The sky's icons stay whole:", reason)
+                        })
+                    }
+                }
+                if (!query.matches && inView) {
+                    unstacked()
+                    return
                 }
                 stopWaiting?.()
                 query.addEventListener("change", unstacked)

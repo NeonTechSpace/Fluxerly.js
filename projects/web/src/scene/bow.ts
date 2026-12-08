@@ -69,6 +69,7 @@ export function createBow(conductor: HTMLElement, mascot: HTMLImageElement): Bow
         if (!width) throw new Error(`the conductor's picture ${source} is none of its sizes`)
         const file = (address: string) => {
             const image = new Image()
+            image.decoding = "async"
             image.src = address
             return image
         }

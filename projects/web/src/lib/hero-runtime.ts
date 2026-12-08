@@ -2,6 +2,7 @@
 // dynamic imports below. Still loads the frame chunk once to paint its frozen sky and then
 // holds no WebGL.
 
+import { mascotArt } from "./art"
 import { getExperience, subscribeExperience, type Experience } from "./experience"
 import { skyIconsKey, specs } from "../scene/companion-specs"
 import { findHeroParts, measureHero } from "../scene/layout"
@@ -19,15 +20,56 @@ export function startHero(hero: HTMLElement) {
     watchControlReflections(hero)
     const mascotHere = pictureReady(hero)
     void placeSkyIcons(hero, mascotHere)
-    // Defer importing Three.js and mounting WebGL until the mascot has decoded, first paint and load have settled,
-    // and the main thread hits idle so above-the-fold paint and client:idle islands run unblocked. Switching mode or
-    // scrolling wakes the scene immediately
+    let sceneModule: Promise<typeof import("../scene/hero-scene")> | null = null
+    let frameModule: Promise<typeof import("../scene/hero-frame")> | null = null
+    let preloadedWaves: HTMLImageElement | null = null
+    const ensureWaves = () => {
+        if (!preloadedWaves && typeof Image !== "undefined") {
+            const img = new Image()
+            img.decoding = "async"
+            img.src = mascotArt.wavesSmall
+            preloadedWaves = img
+        }
+        return preloadedWaves
+    }
+    const preloadScene = (mode: Experience) => {
+        if (mode === "still") {
+            if (!frameModule) {
+                frameModule = import("../scene/hero-frame").catch((reason) => {
+                    frameModule = null
+                    throw reason
+                })
+            }
+            return frameModule
+        }
+        if (!sceneModule) {
+            sceneModule = import("../scene/hero-scene").catch((reason) => {
+                sceneModule = null
+                throw reason
+            })
+        }
+        ensureWaves()
+        return sceneModule
+    }
+
+    // Start downloading the scene chunk right after first paint so it overlaps mascot decode and sky icons,
+    // then mount once the conductor is decoded and one frame has painted. Switching mode or scrolling wakes immediately
     let booted = false
     const boot = () => {
         if (booted) return
         booted = true
         stopWake()
-        driveScene(hero)
+        driveScene(hero, mascotHere, {
+            getSceneModule: () => sceneModule,
+            setSceneModule: (next) => {
+                sceneModule = next
+            },
+            getFrameModule: () => frameModule,
+            setFrameModule: (next) => {
+                frameModule = next
+            },
+            ensureWaves,
+        })
     }
     const unsubscribeWake = subscribeExperience(boot)
     const onScrollWake = () => {
@@ -38,7 +80,13 @@ export function startHero(hero: HTMLElement) {
         unsubscribeWake()
         window.removeEventListener("scroll", onScrollWake)
     }
-    void Promise.all([mascotHere, pageLoaded()]).then(afterPaint).then(() => whenIdle()).then(boot)
+    void afterPaint().then(() => {
+        if (booted) return
+        const sceneMod = preloadScene(getExperience())
+        void Promise.all([mascotHere, sceneMod.catch(() => {})])
+            .then(nextFrame)
+            .then(boot)
+    })
 }
 
 // The icons in the sky take the places the scene will draw them in, read from the same numbers, so nothing appears or moves when it takes over
@@ -70,9 +118,14 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
     new ResizeObserver(place).observe(parts.stage)
     void document.fonts?.ready.then(place)
     place()
-    // On a first visit, switch visible sky icons from lazy to eager as soon as the conductor's picture settles
+    // On a first visit, clear data-icons-held before flipping visible sky icons from lazy to eager so
+    // no sky icon request precedes the hold release
     if (document.documentElement.dataset.iconsHeld !== undefined) {
-        void mascotHere.then(() => {
+        void mascotHere.then(async () => {
+            if (document.documentElement.dataset.iconsHeld !== undefined) {
+                delete document.documentElement.dataset.iconsHeld
+                await Promise.resolve()
+            }
             for (const icon of icons) if (!icon.hidden) icon.loading = "eager"
         })
     }
@@ -96,29 +149,7 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
 }
 
 const afterPaint = () => new Promise<void>((done) => requestAnimationFrame(() => window.setTimeout(done, 0)))
-
-const pageLoaded = () =>
-    document.readyState === "complete"
-        ? Promise.resolve()
-        : new Promise<void>((done) => window.addEventListener("load", () => done(), { once: true }))
-
-const whenIdle = (timeout = 1200) =>
-    new Promise<void>((done) => {
-        let settled = false
-        const finish = () => {
-            if (settled) return
-            settled = true
-            if (idleId && window.cancelIdleCallback) window.cancelIdleCallback(idleId)
-            window.clearTimeout(timer)
-            done()
-        }
-        const timer = window.setTimeout(finish, timeout)
-        const idleId = window.requestIdleCallback ? window.requestIdleCallback(finish, { timeout }) : 0
-        if (!idleId) {
-            window.clearTimeout(timer)
-            window.setTimeout(finish, 120)
-        }
-    })
+const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 
 function watchControlReflections(hero: HTMLElement) {
     const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero
@@ -145,12 +176,18 @@ function pictureReady(hero: HTMLElement): Promise<void> {
     return Promise.race([mascot.decode().catch(() => {}), new Promise<void>((resolve) => window.setTimeout(resolve, pictureLimit))])
 }
 
-function driveScene(hero: HTMLElement) {
+interface PreloadState {
+    getSceneModule(): Promise<typeof import("../scene/hero-scene")> | null
+    setSceneModule(next: Promise<typeof import("../scene/hero-scene")> | null): void
+    getFrameModule(): Promise<typeof import("../scene/hero-frame")> | null
+    setFrameModule(next: Promise<typeof import("../scene/hero-frame")> | null): void
+    ensureWaves(): HTMLImageElement | null
+}
+
+function driveScene(hero: HTMLElement, mascotHere: Promise<void>, preload: PreloadState) {
     let scene: HeroScene | null = null
     let disposingScene: HeroScene | null = null
     let still: HeroFrame | null = null
-    let sceneModule: Promise<typeof import("../scene/hero-scene")> | null = null
-    let frameModule: Promise<typeof import("../scene/hero-frame")> | null = null
     let deferObserver: IntersectionObserver | null = null
     let request = 0
 
@@ -160,11 +197,16 @@ function driveScene(hero: HTMLElement) {
     }
 
     const mountLiveScene = async (ticket: number) => {
-        await pictureReady(hero)
+        await mascotHere
         if (ticket !== request) return
-        sceneModule ??= import("../scene/hero-scene")
+        let pending = preload.getSceneModule()
+        if (!pending) {
+            pending = import("../scene/hero-scene")
+            preload.setSceneModule(pending)
+        }
+        const waves = preload.ensureWaves()
         try {
-            const module = await sceneModule
+            const module = await pending
             if (ticket !== request) return
             // Keep the captured Still frame visible underneath while replacing the resize observer with the live scene
             still?.dispose()
@@ -172,10 +214,10 @@ function driveScene(hero: HTMLElement) {
             // Immediately finalize any fading previous scene so rapid toggles never overlap two live WebGL canvases
             disposingScene?.dispose(true)
             disposingScene = null
-            scene = module.createHeroScene(hero)
+            scene = module.createHeroScene(hero, waves)
             if (!scene) window.dispatchEvent(new Event("fluxerly:hero-ready"))
         } catch {
-            sceneModule = null
+            preload.setSceneModule(null)
         }
     }
 
@@ -192,16 +234,20 @@ function driveScene(hero: HTMLElement) {
                 scene = null
             }
             if (still) return
-            await pictureReady(hero)
+            await mascotHere
             if (ticket !== request) return
-            frameModule ??= import("../scene/hero-frame")
+            let pending = preload.getFrameModule()
+            if (!pending) {
+                pending = import("../scene/hero-frame")
+                preload.setFrameModule(pending)
+            }
             try {
-                const module = await frameModule
+                const module = await pending
                 if (ticket !== request) return
                 still = module.freezeHeroScene(hero)
             } catch {
                 // Offline or blocked chunk: stay on the CSS sky and allow a later retry
-                frameModule = null
+                preload.setFrameModule(null)
             }
             return
         }

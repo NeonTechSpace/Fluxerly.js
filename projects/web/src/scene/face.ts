@@ -48,7 +48,7 @@ const uniformOf: Record<FacePartName, string> = {
     glass: "uGlass",
 }
 
-export function createFace(slot: HTMLElement): Face | null {
+export function createFace(slot: HTMLElement, software = false): Face | null {
     const canvas = document.createElement("canvas")
     let renderer: WebGLRenderer
     try {
@@ -136,9 +136,11 @@ export function createFace(slot: HTMLElement): Face | null {
             if (renderer.getContext().getExtension("KHR_parallel_shader_compile")) await renderer.compileAsync(scene, camera)
             else renderer.compile(scene, camera)
             if (released) throw new Error("released")
-            // One upload a frame, so the page keeps moving while they land
-            for (const texture of textures) {
-                renderer.initTexture(texture)
+            // Upload 4 textures a frame on hardware GPUs (3 frames for all 12 parts), keeping 1 a frame on software GPUs
+            const uploadsPerFrame = software ? 1 : 4
+            for (let i = 0; i < textures.length; i += uploadsPerFrame) {
+                const end = Math.min(textures.length, i + uploadsPerFrame)
+                for (let j = i; j < end; j++) renderer.initTexture(textures[j]!)
                 await new Promise((done) => requestAnimationFrame(done))
                 if (released) throw new Error("released")
             }
