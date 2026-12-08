@@ -511,7 +511,7 @@ export function routeTemplate(path: string, webhookId?: string): string {
             const previous = parts[index - 1]
             if (part === "" || part.startsWith(":")) return part
             if (/^\d+$/.test(part)) return ":id"
-            if (previous === "invites" || previous === "vanity-url") return ":code"
+            if (previous === "invites" || previous === "vanity-url" || previous === "gifts") return ":code"
             if (previous === "reactions") return ":emoji"
             if (index > 1 && parts[index - 2] === "webhooks" && previous !== undefined && /^\d+$/.test(previous))
                 return ":token"

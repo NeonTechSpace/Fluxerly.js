@@ -35,7 +35,7 @@ Running `pnpm --filter fluxerly-docs generate` invokes [generate.mjs](/projects/
 
 | File | Source |
 | --- | --- |
-| `reference/model.json`, `codes.json`, `links.json` and `permissions.json` | TypeDoc and [extract.mjs](/projects/web/scripts/docs/extract.mjs) read the SDK's emitted declarations, code catalogue and permission bits. A gap in a member's comment or an unexported type fails extraction, so fix those in SDK source. The only exception is private Fluxer schema types inside the generated REST route and gateway payload modules, whose entries link Fluxer's docs instead |
+| `reference/model.json`, `codes.json`, `links.json` and `permissions.json` | TypeDoc and [extract.mjs](/projects/web/scripts/docs/extract.mjs) read the SDK's emitted declarations, code catalogue and permission bits. A gap in a member's comment, an unexported type or a `Permissions` key missing from `permissionGroupMap` fails extraction closed, so fix those in SDK source or `extract.mjs`. The only exception is private Fluxer schema types inside the generated REST route and gateway payload modules, whose entries link Fluxer's docs instead |
 | `reference/endpoints.json` | The [endpoints.mjs](/projects/web/scripts/docs/endpoints.mjs) script matches SDK routes against Fluxer's OpenAPI document at the commit pinned in [manifest.json](/projects/release/upstream/manifest.json) and links each route to `docs.fluxer.com`. The docs sidebar and overview show the pinned Fluxer commit from this map |
 | `examples/` | A copy of `projects/sdk/examples/`, shown by the `{{starter:file}}` and `{{example:folder/file}}` markers in guides |
 | `changelog.md` | A copy of `projects/sdk/CHANGELOG.md`. A nightly's snapshot adds its pending notes at the top |
@@ -137,7 +137,7 @@ pnpm docs:dev
 
 The `docs:dev` script builds the SDK, generates the content and starts Astro. The `docs:dev:skip-build` script reuses the existing SDK build
 
-For non-interactive validation, run `pnpm check`. The aggregate check includes contribution tooling, the SDK, release tooling and the website's lint, build, types, tests and search ranking, each step starting as soon as the steps it reads from pass
+For fast docs iteration from [projects/](/projects/), run `pnpm check:docs-gate` (SDK build, public-client contract, `web generate`, Markdown link checks, agent-docs sync and em-dash scans) or `pnpm check:web:fast` (`web generate`, Astro types and website tests). For full non-interactive validation, run `pnpm check`. The aggregate check includes contribution tooling, the SDK, release tooling and the website's lint, build, types, tests and search ranking, each step starting as soon as the steps it reads from pass
 
 For rendered checks, install Chromium with `pnpm --filter fluxerly-docs exec playwright install chromium`, then build:
 
@@ -145,7 +145,7 @@ For rendered checks, install Chromium with `pnpm --filter fluxerly-docs exec pla
 | --- | --- |
 | `pnpm --filter fluxerly-docs test:browser` | Sweeps the built site across every screen in `scripts/checks/lib.mjs`, in the way a reader uses it. Its parts run side by side across a browser pool. Passing `--changed` runs only the parts and pages the changed files can reach, as [changed.mjs](/projects/web/scripts/checks/changed.mjs) works them out |
 | `pnpm --filter fluxerly-docs test:versions` | Builds the public site from fixture versions and checks each version's pages, links, search, redirects and search engine rules. Fixture versions are test data, not releases |
-| `pnpm --filter fluxerly-docs check:ui` | Builds the site first, then runs the Astro type check, the website's TypeScript and JavaScript tests through `pnpm test` and the browser sweep side by side. Lint, search ranking (`test:search`) and version checks run separately. With `--changed`, it stops at once when nothing on the website changed and otherwise limits the sweep to affected parts and pages |
+| `pnpm --filter fluxerly-docs check:ui` | Builds the site first, then runs the Astro type check, the website's TypeScript and JavaScript tests through `pnpm test` and the browser sweep side by side. Lint, search ranking (`test:search`) and version checks run separately. Accepts `--changed` (stops at once when nothing on the website changed and otherwise limits the sweep to affected parts and pages), `--skip-build` (reuses existing `dist/`), `--skip-tests` (omits `pnpm test`), `--only=<parts>` (comma-separated sweep checks) and `--quick` |
 
 See [the public API documentation gate](/docs/DOCUMENTATION.md#public-api-documentation-completion-gate) when SDK behavior changes
 
@@ -166,12 +166,12 @@ The [build-public.mjs](/projects/web/scripts/docs/build-public.mjs) script build
 | Address | Serves |
 | --- | --- |
 | `/docs/` | The newest version: Stable, otherwise nightly. Only these pages are in the sitemap and open to search engines |
-| `/docs/nightly/` | The newest published nightly. Its pages install that exact version, and they carry `noindex` |
+| `/docs/nightly/` | The newest published nightly when it is strictly newer than Stable. Its pages install that exact version, and they carry `noindex`. When Stable is newer than or equal to nightly, `/docs/nightly/` and `/docs/nightly/*` 302 redirect to `/docs/` |
 | `/docs/<version>/` | Each older Stable release, with `noindex` |
 | `/docs/latest/` and the newest version's own address | A 302 redirect to `/docs/`, keeping the rest of the path, from a static `_redirects` file |
 
 - **Versioned routes:** Numbered nightly addresses and retired channels return 404, and each version has its own reference, changelog and search index
-- **Version menu:** The sidebar's version menu lists Stable, Nightly and any older Stable releases, keeping the same page when the destination has it and otherwise opening that version's overview
+- **Version menu:** The sidebar's version menu lists Stable, Nightly and any older Stable releases, keeping the same page when the destination has it and otherwise opening that version's overview. When a live nightly is strictly newer than Stable, Stable shows a "Newer Nightly" pill and Nightly shows a "Newer" pill. When Stable already includes the latest changes, Nightly stays visible as a disabled row ("Matches Stable") rather than linking to a stale build
 - **Deprecated versions:** A version npm marks as deprecated says so in the menu and atop its own pages with npm's message. The public build reads npm's registry on every run, so deprecating a version needs only a new deploy, and a build that can't read the registry fails
 
 ## Deployment
@@ -183,10 +183,10 @@ The [Website](/.github/workflows/website.yml) workflow deploys the public site f
 - **Exact-source Check gate:** Before upload, [checked-source.js](/projects/web/scripts/checked-source.js) requires the `check` job of the main-push [Check workflow](/.github/workflows/ci.yml) run for that exact checkout, waiting up to twenty minutes and rejecting failed, cancelled, missing or mismatched evidence
 
 <!-- cspell:words indexnow -->
-The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the Pages deployment:
+The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the Cloudflare Workers Static Assets deployment:
 
-- **Pre-upload checks and upload:** Validates the Pages project, the Production branch `main`, the custom hostname, the source marker and the build's sitemap and redirects, then uploads with Wrangler from `projects/web`
-- **Post-upload verification:** Verifies the exact deployment at its Pages URL and at `https://fluxerly.neontechspace.com` for the source marker, the `/docs/latest/` redirect and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
+- **Pre-upload checks and upload:** Validates the Workers subdomain, custom-domain ownership, source marker, sitemap, redirects and 404 page, then uploads `dist/` and [worker.ts](/projects/web/functions/worker.ts) with Wrangler from `projects/web` using [wrangler.jsonc](/projects/web/wrangler.jsonc)
+- **Post-upload verification:** Confirms the uploaded Worker version serves 100% of traffic, confirms `fluxerly.neontechspace.com` is bound to that Worker, and verifies both the exact version preview URL and `https://fluxerly.neontechspace.com` for the source marker, `/docs/latest/` redirect, `/api/npm-downloads` JSON response and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
 - **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) on a best-effort basis to submit `dist/sitemap.xml` URLs to IndexNow without failing a verified deployment if IndexNow is unavailable. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 
 Set these in GitHub Settings, Environments, `website`:
@@ -194,13 +194,8 @@ Set these in GitHub Settings, Environments, `website`:
 | Setting | Store as | Required value |
 | --- | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | Environment variable | The account's 32-character lowercase hexadecimal ID |
-| `CLOUDFLARE_PAGES_PROJECT` | Environment variable | The Pages project name |
-| `CLOUDFLARE_API_TOKEN` | Environment secret | A token that can read the project and deploy Pages |
+| `CLOUDFLARE_WORKER` | Environment variable | The Cloudflare Worker name (for example `fluxerly`) |
+| `CLOUDFLARE_KV_NPM_DOWNLOADS_ID` | Environment variable | The 32-character lowercase hexadecimal ID of the `NPM_DOWNLOADS` Workers KV namespace |
+| `CLOUDFLARE_API_TOKEN` | Environment secret | A token with Account `Workers Scripts: Edit`, `Workers KV Storage: Edit`, `Account Settings: Read`, and Zone `Workers Routes: Edit` plus `Zone: Read` for `neontechspace.com` |
 
-Set this Cloudflare Pages binding in Cloudflare Dashboard, Workers & Pages, the Pages project, Settings, Bindings (for Production, and for Preview if wanted):
-
-| Binding | Type | Setup |
-| --- | --- | --- |
-| `NPM_DOWNLOADS` | Workers KV namespace | Create with `wrangler kv namespace create NPM_DOWNLOADS` and bind as `NPM_DOWNLOADS`. Applies from the next deployment uploaded from `projects/web` |
-
-The homepage's download chart renders its first paint from the snapshot the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy, then reads live daily counts from the Cloudflare Pages Function [npm-downloads.ts](/projects/web/functions/api/npm-downloads.ts) at `/api/npm-downloads`. That function serves the newer of the build snapshot and the shared `NPM_DOWNLOADS` KV copy behind Cloudflare's edge cache, refreshing once a day after 02:00 Europe/Berlin in the background so visitors do not wait on npm. Without the `NPM_DOWNLOADS` binding, the function still serves from the build snapshot and each Cloudflare location's edge cache, asking npm independently once a day
+The homepage's download chart renders its first paint from the snapshot the Website workflow fetches with `pnpm --filter fluxerly-docs downloads:fetch` before each deploy, then reads live daily counts from the Worker handler [npm-downloads.ts](/projects/web/functions/api/npm-downloads.ts) routed through [worker.ts](/projects/web/functions/worker.ts) at `/api/npm-downloads`. That handler serves the newer of the build snapshot and the shared `NPM_DOWNLOADS` KV copy behind Cloudflare's edge cache, refreshing once a day after 02:00 Europe/Berlin in the background so visitors do not wait on npm. Without the `NPM_DOWNLOADS` binding, the handler still serves from the build snapshot and each Cloudflare location's edge cache, asking npm independently once a day

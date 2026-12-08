@@ -1,26 +1,23 @@
 /**
  * Private-call and entrance-sound gateway decoders: CALL_CREATE, CALL_UPDATE, CALL_DELETE and ENTRANCE_SOUND_PLAY.
  * Invariant: A decoder accepts the whole body or nothing, projects frozen camelCase copies, and drops the call voice-state
- * routing fields region_id and server_id, which Fluxer requires clients to ignore. None of these events touch a cache.
+ * routing fields region_id and server_id, which Fluxer requires clients to ignore. Call voice states share VoiceState
+ * with guildId: null and member: null and sync the opt-in voice-state cache when cache.voiceStates is enabled.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import type { CallCreate, CallDelete, CallUpdate, CallVoiceState, EntranceSoundPlay } from "#sdk/events"
 import { identifier, nonNegativeInteger, record } from "./decode/primitives.js"
 import { decodeVoiceState } from "./guilds.js"
 
-/** Stand-in server ID that lets the shared voice-state decoder validate a call entry, removed again after decoding */
-const callScope = "0"
-
 /**
- * Decode one call participant with the shared voice-state rules. The entry's guild ID must be null or absent.
- * A call has no community, so the member field is ignored rather than decoded against the stand-in server ID
+ * Decode one call participant with the shared voice-state rules. The entry's guild ID must be null or absent, and the
+ * decoded CallVoiceState carries guildId: null and member: null
  */
 function decodeCallVoiceState(value: unknown): CallVoiceState | undefined {
     if (!record(value) || (value.guild_id !== undefined && value.guild_id !== null)) return undefined
-    const state = decodeVoiceState({ ...value, guild_id: callScope, member: null })
-    if (!state) return undefined
-    const { guildId: _guildId, ...call } = state
-    return Object.freeze(call)
+    const state = decodeVoiceState(value)
+    if (!state || state.guildId !== null || state.member !== null) return undefined
+    return state as CallVoiceState
 }
 
 /** A frozen copy of an array of decimal IDs, or undefined when any entry is not one */

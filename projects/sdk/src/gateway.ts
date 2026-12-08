@@ -8,6 +8,236 @@ import {
     type OperationReason,
 } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
+import { CloseCode, IdentifyFlag as InternalIdentifyFlag, Opcode } from "./internal/protocol/gateway.js"
+import type { User } from "./users.js"
+import type { RtcRegion } from "./voice.js"
+
+/**
+ * Fluxer gateway protocol-v1 opcodes.
+ * Session-managed opcodes (Heartbeat, Identify and Resume), reserved opcodes and server-only opcodes cannot be sent
+ * through client.gateway.send
+ *
+ * @category Client and lifecycle
+ */
+export const GatewayOpcode: Readonly<{
+    /** Server-sent gateway event dispatch (0) */
+    readonly Dispatch: 0
+    /** Bidirectional keepalive heartbeat (1) */
+    readonly Heartbeat: 1
+    /** Client-sent initial session handshake (2) */
+    readonly Identify: 2
+    /** Client-sent bot presence update (3) */
+    readonly PresenceUpdate: 3
+    /** Client-sent voice channel join, update or disconnect (4) */
+    readonly VoiceStateUpdate: 4
+    /** Client-sent session resume handshake (6) */
+    readonly Resume: 6
+    /** Server-sent request to reconnect and resume (7) */
+    readonly Reconnect: 7
+    /** Client-sent guild member chunk request (8) */
+    readonly RequestGuildMembers: 8
+    /** Server-sent session invalidation notice (9) */
+    readonly InvalidSession: 9
+    /** Server-sent handshake greeting with heartbeat interval (10) */
+    readonly Hello: 10
+    /** Server-sent heartbeat acknowledgement (11) */
+    readonly HeartbeatAck: 11
+    /** Server-sent refused voice or stage command error frame (12) */
+    readonly GatewayError: 12
+    /** Bidirectional peer-to-peer voice signaling relay (13) */
+    readonly VoiceSignal: 13
+    /** Client-sent lazy community subscription update (14) */
+    readonly MemberSubscriptions: 14
+    /** Client-sent guild member and online count request (15) */
+    readonly RequestGuildCounts: 15
+    /** Client-sent channel member count request (16) */
+    readonly RequestChannelMemberCounts: 16
+    /** Client-sent forum thread unread count request (28) */
+    readonly RequestForumUnreads: 28
+}> = Object.freeze({
+    Dispatch: Opcode.dispatch,
+    Heartbeat: Opcode.heartbeat,
+    Identify: Opcode.identify,
+    PresenceUpdate: Opcode.presenceUpdate,
+    VoiceStateUpdate: Opcode.voiceStateUpdate,
+    Resume: Opcode.resume,
+    Reconnect: Opcode.reconnect,
+    RequestGuildMembers: Opcode.requestGuildMembers,
+    InvalidSession: Opcode.invalidSession,
+    Hello: Opcode.hello,
+    HeartbeatAck: Opcode.heartbeatAck,
+    GatewayError: Opcode.gatewayError,
+    VoiceSignal: Opcode.voiceSignal,
+    MemberSubscriptions: Opcode.memberSubscriptions,
+    RequestGuildCounts: Opcode.requestGuildCounts,
+    RequestChannelMemberCounts: Opcode.requestChannelMemberCounts,
+    RequestForumUnreads: Opcode.requestForumUnreads,
+})
+
+/**
+ * One known Fluxer gateway protocol-v1 opcode value
+ *
+ * @category Client and lifecycle
+ */
+export type GatewayOpcodeValue = (typeof GatewayOpcode)[keyof typeof GatewayOpcode]
+
+/**
+ * WebSocket and Fluxer gateway close codes recognized by the SDK
+ *
+ * @category Client and lifecycle
+ */
+export const GatewayCloseCode: Readonly<{
+    /** Normal WebSocket closure (1000) */
+    readonly Normal: 1000
+    /** Gateway restart or endpoint going away (1001) */
+    readonly GoingAway: 1001
+    /** WebSocket protocol error (1002) */
+    readonly ProtocolError: 1002
+    /** Connection dropped without a close frame (1006) */
+    readonly Abnormal: 1006
+    /** Invalid UTF-8 or payload encoding (1007) */
+    readonly InvalidPayload: 1007
+    /** Frame exceeded WebSocket receive size limit (1009) */
+    readonly MessageTooBig: 1009
+    /** Internal gateway error (1011) */
+    readonly ServerError: 1011
+    /** Unspecified gateway error (4000) */
+    readonly UnknownError: 4000
+    /** Unsupported gateway opcode or missing command data (4001) */
+    readonly UnknownOpcode: 4001
+    /** Invalid payload encoding, size, compression or command fields (4002) */
+    readonly DecodeError: 4002
+    /** Command sent before session authentication completed (4003) */
+    readonly NotAuthenticated: 4003
+    /** Rejected bot token or account authentication failure (4004) */
+    readonly AuthenticationFailed: 4004
+    /** Duplicate Identify or Resume on an already authenticated socket (4005) */
+    readonly AlreadyAuthenticated: 4005
+    /** Rejected heartbeat or resume sequence number (4007) */
+    readonly InvalidSequence: 4007
+    /** Connection, payload or session-start rate limit exceeded (4008) */
+    readonly RateLimited: 4008
+    /** Session timed out without a timely heartbeat (4009) */
+    readonly SessionTimeout: 4009
+    /** Invalid shard ID or total shard count (4010) */
+    readonly InvalidShard: 4010
+    /** Shard exceeded Fluxer's community limit and requires more shards (4011) */
+    readonly ShardingRequired: 4011
+    /** Absent or unsupported gateway API version (4012) */
+    readonly InvalidApiVersion: 4012
+}> = Object.freeze({
+    Normal: CloseCode.normal,
+    GoingAway: CloseCode.goingAway,
+    ProtocolError: CloseCode.protocolError,
+    Abnormal: CloseCode.abnormal,
+    InvalidPayload: CloseCode.invalidPayload,
+    MessageTooBig: CloseCode.messageTooBig,
+    ServerError: CloseCode.serverError,
+    UnknownError: CloseCode.unknownError,
+    UnknownOpcode: CloseCode.unknownOpcode,
+    DecodeError: CloseCode.decodeError,
+    NotAuthenticated: CloseCode.notAuthenticated,
+    AuthenticationFailed: CloseCode.authenticationFailed,
+    AlreadyAuthenticated: CloseCode.alreadyAuthenticated,
+    InvalidSequence: CloseCode.invalidSequence,
+    RateLimited: CloseCode.rateLimited,
+    SessionTimeout: CloseCode.sessionTimeout,
+    InvalidShard: CloseCode.invalidShard,
+    ShardingRequired: CloseCode.shardingRequired,
+    InvalidApiVersion: CloseCode.invalidApiVersion,
+})
+
+/**
+ * One known WebSocket or Fluxer gateway close code value
+ *
+ * @category Client and lifecycle
+ */
+export type GatewayCloseCodeValue = (typeof GatewayCloseCode)[keyof typeof GatewayCloseCode]
+
+/**
+ * Fluxer Identify session flag bits.
+ * The SDK always enables StageChannels (16) and exposes DebounceMessageReactions (2) through gateway.flags
+ *
+ * @category Client and lifecycle
+ */
+export const IdentifyFlags: Readonly<{
+    /** Buffer reaction additions for 650 ms and flush multi-reaction runs as messageReactionAddMany (2) */
+    readonly DebounceMessageReactions: 2
+    /** Client-rollout bit for channel thread support (4) */
+    readonly ChannelThreads: 4
+    /** User-only guild visits feature bit (8) */
+    readonly GuildVisits: 8
+    /** Opt in to stage channel dispatches and stage voice joins (16) */
+    readonly StageChannels: 16
+}> = Object.freeze({
+    DebounceMessageReactions: InternalIdentifyFlag.debounceMessageReactions,
+    ChannelThreads: InternalIdentifyFlag.channelThreads,
+    GuildVisits: InternalIdentifyFlag.guildVisits,
+    StageChannels: InternalIdentifyFlag.stageChannels,
+})
+
+/**
+ * One known Fluxer Identify session flag bit
+ *
+ * @category Client and lifecycle
+ */
+export type IdentifyFlag = (typeof IdentifyFlags)[keyof typeof IdentifyFlags]
+
+/**
+ * Member list update operation mode for opcode 14 Lazy Request memberListOps
+ *
+ * @category Client and lifecycle
+ */
+export const MemberListOps: Readonly<{
+    /** Deliver full range replacement SYNC operations (0) */
+    readonly Sync: 0
+    /** Deliver incremental ordered list operations (INSERT, UPDATE, DELETE, INVALIDATE and SYNC) (1) */
+    readonly Ordered: 1
+}> = Object.freeze({
+    Sync: 0,
+    Ordered: 1,
+})
+
+/**
+ * One supported MemberListOps mode value for opcode 14 Lazy Request
+ *
+ * @category Client and lifecycle
+ */
+export type MemberListOpsMode = (typeof MemberListOps)[keyof typeof MemberListOps]
+
+/**
+ * Frozen metadata observed from one shard's latest accepted gateway READY dispatch.
+ * Session credentials are deliberately excluded from this snapshot so it stays safe to inspect and serialize.
+ * Read the shard's current session ID explicitly through client.gateway.getSessionId instead
+ *
+ * @category Client and lifecycle
+ */
+export interface GatewayReadyInfo {
+    /** Local shard ID that received this READY dispatch */
+    readonly shardId: number
+    /** Client-wide ShardState.sessionEpoch assigned to this session */
+    readonly sessionEpoch: number
+    /** Gateway API version negotiated by the connection, when supplied by Fluxer */
+    readonly version?: number
+    /** Authenticated bot account decoded from READY.user, omitted when incomplete or absent */
+    readonly user?: User
+    /** Number of communities listed in READY.guilds for this shard, when supplied */
+    readonly guildCount?: number
+    /** Voice regions advertised in READY.rtc_regions, frozen in received order */
+    readonly rtcRegions: readonly RtcRegion[]
+    /** Country code of the connecting address from READY.country_code, when supplied */
+    readonly countryCode?: string
+    /** Country code detected by IP geolocation, null when unknown, omitted when absent */
+    readonly geoipCountryCode?: string | null
+    /** Latitude of the connecting address as a decimal string, when supplied */
+    readonly latitude?: string
+    /** Longitude of the connecting address as a decimal string, when supplied */
+    readonly longitude?: string
+    /** Whether Fluxer advertised stage channel support in READY.stage_channels */
+    readonly stageChannels: boolean
+    /** Accepted [shardId, totalShards] tuple when Identify sent a shard tuple */
+    readonly shard?: readonly [shardId: number, totalShards: number]
+}
 
 /**
  * Session start limit values reported by Fluxer's GET /gateway/bot response.
@@ -251,7 +481,7 @@ export type GuildMemberListRange = readonly [start: number, end: number]
 
 /**
  * Per-community subscription options for opcode 14 Lazy Request through client.gateway.updateSubscriptions.
- * Covers all ten Fluxer guild subscription fields
+ * Covers all Fluxer guild subscription fields
  *
  * @category Client and lifecycle
  */
@@ -260,13 +490,20 @@ export interface GuildSubscriptionInput {
     readonly active?: boolean
     /** Whether to request a GUILD_SYNC dispatch for this community */
     readonly sync?: boolean
+    /** Optional safe-integer nonce echoed or tracked alongside a sync request. Maps to wire sync_nonce */
+    readonly syncNonce?: number
     /** Whether to receive TYPING_START dispatches for this community, overriding active */
     readonly typing?: boolean
-    /** Member list viewport ranges keyed by channel ID. At most 50 channels per community, at most 10 ranges per
-     * channel, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. Maps to wire
+    /** Member list viewport ranges keyed by channel ID. At most 50 channels per community and at most 10 ranges per
+     * channel, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. Pass an empty range list
+     * (`{ [channelId]: [] }`) to unsubscribe from a channel. An empty object `{}` is rejected. Maps to wire
      * member_list_channels
      */
     readonly memberListChannels?: Readonly<Record<string, readonly GuildMemberListRange[]>>
+    /** Operation mode for member list updates (`MemberListOps.Sync` or `MemberListOps.Ordered`). Maps to wire
+     * member_list_ops
+     */
+    readonly memberListOps?: MemberListOpsMode
     /** Explicit member user IDs to subscribe to for presence and updates, at most 1,000 per community */
     readonly members?: readonly string[]
     /** Open channel or public thread ID for a visiting session, or null to clear it. Maps to wire focused_channel_id */
@@ -276,8 +513,9 @@ export interface GuildSubscriptionInput {
     /** Thread IDs whose full member lists to subscribe to, at most 10 per community. Maps to wire thread_member_lists */
     readonly threadMemberLists?: readonly string[]
     /** Stage audience list viewport ranges keyed by stage channel ID. At most 1 stage channel per community and at most
-     * 3 ranges, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. An empty object drops the
-     * subscription. Maps to wire stage_audience
+     * 3 ranges, each [start, end] with 0 <= start <= end <= 100,000 and end - start <= 99. Pass an empty range list
+     * (`{ [channelId]: [] }`) to unsubscribe from a stage channel. An empty object `{}` is rejected. Maps to wire
+     * stage_audience
      */
     readonly stageAudience?: Readonly<Record<string, readonly GuildMemberListRange[]>>
     /** Stage channel IDs to watch in a large community, at most 2 per community. Each update replaces the list, and an

@@ -102,19 +102,26 @@ export type {
     AuditedRequestOptions,
     CanManageOptions,
     ChannelConfirmOptions,
+    ChannelDeleteOptions,
     ChannelPaginateOptions,
     ConfirmOptions,
+    DirectMessageCloseOptions,
+    ExperimentFetchOptions,
     ExpressionDeleteOptions,
+    GuildLeaveOptions,
     MemberChunkOptions,
     MessageCleanupOptions,
     OwnMessageDeletionOptions,
     PaginateOptions,
     PermissionFetchOptions,
+    ReactionRequestOptions,
     RequestOptions,
     StageInstanceDeleteOptions,
     TimeoutOptions,
+    VoiceDisconnectAllOptions,
     VoiceJoinWaitOptions,
     WebhookMessageOperationOptions,
+    WebhookSendOptions,
 } from "./api/default/options.js"
 export { createWebhookClient } from "./api/default/webhook-client.js"
 export type { CreateWebhookClient, WebhookClient } from "./api/default/webhook-client.js"
@@ -302,19 +309,38 @@ export type {
     DocumentedRawDispatch,
     UndocumentedRawDispatch,
     GatewayErrorEvent,
+    GatewayRateLimited,
+    ShardReadyEvent,
     TypingStart,
     PresenceUpdate,
     ObservedPresenceStatus,
     ObservedCustomStatus,
     ObservedCustomStatusEmoji,
     VoiceState,
+    GuildVoiceState,
     VoiceStateSnapshot,
     CallCreate,
     CallDelete,
     CallUpdate,
     CallVoiceState,
     EntranceSoundPlay,
+    GuildSnapshotMember,
+    GuildSnapshotCollections,
     GuildCreate,
+    GuildSyncAvailable,
+    GuildSyncUnavailable,
+    GuildSync,
+    MemberListPresence,
+    MemberListGroup,
+    MemberListItem,
+    MemberListOperation,
+    GuildMemberListUpdate,
+    ThreadMemberListItem,
+    ThreadMemberListUpdate,
+    StageAudienceUser,
+    StageAudienceListItem,
+    StageAudienceListOperation,
+    StageAudienceListUpdate,
     GuildHealthUpdate,
     GuildEmojisUpdate,
     GuildStickersUpdate,
@@ -325,25 +351,38 @@ export type {
     ThreadCreateEvent,
     ThreadDeletion,
     ThreadListSync,
+    ThreadMemberAddition,
     ThreadMembersUpdate,
     ThreadMemberUpdate,
 } from "./events.js"
 export type { GatewayDispatchPayloads, GatewayErrorData, GatewayPayloadObjects } from "./gateway-payloads.js"
 export type { GatewayCommands } from "./api/default/gateway.js"
-export { GatewayOperationError, GatewaySendError } from "./gateway.js"
+export {
+    GatewayCloseCode,
+    GatewayOpcode,
+    GatewayOperationError,
+    GatewaySendError,
+    IdentifyFlags,
+    MemberListOps,
+} from "./gateway.js"
 export type {
     ForumUnreadEntry,
     ForumUnreads,
     ForumUnreadsRequest,
     ForumUnreadsThreadInput,
     GatewayBotInfo,
+    GatewayCloseCodeValue,
+    GatewayOpcodeValue,
     GatewayOperation,
     GatewayOperationFailure,
+    GatewayReadyInfo,
     GatewaySendFailure,
     GatewaySessionStartLimit,
     GuildMemberListRange,
     GuildSubscriptionInput,
     GuildSubscriptionsInput,
+    IdentifyFlag,
+    MemberListOpsMode,
 } from "./gateway.js"
 export type { Voice } from "./api/default/voice.js"
 export { VoiceError } from "./voice.js"
@@ -379,10 +418,11 @@ export type {
 // Messages, embeds, attachments, reactions, pins and collectors
 // ---------------------------------------------------------------------------
 export type { Messages } from "./api/default/messages.js"
-export { MessageFlags, MessageType } from "./messages.js"
+export { MessageFlags, MessageReferenceTypes, MessageType } from "./messages.js"
 export type {
     Message,
     MessageBody,
+    MessageCall,
     MessageContent,
     MessageCore,
     MessageField,
@@ -391,6 +431,7 @@ export type {
     ForwardMessageInput,
     MessageSnapshot,
     MessageFlag,
+    MessageReferenceType,
     MessageSticker,
     MessageUser,
     ReferencedMessage,
@@ -432,6 +473,7 @@ export type {
     MessageCleanupSelection,
     MessageCleanupStopReason,
 } from "./message-cleanup.js"
+export { EmbedMediaFlags, MessageEmbedTypes } from "./embeds.js"
 export type {
     EmbedInput,
     EmbedAuthorInput,
@@ -444,10 +486,12 @@ export type {
     EmbedProvider,
     EmbedFooter,
     EmbedMedia,
+    EmbedMediaFlag,
     EmbedField,
+    MessageEmbedType,
 } from "./embeds.js"
 export type { Attachments } from "./api/default/attachments.js"
-export { AttachmentDownloadError, AttachmentRefreshError } from "./attachments.js"
+export { AttachmentDownloadError, AttachmentRefreshError, MessageAttachmentFlags } from "./attachments.js"
 export type {
     Attachment,
     AttachmentBytesInput,
@@ -463,6 +507,8 @@ export type {
     AttachmentStreamReader,
     AttachmentStreamReaderOptions,
     AttachmentStreamSource,
+    AttachmentTransformFormat,
+    MessageAttachmentFlag,
     RefreshedAttachmentUrl,
 } from "./attachments.js"
 export type {
@@ -498,13 +544,18 @@ export {
     ChannelType,
     ForumLayout,
     ForumSortOrder,
+    ForumTagSettings,
     ThreadAutoArchiveMinutes,
+    ThreadMemberFlags,
     isThreadChannel,
 } from "./channels.js"
 export type {
     PermissionOverwrite,
     GuildChannel,
     GuildChannelBase,
+    GuildChannelType,
+    ForumTagSetting,
+    ThreadMemberFlag,
     GuildTextChannelBase,
     GuildTextChannel,
     GuildAnnouncementChannel,
@@ -612,6 +663,7 @@ export {
     GuildExplicitContentFilters,
     GuildContentWarningLevels,
     GuildSplashCardAlignments,
+    GuildFeatures,
     GuildFeatureToggles,
     GuildMemberProfileFlags,
     MemberMentionPreferences,
@@ -633,6 +685,7 @@ export type {
     GuildExplicitContentFilter,
     GuildContentWarningLevel,
     GuildSplashCardAlignment,
+    GuildFeature,
     GuildFeatureToggle,
     GuildRole,
     GuildRoleUpdateBulk,
@@ -644,6 +697,7 @@ export type {
     GuildMember,
     DeletedMessageMember,
     MemberReference,
+    MemberEdit,
     MemberProfileEdit,
     MemberMentionPreference,
     VoiceConnectionReference,
@@ -685,6 +739,7 @@ export type {
 export type { Emojis } from "./api/default/emojis.js"
 export type { Stickers } from "./api/default/stickers.js"
 export type {
+    ExpressionBase,
     GuildEmoji,
     GuildSticker,
     ExpressionReference,
@@ -783,13 +838,31 @@ export type {
     OAuthRestRouteResponse,
     OAuthScope,
     OAuthTokens,
+    OAuthUser,
 } from "./oauth.js"
 export type { Users } from "./api/default/users.js"
 export type { DirectMessages } from "./api/default/direct-messages.js"
-export { UserFlags, UserOperationError } from "./users.js"
+export {
+    ConnectionTypes,
+    ConnectionVisibilityFlags,
+    UserAuthenticatorTypes,
+    UserFlags,
+    UserOperationError,
+    UserPremiumTypes,
+} from "./users.js"
 export type {
+    ConnectionType,
+    ConnectionVisibilityFlag,
+    MutualGuild,
+    PendingBulkMessageDeletion,
+    SelfUser,
     User,
+    UserAuthenticatorType,
+    UserConnection,
     UserFlag,
+    UserPremiumType,
+    UserTagCheckInput,
+    UserTagCheckResult,
     ProfileBadge,
     UserProfile,
     UserProfileFields,
@@ -805,26 +878,63 @@ export type { CurrentBotApplication } from "./api/default/application.js"
 export { BotApplicationOperationError } from "./application.js"
 export type {
     BotApplication,
+    BotApplicationBot,
     BotApplicationOperation,
     BotApplicationOperationFailure,
     PublicApplication,
     PublicApplicationBot,
 } from "./application.js"
+export type { Gifts } from "./api/default/gifts.js"
+export { GiftDurationTypes, GiftOperationError } from "./gifts.js"
+export type {
+    GiftClaimGuild,
+    GiftClaimRules,
+    GiftCode,
+    GiftDurationType,
+    GiftOperation,
+    GiftOperationFailure,
+} from "./gifts.js"
 export type { Instance } from "./api/default/instance.js"
 export type {
+    ChannelThreadsExperimentAssignment,
+    DomainMigrationExperimentAssignment,
+    ExperimentAssignments,
+    ExperimentFetchResult,
+    GuildVisitsExperimentAssignment,
+    InstanceAgePolicy,
+    InstanceAgePolicyGeo,
+    InstanceAppPublic,
+    InstanceAppPublicRegistration,
     InstanceBadge,
     InstanceBadgeLookup,
     InstanceBadgePage,
     InstanceBadgePageQuery,
     InstanceBadgeQuery,
+    InstanceBranding,
+    InstanceBuiltInGuildBadge,
+    InstanceBuiltInGuildBadgeImages,
+    InstanceCaptcha,
+    InstanceCommunity,
+    InstanceConnectionProvider,
+    InstanceDiscoveryGuildBadge,
     InstanceDomainMigration,
     InstanceEndpoints,
+    InstanceGif,
+    InstanceLegal,
     InstanceLimitFilters,
     InstanceLimitRule,
     InstanceLimits,
+    InstanceNotice,
     InstanceOptions,
+    InstancePush,
+    InstanceRegistration,
     InstanceResolveError,
+    InstanceServices,
+    InstanceSetup,
+    InstanceSso,
+    PlutoniumPageExperimentAssignment,
     ResolvedInstance,
+    VoiceP2pExperimentAssignment,
 } from "./instance.js"
 export type { Presence } from "./api/default/presence.js"
 export { PresenceError } from "./presence.js"
@@ -859,8 +969,15 @@ export type {
     TimestampMarkup,
     TimestampStyle,
 } from "./helpers.js"
-export { AssetFormats, AssetUrlError } from "./assets.js"
-export type { AssetFormat, AssetHelpers, AssetUrlOptions, StickerAssetUrlOptions } from "./assets.js"
+export { AssetFormats, AssetQualities, AssetUrlError } from "./assets.js"
+export type {
+    AssetFormat,
+    AssetHelpers,
+    AssetQuality,
+    AssetUrlOptions,
+    ProfileBadgeAssetUrlOptions,
+    StickerAssetUrlOptions,
+} from "./assets.js"
 export type { ColorHelpers, ColorInput, RgbColor } from "./colors.js"
 export type { TextHelpers, TextSplitOptions, TextTruncateOptions } from "./text.js"
 export { voiceWaveform } from "./voice-notes.js"

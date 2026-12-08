@@ -25,8 +25,8 @@ const accent = "cyan"
     <Scene id="register" step={1} side="left" {accent} guide={guide("small-bot")} guideLabel="A Small Bot with Commands">
         <Fragment slot="title">Each Key Is a Command</Fragment>
         <Fragment slot="text">
-            <p>Skip hand-rolled string splitting and switch chains. Pass one commands map to <code class="inline-code">runBot</code>, and its router reads the name after the prefix, runs the matching <code class="inline-code">execute</code> and isolates failures per command</p>
-            <p>Return the reply from <code class="inline-code">execute</code>, as here. If it fails, the router reports it with the command's name, and every other command keeps working</p>
+            <p>Hand-rolled string splitting and switch chains break down once a bot adds aliases or failure recovery. Passing one commands map to <code class="inline-code">runBot</code> makes each key the single source of truth for routing, logs and per-command error isolation</p>
+            <p>Returning the reply Result from <code class="inline-code">execute</code> reports failed sends under that command name while every other command keeps handling traffic</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Two commands" code={registerCommands} />
     </Scene>
@@ -34,8 +34,8 @@ const accent = "cyan"
     <Scene id="arguments" step={2} side="right" {accent} guide={guide("commands", "convert-arguments-before-execution")} guideLabel="Convert Arguments in the Docs">
         <Fragment slot="title">Arguments Arrive Typed</Fragment>
         <Fragment slot="text">
-            <p>Describe each argument once, and the router converts the words after the name before <code class="inline-code">execute</code> runs. With <code class="inline-code">parseQuoted</code> a quoted name counts as one argument, and a duration such as <code class="inline-code">10m</code> arrives as milliseconds</p>
-            <p>A missing or invalid argument never reaches the handler. The bot answers with the reason and the command's usage instead</p>
+            <p>Parsing raw message tokens inside every handler spreads duplicated <code class="inline-code">Number.isNaN</code> checks and inconsistent error messages across a codebase. Declaring each argument once lets the router validate and coerce values at the boundary, handling quoted strings via <code class="inline-code">parseQuoted</code> and turning durations such as <code class="inline-code">10m</code> into milliseconds before <code class="inline-code">execute</code> runs</p>
+            <p>Missing or invalid input never reaches business logic. The router replies with the exact validation failure and generated usage line instead, keeping handlers small and strongly typed</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Commands with typed arguments" code={typedArguments} />
     </Scene>
@@ -43,8 +43,8 @@ const accent = "cyan"
     <Scene id="guards" icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" step={3} side="left" {accent} guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands in the Commands Guide">
         <Fragment slot="title">Guards and Cooldowns</Fragment>
         <Fragment slot="text">
-            <p>A guard decides whether a matched command may run, and a cooldown limits how often it can. Here <code class="inline-code">!purge</code> runs only in a community, only for members with Manage messages, and at most once every 30 seconds in each channel</p>
-            <p>Middleware wraps every command, here to time it. A guard's answer does not replace Fluxer's own check of each request the command makes</p>
+            <p>Guards and cooldowns stop unauthorized or repeated invocations in memory before they waste Fluxer API quota. Here <code class="inline-code">!purge</code> runs only inside a community, only for members holding Manage messages, and at most once every 30 seconds per channel</p>
+            <p>Middleware wraps every matched command for cross-cutting concerns such as timing or audit hooks. Guards remain a fast local gate rather than a replacement for Fluxer's server-side permission checks, which stay authoritative if roles change mid-flight</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A guarded command with a cooldown" code={guardsCooldowns} />
     </Scene>
@@ -52,8 +52,8 @@ const accent = "cyan"
     <Scene id="groups" step={4} side="right" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Help and Groups in the Docs">
         <Fragment slot="title">Groups for a Larger Bot</Fragment>
         <Fragment slot="text">
-            <p>A group gives related commands a shared first word, such as <code class="inline-code">tools</code> in <code class="inline-code">!tools ping</code>, and can have a short alias like <code class="inline-code">!t ping</code></p>
-            <p>Groups organize names and help only. A command that needs protection still carries its own guard</p>
+            <p>Flat command lists grow hard to scan once a bot handles moderation, utilities and configuration together. Grouping related commands under a shared prefix word such as <code class="inline-code">!tools ping</code>, with short aliases like <code class="inline-code">!t ping</code>, structures both invocation and generated help</p>
+            <p>Groups deliberately organize discovery without inheriting hidden access rules. Keeping each guard attached to its own command prevents accidental privilege leaks when commands move between groups during refactors</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A command inside a group" code={commandGroups} />
     </Scene>
@@ -61,8 +61,8 @@ const accent = "cyan"
     <Scene id="help" step={5} side="left" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Generated Help in the Docs">
         <Fragment slot="title">Help and Pages from the Same Definitions</Fragment>
         <Fragment slot="text">
-            <p>Every command receives <code class="inline-code">sendHelp</code>, which lists the commands with their descriptions, and <code class="inline-code">paginate</code>, which shows any list as pages that the command's author flips with ◀ and ▶ reactions. The bot needs Add Reactions and Read Message History for these pages</p>
-            <p>Help is built from the definitions the router already has, so it matches the commands</p>
+            <p>Hand-written help messages drift out of date as soon as flags or descriptions change. Every command receives <code class="inline-code">sendHelp</code> built directly from the live router map, alongside <code class="inline-code">paginate</code> for long outputs that the author flips with ◀ and ▶ reactions</p>
+            <p>Built-in pagination manages author filtering, page bounds and listener cleanup automatically instead of leaving orphaned reaction handlers in memory. Reaction paging requires Add Reactions and Read Message History in the target channel</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A help command and reaction pages" code={helpPages} />
     </Scene>

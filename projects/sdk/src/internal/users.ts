@@ -1,37 +1,53 @@
 /**
  * User and private-conversation operations and projections.
- * Invariant: Projections keep the public-field allowlist shared by explicit reads and complete user observations.
+ * Invariant: Public user reads and cache writes retain only the public-field allowlist, while users.fetchSelf returns
+ * SelfUser and strips private fields before writing to the user cache.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import type { GuildMember } from "#sdk/guilds"
 import type {
     DirectMessageChannel,
+    DirectMessageCloseOptions,
     DirectMessageGroupEdit,
     DirectMessageLatestMessages,
+    MutualGuild,
     ProfileBadge,
+    SelfUser,
     User,
+    UserConnection,
+    UserPremiumType,
     UserProfile,
     UserProfileFields,
     UserProfileQuery,
+    UserTagCheckInput,
+    UserTagCheckResult,
 } from "#sdk/users"
 import type { MessageCore } from "#sdk/messages"
 import type { MessageDecoder } from "./message-fields.js"
-import { decodeMessage, mentionPreferenceKnown } from "./message.js"
+import { decodeMessage } from "./message.js"
+import { decodeSelfUser } from "./decode/self-user.js"
+import { decodeUser, publicUserFromSelf } from "./decode/user.js"
+import { decodeMember } from "./guilds.js"
 import {
     base64Image,
     base64ImageExplanation,
     clearsImage,
     identifier,
     inputId,
+    int32,
     nullableText,
     optionalNullableText,
     record,
     safeInteger as integer,
+    snapshotArray,
 } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
 import { timestamp } from "./decode/timestamp.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { channelName, normalizedText } from "./field-text.js"
 import { defaultBodyLimit } from "./request-body-limits.js"
+
+export { decodeUser }
 
 /** Validated requests executed by the client's shared REST scheduler */
 export interface UserRequest<A> {
@@ -51,42 +67,24 @@ export interface UserRequest<A> {
     readonly noCache?: boolean
     /** A POST that only reads, so its failures count as reads like those of a GET. It is not sent again automatically */
     readonly read?: true
+    /** Allowed caller option keys validated by executeUserOperation */
+    readonly optionKeys?: readonly string[]
+    /** Project a decoded value before storing it in the user cache (e.g. stripping SelfUser private fields) */
+    readonly cacheProject?: (value: unknown) => User | DirectMessageChannel
+    /** Evict cached messages for this channel after completion when deleteMessages is requested */
+    readonly clearMessages?: true
 }
 
 type UserValidationResult<A> = UserRequest<A> | InputValidationFailure
 
+const maxInt32 = 2_147_483_647
+const maxGroupRecipients = 49
+const tagUsernamePattern = /^[A-Za-z0-9_]{1,32}$/u
+const tagDiscriminatorPattern = /^[0-9]{1,4}$/u
+
 const text = (value: unknown, min: number, max: number): value is string =>
     // oxlint-disable-next-line typescript/no-misused-spread -- length limits count Unicode code points
     typeof value === "string" && [...value].length >= min && [...value].length <= max
-
-/** Public-field allowlist, shared by explicit reads and complete user observations */
-export function decodeUser(value: unknown): User | undefined {
-    if (
-        !record(value) ||
-        !identifier(value.id) ||
-        typeof value.username !== "string" ||
-        typeof value.discriminator !== "string" ||
-        !nullableText(value.global_name) ||
-        !nullableText(value.avatar) ||
-        !(value.avatar_color === null || integer(value.avatar_color)) ||
-        !integer(value.flags) ||
-        (value.bot !== undefined && typeof value.bot !== "boolean") ||
-        (value.system !== undefined && typeof value.system !== "boolean")
-    )
-        return undefined
-    return Object.freeze({
-        id: value.id,
-        username: value.username,
-        discriminator: value.discriminator,
-        displayName: value.global_name,
-        avatar: value.avatar,
-        avatarColor: value.avatar_color,
-        isBot: value.bot === true,
-        isSystem: value.system === true,
-        flags: value.flags,
-        ...(mentionPreferenceKnown(value.mention_flags) ? { mentionFlags: value.mention_flags } : {}),
-    })
-}
 
 function decodeRecipients(values: readonly unknown[]): User[] | undefined {
     const recipients: User[] = []
@@ -109,6 +107,36 @@ function decodeNicknames(value: unknown): Record<string, string> | undefined {
         nicknames[id] = nick
     }
     return nicknames
+}
+
+/** Decode one verified external connection from a user profile or OAuth connections list */
+function decodeUserConnection(value: unknown): UserConnection | undefined {
+    if (
+        !record(value) ||
+        typeof value.id !== "string" ||
+        (value.type !== "bsky" && value.type !== "domain" && value.type !== "oauth") ||
+        typeof value.name !== "string" ||
+        typeof value.verified !== "boolean" ||
+        !integer(value.visibility_flags) ||
+        value.visibility_flags < 0 ||
+        value.visibility_flags > maxInt32 ||
+        !integer(value.sort_order) ||
+        value.sort_order < 0 ||
+        value.sort_order > maxInt32 ||
+        !optionalNullableText(value.provider_id) ||
+        !optionalNullableText(value.url)
+    )
+        return undefined
+    return Object.freeze({
+        id: value.id,
+        type: value.type,
+        name: value.name,
+        verified: value.verified,
+        visibilityFlags: value.visibility_flags,
+        sortOrder: value.sort_order,
+        providerId: value.provider_id ?? null,
+        url: value.url ?? null,
+    })
 }
 
 // oxlint-disable-next-line complexity -- a flat decoder, one check and one field mapping per channel field
@@ -169,7 +197,135 @@ export function userFetch(rawId: string): UserValidationResult<User> {
     }
 }
 
-/** Build one explicit profile read with only a caller-selected guild context and no relationship-expansion flags */
+/** Fetch the authenticated account as SelfUser while projecting only public User fields into the cache */
+export function userFetchSelf(): UserRequest<SelfUser> {
+    return {
+        majorId: "@me",
+        path: "/users/@me",
+        method: "GET",
+        status: 200,
+        resource: "users",
+        cacheProject: (value) => publicUserFromSelf(value as SelfUser),
+        decode: decodeSelfUser,
+    }
+}
+
+/** Check whether a username and discriminator combination is already taken via GET /users/check-tag */
+export function userCheckTag(input: UserTagCheckInput): UserValidationResult<UserTagCheckResult> {
+    if (!record(input)) return inputValidationFailure("input", "type", "User tag check input must be an object")
+    const unsupported = unsupportedKeyFailure(input, ["username", "discriminator"], "input", "the tag check input")
+    if (unsupported) return unsupported
+    if (typeof input.username !== "string" || !tagUsernamePattern.test(input.username))
+        return inputValidationFailure(
+            "input.username",
+            "format",
+            "Usernames for tag checks must contain 1 through 32 ASCII letters, digits or underscores",
+        )
+    if (typeof input.discriminator !== "string" || !tagDiscriminatorPattern.test(input.discriminator))
+        return inputValidationFailure(
+            "input.discriminator",
+            "format",
+            "Discriminators for tag checks must contain 1 through 4 ASCII digits",
+        )
+    const params = new URLSearchParams({
+        username: input.username,
+        discriminator: input.discriminator,
+    })
+    return {
+        majorId: "check-tag",
+        path: `/users/check-tag?${params}`,
+        method: "GET",
+        status: 200,
+        resource: "users",
+        noCache: true,
+        decode: (value) => {
+            if (!record(value) || typeof value.taken !== "boolean") return undefined
+            return Object.freeze({ taken: value.taken })
+        },
+    }
+}
+
+function decodeMutualGuilds(value: unknown): readonly MutualGuild[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const guilds: MutualGuild[] = []
+    for (const item of value) {
+        if (!record(item) || !identifier(item.id) || !nullableText(item.nick)) return undefined
+        guilds.push(Object.freeze({ id: item.id, nickname: item.nick }))
+    }
+    return Object.freeze(guilds)
+}
+
+function decodeMutualFriends(value: unknown): readonly User[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const users: User[] = []
+    for (const item of value) {
+        const user = decodeUser(item)
+        if (!user) return undefined
+        users.push(user)
+    }
+    return Object.freeze(users)
+}
+
+function decodeConnectedAccounts(value: unknown): readonly UserConnection[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const connections: UserConnection[] = []
+    for (const item of value) {
+        const connection = decodeUserConnection(item)
+        if (!connection) return undefined
+        connections.push(connection)
+    }
+    return Object.freeze(connections)
+}
+
+function decodeProfileExtras(value: Record<string, unknown>) {
+    let mutualGuilds: readonly MutualGuild[] | undefined
+    if (value.mutual_guilds !== undefined) {
+        mutualGuilds = decodeMutualGuilds(value.mutual_guilds)
+        if (mutualGuilds === undefined) return undefined
+    }
+    let mutualFriends: readonly User[] | undefined
+    if (value.mutual_friends !== undefined) {
+        mutualFriends = decodeMutualFriends(value.mutual_friends)
+        if (mutualFriends === undefined) return undefined
+    }
+    let connectedAccounts: readonly UserConnection[] | undefined
+    if (value.connected_accounts !== undefined) {
+        connectedAccounts = decodeConnectedAccounts(value.connected_accounts)
+        if (connectedAccounts === undefined) return undefined
+    }
+    if (value.timezone_offset !== undefined && value.timezone_offset !== null && !int32(value.timezone_offset))
+        return undefined
+    if (
+        value.premium_type !== undefined &&
+        value.premium_type !== 0 &&
+        value.premium_type !== 1 &&
+        value.premium_type !== 2
+    )
+        return undefined
+    if (value.premium_since !== undefined && typeof value.premium_since !== "string") return undefined
+    if (value.premium_lifetime_sequence !== undefined && !int32(value.premium_lifetime_sequence)) return undefined
+    if (!optionalNullableText(value.operator_pass_since)) return undefined
+    if (value.hidden_profile_badge_count !== undefined && !integer(value.hidden_profile_badge_count)) return undefined
+    return {
+        ...(mutualGuilds === undefined ? {} : { mutualGuilds }),
+        ...(mutualFriends === undefined ? {} : { mutualFriends }),
+        ...(connectedAccounts === undefined ? {} : { connectedAccounts }),
+        ...(value.timezone_offset === undefined ? {} : { timezoneOffset: value.timezone_offset as number | null }),
+        ...(value.premium_type === undefined ? {} : { premiumType: value.premium_type as UserPremiumType }),
+        ...(value.premium_since === undefined ? {} : { premiumSince: value.premium_since }),
+        ...(value.premium_lifetime_sequence === undefined
+            ? {}
+            : { premiumLifetimeSequence: value.premium_lifetime_sequence }),
+        ...(value.operator_pass_since === undefined
+            ? {}
+            : { operatorPassSince: value.operator_pass_since as string | null }),
+        ...(value.hidden_profile_badge_count === undefined
+            ? {}
+            : { hiddenProfileBadgeCount: value.hidden_profile_badge_count }),
+    }
+}
+
+/** Build one explicit profile read with optional guild context and mutual expansions */
 export function userProfile(rawId: string, query?: UserProfileQuery): UserValidationResult<UserProfile> {
     const id = inputId(rawId)
     if (id === undefined)
@@ -181,7 +337,12 @@ export function userProfile(rawId: string, query?: UserProfileQuery): UserValida
     if (query !== undefined && !record(query))
         return inputValidationFailure("query", "type", "User profile query must be an object")
     const unsupported = record(query)
-        ? unsupportedKeyFailure(query, ["guildId"], "query", "the user profile query")
+        ? unsupportedKeyFailure(
+              query,
+              ["guildId", "withMutualFriends", "withMutualGuilds"],
+              "query",
+              "the user profile query",
+          )
         : undefined
     if (unsupported) return unsupported
     const guildId = record(query) && query.guildId !== undefined ? inputId(query.guildId) : undefined
@@ -191,7 +352,26 @@ export function userProfile(rawId: string, query?: UserProfileQuery): UserValida
             "format",
             "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
-    const path = `/users/${id}/profile${guildId === undefined ? "" : `?guild_id=${encodeURIComponent(guildId)}`}`
+    const withMutualFriends = record(query) ? query.withMutualFriends : undefined
+    if (withMutualFriends !== undefined && typeof withMutualFriends !== "boolean")
+        return inputValidationFailure(
+            "query.withMutualFriends",
+            "type",
+            'The query option "withMutualFriends" must be a boolean',
+        )
+    const withMutualGuilds = record(query) ? query.withMutualGuilds : undefined
+    if (withMutualGuilds !== undefined && typeof withMutualGuilds !== "boolean")
+        return inputValidationFailure(
+            "query.withMutualGuilds",
+            "type",
+            'The query option "withMutualGuilds" must be a boolean',
+        )
+    const params = new URLSearchParams()
+    if (guildId !== undefined) params.set("guild_id", guildId)
+    if (withMutualFriends === true) params.set("with_mutual_friends", "true")
+    if (withMutualGuilds === true) params.set("with_mutual_guilds", "true")
+    const search = params.toString()
+    const path = `/users/${id}/profile${search === "" ? "" : `?${search}`}`
     return {
         majorId: id,
         path,
@@ -207,19 +387,23 @@ export function userProfile(rawId: string, query?: UserProfileQuery): UserValida
                 (value.profile_limited !== undefined && typeof value.profile_limited !== "boolean")
             )
                 return undefined
-            // Each part stops the decoder at once, so a failure names the field that failed
             const user = decodeUser(value.user)
             if (!user) return undefined
             const profile = decodeUserProfileFields(value.user_profile, true)
             if (!profile) return undefined
             if (user.id !== id) return rejectCheck("targetMismatch")
 
+            let guildMember: GuildMember | undefined
             const member = value.guild_member
             if (member !== undefined) {
-                if (!record(member)) return undefined
+                if (!record(member) || guildId === undefined) return undefined
                 if (member.guild_id !== undefined && (!identifier(member.guild_id) || member.guild_id !== guildId))
                     return undefined
                 if (member.user !== undefined && (!record(member.user) || member.user.id !== id)) return undefined
+                const decodedMember = decodeMember(member, guildId)
+                if (decodedMember === undefined || decodedMember.userId !== id || decodedMember.guildId !== guildId)
+                    return undefined
+                guildMember = decodedMember
             }
 
             let guildProfile: UserProfileFields | null = null
@@ -240,12 +424,16 @@ export function userProfile(rawId: string, query?: UserProfileQuery): UserValida
                 }
                 profileBadges = Object.freeze(badges)
             }
+            const extras = decodeProfileExtras(value)
+            if (extras === undefined) return undefined
             return Object.freeze({
                 user,
                 profile,
                 guildProfile,
                 isLimited: value.profile_limited === true,
                 ...(profileBadges === undefined ? {} : { profileBadges }),
+                ...(guildMember === undefined ? {} : { guildMember }),
+                ...extras,
             })
         },
     }
@@ -343,6 +531,42 @@ export function directMessageOpen(rawId: string): UserValidationResult<DirectMes
             return channel === undefined || (channel.type === "dm" && channel.recipients.some((user) => user.id === id))
                 ? channel
                 : rejectCheck("targetMismatch")
+        },
+    }
+}
+
+/** Open a new group direct message conversation with 1 through 49 distinct decimal recipient IDs */
+export function directMessageOpenGroup(rawRecipientIds: readonly string[]): UserValidationResult<DirectMessageChannel> {
+    if (!Array.isArray(rawRecipientIds))
+        return inputValidationFailure("recipientIds", "type", "Group DM recipient IDs must be an array")
+    const items = snapshotArray(rawRecipientIds, maxGroupRecipients)
+    if (items === undefined || items.length === 0)
+        return inputValidationFailure(
+            "recipientIds",
+            "length",
+            `Group DM creation requires 1 through ${maxGroupRecipients} recipient IDs`,
+        )
+    const trimmed = items.map(inputId)
+    if (!trimmed.every((id) => id !== undefined))
+        return inputValidationFailure(
+            "recipientIds[]",
+            "format",
+            "Recipient IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+        )
+    if (new Set(trimmed).size !== trimmed.length)
+        return inputValidationFailure("recipientIds", "unique", "Recipient IDs must be unique")
+    const json = JSON.stringify({ recipients: trimmed })
+    return {
+        majorId: "@me",
+        path: "/users/@me/channels",
+        method: "POST",
+        status: 200,
+        resource: "directMessages",
+        opensConversation: true,
+        json,
+        decode: (value) => {
+            const channel = decodeDirectMessage(value)
+            return channel === undefined || channel.type === "group" ? channel : rejectCheck("targetMismatch")
         },
     }
 }
@@ -469,7 +693,7 @@ export function directMessageEdit(
         return inputValidationFailure("input", "required", "Group DM input must contain at least one field")
     const unsupported = unsupportedKeyFailure(
         input,
-        ["name", "icon", "ownerId", "nicknames"],
+        ["name", "icon", "ownerId", "nicknames", "nsfw"],
         "input",
         "the group DM input",
     )
@@ -492,6 +716,8 @@ export function directMessageEdit(
             "format",
             "Group DM owner IDs must be decimal strings or empty, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
+    if (input.nsfw !== undefined && input.nsfw !== null && typeof input.nsfw !== "boolean")
+        return inputValidationFailure("input.nsfw", "type", 'The field "nsfw" must be a boolean or null')
     // Nickname keys are caller IDs, so the body carries them trimmed, and two keys that trim to one ID are refused
     let nicknames: Record<string, unknown> | null | undefined
     if (input.nicknames === undefined || input.nicknames === null) nicknames = input.nicknames
@@ -516,7 +742,13 @@ export function directMessageEdit(
             "format",
             "Group DM nicknames must map decimal user IDs to null or strings of at most 32 UTF-16 code units after Fluxer's normalization",
         )
-    const json = JSON.stringify({ name: input.name, icon: input.icon, owner_id: ownerId, nicks: nicknames })
+    const json = JSON.stringify({
+        name: input.name,
+        icon: input.icon,
+        owner_id: ownerId,
+        nicks: nicknames,
+        nsfw: input.nsfw,
+    })
     if (json === "{}")
         return inputValidationFailure(
             "input",
@@ -543,7 +775,11 @@ export function directMessageEdit(
     }
 }
 
-export function directMessageClose(rawId: string, rawRecipient?: string): UserValidationResult<void> {
+export function directMessageClose(
+    rawId: string,
+    rawRecipient?: string,
+    options?: DirectMessageCloseOptions,
+): UserValidationResult<void> {
     const id = inputId(rawId)
     if (id === undefined)
         return inputValidationFailure(
@@ -558,14 +794,35 @@ export function directMessageClose(rawId: string, rawRecipient?: string): UserVa
             "format",
             "Recipient IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
+    const params = new URLSearchParams()
+    let clearMessages = false
+    if (options !== undefined) {
+        if (!record(options)) return inputValidationFailure("options", "type", "Operation options must be an object")
+        if (options.silent !== undefined && typeof options.silent !== "boolean")
+            return inputValidationFailure("options.silent", "type", 'The option "silent" must be a boolean')
+        if (options.deleteMessages !== undefined && typeof options.deleteMessages !== "boolean")
+            return inputValidationFailure(
+                "options.deleteMessages",
+                "type",
+                'The option "deleteMessages" must be a boolean',
+            )
+        if (options.silent === true) params.set("silent", "true")
+        if (options.deleteMessages === true) {
+            params.set("delete_messages", "true")
+            clearMessages = true
+        }
+    }
+    const search = params.toString()
     return {
         majorId: id,
         id,
-        path: `/channels/${id}${recipient === undefined ? "" : `/recipients/${recipient}`}`,
+        path: `/channels/${id}${recipient === undefined ? "" : `/recipients/${recipient}`}${search === "" ? "" : `?${search}`}`,
         method: "DELETE",
         status: 204,
         resource: "directMessages",
         verifyType: recipient === undefined ? "private" : "group",
+        optionKeys: ["timeoutMs", "signal", "silent", "deleteMessages"],
+        ...(clearMessages ? { clearMessages: true as const } : {}),
         decode: () => undefined,
     }
 }

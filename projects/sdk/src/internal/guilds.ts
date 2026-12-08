@@ -12,6 +12,7 @@ import type {
     GuildDefaultMessageNotification,
     GuildExplicitContentFilter,
     GuildMember,
+    MemberEdit,
     MemberProfileEdit,
     GuildSplashCardAlignment,
     GuildVerificationLevel,
@@ -27,7 +28,7 @@ import type {
     RoleReference,
 } from "#sdk/guilds"
 import { GuildNsfwLevels, GuildVerificationLevels } from "#sdk/guilds"
-import type { GuildCreate, VoiceState, VoiceStateSnapshot } from "#sdk/events"
+import type { GuildCreate, GuildSnapshotMember, GuildVoiceState, VoiceState, VoiceStateSnapshot } from "#sdk/events"
 import type { StageCounts, StageInstance } from "#sdk/stages"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import {
@@ -48,7 +49,7 @@ import type { ChannelCacheRequest } from "./channel-cache.js"
 import type { InstanceEndpointContext } from "./instance.js"
 import { timestamp } from "./decode/timestamp.js"
 import { memberNickname, normalizedText as text } from "./field-text.js"
-import { decodeUser } from "./users.js"
+import { decodeUser } from "./decode/user.js"
 import { decodeStageCounts, decodeStageInstance } from "./stages.js"
 import { memberProfileBodyLimit } from "./request-body-limits.js"
 
@@ -70,10 +71,16 @@ export interface GuildRequest<A> {
     readonly invalidateMessages?: true
     /** A POST that only reads, so its failures count as reads like those of a GET */
     readonly read?: true
+    /** Conditional If-None-Match header value for GET /experiments */
+    readonly ifNoneMatch?: string
+    /** Accept HTTP 304 Not Modified as a successful conditional read */
+    readonly allowNotModified?: true
+    /** Produce the decoded value for HTTP 304 without parsing a JSON body */
+    readonly onNotModified?: (response: Response) => unknown
     /** Private client capabilities required for one explicit provider-gated replacement */
     readonly features?: readonly string[]
-    /** REST supplies the immutable endpoint snapshot after request admission. One-argument decoders ignore it */
-    readonly decode: (value: unknown, instance?: InstanceEndpointContext) => A | undefined
+    /** REST supplies the immutable endpoint snapshot and response after request admission */
+    readonly decode: (value: unknown, instance?: InstanceEndpointContext, response?: Response) => A | undefined
     readonly cache?: ResourceRequest
     readonly channelCache?: ChannelCacheRequest
 }
@@ -139,10 +146,11 @@ export function decodeGuildEvent(event: keyof typeof guildEvents, value: unknown
 }
 
 /**
- * The counts and join time of a GUILD_CREATE, or undefined when one is malformed. Fluxer documents them on every create,
- * but a body without them was accepted before they were read, so each is optional and checked only when present
+ * The counts and join time of a GUILD_CREATE or GUILD_SYNC, or undefined when one is malformed. Fluxer documents them
+ * on every snapshot, but a body without them was accepted before they were read, so each is optional and checked only
+ * when present
  */
-function guildCreateDetails(
+export function guildSnapshotDetails(
     value: Record<string, unknown>,
 ): Pick<GuildCreate, "memberCount" | "onlineCount" | "joinedAt"> | undefined {
     if (
@@ -158,7 +166,7 @@ function guildCreateDetails(
     }
 }
 
-function decodeGuildStageInstances(value: unknown, guildId: string): readonly StageInstance[] | undefined {
+export function decodeGuildStageInstances(value: unknown, guildId: string): readonly StageInstance[] | undefined {
     if (!Array.isArray(value)) return undefined
     const instances: StageInstance[] = []
     const ids = new Set<string>()
@@ -173,7 +181,7 @@ function decodeGuildStageInstances(value: unknown, guildId: string): readonly St
     return Object.freeze(instances)
 }
 
-function decodeGuildStageCounts(value: unknown): readonly StageCounts[] | undefined {
+export function decodeGuildStageCounts(value: unknown): readonly StageCounts[] | undefined {
     if (!Array.isArray(value)) return undefined
     const counts: StageCounts[] = []
     const channelIds = new Set<string>()
@@ -189,7 +197,7 @@ function decodeGuildStageCounts(value: unknown): readonly StageCounts[] | undefi
 function decodeGuildCreateEvent(value: unknown): GuildCreate | undefined {
     if (!record(value) || (Object.hasOwn(value, "unavailable") && value.unavailable !== false)) return undefined
     const guild = decodeGuildSnapshot(value)
-    const details = guild && guildCreateDetails(value)
+    const details = guild && guildSnapshotDetails(value)
     if (!guild || !details) return undefined
     const stageInstances =
         value.stage_instances === undefined ? undefined : decodeGuildStageInstances(value.stage_instances, guild.id)
@@ -240,12 +248,29 @@ export function decodeGuildSnapshot(value: unknown): Guild | undefined {
     return decodeGuild(value.properties)
 }
 
+/**
+ * Decode a community or private-call voice state. When expectedGuildId is supplied, guild_id must match it and the
+ * result narrows to GuildVoiceState. Otherwise guild_id may be null or absent for a DM or group-DM call, in which case
+ * guildId and member are both set to null
+ */
+export function decodeVoiceState(value: unknown, expectedGuildId: string): GuildVoiceState | undefined
+export function decodeVoiceState(value: unknown, expectedGuildId?: undefined): VoiceState | undefined
 // oxlint-disable-next-line complexity -- a flat decoder, one check and one field mapping per voice state field
 export function decodeVoiceState(value: unknown, expectedGuildId?: string): VoiceState | undefined {
+    if (!record(value)) return undefined
+    const rawGuildId = value.guild_id
+    let guildId: string | null
+    if (expectedGuildId !== undefined) {
+        if (!identifier(rawGuildId) || rawGuildId !== expectedGuildId) return undefined
+        guildId = rawGuildId
+    } else if (rawGuildId === null || rawGuildId === undefined) {
+        guildId = null
+    } else if (identifier(rawGuildId)) {
+        guildId = rawGuildId
+    } else {
+        return undefined
+    }
     if (
-        !record(value) ||
-        !identifier(value.guild_id) ||
-        (expectedGuildId !== undefined && value.guild_id !== expectedGuildId) ||
         (value.channel_id !== null && !identifier(value.channel_id)) ||
         !identifier(value.user_id) ||
         typeof value.connection_id !== "string" ||
@@ -276,12 +301,12 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
                 !value.viewer_stream_keys.every((key) => typeof key === "string")))
     )
         return undefined
-    // Fluxer sends member null where no community member applies, such as in a private call
-    const hasMember = value.member !== undefined && value.member !== null
-    const member = hasMember ? decodeMember(value.member, value.guild_id) : undefined
+    // Private calls have no community, so member is always null there regardless of any wire member field
+    const hasMember = guildId !== null && value.member !== undefined && value.member !== null
+    const member = guildId !== null && hasMember ? decodeMember(value.member, guildId) : undefined
     if (hasMember && !member) return undefined
     return Object.freeze({
-        guildId: value.guild_id,
+        guildId,
         channelId: value.channel_id,
         userId: value.user_id,
         connectionId: value.connection_id,
@@ -302,14 +327,14 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
         viewerStreamKeys: Object.freeze(
             Array.isArray(value.viewer_stream_keys) ? ([...value.viewer_stream_keys] as string[]) : [],
         ),
-        ...(member ? { member } : {}),
+        ...(guildId === null ? { member: null } : member ? { member } : {}),
     }) as VoiceState
 }
 
 export function decodeVoiceStateSnapshot(value: unknown): VoiceStateSnapshot | undefined {
     if (!record(value) || !identifier(value.id) || !Array.isArray(value.voice_states)) return undefined
     const connectionIds = new Set<string>()
-    const voiceStates: VoiceState[] = []
+    const voiceStates: GuildVoiceState[] = []
     for (const item of value.voice_states) {
         const state = decodeVoiceState(item, value.id)
         if (!state || state.channelId === null || connectionIds.has(state.connectionId)) return undefined
@@ -330,8 +355,18 @@ export function decodeGuild(value: unknown): Guild | undefined {
         !value.features.every((item) => typeof item === "string") ||
         !optionalNullableText(value.icon) ||
         !optionalNullableText(value.banner) ||
+        (value.banner_width !== undefined && value.banner_width !== null && !nonNegativeInt32(value.banner_width)) ||
+        (value.banner_height !== undefined && value.banner_height !== null && !nonNegativeInt32(value.banner_height)) ||
         !optionalNullableText(value.splash) ||
+        (value.splash_width !== undefined && value.splash_width !== null && !nonNegativeInt32(value.splash_width)) ||
+        (value.splash_height !== undefined && value.splash_height !== null && !nonNegativeInt32(value.splash_height)) ||
         !optionalNullableText(value.embed_splash) ||
+        (value.embed_splash_width !== undefined &&
+            value.embed_splash_width !== null &&
+            !nonNegativeInt32(value.embed_splash_width)) ||
+        (value.embed_splash_height !== undefined &&
+            value.embed_splash_height !== null &&
+            !nonNegativeInt32(value.embed_splash_height)) ||
         (value.splash_card_alignment !== undefined && !guildSplashCardAlignment(value.splash_card_alignment)) ||
         (value.system_channel_id !== undefined &&
             value.system_channel_id !== null &&
@@ -369,8 +404,18 @@ export function decodeGuild(value: unknown): Guild | undefined {
         features: Object.freeze([...value.features] as string[]),
         ...(value.icon === undefined ? {} : { icon: value.icon as string | null }),
         ...(value.banner === undefined ? {} : { banner: value.banner as string | null }),
+        ...(value.banner_width === undefined ? {} : { bannerWidth: value.banner_width as number | null }),
+        ...(value.banner_height === undefined ? {} : { bannerHeight: value.banner_height as number | null }),
         ...(value.splash === undefined ? {} : { splash: value.splash as string | null }),
+        ...(value.splash_width === undefined ? {} : { splashWidth: value.splash_width as number | null }),
+        ...(value.splash_height === undefined ? {} : { splashHeight: value.splash_height as number | null }),
         ...(value.embed_splash === undefined ? {} : { embedSplash: value.embed_splash as string | null }),
+        ...(value.embed_splash_width === undefined
+            ? {}
+            : { embedSplashWidth: value.embed_splash_width as number | null }),
+        ...(value.embed_splash_height === undefined
+            ? {}
+            : { embedSplashHeight: value.embed_splash_height as number | null }),
         ...(value.splash_card_alignment === undefined
             ? {}
             : { splashCardAlignment: value.splash_card_alignment as GuildSplashCardAlignment }),
@@ -480,6 +525,24 @@ export function decodeMember(value: unknown, guildId: string): GuildMember | und
             : {}),
         ...(value.mute === undefined ? {} : { isMuted: value.mute as boolean }),
         ...(value.deaf === undefined ? {} : { isDeafened: value.deaf as boolean }),
+    })
+}
+
+/**
+ * Decode a community member inside a GUILD_CREATE or GUILD_SYNC snapshot.
+ * Full member objects decode identically to decodeMember, while startup burst members whose user holds only an id
+ * retain all membership fields without fabricating username or isBot
+ */
+export function decodeSnapshotMember(value: unknown, guildId: string): GuildSnapshotMember | undefined {
+    if (!record(value) || !record(value.user) || !identifier(value.user.id)) return undefined
+    if (value.user.username !== undefined) return decodeMember(value, guildId)
+    if (value.user.bot !== undefined && typeof value.user.bot !== "boolean") return undefined
+    const member = decodeMember({ ...value, user: { id: value.user.id, username: "" } }, guildId)
+    if (!member) return undefined
+    const { username: _username, isBot: _isBot, user: _user, ...rest } = member
+    return Object.freeze({
+        ...rest,
+        ...(typeof value.user.bot === "boolean" ? { isBot: value.user.bot } : {}),
     })
 }
 
@@ -735,6 +798,138 @@ export function memberEditSelf(rawGuildId: string, input: MemberProfileEdit): Gu
         status: 200,
         json,
         decode: (value) => decodeMember(value, guildId),
+    }
+}
+
+/** Build an atomic moderator PATCH for one community member */
+// oxlint-disable-next-line complexity -- a flat validator, one check per member edit field
+export function memberEdit(target: MemberReference, input: MemberEdit): GuildValidationResult<GuildMember> {
+    const ids = memberIds(target)
+    if (ids instanceof InputValidationFailure) return ids
+    const { guildId, userId } = ids
+    if (!record(input)) return inputValidationFailure("input", "type", "Member edit input must be an object")
+    const unsupported = unsupportedKeyFailure(
+        input,
+        [
+            "nickname",
+            "roleIds",
+            "muted",
+            "deafened",
+            "channelId",
+            "connectionId",
+            "communicationDisabledUntil",
+            "timeoutReason",
+        ],
+        "input",
+        "the member edit input",
+    )
+    if (unsupported) return unsupported
+    if (input.nickname !== undefined && input.nickname !== null && !memberNickname(input.nickname))
+        return inputValidationFailure(
+            "nickname",
+            "length",
+            "Nickname must be null, empty or only whitespace to clear it, or contain 1 through 32 UTF-16 code units after Fluxer's normalization",
+        )
+    let roles: string[] | undefined
+    if (input.roleIds !== undefined) {
+        if (!Array.isArray(input.roleIds)) return inputValidationFailure("roleIds", "type", "Role IDs must be an array")
+        const count = input.roleIds.length
+        if (count > 250)
+            return inputValidationFailure("roleIds", "length", "A member role set may contain at most 250 IDs")
+        // oxlint-disable-next-line unicorn/no-new-array -- preallocates the counted length once, and the loop below assigns every index
+        roles = new Array<string>(count)
+        for (let index = 0; index < count; index++) {
+            const roleId = positiveId(input.roleIds[index])
+            if (roleId === undefined)
+                return inputValidationFailure(
+                    "roleIds[]",
+                    "format",
+                    "Role IDs must be decimal strings from 1 through 9,223,372,036,854,775,807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                )
+            roles[index] = roleId
+        }
+        if (new Set(roles).size !== roles.length)
+            return inputValidationFailure("roleIds", "unique", "Role IDs must be unique")
+        if (roles.some((roleId) => roleId === guildId))
+            return inputValidationFailure(
+                "roleIds[]",
+                "relationship",
+                "Role IDs must not include the community's default role, whose ID equals the guild ID",
+            )
+    }
+    if (input.muted !== undefined && typeof input.muted !== "boolean")
+        return inputValidationFailure("muted", "type", "Member muted must be a boolean")
+    if (input.deafened !== undefined && typeof input.deafened !== "boolean")
+        return inputValidationFailure("deafened", "type", "Member deafened must be a boolean")
+    let channelId: string | null | undefined
+    if (input.channelId !== undefined) {
+        channelId = input.channelId === null || input.channelId === "" ? input.channelId : inputId(input.channelId)
+        if (channelId === "0" || channelId === undefined)
+            return inputValidationFailure(
+                "channelId",
+                "format",
+                "Voice channel IDs must be positive decimal strings, or null or empty to disconnect, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+    }
+    if (
+        input.connectionId !== undefined &&
+        input.connectionId !== null &&
+        input.connectionId !== "" &&
+        !text(input.connectionId, 1, 32)
+    )
+        return inputValidationFailure(
+            "connectionId",
+            "length",
+            "Voice connection IDs must be null, empty or contain 1 through 32 UTF-16 code units after Fluxer's normalization",
+        )
+    if (
+        input.communicationDisabledUntil !== undefined &&
+        input.communicationDisabledUntil !== null &&
+        input.communicationDisabledUntil !== "" &&
+        !timestamp(input.communicationDisabledUntil)
+    )
+        return inputValidationFailure(
+            "communicationDisabledUntil",
+            "format",
+            "Member communicationDisabledUntil must be null, empty or an ISO 8601 timestamp with a timezone",
+        )
+    if (
+        input.timeoutReason !== undefined &&
+        input.timeoutReason !== null &&
+        input.timeoutReason !== "" &&
+        !text(input.timeoutReason, 1, 512)
+    )
+        return inputValidationFailure(
+            "timeoutReason",
+            "length",
+            "Timeout reason must be null, empty or contain 1 through 512 UTF-16 code units after Fluxer's normalization",
+        )
+    const json = JSON.stringify({
+        nick: input.nickname,
+        roles,
+        mute: input.muted,
+        deaf: input.deafened,
+        channel_id: channelId,
+        connection_id: input.connectionId,
+        communication_disabled_until: input.communicationDisabledUntil,
+        timeout_reason: input.timeoutReason,
+    })
+    if (json === "{}")
+        return inputValidationFailure("input", "required", "Member edit input must set at least one field")
+    return {
+        guildId,
+        bucket: "guild:member:update",
+        audited: true,
+        moderation: true,
+        cache: { selection: { kind: "members", guildId, id: userId }, mutation: true },
+        path: `/guilds/${guildId}/members/${userId}`,
+        method: "PATCH",
+        status: 200,
+        json,
+        decode: (value) => {
+            const member = decodeMember(value, guildId)
+            return member === undefined || member.userId === userId ? member : rejectCheck("targetMismatch")
+        },
     }
 }
 

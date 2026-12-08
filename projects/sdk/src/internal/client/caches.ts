@@ -223,7 +223,10 @@ export function deleteClientCacheEntry<M extends MessageCore>(
     const valid = validCacheKind(kind)
     if (valid === "voiceStates") {
         if (parseVoiceStateCacheKey(key) === undefined)
-            throw new ConfigurationError("key", "A voiceStates cache key must be guildId:connectionId")
+            throw new ConfigurationError(
+                "key",
+                "A voiceStates cache key must be guildId:connectionId or dm:connectionId",
+            )
         caches.voiceStates?.deleteKey(key)
         return
     }

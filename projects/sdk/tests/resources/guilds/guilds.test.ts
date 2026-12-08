@@ -550,6 +550,7 @@ test("both entry points export frozen permission and guild MFA-level constants w
     ] as const) {
         expect(Object.isFrozen(permissions)).toBe(true)
         expect(permissions.ViewChannelMembers).toBe(1n << 54n)
+        expect(permissions.ModerateStage).toBe(1n << 55n)
         // Fluxer 858a2d9e2b987330edd81711bb53e4f7edc0bbcc, http-api/guilds.mdx "MFA levels"
         expect(mfaLevels).toEqual({ None: 0, Elevated: 1 })
         expect(Object.isFrozen(mfaLevels)).toBe(true)

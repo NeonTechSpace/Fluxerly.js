@@ -46,9 +46,9 @@ The result is less infrastructure to build, with testing, simulation, diagnostic
 
 ## Stage channels and voice
 
-Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work today. Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen and disconnect), voice notes and audio or video attachments also work out of the box
+Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work today for both community channels and private calls (`guildId: null`). Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen, disconnect and atomic `members.edit`), voice notes and audio or video attachments also work out of the box
 
-Built-in audio and video transport is planned for Fluxer's upcoming native voice engine so bots avoid lock-in to a temporary media layer. Applications that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client
+Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Built-in audio and video transport waits for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer. Applications that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client
 
 ## Install
 

@@ -17,13 +17,15 @@ const faceSplit = 1014
 const cheekSplit = 1024
 const { eyes, brows, crescents, waves, lens, flow, violet } = faceArt.parts
 const faceSides = [
-    { kind: "eye", src: eyes.src, ...sideOf(eyes, faceSplit, true), origin: [761.5, 1080.5] },
-    { kind: "eye eye-right", src: eyes.src, ...sideOf(eyes, faceSplit, false), origin: [1268.5, 1056.5] },
-    { kind: "brow", src: brows.src, ...sideOf(brows, faceSplit, true), origin: [761, 930] },
-    { kind: "brow brow-right", src: brows.src, ...sideOf(brows, faceSplit, false), origin: [1269, 909] },
-    { kind: "cheek", src: crescents.src, ...sideOf(crescents, cheekSplit, true), origin: [684, 1271] },
-    { kind: "cheek cheek-right", src: crescents.src, ...sideOf(crescents, cheekSplit, false), origin: [1364, 1271] },
+    { kind: "eye", src: eyes.src, width: eyes.width, height: eyes.height, ...sideOf(eyes, faceSplit, true), origin: [761.5, 1080.5] },
+    { kind: "eye eye-right", src: eyes.src, width: eyes.width, height: eyes.height, ...sideOf(eyes, faceSplit, false), origin: [1268.5, 1056.5] },
+    { kind: "brow", src: brows.src, width: brows.width, height: brows.height, ...sideOf(brows, faceSplit, true), origin: [761, 930] },
+    { kind: "brow brow-right", src: brows.src, width: brows.width, height: brows.height, ...sideOf(brows, faceSplit, false), origin: [1269, 909] },
+    { kind: "cheek", src: crescents.src, width: crescents.width, height: crescents.height, ...sideOf(crescents, cheekSplit, true), origin: [684, 1271] },
+    { kind: "cheek cheek-right", src: crescents.src, width: crescents.width, height: crescents.height, ...sideOf(crescents, cheekSplit, false), origin: [1364, 1271] },
 ].map((side) => ({ ...side, originStyle: `transform-origin: ${share(side.origin[0]! - side.box.left, side.box.width)} ${share(side.origin[1]! - side.box.top, side.box.height)}` }))
+const smallMascotWidth = mascotArt.width / 2
+const smallMascotHeight = mascotArt.height / 2
 const holeOrigin = `transform-origin: ${share(1050 - lens.left, lens.width)} ${share(1466.5 - lens.top, lens.height)}`
 const holeRing = { left: 1050 - 92, top: 1466.5 - 92, width: 184, height: 184 }
 // Where WebGL runs, the hero's own shader draws the glass and its black hole over the plain layers, see src/scene/ending-face.ts.
@@ -83,17 +85,17 @@ const bubbles = columns.map((x, index) => ({
                 <img class="body" src={mascotArt.endingBody} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" />
                 <!-- The living parts, asked for only when the site is moving and this nears the screen -->
                 <div class="alive" data-ending-alive>
-                    <img class="body" data-src={mascotArt.endingBase} alt="" />
-                    <img class="part hole" data-src={lens.src} alt="" style={placed(lens)} />
-                    <img class="part hole hole-flow" data-src={flow.src} alt="" style={`${placed(flow)}; ${holeOrigin}`} />
+                    <img class="body" data-src={mascotArt.endingBase} width={smallMascotWidth} height={smallMascotHeight} alt="" decoding="async" />
+                    <img class="part hole" data-src={lens.src} width={lens.width} height={lens.height} alt="" decoding="async" style={placed(lens)} />
+                    <img class="part hole hole-flow" data-src={flow.src} width={flow.width} height={flow.height} alt="" decoding="async" style={`${placed(flow)}; ${holeOrigin}`} />
                     <span class="hole hole-rim" style={placed(holeRing)}><span class="hole-ring"></span></span>
-                    <img class="part hole hole-violet" data-src={violet.src} alt="" style={`${placed(violet)}; ${holeOrigin}`} />
+                    <img class="part hole hole-violet" data-src={violet.src} width={violet.width} height={violet.height} alt="" decoding="async" style={`${placed(violet)}; ${holeOrigin}`} />
                     <div class="hole-face" style={holeFace} data-ending-face-slot></div>
                     <div class="looks">
                         {
                             faceSides.filter((side) => side.kind.startsWith("eye")).map((side) => (
                                 <span class:list={["side", side.kind]} style={`${placed(side.box)}; ${side.originStyle}`}>
-                                    <img data-src={side.src} alt="" style={side.inner} />
+                                    <img data-src={side.src} width={side.width} height={side.height} alt="" decoding="async" style={side.inner} />
                                 </span>
                             ))
                         }
@@ -101,13 +103,13 @@ const bubbles = columns.map((x, index) => ({
                     {
                         faceSides.filter((side) => !side.kind.startsWith("eye")).map((side) => (
                             <span class:list={["side", side.kind]} style={`${placed(side.box)}; ${side.originStyle}`}>
-                                <img data-src={side.src} alt="" style={side.inner} />
+                                <img data-src={side.src} width={side.width} height={side.height} alt="" decoding="async" style={side.inner} />
                             </span>
                         ))
                     }
-                    <img class="part" data-src={waves.src} alt="" style={placed(waves)} />
+                    <img class="part" data-src={waves.src} width={waves.width} height={waves.height} alt="" decoding="async" style={placed(waves)} />
                     <!-- The mouth charging: a soft glow round the strokes, and light that runs through them from left to right, kept to their shape -->
-                    <img class="charge-glow" data-src={mascotArt.wavesSmall} alt="" />
+                    <img class="charge-glow" data-src={mascotArt.wavesSmall} width={smallMascotWidth} height={smallMascotHeight} alt="" decoding="async" />
                     <span class="charge" style={placed(waves)} data-mask={waves.src}><i></i></span>
                 </div>
                 <!-- The whole cap fills like a balloon from where it sits on the head, and its fan and fold swell further still -->
@@ -429,6 +431,7 @@ const bubbles = columns.map((x, index) => ({
             }
 
             const resizeBeams = () => {
+                if (!beamsOn && !painted) return
                 const cssW = beamsEl.clientWidth
                 const cssH = beamsEl.clientHeight
                 if (cssW <= 0 || cssH <= 0) {
@@ -467,7 +470,7 @@ const bubbles = columns.map((x, index) => ({
                 else syncBeams()
             }
 
-            resizeBeams()
+            // Defer painting the offscreen sea-floor beam sprites until the footer nears the viewport
             if (typeof ResizeObserver !== "undefined") {
                 new ResizeObserver(resizeBeams).observe(beamsEl)
             }
@@ -487,7 +490,7 @@ const bubbles = columns.map((x, index) => ({
                 abyss.toggleAttribute("data-on", on)
                 if (abyss === beamsEl) setBeamsOn?.(on)
             },
-            { rootMargin: "200px" },
+            { rootMargin: abyss === beamsEl ? "400px" : "200px" },
         ).observe(abyss)
     }
 </script>

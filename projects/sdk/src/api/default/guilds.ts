@@ -11,7 +11,7 @@ import type {
 import type { GuildIterationQuery, PaginationError } from "#sdk/pagination"
 import type { ResultAsync, Result } from "neverthrow"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
-import type { RequestOptions, AuditedRequestOptions, OwnMessageDeletionOptions } from "./options.js"
+import type { RequestOptions, AuditedRequestOptions, GuildLeaveOptions, OwnMessageDeletionOptions } from "./options.js"
 
 /**
  * Read community settings and bot memberships, or use the optional guild cache.
@@ -139,7 +139,7 @@ export interface Guilds {
         Result<GuildListSummary, GuildOperationFailure | PaginationError | CancelledError | ConfigurationError>
     >
     /**
-     * Remove this bot from one community while preserving its authored messages.
+     * Remove this bot from one community, preserving its authored messages by default unless options.deleteMessages is true.
      * HTTP 204 completes the removal, without waiting for a gateway event.
      * The client remains usable for other communities
      *
@@ -157,7 +157,7 @@ export interface Guilds {
      */
     leave(
         guildId: string,
-        options?: RequestOptions,
+        options?: GuildLeaveOptions,
     ): ResultAsync<void, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Irreversibly delete this bot's entire authored message history across one community.

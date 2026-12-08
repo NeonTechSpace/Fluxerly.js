@@ -19,7 +19,7 @@ import {
     resolveBrowserCount,
     screenPixelArea,
 } from "../scripts/checks/sweep/runtime.mjs"
-import { buildUiPlan, resolveSweepWorkers } from "../scripts/checks/ui.mjs"
+import { buildUiPlan, parseUiFlags, resolveSweepWorkers } from "../scripts/checks/ui.mjs"
 
 const fetchText = (url, path, headers = {}) =>
     new Promise((done, fail) => {
@@ -248,6 +248,20 @@ test("ui.mjs runs astro check, pnpm test and sweep.mjs concurrently after pnpm b
 
     assert.equal(resolveSweepWorkers({ env: {}, cores: 2, ci: false }), 1)
     assert.equal(resolveSweepWorkers({ env: {}, cores: 4, ci: false }), 1)
+
+    const targeted = buildUiPlan({
+        ...parseUiFlags(["--skip-build", "--skip-tests", "--only=docs,layout", "--quick"]),
+        env: {},
+        cores: 12,
+        ci: false,
+    })
+    assert.equal(targeted.build, null)
+    assert.deepEqual(
+        targeted.concurrent.map((step) => step.command),
+        ["pnpm run check:types:nosync", "node scripts/checks/sweep.mjs --quick --only=docs,layout"],
+    )
+    assert.throws(() => parseUiFlags(["--only=unknown-part"]), /Unknown screen check/)
+    assert.throws(() => parseUiFlags(["--only="]), /requires one or more/)
 })
 
 // Catches: serveSite re-reading unchanged static files from disk on every request or failing blank-image substitution

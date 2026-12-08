@@ -68,7 +68,7 @@ export function mirrorReactions(client: Client, botId: string) {
 }
 ```
 
-The `client.on` method returns a subscription. Keep it and call its `close()` method when mirroring should end. The same emoji inputs work for removing reactions, listing the people who reacted and choosing a [collector](/docs/glossary/#collector)'s emoji. To read custom emoji markup typed by a user, use `format.tryParseCustomEmoji()`, which returns a [Result](/docs/glossary/#result) instead of throwing on invalid text, and pass the parsed value on
+The `client.on` method returns a subscription. Keep it and call its `close()` method when mirroring should end. The same emoji inputs work for removing reactions, listing the people who reacted and choosing a [collector](/docs/glossary/#collector)'s emoji. Pass `{ sessionId }` on `addReaction`, `removeReaction` or `removeUserReaction` when synchronizing reactions with a gateway session. To read custom emoji markup typed by a user, use `format.tryParseCustomEmoji()`, which returns a [Result](/docs/glossary/#result) instead of throwing on invalid text, and pass the parsed value on
 
 <details>
 <summary>Grouped reactions and emoji matching</summary>
@@ -120,7 +120,7 @@ export function createBuildEmoji(client: Client, guildId: string, image: Uint8Ar
 }
 ```
 
-The returned `GuildEmoji` can be formatted into a message or used as a reaction. Stickers are created with `client.stickers.create` and a name, image and optional description and tags. Both namespaces can also fetch, rename, copy and delete. To find which community owns a custom emoji or sticker, use `emojis.fetchSource(id)` or `stickers.fetchSource(id)`, which Fluxer answers when that community is discoverable or the bot is a member of it
+The returned `GuildEmoji` can be formatted into a message or used as a reaction. Both `GuildEmoji` and `GuildSticker` extend `ExpressionBase` (`id`, `name`, `animated`) and expose `nsfw` alongside optional `creatorId`. Stickers are created with `client.stickers.create` and a name, image and optional description and tags. Both namespaces can also fetch, rename, copy and delete. To find which community owns a custom emoji or sticker, use `emojis.fetchSource(id)` or `stickers.fetchSource(id)`, which Fluxer answers with public `ExpressionMetadata` (extending `ExpressionBase` with `allowCloning`, without `nsfw` or `creatorId`) when that community is discoverable or the bot is a member of it
 
 Renaming or deleting an emoji or sticker the bot created needs `CreateExpressions`. Changing another account's emoji or sticker needs `ManageExpressions`. Emoji and stickers from `fetchAll` carry the uploader's user ID as `creatorId`, so a bot with only `CreateExpressions` can tell which ones it may change. Creations, edits and the gateway's community snapshots leave it out, so an emoji or sticker from the cache can lack it
 

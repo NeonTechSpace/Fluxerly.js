@@ -56,27 +56,33 @@ const withChannelTitle = (name: PermissionName): string => {
     return title === undefined ? label(name) : `${label(name)} (titled "${title}" in a channel's permission overrides)`
 }
 
+const stageModeratorFallback = `Having ${withChannelTitle("ManageChannels")}, ${label("MuteMembers")} and ${label("MoveMembers")} together in the channel also makes the bot a stage moderator`
+
 /** Requirement of each operation whose permission checks the pinned source ties to one set */
 export const permissionRequirements: Readonly<Partial<Record<Operation, PermissionRequirement>>> = {
     // channel/services/channel_data/ChannelOperationsService.ts:114
     "channels.fetch": requires("channel", ["ViewChannel"]),
     "channels.getOrFetch": requires("channel", ["ViewChannel"]),
-    // stage/StageService.ts at 99c155e
+    // stage/StageService.ts and packages/constants/src/StageConstants.ts at 303b2e973f
     "stages.create": requires(
         "channel",
-        ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"],
-        `Sending a start notification with sendStartNotification also needs ${label("MentionEveryone")}`,
+        ["ViewChannel", "ModerateStage"],
+        `${stageModeratorFallback}. Sending a start notification with sendStartNotification also needs ${label("MentionEveryone")}`,
     ),
     "stages.fetch": requires("channel", ["ViewChannel"]),
-    "stages.edit": requires("channel", ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"]),
-    "stages.delete": requires("channel", ["ViewChannel", "ManageChannels", "MuteMembers", "MoveMembers"]),
+    "stages.edit": requires("channel", ["ViewChannel", "ModerateStage"], stageModeratorFallback),
+    "stages.delete": requires("channel", ["ViewChannel", "ModerateStage"], stageModeratorFallback),
     "voice.fetchUserState": requires("channel", ["ViewChannel", "Connect"]),
     "voice.updateSelfState": requires(
         "channel",
         ["RequestToSpeak"],
-        `Unsuppressing with suppress set to false needs ${label("MuteMembers")} in the channel instead`,
+        `Unsuppressing with suppress set to false needs ${label("MuteMembers")} or ${label("ModerateStage")} in the channel instead`,
     ),
-    "voice.updateUserState": requires("channel", ["MuteMembers"]),
+    "voice.updateUserState": requires(
+        "channel",
+        ["MuteMembers"],
+        `Having ${label("ModerateStage")} in the channel is also accepted`,
+    ),
     // webhook/ChannelFollowService.ts:181
     "channels.fetchFollowerStats": requires("channel", ["ViewChannel"]),
     // guild/services/GuildChannelService.ts:92, guild/services/channel/ChannelOperationsService.ts:83-98 at 597116a, where
@@ -137,23 +143,22 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "channels.createForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
     "channels.editForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
     "channels.deleteForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
-    // webhook/WebhookService.ts:197-204, 614-634
-    "webhooks.create": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
-    // webhook/WebhookService.ts:177-184
-    "webhooks.fetchForChannel": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
-    // webhook/WebhookService.ts:163-164
+    // webhook/WebhookService.ts at 303b2e973f (PR #4477): Channel-targeted webhook operations check ViewChannel and
+    // ManageWebhooks on the webhook's channel (plus guild MFA) without requiring a guild-level ManageWebhooks grant.
+    // Fluxer's http-api/webhooks.mdx still states guild-level ManageWebhooks is required on all management routes,
+    // disagreeing with WebhookService.ts. The SDK follows the server code
+    "webhooks.create": requires("channel", ["ViewChannel", "ManageWebhooks"]),
+    "webhooks.fetchForChannel": requires("channel", ["ViewChannel", "ManageWebhooks"]),
+    // webhook/WebhookService.ts getGuildWebhooks still requires guild-level ManageWebhooks and filters by channel
     "webhooks.fetchForGuild": requires("guild", ["ManageWebhooks"]),
-    // webhook/WebhookService.ts:154-155, 506-518
-    "webhooks.fetch": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
-    "webhooks.fetchCredentials": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
-    // webhook/WebhookService.ts:241-275
+    "webhooks.fetch": requires("channel", ["ViewChannel", "ManageWebhooks"]),
+    "webhooks.fetchCredentials": requires("channel", ["ViewChannel", "ManageWebhooks"]),
     "webhooks.edit": requires(
-        "guildAndChannel",
+        "channel",
         ["ViewChannel", "ManageWebhooks"],
         "Moving the webhook to another channel also needs them in that channel",
     ),
-    // webhook/WebhookService.ts:362-365
-    "webhooks.delete": requires("guildAndChannel", ["ViewChannel", "ManageWebhooks"]),
+    "webhooks.delete": requires("channel", ["ViewChannel", "ManageWebhooks"]),
     // invite/InviteService.ts:151, 189-198
     "invites.create": requires("channel", ["ViewChannel", "CreateInstantInvite"]),
     // invite/InviteService.ts:117-129

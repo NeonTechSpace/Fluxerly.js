@@ -5,7 +5,7 @@ import type { RequestOptions } from "#sdk/client"
 /** Read the application associated with this bot token and public OAuth2 application metadata.
  * No gateway connection is required.
  * Effects start when executed and can be run again, using the caller's services, the client's default deadline (rest.defaultTimeoutMs, 30,000 ms unless configured) and at most two transient read retries.
- * Returns frozen documented application fields without caching, and never exposes client secrets, verification keys, bot tokens or private session fields.
+ * Returns frozen documented application fields without caching, and never exposes client secrets, bot tokens or private session fields.
  * Fluxer remains authoritative for application visibility and installability. These reads neither manage an application nor open an authorization page.
  * Input, HTTP and malformed-response failures use BotApplicationOperationError. Closure uses ClientClosedError. Interruption and defects remain in the Cause
  *

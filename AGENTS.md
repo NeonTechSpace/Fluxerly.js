@@ -11,7 +11,7 @@
 | Website, docs, reference and deployment | [Documentation maintenance](/docs/DOCUMENTATION.md) |
 | What coding agents read when building bots with the SDK | [Agent guide](/projects/sdk/agents/AGENTS.md), canonical [SKILL.md](/projects/sdk/agents/SKILL.md) (synced to [skills/fluxerly/SKILL.md](/skills/fluxerly/SKILL.md) with [sync-agent-docs.mjs](/projects/scripts/sync-agent-docs.mjs)), [TRIAGE.md](/projects/sdk/agents/TRIAGE.md), [agents-section.ts](/projects/sdk/src/internal/agents-section.ts) and the website's [files for AI tools](/projects/web/src/lib/ai-docs.ts) |
 
-Run shared pnpm commands from [projects/](/projects/) (`pnpm verify:changed` for the fast local loop, `pnpm check` for the full offline suite), and website commands from `projects/web/` or with `pnpm --filter fluxerly-docs`. Follow the AGENTS.md of each edited folder and its parents
+Run shared pnpm commands from [projects/](/projects/) (`pnpm verify:changed` for the fast local loop, `pnpm check:sdk:fast`, `pnpm check:web:fast`, `pnpm check:parity`, `pnpm check:docs-gate` or `pnpm parity:check` for focused inner loops, and `pnpm check` for the full offline suite), and website commands from `projects/web/` or with `pnpm --filter fluxerly-docs`. Follow the AGENTS.md of each edited folder and its parents
 
 AGENTS.md files and the docs they link are guides, not proof. Check a claim against the source before relying on it, and fix a stale guide in the same change. When an AGENTS.md file changes, inform the user in the reply and note the AGENTS.md change in the commit message
 

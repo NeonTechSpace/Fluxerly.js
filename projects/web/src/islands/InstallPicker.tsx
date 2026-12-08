@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react"
-import { packageManagers, type PackageManager } from "../lib/links"
+import { initCommands, installCommands, packageManagers, type PackageManager } from "../lib/links"
 import { CommandChip } from "./CopyButton"
 import "./install-picker.css"
 
@@ -39,8 +39,6 @@ export default function InstallPicker() {
         window.dispatchEvent(new CustomEvent("fluxerly:pm", { detail: value }))
     }
 
-    const current = packageManagers.find((item) => item.id === choice) ?? packageManagers[0]
-
     return (
         <div className="pm">
             <fieldset className="pm-switch">
@@ -58,9 +56,9 @@ export default function InstallPicker() {
                     </label>
                 ))}
             </fieldset>
-            <CommandChip className="pm-chip" command={current.install} />
+            <CommandChip className="pm-chip" commands={installCommands} active={choice} />
             <p className="pm-note">Adds the SDK to an existing project</p>
-            <CommandChip className="pm-chip" command={current.init} />
+            <CommandChip className="pm-chip" commands={initCommands} active={choice} />
             <p className="pm-note">Or start from a generated project with its first test</p>
         </div>
     )

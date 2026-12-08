@@ -35,8 +35,8 @@ const { terms: peekTerms } = buildPeek({
     codes: JSON.parse(peekSources.codes),
     glossary: peekSources.glossary,
 })
-// Astro keeps rendered guides until its config changes, and neither the tables above nor the recogniser's code are part
-// of what it compares. Their digest is, so a new reference model, glossary or recogniser renders the guides again
+// Astro keeps rendered guides until its config changes, and neither the tables above nor the Markdown plugins' code are part
+// of what it compares. Their digest is, so a new reference model, glossary or plugin change renders the guides again
 const peekDigest = createHash("sha256")
     .update(
         [
@@ -44,11 +44,53 @@ const peekDigest = createHash("sha256")
             read("./src/lib/peek-index.ts"),
             read("./src/lib/peek-meanings.ts"),
             read("./src/lib/rehype-peek.ts"),
+            read("./scripts/docs/remark-guides.mjs"),
+            read("./scripts/docs/code-breaks.mjs"),
+            read("./scripts/docs/remark-entries.mjs"),
+            read("./scripts/docs/remark-titles.mjs"),
+            read("./scripts/docs/remark-example-addresses.mjs"),
         ].join("\n"),
     )
     .digest("hex")
 
 const viteCacheDir = process.env.VITE_CACHE_DIR || (process.argv.includes("dev") ? "node_modules/.vite-dev" : undefined)
+
+// Consolidates tiny shared client helper chunks (<5 KB) into cacheable shared bundles while keeping
+// heavy lazy modules (Three.js world, ending-face, CodeMirror Playground, React DOM, DocsSearch, InviteBuilder, FirstReply) cleanly split
+const consolidateClientChunks = {
+    name: "fluxerly-client-chunks",
+    configEnvironment(name) {
+        if (name !== "client") return
+        return {
+            build: {
+                rolldownOptions: {
+                    output: {
+                        codeSplitting: {
+                            groups: [
+                                {
+                                    name: "site-core",
+                                    priority: 20,
+                                    test: /(?:src[\\/]lib[\\/](?:experience|depth|copy-failed|links|art|stars)\.ts|src[\\/]scene[\\/]layout\.ts|scripts[\\/]docs[\\/]code-breaks\.mjs)$/,
+                                },
+                                {
+                                    name: "react-shared",
+                                    priority: 15,
+                                    test: /node_modules[\\/](?:react|@phosphor-icons[\\/]react)[\\/]|src[\\/]islands[\\/]CopyButton\.tsx$/,
+                                    minShareCount: 2,
+                                },
+                                {
+                                    name: "face-runtime",
+                                    priority: 10,
+                                    test: /src[\\/]scene[\\/](?:face-turn|face-life|face-shader|cap|bow)\.ts$/,
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        }
+    },
+}
 
 export default defineConfig({
     site: siteOrigin,
@@ -78,7 +120,7 @@ export default defineConfig({
         },
     },
     vite: {
-        plugins: [tailwindcss()],
+        plugins: [tailwindcss(), consolidateClientChunks],
         resolve: { alias: { "@content": contentRoot } },
         // The dev server keeps its own dependency cache. Builds run in the same project while it is up, and sharing one
         // cache with them left it serving a React runtime that no longer matched, so every island failed to render

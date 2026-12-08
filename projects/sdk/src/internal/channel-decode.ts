@@ -43,8 +43,11 @@ export const channelEvents = {
     CHANNEL_UPDATE_BULK: "guildChannelUpdateBulk",
 } as const
 
-/** ChannelType numbers this SDK version decodes into a type-specific shape, and any other number becomes "unknown" */
-const knownChannelTypes: ReadonlySet<number> = new Set(Object.values(ChannelType))
+/** Community ChannelType numbers this SDK version decodes into a type-specific shape, excluding private DM types */
+const privateChannelTypes: ReadonlySet<number> = new Set([ChannelType.DM, ChannelType.GroupDM])
+const knownChannelTypes: ReadonlySet<number> = new Set(
+    Object.values(ChannelType).filter((value) => !privateChannelTypes.has(value)),
+)
 const threadTypes: ReadonlySet<number> = new Set([
     ChannelType.AnnouncementThread,
     ChannelType.PublicThread,
@@ -281,6 +284,8 @@ function decodeThreadFields(value: Record<string, unknown>, type: number): Recor
         (value.message_count !== undefined && !nonNegativeInt32(value.message_count)) ||
         (value.total_message_sent !== undefined && !nonNegativeInt32(value.total_message_sent)) ||
         (value.member_count !== undefined && !nonNegativeInt32(value.member_count)) ||
+        (value.member_ids_preview !== undefined &&
+            (!Array.isArray(value.member_ids_preview) || !value.member_ids_preview.every(identifier))) ||
         (value.applied_tags !== undefined &&
             (!Array.isArray(value.applied_tags) || !value.applied_tags.every(identifier)))
     )
@@ -300,6 +305,9 @@ function decodeThreadFields(value: Record<string, unknown>, type: number): Recor
         ...(value.message_count === undefined ? {} : { messageCount: value.message_count }),
         ...(value.total_message_sent === undefined ? {} : { totalMessageSent: value.total_message_sent }),
         ...(value.member_count === undefined ? {} : { memberCount: value.member_count }),
+        ...(value.member_ids_preview === undefined
+            ? {}
+            : { memberIdsPreview: Object.freeze([...(value.member_ids_preview as string[])]) }),
         // Only a forum or media post, which is always a public thread, carries tags
         ...(type !== ChannelType.PublicThread || value.applied_tags === undefined
             ? {}
@@ -315,6 +323,7 @@ export function decodeGuildChannel(value: unknown): GuildChannel | undefined {
     const decoded = decodeCommonFields(value)
     if (!decoded) return undefined
     const type = value.type as number
+    if (privateChannelTypes.has(type)) return undefined
     // Fluxer sends last_pin_timestamp on forum and media channels, which hold no messages, and rtc_p2p on stage
     // channels, which never use peer-to-peer media, so those shapes leave them out
     const { lastPinTimestamp: _lastPinTimestamp, ...withoutPins } = decoded

@@ -23,7 +23,7 @@ Keep these states apart: Merged, released, served by an instance and seen workin
 
 Move the [reviewed commit](/projects/release/upstream/manifest.json) only past a range that was fully reviewed, following the [pin-update checklist](/docs/REPOSITORY.md#updating-the-fluxer-pin). If part of a range is unavailable, say so rather than skipping to a newer commit
 
-To compare current Fluxer source directly against the SDK during a review (requiring authenticated `gh`, with no provider requests or mutations), run `pnpm --filter @neontechspace/fluxerly test:upstream:gateway` (add `-- --pinned` to check against the pin) and `pnpm --filter @neontechspace/fluxerly test:upstream:guild-features` from [projects/](/projects/)
+To inspect watched upstream commits grouped by bot area during a review, run `node release/upstream.js --commits --full` (or `--json` for structured output). To verify the pinned offline contract matrices, run `pnpm parity:check` or `pnpm parity:report`. To compare current Fluxer source directly against the SDK (requiring authenticated `gh`, with no provider requests or mutations), run `pnpm --filter @neontechspace/fluxerly test:upstream:gateway` (add `-- --pinned` to check against the pin) and `pnpm --filter @neontechspace/fluxerly test:upstream:guild-features` from [projects/](/projects/)
 
 ## Compiler compatibility
 

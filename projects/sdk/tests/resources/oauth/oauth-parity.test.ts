@@ -104,6 +104,10 @@ describe("OAuth2 parity methods, call, prompt, transport, observe and Redacted",
                         bot: false,
                         system: false,
                         flags: 1,
+                        email: "alice@example.test",
+                        verified: true,
+                        mfa_enabled: true,
+                        premium_type: 1,
                     })
                 }
                 if (url === `${apiBase}/v1/guilds/100`) {
@@ -169,7 +173,16 @@ describe("OAuth2 parity methods, call, prompt, transport, observe and Redacted",
 
                 // fetchUser
                 const user = await client.run((c) => c.fetchUser("user-token"))
-                expect(user).toMatchObject({ id: "42", username: "alice", displayName: "Alice", flags: 1 })
+                expect(user).toMatchObject({
+                    id: "42",
+                    username: "alice",
+                    displayName: "Alice",
+                    flags: 1,
+                    email: "alice@example.test",
+                    verified: true,
+                    mfaEnabled: true,
+                    premiumType: 1,
+                })
                 expect(Object.isFrozen(user)).toBe(true)
 
                 // fetchGuild

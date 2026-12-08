@@ -224,8 +224,13 @@ describeBothApis("rest.request", (mode) => {
         })
         await settle(request({ method: "GET", path: `/gifts/${secret}`, query: { code: secret } }))
         await settle(request({ method: "GET", path: "/invites/hidden-invite/details" }))
+        await settle(request({ method: "GET", path: `/custom/${secret}` }))
         const records = logs.withCode("rest.request")
-        expect(records.map((record) => record.route)).toEqual(["/gifts/:value", "/invites/:code/details"])
+        expect(records.map((record) => record.route)).toEqual([
+            "/gifts/:code",
+            "/invites/:code/details",
+            "/custom/:value",
+        ])
         expect(JSON.stringify(logs.records)).not.toContain(secret)
         expect(JSON.stringify(logs.records)).not.toContain("hidden-invite")
     })

@@ -3,7 +3,15 @@
 // Upstream comparison against a manifest and commit walking over watched paths
 import { gatewayChanges, listChanges, openapiChanges, rateLimitBuckets } from "./diff.js"
 import { documentsHash, readDirectory, readFolders, readGatewayDocs, readPathFiles, treeHash } from "./fetch.js"
-import { commitPattern, compare, sha256, validateManifest, voiceNames, watchedPaths } from "./manifest.js"
+import {
+    areaOfWatchedPath,
+    commitPattern,
+    compare,
+    sha256,
+    validateManifest,
+    voiceNames,
+    watchedPaths,
+} from "./manifest.js"
 
 /**
  * @typedef {import("./manifest.js").Manifest} Manifest
@@ -220,7 +228,8 @@ export async function watchedCommits({ repository, commit: last }, source, head)
         if (end !== -1) break
     }
     const inRange = new Set(range.map(({ sha }) => sha))
-    const touched = new Set()
+    /** @type {Map<string, Set<string>>} */
+    const touched = new Map()
     if (range.length)
         for (const path of watchedPaths)
             for (let page = 1; ; page++) {
@@ -228,8 +237,23 @@ export async function watchedCommits({ repository, commit: last }, source, head)
                     path,
                     page,
                 })
-                for (const { sha } of commits) if (inRange.has(sha)) touched.add(sha)
+                for (const { sha } of commits) {
+                    if (!inRange.has(sha)) continue
+                    let paths = touched.get(sha)
+                    if (!paths) {
+                        paths = new Set()
+                        touched.set(sha, paths)
+                    }
+                    paths.add(path)
+                }
                 if (!commits.length || !commits.every(({ sha }) => inRange.has(sha))) break
             }
-    return range.filter(({ sha }) => touched.has(sha)).reverse()
+    return range
+        .filter(({ sha }) => touched.has(sha))
+        .map((entry) => {
+            const paths = [.../** @type {Set<string>} */ (touched.get(entry.sha))].sort(compare)
+            const areas = [...new Set(paths.map(areaOfWatchedPath))]
+            return { ...entry, paths, areas }
+        })
+        .reverse()
 }

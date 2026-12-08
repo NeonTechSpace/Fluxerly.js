@@ -4,7 +4,7 @@ navTitle: Reliability
 description: Report failures, retry only when it is safe, set deadlines and handle uncertain writes
 ---
 
-Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe
+Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe. The [typed Results feature overview](/results/) illustrates this error model at a glance, and the [production checklist](/docs/production-checklist/) collects the pre-launch reliability gates
 
 ## Return the reply's Result
 
@@ -198,6 +198,7 @@ Set `gateway: { onMalformedDispatch: "terminate" }` to end the client instead. T
 <summary>Reconnects</summary>
 
 After a lost connection the SDK resumes the session when Fluxer allows it and otherwise starts a new one, waiting a growing random delay between attempts.
+When Fluxer rate-limits Identify (opcode 2) with a `RATE_LIMITED` dispatch carrying `retry_after` and closes the socket with code 4008, the SDK waits at least `retry_after` before re-identifying instead of counting it as a protocol failure.
 The default recovery keeps retrying transient failures. A permanent failure, such as a rejected token, ends the run with a connection error.
 The `connection.recovery` option changes the delays, as listed in [`ConnectionRecoveryOptions`](/docs/api/js-ts/options/#connectionrecoveryoptions)
 

@@ -30,7 +30,7 @@ export const org: Node = {
     name: "NeonTechSpace",
     url: "https://github.com/NeonTechSpace",
     logo: `${siteUrl}/icon-512.png`,
-    sameAs: ["https://github.com/NeonTechSpace", "https://www.npmjs.com/org/neontechspace"],
+    sameAs: ["https://www.npmjs.com/org/neontechspace", links.github],
 }
 
 const website: Node = {
@@ -41,6 +41,15 @@ const website: Node = {
     alternateName: ["Fluxerly", "FluxerlyJS", "@neontechspace/fluxerly"],
     description: homeDescription,
     image: shareImage.url,
+    inLanguage: "en",
+    publisher: { "@id": org["@id"] },
+}
+
+const websiteSummary: Node = {
+    "@type": "WebSite",
+    "@id": `${siteUrl}/#website`,
+    url: `${siteUrl}/`,
+    name: siteName,
     inLanguage: "en",
     publisher: { "@id": org["@id"] },
 }
@@ -62,6 +71,66 @@ const sdk: Node = {
     license: "https://www.apache.org/licenses/LICENSE-2.0",
     author: { "@id": org["@id"] },
     publisher: { "@id": org["@id"] },
+}
+
+const sdkSummary: Node = {
+    "@type": "SoftwareSourceCode",
+    "@id": `${siteUrl}/#sdk`,
+    name: siteName,
+    url: `${siteUrl}/`,
+    codeRepository: links.github,
+    softwareVersion: sdkVersion,
+    programmingLanguage: ["JavaScript", "TypeScript"],
+    author: { "@id": org["@id"] },
+}
+
+const sharedEntities = new Map<string, Node>([
+    [String(websiteSummary["@id"]), websiteSummary],
+    [String(sdkSummary["@id"]), sdkSummary],
+    [String(org["@id"]), org],
+])
+
+function collectIdRefs(value: unknown, refs: Set<string>, isRootNode = false): void {
+    if (Array.isArray(value)) {
+        for (const item of value) collectIdRefs(item, refs, false)
+        return
+    }
+    if (!value || typeof value !== "object") return
+    const record = value as Record<string, unknown>
+    if (!isRootNode && typeof record["@id"] === "string" && Object.keys(record).length === 1) {
+        refs.add(record["@id"])
+        return
+    }
+    for (const [key, nested] of Object.entries(record)) {
+        if (key === "@id") continue
+        collectIdRefs(nested, refs, false)
+    }
+}
+
+// Ensures every @id reference to shared site entities (#website, #sdk, #org) resolves inside the same @graph
+export function completeGraph(nodes: readonly Node[]): Node[] {
+    if (!nodes.length) return []
+    const result: Node[] = []
+    const defined = new Set<string>()
+    for (const node of nodes) {
+        const id = typeof node["@id"] === "string" ? node["@id"] : undefined
+        if (id && defined.has(id)) continue
+        if (id) defined.add(id)
+        result.push(node)
+    }
+    for (let index = 0; index < result.length; index++) {
+        const refs = new Set<string>()
+        collectIdRefs(result[index], refs, true)
+        for (const ref of refs) {
+            if (defined.has(ref)) continue
+            const entity = sharedEntities.get(ref)
+            if (entity) {
+                defined.add(ref)
+                result.push(entity)
+            }
+        }
+    }
+    return result
 }
 
 // The homepage carries the whole picture: the site, the SDK and the org behind both
@@ -129,8 +198,20 @@ export function faqFromMarkdown(source: string): FaqItem[] {
         .filter((item) => item.question && item.answer)
 }
 
-// Structured TechArticle node for guide pages
-export function techArticleGraph({ title, description, path }: { title: string; description: string; path: string }): Node {
+// Structured TechArticle node for guide, reference and code catalogue pages
+export function techArticleGraph({
+    title,
+    description,
+    path,
+    datePublished,
+    dateModified,
+}: {
+    title: string
+    description: string
+    path: string
+    datePublished?: string
+    dateModified?: string
+}): Node {
     const url = new URL(path, `${siteUrl}/`).href
     return {
         "@type": "TechArticle",
@@ -140,6 +221,8 @@ export function techArticleGraph({ title, description, path }: { title: string; 
         mainEntityOfPage: url,
         image: shareImage.url,
         inLanguage: "en",
+        ...(datePublished ? { datePublished } : {}),
+        ...(dateModified ? { dateModified } : {}),
         isPartOf: { "@id": website["@id"] },
         about: { "@id": sdk["@id"] },
         author: { "@id": org["@id"] },
@@ -149,7 +232,7 @@ export function techArticleGraph({ title, description, path }: { title: string; 
 
 // Structured CollectionPage node for the docs overview page (keeps breadcrumb trails to deeper docs pages)
 export function docsIndexGraph({ title, description }: { title: string; description: string }): Node[] {
-    return [
+    return completeGraph([
         {
             "@type": "CollectionPage",
             "@id": `${siteUrl}/docs/#collection`,
@@ -160,7 +243,7 @@ export function docsIndexGraph({ title, description }: { title: string; descript
             isPartOf: { "@id": website["@id"] },
             about: { "@id": sdk["@id"] },
         },
-    ]
+    ])
 }
 
 // Structured WebPage and BreadcrumbList nodes for a feature page
@@ -178,5 +261,33 @@ export function featurePageGraph({ title, description, path }: { title: string; 
         { name: siteName, path: "/" },
         { name: title, path },
     ])
-    return trail ? [webPage, trail] : [webPage]
+    return completeGraph(trail ? [webPage, trail] : [webPage])
+}
+
+// Structured WebApplication and BreadcrumbList nodes for the interactive browser sandbox
+export function playgroundGraph({ title, description, path = "/playground/" }: { title: string; description: string; path?: string }): Node[] {
+    const app: Node = {
+        "@type": "WebApplication",
+        name: title,
+        description,
+        url: new URL(path, `${siteUrl}/`).href,
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Any",
+        browserRequirements: "Requires JavaScript",
+        inLanguage: "en",
+        offers: {
+            "@type": "Offer",
+            price: "0",
+            priceCurrency: "USD",
+        },
+        isPartOf: { "@id": website["@id"] },
+        about: { "@id": sdk["@id"] },
+        author: { "@id": org["@id"] },
+        publisher: { "@id": org["@id"] },
+    }
+    const trail = breadcrumbs([
+        { name: siteName, path: "/" },
+        { name: title, path },
+    ])
+    return completeGraph(trail ? [app, trail] : [app])
 }

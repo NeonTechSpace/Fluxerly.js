@@ -1,8 +1,13 @@
-import { Effect, Exit, Scope } from "effect"
+import { EventEmitter } from "node:events"
+import * as zlib from "node:zlib"
+import { Effect, Exit, Redacted, Scope } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { Client, ClientOptions } from "../../src/index.js"
 import type { Client as NativeClient } from "../../src/effect.js"
-import { Opcode } from "../../src/internal/protocol/gateway.js"
+import { runGatewaySession, type Session } from "../../src/internal/gateway.js"
+import { decodeMessage } from "../../src/internal/message.js"
+import { CloseCode, Opcode } from "../../src/internal/protocol/gateway.js"
+import { SocketState, type GatewaySocket } from "../../src/internal/transport/index.js"
 import { describeBothApis, setup, type Mode } from "../support/both-apis.js"
 import { outcome, sdkClock } from "../support/client-clock.js"
 import { startGatewayServer, type GatewayServerOptions } from "../support/gateway-server.js"
@@ -347,5 +352,360 @@ describeBothApis("gateway session", (mode) => {
         expect(resume?.d?.seq).toBe(1)
         expect(typed).toEqual([])
         expect(raw.some((entry) => entry.startsWith("TYPING_START"))).toBe(false)
+    })
+
+    test("yields RateLimitError with retryAfterMs on sequence-less pre-READY RATE_LIMITED (opcode 2) + close 4008", async () => {
+        for (const envelope of [
+            { op: Opcode.dispatch, t: "RATE_LIMITED", d: { opcode: 2, retry_after: 12.345, meta: {} } },
+            { op: Opcode.dispatch, s: null, t: "RATE_LIMITED", d: { opcode: 2, retry_after: 12.345, meta: {} } },
+        ]) {
+            const { client, logs, raw } = await start(
+                mode,
+                {
+                    autoReady: false,
+                    onCommand: (command, socket) => {
+                        if (command.op !== Opcode.identify) return
+                        socket.send(JSON.stringify(envelope))
+                        socket.close(4008, "Session starts rate limited, retry after 13s")
+                    },
+                },
+                { maxStartupAttempts: 1 },
+            )
+            expect(await outcome(client.connect())).toMatchObject({
+                error: {
+                    _tag: "RateLimitError",
+                    source: "gateway",
+                    retryAfterMs: 12_345,
+                },
+            })
+            expect(counters(client).protocolFailures).toBe(0)
+            expect(raw).toEqual(["RATE_LIMITED null"])
+            expect(logs.withCode("lifecycle.connectionEnded").at(-1)).toMatchObject({
+                closeCode: 4008,
+                fields: { reason: "closed", classification: "RateLimitError" },
+            })
+        }
+
+        // A non-fatal drop immediately after pre-READY RATE_LIMITED (opcode 2) still preserves retryAfterMs
+        const { client: dropped } = await start(
+            mode,
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op !== Opcode.identify) return
+                    socket.send(
+                        JSON.stringify({
+                            op: Opcode.dispatch,
+                            t: "RATE_LIMITED",
+                            d: { opcode: 2, retry_after: 7.5, meta: {} },
+                        }),
+                    )
+                    socket.close(1000)
+                },
+            },
+            { maxStartupAttempts: 1 },
+        )
+        expect(await outcome(dropped.connect())).toMatchObject({
+            error: {
+                _tag: "RateLimitError",
+                source: "gateway",
+                retryAfterMs: 7_500,
+            },
+        })
+        expect(counters(dropped).protocolFailures).toBe(0)
+    })
+
+    test("waits at least retry_after and survives four consecutive Identify RATE_LIMITED + 4008 hits in recovery", async () => {
+        const clock = sdkClock()
+        const waitsSeconds = [12.5, 8.2, 10, 9.5]
+        let limitedHits = 0
+        let firstReadySent = false
+        const { server, client, logs, raw } = await start(mode, {
+            autoReady: (command) => {
+                if (command.op !== Opcode.identify) return true
+                if (!firstReadySent) {
+                    firstReadySent = true
+                    return true
+                }
+                return limitedHits >= waitsSeconds.length
+            },
+            onCommand: (command, socket) => {
+                if (command.op !== Opcode.identify || !firstReadySent) return
+                // Initial connect uses autoReady above; only recovery Identify attempts hit the start limit
+                if (server.commandsWithOp(Opcode.identify).length === 1) return
+                if (limitedHits < waitsSeconds.length) {
+                    const seconds = waitsSeconds[limitedHits]!
+                    limitedHits += 1
+                    socket.send(
+                        JSON.stringify({
+                            op: Opcode.dispatch,
+                            t: "RATE_LIMITED",
+                            d: { opcode: 2, retry_after: seconds, meta: {} },
+                        }),
+                    )
+                    socket.close(4008, `Session starts rate limited, retry after ${Math.ceil(seconds)}s`)
+                }
+            },
+        })
+
+        await settle(client.connect())
+        expect(client.state).toBe("Connected")
+        expect(server.commandsWithOp(Opcode.identify)).toHaveLength(1)
+
+        // Force a fresh Identify during recovery via INVALID_SESSION
+        server.send({ op: Opcode.invalidSession, d: false })
+        await clock.waiting(500)
+        await clock.advance(500)
+
+        for (let index = 0; index < waitsSeconds.length; index++) {
+            const expectedIdentifies = index + 2
+            await vi.waitFor(() => expect(server.commandsWithOp(Opcode.identify)).toHaveLength(expectedIdentifies))
+            const retryAfterMs = Math.ceil(waitsSeconds[index]! * 1_000)
+            // Recovery backoff ceilings under 0.5 jitter are 1000, 2000, 4000, 8000 ms, all below retryAfterMs
+            await clock.waiting(retryAfterMs)
+            expect(client.state).toBe("Recovering")
+            expect(counters(client).protocolFailures).toBe(0)
+            await clock.advance(retryAfterMs - 1)
+            expect(server.commandsWithOp(Opcode.identify)).toHaveLength(expectedIdentifies)
+            await clock.advance(1)
+        }
+
+        // Fifth recovery Identify succeeds without tripping protocolFailureLimit (3)
+        await vi.waitFor(() => expect(client.state).toBe("Connected"))
+        expect(server.commandsWithOp(Opcode.identify)).toHaveLength(waitsSeconds.length + 2)
+        expect(counters(client).protocolFailures).toBe(0)
+        expect(logs.withCode("lifecycle.connectionEnded")).toEqual([])
+        // Pre-READY opcode-2 RATE_LIMITED dispatches surface on raw with sequence null
+        expect(raw.filter((entry) => entry === "RATE_LIMITED null")).toHaveLength(waitsSeconds.length)
+    })
+
+    test("fails startup with RateLimitError immediately when Identify retry_after exceeds remaining startup budget", async () => {
+        const clock = sdkClock()
+        const { server, client } = await start(
+            mode,
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op !== Opcode.identify) return
+                    socket.send(
+                        JSON.stringify({
+                            op: Opcode.dispatch,
+                            t: "RATE_LIMITED",
+                            d: { opcode: 2, retry_after: 40, meta: {} },
+                        }),
+                    )
+                    socket.close(4008, "Session starts rate limited, retry after 40s")
+                },
+            },
+            { startupTimeoutMs: 30_000, maxStartupAttempts: 3 },
+        )
+        expect(await outcome(client.connect())).toMatchObject({
+            error: { _tag: "RateLimitError", source: "gateway", retryAfterMs: 40_000 },
+        })
+        expect(server.commandsWithOp(Opcode.identify)).toHaveLength(1)
+        expect(clock.pending.size).toBe(0)
+    })
+
+    test("still rejects sequence-less non-RATE_LIMITED dispatches, invalid pre-READY RATE_LIMITED and post-READY sequence-less RATE_LIMITED as protocol failures", async () => {
+        // 1. Sequence-less MESSAGE_CREATE before READY is rejected at field s
+        const { client: missingSeqPreReady } = await start(
+            mode,
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op === Opcode.identify)
+                        socket.send(
+                            JSON.stringify({
+                                op: Opcode.dispatch,
+                                t: "MESSAGE_CREATE",
+                                d: { id: "1", channel_id: "2", content: "hi" },
+                            }),
+                        )
+                },
+            },
+            { maxStartupAttempts: 1 },
+        )
+        expect(await outcome(missingSeqPreReady.connect())).toMatchObject({
+            error: {
+                _tag: "ConnectionError",
+                phase: "gateway",
+                reason: "protocol",
+                details: { opcode: Opcode.dispatch, field: "s" },
+            },
+        })
+
+        // 2. Pre-READY RATE_LIMITED with opcode 8 (not Identify) is rejected as protocol failure
+        const { client: wrongOpcode } = await start(
+            mode,
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op === Opcode.identify)
+                        socket.send(
+                            JSON.stringify({
+                                op: Opcode.dispatch,
+                                t: "RATE_LIMITED",
+                                d: { opcode: 8, retry_after: 2, meta: { guild_id: "1" } },
+                            }),
+                        )
+                },
+            },
+            { maxStartupAttempts: 1 },
+        )
+        expect(await outcome(wrongOpcode.connect())).toMatchObject({
+            error: {
+                _tag: "ConnectionError",
+                phase: "gateway",
+                reason: "protocol",
+                details: { opcode: Opcode.dispatch, dispatch: "RATE_LIMITED", field: "d.opcode" },
+            },
+        })
+
+        // 3. Pre-READY RATE_LIMITED with invalid retry_after is rejected at d.retry_after
+        const { client: badRetryAfter } = await start(
+            mode,
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op === Opcode.identify)
+                        socket.send(
+                            JSON.stringify({
+                                op: Opcode.dispatch,
+                                t: "RATE_LIMITED",
+                                d: { opcode: 2, retry_after: -5, meta: {} },
+                            }),
+                        )
+                },
+            },
+            { maxStartupAttempts: 1 },
+        )
+        expect(await outcome(badRetryAfter.connect())).toMatchObject({
+            error: {
+                _tag: "ConnectionError",
+                phase: "gateway",
+                reason: "protocol",
+                details: { opcode: Opcode.dispatch, dispatch: "RATE_LIMITED", field: "d.retry_after" },
+            },
+        })
+
+        // 4. Post-READY sequence-less MESSAGE_CREATE and sequence-less RATE_LIMITED are both rejected as protocol failures
+        for (const frame of [
+            { op: Opcode.dispatch, t: "MESSAGE_CREATE", d: { id: "1", channel_id: "2", content: "hi" } },
+            { op: Opcode.dispatch, t: "RATE_LIMITED", d: { opcode: 2, retry_after: 5, meta: {} } },
+        ]) {
+            const clock = sdkClock()
+            const { client: established, logs } = await start(mode)
+            await settle(established.connect())
+            deliver(frame)
+            expect(counters(established).protocolFailures).toBe(1)
+            await clock.waiting(500)
+            expect(logs.withCode("lifecycle.connectionLost").at(-1)).toMatchObject({
+                fields: { reason: "protocol", next: "identify" },
+            })
+            await settle(established.shutdown())
+            vi.restoreAllMocks()
+        }
+    })
+})
+
+test("zstd-stream drains buffered pre-READY RATE_LIMITED (opcode 2) before handling an immediate 4008 close", async () => {
+    const encoder = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_windowLog]: 14 } })
+    const decoder = zlib.createZstdDecompress({ params: { [zlib.constants.ZSTD_d_windowLogMax]: 14 } })
+    onTestFinished(() => {
+        encoder.destroy()
+        decoder.destroy()
+    })
+    const compressFrame = (text: string) =>
+        new Promise<Buffer>((resolve, reject) => {
+            const chunks: Buffer[] = []
+            const onData = (chunk: Buffer) => chunks.push(chunk)
+            encoder.on("data", onData)
+            encoder.once("error", reject)
+            encoder.write(Buffer.from(text, "utf8"))
+            encoder.flush(zlib.constants.ZSTD_e_flush, () => {
+                encoder.off("data", onData)
+                encoder.off("error", reject)
+                resolve(Buffer.concat(chunks))
+            })
+        })
+    const decompressFrame = (wire: Uint8Array) =>
+        new Promise<string>((resolve, reject) => {
+            const chunks: Buffer[] = []
+            const onData = (chunk: Buffer) => chunks.push(chunk)
+            decoder.on("data", onData)
+            decoder.once("error", reject)
+            decoder.write(wire)
+            decoder.flush(() => {
+                decoder.off("data", onData)
+                decoder.off("error", reject)
+                resolve(Buffer.concat(chunks).toString("utf8"))
+            })
+        })
+
+    class MockZstdSocket extends EventEmitter implements GatewaySocket {
+        readyState: number = SocketState.open
+        send(data: string | Uint8Array, callback: (error?: Error) => void): void {
+            callback()
+            void (async () => {
+                const parsed = JSON.parse(typeof data === "string" ? data : await decompressFrame(data)) as {
+                    op: number
+                }
+                if (parsed.op !== Opcode.identify) return
+                const hint = await compressFrame(
+                    JSON.stringify({
+                        op: Opcode.dispatch,
+                        t: "RATE_LIMITED",
+                        d: { opcode: 2, retry_after: 9.25, meta: {} },
+                    }),
+                )
+                // Deliver compressed RATE_LIMITED and immediately close 4008 in the same turn, as Fluxer does
+                this.emit("message", hint, true)
+                this.readyState = SocketState.closed
+                this.emit("close", CloseCode.rateLimited, "Session starts rate limited, retry after 10s")
+            })()
+        }
+        close(code: number): void {
+            if (this.readyState === SocketState.closed) return
+            this.readyState = SocketState.closed
+            this.emit("close", code)
+        }
+        terminate(): void {
+            this.close(CloseCode.abnormal)
+        }
+    }
+
+    const session: Session = { id: undefined, sequence: null }
+    const exit = await Effect.runPromiseExit(
+        runGatewaySession({
+            messageDecoder: (raw) => decodeMessage(raw),
+            url: "wss://gateway.fluxer.app/?v=1&encoding=json&compress=zstd-stream",
+            token: Redacted.make("fixture-only"),
+            session,
+            timeoutMs: 5_000,
+            compress: "zstd-stream",
+            onReady: () => {},
+            onLatency: () => {},
+            onRecovering: () => {},
+            onDispatch: () => {},
+            sockets: () => {
+                const socket = new MockZstdSocket()
+                void compressFrame(JSON.stringify({ op: Opcode.hello, d: { heartbeat_interval: 60_000 } })).then(
+                    (hello) => socket.emit("message", hello, true),
+                )
+                return socket
+            },
+        }),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    const failure = Exit.isFailure(exit)
+        ? exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+        : undefined
+    expect(failure).toMatchObject({
+        retry: true,
+        resetSession: false,
+        end: "closed",
+        closeCode: CloseCode.rateLimited,
+        closeReason: "Session starts rate limited, retry after 10s",
+        failure: { _tag: "RateLimitError", source: "gateway", retryAfterMs: 9_250 },
     })
 })

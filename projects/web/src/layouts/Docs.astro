@@ -22,10 +22,11 @@ import { docsCourse, guideGroup, type NavItem, type TocItem } from "../lib/docs-
 import { docsTitleQualifier } from "../lib/docs-titles"
 import { endpoints } from "../lib/endpoints"
 import { fluxerPinOf } from "../lib/fluxer-pin"
-import { breadcrumbs, docsIndexGraph, faqFromMarkdown, faqGraph, org, techArticleGraph } from "../lib/seo"
+import { breadcrumbs, docsIndexGraph, faqFromMarkdown, faqGraph, techArticleGraph } from "../lib/seo"
 import { isExcludedFromSearch } from "../lib/index-policy.mjs"
 import { seededRandom } from "../lib/stars"
 import { identifierHtml } from "../../scripts/docs/code-breaks.mjs"
+import { resolveDocsPageDates } from "../../scripts/sitemap.mjs"
 import docsSheet from "../lib/docs-sheet.js?raw"
 // The one Outfit file the pages' Latin text needs, asked for with the page instead of after its stylesheet
 import outfitUrl from "@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2?url"
@@ -68,7 +69,7 @@ const tone = section === "guides" ? "cyan" : "violet"
 // category the reader is inside
 const part = parts.find((candidate) => candidate.current) ?? parts[0]!
 const flatten = (items: NavItem[]): NavItem[] => items.flatMap((item) => [item, ...flatten(item.items ?? [])])
-const course = part.groups.flatMap((group) => flatten(group.items))
+const course = part.groups.flatMap((group) => flatten(group.items)).filter((item) => !/\.(?:txt|md)(?:[?#]|$)/i.test(item.href))
 const at = course.findIndex((item) => item.href === current)
 const previous = at > 0 ? course[at - 1] : undefined
 const next = at >= 0 && at < course.length - 1 ? course[at + 1] : undefined
@@ -84,33 +85,264 @@ const searchFilter = section === "codes" ? "page:codes" : undefined
 // twin comes after other pages that answer a query as well
 const searchWeight = section === "reference" && /\/api\/effect(?:-testing)?\//.test(current) ? "0.5" : undefined
 
-// Crystal bubbles drifting up through the water, the ones from the sea floor at the end of the main pages, slower and fainter. Each
-// takes a whole number of turns in the hour the night's clock runs on, so it has no seam
-const bubbleTones = ["cyan", "violet", "cyan", "gold", "violet", "cyan"] as const
+// Crystal bubbles drifting up across three safe ocean zones in three depth planes, plus bioluminescent plankton motes.
+// Every duration divides the 3600 s clock evenly, so the phase carries on seamlessly across pages
+type BubbleTone = "cyan" | "violet" | "gold"
+type BubbleSwim = "drift" | "sweep" | "eddy"
+type BubbleSpec = { tone: BubbleTone; swim: BubbleSwim; style: string }
+type BubblePlane = {
+    count: number
+    minSize: number
+    sizeSpan: number
+    rises: readonly number[]
+    light: number
+    goldLight: number
+    swayMin: number
+    swaySpan: number
+    tones: readonly BubbleTone[]
+    swims: readonly BubbleSwim[]
+}
+
+const buildZoneBubbles = (
+    draw: () => number,
+    planes: readonly BubblePlane[],
+    laneMin: number,
+    laneMax: number,
+    sideOffset: number,
+    firstOverride?: { tone: BubbleTone; swim: BubbleSwim; size: number; rise: number; lane: number; sway: number; light: number },
+): BubbleSpec[] => {
+    const total = planes.reduce((sum, plane) => sum + plane.count, 0)
+    let index = 0
+    return planes.flatMap((plane) =>
+        Array.from({ length: plane.count }, (_, slot) => {
+            const globalSlot = index++
+            if (globalSlot === 0 && firstOverride) {
+                const turn = 48 + Math.round(draw() * 96)
+                const fromStart = Math.round(firstOverride.rise * 0.35 * 10) / 10
+                return {
+                    tone: firstOverride.tone,
+                    swim: firstOverride.swim,
+                    style: `--lane: ${firstOverride.lane}; --size: ${firstOverride.size}px; --rise-for: ${firstOverride.rise}s; --from-start: ${fromStart}s; --sway: ${firstOverride.sway}px; --turn: ${turn}deg; --bubble-light: ${firstOverride.light}`,
+                }
+            }
+            const rise = plane.rises[Math.floor(draw() * plane.rises.length)]!
+            const side = (globalSlot + sideOffset) % 2 ? 1 : -1
+            const tone = plane.tones[slot % plane.tones.length]!
+            const swim = plane.swims[slot % plane.swims.length]!
+            // Permute horizontal lanes with a step coprime to 7 and 9 so bubbles spread evenly across the full zone width
+            const laneOrder = (globalSlot * 5 + sideOffset) % total
+            const rawLane = (laneOrder + 0.14 + draw() * 0.72) / total
+            const lane = Math.round((laneMin + rawLane * (laneMax - laneMin)) * 1000) / 1000
+            const fromStart = Math.round(((globalSlot + 0.14 + draw() * 0.72) / total) * rise * 10) / 10
+            const size = plane.minSize + Math.round(draw() * plane.sizeSpan)
+            const sway = side * (plane.swayMin + Math.round(draw() * plane.swaySpan))
+            const turn = side * (42 + Math.round(draw() * 116))
+            const light = tone === "gold" ? plane.goldLight : plane.light
+            return {
+                tone,
+                swim,
+                style: `--lane: ${lane}; --size: ${size}px; --rise-for: ${rise}s; --from-start: ${fromStart}s; --sway: ${sway}px; --turn: ${turn}deg; --bubble-light: ${light}`,
+            }
+        }),
+    )
+}
+
 const bubbleDraw = seededRandom(5503)
-const bubbles = Array.from({ length: 8 }, (_, index) => {
-    const rise = [36, 40, 45, 48, 50, 60][Math.floor(bubbleDraw() * 6)]!
-    const side = index % 2 ? 1 : -1
+const innerBubbles = buildZoneBubbles(
+    bubbleDraw,
+    [
+        {
+            count: 3,
+            minSize: 22,
+            sizeSpan: 8,
+            rises: [20, 24, 30],
+            light: 0.62,
+            goldLight: 0.9,
+            swayMin: 16,
+            swaySpan: 8,
+            tones: ["gold", "cyan", "violet"],
+            swims: ["drift", "sweep", "eddy"],
+        },
+        {
+            count: 3,
+            minSize: 15,
+            sizeSpan: 6,
+            rises: [30, 36, 40, 45],
+            light: 0.44,
+            goldLight: 0.76,
+            swayMin: 12,
+            swaySpan: 8,
+            tones: ["cyan", "gold", "violet"],
+            swims: ["eddy", "drift", "sweep"],
+        },
+        {
+            count: 3,
+            minSize: 9,
+            sizeSpan: 4,
+            rises: [45, 50, 60],
+            light: 0.28,
+            goldLight: 0.28,
+            swayMin: 8,
+            swaySpan: 6,
+            tones: ["violet", "cyan", "cyan"],
+            swims: ["sweep", "eddy", "drift"],
+        },
+    ],
+    0.1,
+    0.94,
+    0,
+    { tone: "gold", swim: "drift", size: 26, rise: 24, lane: 0.56, sway: 18, light: 0.9 },
+)
+const leftBubbles = buildZoneBubbles(
+    bubbleDraw,
+    [
+        {
+            count: 3,
+            minSize: 21,
+            sizeSpan: 7,
+            rises: [24, 30],
+            light: 0.66,
+            goldLight: 0.9,
+            swayMin: 13,
+            swaySpan: 5,
+            tones: ["gold", "cyan", "violet"],
+            swims: ["sweep", "eddy", "drift"],
+        },
+        {
+            count: 3,
+            minSize: 14,
+            sizeSpan: 6,
+            rises: [30, 36, 40, 45],
+            light: 0.46,
+            goldLight: 0.78,
+            swayMin: 10,
+            swaySpan: 6,
+            tones: ["violet", "cyan", "gold"],
+            swims: ["drift", "eddy", "sweep"],
+        },
+        {
+            count: 2,
+            minSize: 9,
+            sizeSpan: 4,
+            rises: [45, 50, 60],
+            light: 0.3,
+            goldLight: 0.3,
+            swayMin: 7,
+            swaySpan: 5,
+            tones: ["cyan", "violet"],
+            swims: ["eddy", "drift"],
+        },
+    ],
+    0.05,
+    0.95,
+    1,
+)
+const rightBubbles = buildZoneBubbles(
+    bubbleDraw,
+    [
+        {
+            count: 3,
+            minSize: 21,
+            sizeSpan: 7,
+            rises: [24, 30],
+            light: 0.66,
+            goldLight: 0.9,
+            swayMin: 13,
+            swaySpan: 5,
+            tones: ["cyan", "gold", "violet"],
+            swims: ["eddy", "drift", "sweep"],
+        },
+        {
+            count: 3,
+            minSize: 14,
+            sizeSpan: 6,
+            rises: [30, 36, 40, 45],
+            light: 0.46,
+            goldLight: 0.78,
+            swayMin: 10,
+            swaySpan: 6,
+            tones: ["violet", "cyan", "gold"],
+            swims: ["sweep", "drift", "eddy"],
+        },
+        {
+            count: 2,
+            minSize: 9,
+            sizeSpan: 4,
+            rises: [45, 50, 60],
+            light: 0.3,
+            goldLight: 0.3,
+            swayMin: 7,
+            swaySpan: 5,
+            tones: ["violet", "cyan"],
+            swims: ["drift", "sweep"],
+        },
+    ],
+    0.05,
+    0.95,
+    0,
+)
+const bubbleZones = [
+    { name: "inner", items: innerBubbles },
+    { name: "left", items: leftBubbles },
+    { name: "right", items: rightBubbles },
+] as const
+
+const moteDraw = seededRandom(7919)
+const moteRises = [24, 30, 36, 40] as const
+const moteAnchors = [4, 9, 15, 22, 30, 43, 54, 61, 67, 73, 79, 85, 90, 95] as const
+const moteTones: readonly BubbleTone[] = ["cyan", "violet", "cyan", "gold", "cyan", "cyan", "violet", "gold", "cyan", "violet", "cyan", "gold", "violet", "cyan"]
+const motes = moteAnchors.map((anchor, slot) => {
+    const tone = moteTones[slot]!
+    const duration = moteRises[Math.floor(moteDraw() * moteRises.length)]!
+    const size = 6 + Math.round(moteDraw() * 7)
+    const xStart = Math.round((anchor + (moteDraw() - 0.5) * 3.4) * 10) / 10
+    // Follow the same gentle left-to-right ocean current as the surface wave and sunbeams
+    const driftX = 48 + Math.round(moteDraw() * 52)
+    const fromStart = Math.round(((slot + 0.15 + moteDraw() * 0.7) / moteAnchors.length) * duration * 10) / 10
+    const peak = slot === 5 || slot === 6 ? 0.42 : Math.round((0.58 + moteDraw() * 0.24) * 100) / 100
     return {
-        tone: bubbleTones[index % bubbleTones.length]!,
-        // They rise in the free water between the reading measure and the outline, each at its own place across it
-        style: `--lane: ${Math.round(((index + bubbleDraw()) / 8) * 1000) / 1000}; --size: ${12 + Math.round(bubbleDraw() * 24)}px; --rise-for: ${rise}s; --from-start: ${Math.round(bubbleDraw() * rise)}s; --sway: ${side * (14 + Math.round(bubbleDraw() * 34))}px; --turn: ${side * (40 + Math.round(bubbleDraw() * 120))}deg`,
+        tone,
+        style: `--mote-x-start: ${xStart}%; --mote-size: ${size}px; --mote-x: ${driftX}px; --mote-for: ${duration}s; --from-start: ${fromStart}s; --mote-peak: ${peak}`,
     }
 })
 
-// The published versions this site serves, from scripts/docs/build-public.mjs, each with npm's message when npm marks it as
-// deprecated. A build of the working tree has none
-type DocsVersion = { label: string; version: string; base: string; deprecated?: string }
+// The published versions this site serves, from scripts/docs/build-public.mjs, each with npm's deprecation or removal
+// notice when applicable. A build of the working tree has none
+type DocsVersion = {
+    label: string
+    version: string
+    base: string
+    deprecated?: string
+    removed?: string
+    aheadOfStable?: boolean
+    nightlyMatchesStable?: boolean
+}
 const docsVersions: DocsVersion[] = JSON.parse(process.env.DOCS_VERSIONS ?? "[]")
 const docsBase = import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"
 const olderVersions: DocsVersion[] = JSON.parse(process.env.DOCS_OLDER_VERSIONS ?? "[]")
 const allVersions = [...docsVersions, ...olderVersions]
 const currentVersion = allVersions.find((version) => version.base === docsBase)
+const stableVersion = docsVersions.find((version) => version.label === "Stable")
+const hasNewerNightly = docsVersions.some((version) => version.aheadOfStable && !version.deprecated && !version.removed)
+const showNewerNightlyInSummary = Boolean(currentVersion?.label === "Stable" && !currentVersion.deprecated && !currentVersion.removed && hasNewerNightly)
+const nightlyMatchesStable = Boolean(stableVersion?.nightlyMatchesStable)
+const hasVersionMenu = allVersions.length > 1 || nightlyMatchesStable
 // The Fluxer commit this version's docs were checked against, from its own endpoint map
 const fluxerPin = fluxerPinOf(endpoints.source)
 
+// Marks internal links to noindexed docs stubs (error classes, Effect twins, changelog) with rel="nofollow"
+// so indexable pages keep clean crawl paths while humans and in-site navigation still reach every page
+const addNofollowToExcluded = (html: string) =>
+    html.replace(/<a\b[^>]*\bhref="(\/docs\/[^"]+)"[^>]*>/gi, (tag, href: string) => {
+        if (!isExcludedFromSearch(href)) return tag
+        if (/\brel="[^"]*"/i.test(tag)) {
+            return tag.replace(/\brel="([^"]*)"/i, (attr, value: string) => (/\bnofollow\b/i.test(value) ? attr : `rel="${value ? `${value} ` : ""}nofollow"`))
+        }
+        return tag.replace(/^<a\b/i, '<a rel="nofollow"')
+    })
+
 // The page renders first, so a short description can go on in the page's own words
-const article = await Astro.slots.render("default")
+const article = addNofollowToExcluded(await Astro.slots.render("default"))
 const inviteMarker = "<!--fluxerly:invite-builder-->"
 const articleParts = article.includes(inviteMarker) ? article.split(inviteMarker) : [article]
 const inviteData = articleParts.length > 1 ? loadPermissionsData() : null
@@ -149,12 +381,19 @@ const trail = breadcrumbs([
 ])
 const faqSource = slug === "faq" ? guides.find((guide) => guide.slug === "faq")?.source : undefined
 const faqNode = faqSource ? faqGraph(faqFromMarkdown(faqSource)) : undefined
+const pageDates = slug === "index" ? undefined : resolveDocsPageDates(current)
 const graph =
     slug === "index"
         ? docsIndexGraph({ title: pageTitle, description: metaDescription })
         : [
+              techArticleGraph({
+                  title,
+                  description: metaDescription,
+                  path: current,
+                  datePublished: pageDates?.datePublished,
+                  dateModified: pageDates?.dateModified,
+              }),
               ...(trail ? [trail] : []),
-              ...(section === "guides" ? [techArticleGraph({ title, description: metaDescription, path: current }), org] : []),
               ...(faqNode ? [faqNode] : []),
           ]
 ---
@@ -168,6 +407,7 @@ const graph =
         {markdownUrl && <link rel="alternate" type="text/markdown" href={markdownUrl} title="This page as Markdown" />}
         <link rel="alternate" type="text/plain" href={`${docsBase}llms.txt`} title="Docs index for AI tools" />
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
+        <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
         <!-- The package manager and code language chosen earlier apply before the first paint -->
         <script is:inline>
             try {
@@ -203,19 +443,30 @@ const graph =
                     addEventListener("pagereveal", sync)
                 }
             </script>
+            <div class="docs-surface">
+                <span class="ray surface-wave surface-wave-a"></span>
+                <span class="ray surface-wave surface-wave-b"></span>
+            </div>
             <span class="ray ray-a"></span>
             <span class="ray ray-b"></span>
             <span class="ray ray-c"></span>
             <span class="ray ray-d"></span>
+            <span class="ray ray-e"></span>
+            <span class="ray ray-f"></span>
+            {motes.map((mote) => <span class="ray docs-mote" data-mote={mote.tone} style={mote.style}></span>)}
             <CrystalDefs />
             <div class="docs-bubbles">
                 {
-                    bubbles.map((bubble) => (
-                        <span class="docs-bubble" data-bubble={bubble.tone} style={bubble.style}>
-                            <svg viewBox="0 0 40 40" focusable="false">
-                                <use href={`#crystal-${bubble.tone}`} />
-                            </svg>
-                        </span>
+                    bubbleZones.map((zone) => (
+                        <div class={`docs-bubbles-zone docs-bubbles-${zone.name}`}>
+                            {zone.items.map((bubble) => (
+                                <span class="docs-bubble" data-bubble={bubble.tone} data-swim={bubble.swim} style={bubble.style}>
+                                    <svg viewBox="0 0 40 40" focusable="false">
+                                        <use href={`#crystal-${bubble.tone}`} />
+                                    </svg>
+                                </span>
+                            ))}
+                        </div>
                     ))
                 }
             </div>
@@ -235,45 +486,78 @@ const graph =
                     </button>
                 </div>
                 {
-                    allVersions.length > 1 && (
+                    hasVersionMenu && (
                         <details class="version-menu" data-version-menu data-pagefind-ignore>
                             <summary>
                                 {/* The button's name is its visible words after this one, so speech input can say what it shows */}
                                 <span class="sr-only">Documentation Version:</span>
                                 {/* An older version's label is its number, so the button names it an older version and shows the number once, under that name */}
                                 <span class="version-label">{currentVersion?.label === currentVersion?.version ? "Older Version" : currentVersion?.label}</span>
+                                {currentVersion?.removed ? (
+                                    <span class="version-removed">Removed</span>
+                                ) : currentVersion?.deprecated ? (
+                                    <span class="version-deprecated">Deprecated</span>
+                                ) : showNewerNightlyInSummary ? (
+                                    <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer Nightly</span>
+                                ) : null}
                                 <span class="version-number" data-prerelease={currentVersion?.version?.includes("-") ? "" : undefined}>{currentVersion?.version}</span>
-                                {currentVersion?.deprecated && <span class="version-deprecated">Deprecated</span>}
                                 <svg class="version-caret" viewBox="0 0 256 256" width="14" height="14" fill="currentColor" aria-hidden="true"
                                     ><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"
                                     ></path></svg
                                 >
                             </summary>
                             <div class="version-list">
-                                {docsVersions.map((version) => (
-                                    <a href={version.base} data-docs-version={version.base} rel={version.base !== "/docs/" ? "nofollow" : undefined} aria-current={version.base === docsBase ? "true" : undefined}>
-                                        <span class="version-label">{version.label}</span>
-                                        <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
-                                        {version.deprecated && <span class="version-deprecated">Deprecated</span>}
-                                    </a>
-                                ))}
+                                {docsVersions.map((version) =>
+                                    version.base === "/docs/" ? (
+                                        <a href={version.base} data-docs-version={version.base} aria-current={version.base === docsBase ? "true" : undefined}>
+                                            <span class="version-label">{version.label}</span>
+                                            {version.removed ? (
+                                                <span class="version-removed">Removed</span>
+                                            ) : version.deprecated ? (
+                                                <span class="version-deprecated">Deprecated</span>
+                                            ) : version.aheadOfStable ? (
+                                                <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer</span>
+                                            ) : null}
+                                            <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
+                                        </a>
+                                    ) : (
+                                        <button type="button" data-docs-version={version.base} aria-current={version.base === docsBase ? "true" : undefined}>
+                                            <span class="version-label">{version.label}</span>
+                                            {version.removed ? (
+                                                <span class="version-removed">Removed</span>
+                                            ) : version.deprecated ? (
+                                                <span class="version-deprecated">Deprecated</span>
+                                            ) : version.aheadOfStable ? (
+                                                <span class="version-nightly-ahead"><span class="version-nightly-dot" aria-hidden="true" />Newer</span>
+                                            ) : null}
+                                            <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
+                                        </button>
+                                    ),
+                                )}
+                                {nightlyMatchesStable && stableVersion && (
+                                    <span class="version-disabled" aria-disabled="true">
+                                        <span class="version-label">Nightly</span>
+                                        <span class="version-matches-stable">Matches Stable</span>
+                                        <span class="version-disabled-note">Stable {stableVersion.version} includes the latest changes</span>
+                                    </span>
+                                )}
                                 {olderVersions.length > 0 && <p class="version-group">Older Versions</p>}
                                 {olderVersions.map((version) => (
-                                    <a href={version.base} data-docs-version={version.base} rel={version.base !== "/docs/" ? "nofollow" : undefined} aria-current={version.base === docsBase ? "true" : undefined}>
+                                    <button type="button" data-docs-version={version.base} aria-current={version.base === docsBase ? "true" : undefined}>
                                         <span class="version-number" data-prerelease={version.version.includes("-") ? "" : undefined}>{version.version}</span>
-                                        {version.deprecated && <span class="version-deprecated">Deprecated</span>}
-                                    </a>
+                                        {version.removed ? <span class="version-removed">Removed</span> : version.deprecated && <span class="version-deprecated">Deprecated</span>}
+                                    </button>
                                 ))}
                             </div>
                         </details>
                     )
                 }
                 {
-                    allVersions.length === 1 && (
+                    !hasVersionMenu && allVersions.length === 1 && (
                         <p class="version-menu version-single" data-pagefind-ignore>
                             <span class="version-label">{currentVersion?.label}</span>
+                            {currentVersion?.removed ? <span class="version-removed">Removed</span> : currentVersion?.deprecated && <span class="version-deprecated">Deprecated</span>}
                             <span class="version-number" data-prerelease={currentVersion?.version?.includes("-") ? "" : undefined}>{currentVersion?.version}</span>
-                            {currentVersion?.deprecated && <span class="version-deprecated">Deprecated</span>}
                         </p>
                     )
                 }
@@ -356,9 +640,13 @@ const graph =
                     {
                         crumbs?.length ? (
                             <nav class="crumbs" aria-label="Breadcrumbs" data-pagefind-ignore>
+                                <a href="/docs/">Docs</a>
                                 {crumbs.map((crumb) => (
-                                    <a href={crumb.href}>{crumb.title}</a>
+                                    <a href={crumb.href} rel={isExcludedFromSearch(crumb.href) ? "nofollow" : undefined}>
+                                        {crumb.title}
+                                    </a>
                                 ))}
+                                <span class="crumb-current" aria-current="page" set:html={identifierHtml(title)} />
                             </nav>
                         ) : null
                     }
@@ -388,13 +676,19 @@ const graph =
                     }
                     <div class:list={["docs-prose", proseClass]}>
                         {
-                            currentVersion?.deprecated && (
+                            currentVersion?.removed ? (
+                                <div class="note version-note" data-kind="failure" role="note" data-pagefind-ignore>
+                                    <p>
+                                        <strong>Removed from npm:</strong> {currentVersion.removed}
+                                    </p>
+                                </div>
+                            ) : currentVersion?.deprecated ? (
                                 <div class="note version-note" data-kind="warning" role="note" data-pagefind-ignore>
                                     <p>
                                         <strong>Deprecated on npm:</strong> {currentVersion.deprecated}
                                     </p>
                                 </div>
-                            )
+                            ) : null
                         }
                         {
                             articleParts.map((part, index) => (
@@ -415,13 +709,13 @@ const graph =
                     (previous || next) && (
                         <nav class="pager" aria-label="Previous and next page" data-pagefind-ignore>
                             {previous && (
-                                <a class="pager-link prev" href={previous.href}>
+                                <a class="pager-link prev" href={previous.href} rel={isExcludedFromSearch(previous.href) ? "nofollow" : undefined}>
                                     <span class="pager-dir">Previous</span>
                                     <span class="pager-title">{previous.title}</span>
                                 </a>
                             )}
                             {next && (
-                                <a class="pager-link next" href={next.href}>
+                                <a class="pager-link next" href={next.href} rel={isExcludedFromSearch(next.href) ? "nofollow" : undefined}>
                                     <span class="pager-dir">Next</span>
                                     <span class="pager-title">{next.title}</span>
                                 </a>
@@ -440,3 +734,68 @@ const graph =
         </script>
     </body>
 </html>
+
+<style is:global>
+    .crumbs {
+        align-items: center;
+    }
+
+    .crumbs .crumb-current {
+        color: var(--ink-soft);
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+        .crumbs .crumb-current {
+            padding: 12px 0;
+        }
+    }
+
+    .version-list button[data-docs-version] {
+        box-sizing: border-box;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 10px;
+        width: 100%;
+        min-height: 44px;
+        padding: 6px 8px;
+        font: inherit;
+        text-align: left;
+        color: var(--ink-muted);
+        background: none;
+        border: 0;
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        cursor: pointer;
+        transition:
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out);
+    }
+
+    .version-list button[data-docs-version]:hover {
+        color: var(--ink-high);
+        background: rgb(255 255 255 / 0.08);
+    }
+
+    .version-list button[data-docs-version]:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+    }
+
+    .version-list button[data-docs-version][aria-current] {
+        color: var(--ink-high);
+        background: rgb(255 255 255 / 0.08);
+    }
+
+    .version-list button[data-docs-version]:is(:hover, [aria-current]) .version-number {
+        color: var(--ink-high);
+    }
+
+    .version-group ~ button[data-docs-version] .version-number {
+        margin-left: 0;
+    }
+
+    .docs[data-still] .version-list button[data-docs-version] {
+        transition: none;
+    }
+</style>

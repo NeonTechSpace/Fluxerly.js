@@ -6,11 +6,12 @@ import * as Scope from "effect/Scope"
 import { describe, expect, test } from "vitest"
 import { apiErrorDetail, apiErrorHint } from "../../src/api-errors.js"
 import { AuditLogActions } from "../../src/audit-logs.js"
-import { ChannelType, type GuildChannel } from "../../src/channels.js"
+import { ChannelType, type GuildChannel, type GuildPublicThreadChannel } from "../../src/channels.js"
 import type { ConnectionState } from "../../src/client.js"
 import { ClientClosedError } from "../../src/errors.js"
 import type { VoiceState } from "../../src/events.js"
 import { Permissions, type Guild, type GuildMember, type GuildRole } from "../../src/guilds.js"
+import { permissionBits } from "../../src/helpers.js"
 import { InputValidationFailure } from "../../src/input-validation.js"
 import { MessageFlags, MessageType } from "../../src/messages.js"
 import { StagePrivacyLevel } from "../../src/stages.js"
@@ -329,7 +330,7 @@ describe("Stage channels, guild/audit/message/count/instance drift", () => {
     })
 })
 
-describe("Permissions.RequestToSpeak and perm_core channel applicability", () => {
+describe("Permissions.RequestToSpeak, Permissions.ModerateStage and perm_core channel applicability", () => {
     const guild: Guild = { id: "100", ownerId: "1", name: "Guild", features: [] }
     const member: GuildMember = {
         guildId: "100",
@@ -339,6 +340,7 @@ describe("Permissions.RequestToSpeak and perm_core channel applicability", () =>
         roleIds: [],
         joinedAt: "2026-01-01T00:00:00.000Z",
     }
+    const stageOnly = Permissions.RequestToSpeak | Permissions.ModerateStage
     const baseBits =
         Permissions.ViewChannel |
         Permissions.Connect |
@@ -347,6 +349,7 @@ describe("Permissions.RequestToSpeak and perm_core channel applicability", () =>
         Permissions.PrioritySpeaker |
         Permissions.DeafenMembers |
         Permissions.RequestToSpeak |
+        Permissions.ModerateStage |
         Permissions.MuteMembers
     const roles: readonly GuildRole[] = [
         {
@@ -361,13 +364,26 @@ describe("Permissions.RequestToSpeak and perm_core channel applicability", () =>
         },
     ]
 
-    test("defines RequestToSpeak at bit 32 with Fluxer's English label", () => {
+    test("defines RequestToSpeak at bit 32 and ModerateStage at bit 55 with Fluxer's English labels and permissionBits support", () => {
         expect(Permissions.RequestToSpeak).toBe(1n << 32n)
         expect(permissionLabel("RequestToSpeak")).toBe("Request to speak")
+        expect(Permissions.ModerateStage).toBe(1n << 55n)
+        expect(Permissions.ModerateStage).toBe(36_028_797_018_963_968n)
+        expect(permissionLabel("ModerateStage")).toBe("Moderate stage")
+        expect(permissionBits.label("ModerateStage")).toBe("Moderate stage")
+        expect(permissionBits.from(["ModerateStage"])).toBe(1n << 55n)
+        expect(permissionBits.has(Permissions.ModerateStage, "ModerateStage")).toBe(true)
+        expect(permissionBits.inspect(Permissions.ModerateStage)).toEqual({
+            names: ["ModerateStage"],
+            unknownBits: 0n,
+        })
     })
 
     test("applies perm_core channel mask for non-admins and leaves owners/admins/untyped channels unmasked", () => {
-        const calc = (channel?: GuildChannel, overrides: { owner?: boolean; admin?: boolean } = {}) =>
+        const calc = (
+            channel?: GuildChannel,
+            overrides: { owner?: boolean; admin?: boolean; parentChannel?: GuildChannel } = {},
+        ) =>
             Effect.runSync(
                 calculatePermissions({
                     guild: overrides.owner ? { ...guild, ownerId: "2" } : guild,
@@ -376,6 +392,7 @@ describe("Permissions.RequestToSpeak and perm_core channel applicability", () =>
                         ? [{ ...roles[0]!, permissions: baseBits | Permissions.Administrator }]
                         : roles,
                     ...(channel === undefined ? {} : { channel }),
+                    ...(overrides.parentChannel === undefined ? {} : { parentChannel: overrides.parentChannel }),
                 }),
             )
 
@@ -388,22 +405,46 @@ describe("Permissions.RequestToSpeak and perm_core channel applicability", () =>
             type: ChannelType.Category,
             permissionOverwrites: [],
         }
+        const announcement: GuildChannel = {
+            id: "205",
+            guildId: "100",
+            type: ChannelType.Announcement,
+            permissionOverwrites: [],
+        }
+        const forum: GuildChannel = { id: "206", guildId: "100", type: ChannelType.Forum, permissionOverwrites: [] }
+        const thread: GuildPublicThreadChannel = {
+            id: "207",
+            guildId: "100",
+            parentId: "201",
+            ownerId: "1",
+            name: "thread",
+            archived: false,
+            locked: false,
+            autoArchiveMinutes: 4320,
+            archiveTimestamp: "2026-10-01T00:00:00.000Z",
+            createdAt: "2026-10-01T00:00:00.000Z",
+            type: ChannelType.PublicThread,
+        }
 
         // Guild-level calculation keeps everything
         expect(calc()).toBe(baseBits)
-        // Stage strips Speak, UseVad, PrioritySpeaker, DeafenMembers and keeps RequestToSpeak
+        // Stage strips Speak, UseVad, PrioritySpeaker, DeafenMembers and keeps RequestToSpeak and ModerateStage
         const stageResult = calc(stage)
         expect(stageResult & Permissions.RequestToSpeak).toBe(Permissions.RequestToSpeak)
+        expect(stageResult & Permissions.ModerateStage).toBe(Permissions.ModerateStage)
         expect(stageResult & Permissions.MuteMembers).toBe(Permissions.MuteMembers)
         expect(stageResult & Permissions.Speak).toBe(0n)
         expect(stageResult & Permissions.UseVad).toBe(0n)
         expect(stageResult & Permissions.PrioritySpeaker).toBe(0n)
         expect(stageResult & Permissions.DeafenMembers).toBe(0n)
 
-        // Text and Voice strip RequestToSpeak and keep Speak/UseVad/PrioritySpeaker/DeafenMembers
-        expect(calc(text)).toBe(baseBits & ~Permissions.RequestToSpeak)
-        expect(calc(voice)).toBe(baseBits & ~Permissions.RequestToSpeak)
-        // Category keeps all bits
+        // Text, Voice, Announcement, Forum and Threads strip RequestToSpeak and ModerateStage
+        expect(calc(text)).toBe(baseBits & ~stageOnly)
+        expect(calc(voice)).toBe(baseBits & ~stageOnly)
+        expect(calc(announcement)).toBe(baseBits & ~stageOnly)
+        expect(calc(forum)).toBe(baseBits & ~stageOnly)
+        expect(calc(thread, { parentChannel: text })).toBe(baseBits & ~stageOnly & ~Permissions.SendMessages)
+        // Category keeps all bits including RequestToSpeak and ModerateStage
         expect(calc(category)).toBe(baseBits)
         // Owner and Administrator stay unmasked even in Stage/Text
         expect(calc(stage, { owner: true })).toBe(allPermissions)

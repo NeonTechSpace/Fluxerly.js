@@ -4,8 +4,8 @@ code | resuming | name                  | action   | retry | resetSession | end 
 1000 | true     | NORMAL                | resume   | true  | false        | closed | ConnectionError     | closed      | 1000
 1001 | false    | GOING_AWAY            | resume   | true  | false        | closed | ConnectionError     | closed      | 1001
 1001 | true     | GOING_AWAY            | resume   | true  | false        | closed | ConnectionError     | closed      | 1001
-1002 | false    | UNKNOWN               | resume   | true  | false        | closed | ConnectionError     | closed      | 1002
-1002 | true     | UNKNOWN               | resume   | true  | false        | closed | ConnectionError     | closed      | 1002
+1002 | false    | PROTOCOL_ERROR        | resume   | true  | false        | closed | ConnectionError     | closed      | 1002
+1002 | true     | PROTOCOL_ERROR        | resume   | true  | false        | closed | ConnectionError     | closed      | 1002
 1006 | false    | ABNORMAL              | resume   | true  | false        | closed | ConnectionError     | closed      | 1006
 1006 | true     | ABNORMAL              | resume   | true  | false        | closed | ConnectionError     | closed      | 1006
 1007 | false    | INVALID_PAYLOAD       | resume   | true  | false        | closed | ConnectionError     | closed      | 1007

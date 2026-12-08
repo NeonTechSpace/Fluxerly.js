@@ -34,9 +34,19 @@ test("a title that would be cut in a search result drops the word docs", () => {
     assert.equal(docsPageTitle("Sharding and supervision", "JavaScript & TypeScript"), "Sharding and supervision · JavaScript & TypeScript · Fluxerly.js")
 })
 
-test("a description long enough stays as it is", () => {
+test("a description long enough stays as it is, and an overly long base trims cleanly within 160 characters", () => {
     const long = "Readable records from the first run, with error codes, hints and the token masked, so a failed start says what went wrong"
     assert.equal(completeDescription(long, ["Something else entirely that the page says next"], ["Levels"]), long)
+
+    const overlong =
+        "Sharding and supervision in the Fluxerly.js API for JavaScript & TypeScript, including createHttpRateLimitCoordinator, createRateLimitCoordinatorServer, fileSessionStore"
+    const trimmed = completeDescription(overlong, [], [])
+    assert.ok(trimmed.length <= 160 && trimmed.length >= 100, `expected 100..160 chars, got ${trimmed.length}: ${trimmed}`)
+    assert.doesNotMatch(trimmed, /[,;:\u2014.]$/)
+    assert.equal(
+        trimmed,
+        "Sharding and supervision in the Fluxerly.js API for JavaScript & TypeScript, including createHttpRateLimitCoordinator, createRateLimitCoordinatorServer",
+    )
 })
 
 test("a short description goes on with the page's lead and opening paragraphs, whole sentences only", () => {

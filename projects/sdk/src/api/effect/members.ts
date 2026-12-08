@@ -6,6 +6,7 @@ import type {
     MemberSearchIterationLimits,
 } from "#sdk/member-search"
 import type {
+    MemberEdit,
     MemberProfileEdit,
     GuildMember,
     MemberReference,
@@ -33,7 +34,7 @@ import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
  * Returned members are frozen snapshots. ClientOptions.cache.members can retain them, but does not predict permissions or download a whole community
  *
  * Writes retry only confirmed 429 rejections, never unknown outcomes. Interruption cannot undo a write request already sent.
- * The setRoles, editSelf, setNickname, addRole and removeRole methods accept AuditedRequestOptions.
+ * The edit, setRoles, editSelf, setNickname, addRole and removeRole methods accept AuditedRequestOptions.
  * Member reads and searches reject auditReason. Moderation methods retain their more specific audited option types
  *
  * @category Guilds and members
@@ -187,6 +188,20 @@ export interface Members {
         limits: MemberSearchIterationLimits,
         options?: RequestOptions,
     ): Stream.Stream<MemberSearchHit, GuildOperationFailure | PaginationError>
+    /**
+     * Atomically change one or more moderator-controlled fields on a community member in a single PATCH request.
+     * Omitted fields remain unchanged, and an empty input or unknown key fails locally.
+     * Fluxer checks the permissions and role hierarchy required for each included field, such as ManageNicknames,
+     * ManageRoles, MuteMembers, DeafenMembers, MoveMembers or ModerateMembers.
+     * The returned frozen member reflects HTTP, not a gateway event.
+     * Shared moderation deadlines, auditReason validation, confirmed HTTP 429 retries and member-cache invalidation apply.
+     * A lost response or cancellation can leave the change applied, so fetch the member before deciding to retry
+     */
+    edit(
+        member: MemberReference,
+        input: MemberEdit,
+        options?: AuditedRequestOptions,
+    ): Effect.Effect<GuildMember, GuildOperationFailure>
     /**
      * Change this bot's community profile, not its global account or another member.
      * Omitted fields stay unchanged, and null clears an override. An empty string clears nickname, bio, pronouns,

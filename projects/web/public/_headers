@@ -13,15 +13,24 @@
 
 /docs/peek.json
   Cache-Control: public, max-age=300, stale-while-revalidate=86400
+  X-Robots-Tag: noindex
+
+/playground/
+  Link: </fonts/jetbrains-mono.woff2>; rel=preload; as=font; type=font/woff2; crossorigin
 
 /playground/runtime.js
   Cache-Control: public, max-age=0, must-revalidate
 
+/playground/runtime-*.js
+  Cache-Control: public, max-age=31536000, immutable
+
 /playground/runtime-nightly.js
+  ! Cache-Control
   Cache-Control: public, max-age=0, must-revalidate
 
 /playground/ts-manifest.json
   Cache-Control: public, max-age=0, must-revalidate
+  X-Robots-Tag: noindex
 
 /playground/ts-*.js
   Cache-Control: public, max-age=31536000, immutable
@@ -44,7 +53,16 @@
 /og-image.jpg
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
+/404
+  X-Robots-Tag: noindex
+
 /404.html
+  X-Robots-Tag: noindex
+
+/deployment.json
+  X-Robots-Tag: noindex
+
+/api/*
   X-Robots-Tag: noindex
 
 /sitemap.xml

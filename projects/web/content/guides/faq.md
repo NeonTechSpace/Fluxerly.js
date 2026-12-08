@@ -12,7 +12,7 @@ The SDK ships only ECMAScript modules, so `require("@neontechspace/fluxerly")` f
 
 ## Does Fluxerly support voice?
 
-For gateway signaling and member controls, yes. Today `client.voice` handles joining, leaving, voice state updates and typed voice grants (`voiceServerUpdate`), signals (`voiceSignal`), states (`voiceStateUpdate`) and refusals (`gatewayError`) cleanly while keeping `gateway.ignoredEvents: "auto"` active, alongside member voice controls, voice notes and audio or video attachments. Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
+For gateway signaling, voice-state caching, stage channels and member voice controls, yes. Today `client.voice` handles joining, leaving, disconnecting and updating state for both community channels and private calls (`guildId: null` on shard 0) alongside typed grants (`voiceServerUpdate`), signals (`voiceSignal`), states (`voiceStateUpdate`) and refusals (`gatewayError`) while keeping `gateway.ignoredEvents: "auto"` active, plus voice notes and audio or video attachments. Fluxerly covers voice signaling and state only, with no LiveKit audio transport. Built-in audio transport and playback wait for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed `VoiceServerUpdate` grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
 
 ## Which Node.js version is required?
 

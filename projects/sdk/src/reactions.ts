@@ -1,6 +1,16 @@
+import type { RequestOptions } from "./client.js"
 import type { MessageReference } from "./messages.js"
-import type { GuildEmoji } from "./expressions.js"
+import type { ExpressionBase } from "./expressions.js"
 import type { GuildMember } from "./guilds.js"
+
+/** Options for adding or removing a reaction, including an optional gateway session correlation ID
+ *
+ * @category Options
+ */
+export interface ReactionRequestOptions extends RequestOptions {
+    /** Optional gateway session identifier (1–64 characters) echoed by Fluxer on matching reaction dispatches */
+    readonly sessionId?: string
+}
 
 /** Choose one page of users who reacted with a particular emoji.
  * Pass to messages.fetchReactionUsers. Use iterateReactionUsers to traverse bounded multiple pages.
@@ -77,7 +87,7 @@ export interface ReactionUsersPage {
  *
  * @category Messages
  */
-export type ReactionEmojiInput = string | ReactionEmoji | GuildEmoji
+export type ReactionEmojiInput = string | ReactionEmoji | ExpressionBase
 
 /** Emoji identity supplied in a reaction event.
  * This frozen value records the name and any custom ID or animation flag supplied by Fluxer
@@ -93,12 +103,10 @@ export interface ReactionEmoji {
     readonly animated?: boolean
 }
 
-/** Message address carried by a reaction event, with optional community context.
+/** Message address carried by a reaction event, with optional community context and session correlation ID.
  * The `id` field is the message ID.
  * Gateway reconnection can miss events. An event does not show current counts or everyone who reacted.
- * Fluxer's session_id field, which names the client session that made a change in a private channel, is not kept,
- * because it identifies a connection, not an account or message. The raw event carries it as d.session_id. The acting
- * member of an addition or removal is available as MessageReaction.member or on each entry of
+ * The acting member of an addition or removal is available as MessageReaction.member or on each entry of
  * MessageReactionBatch.reactions
  *
  * @category Messages
@@ -106,6 +114,8 @@ export interface ReactionEmoji {
 export interface ReactionTarget extends MessageReference {
     /** Owning community ID when supplied. Absence alone does not establish private-channel scope */
     readonly guildId?: string
+    /** Gateway session ID echoed by Fluxer for the reaction change when supplied. Fluxer names it session_id */
+    readonly sessionId?: string
 }
 
 /** One reaction addition or removal delivered by Fluxer.

@@ -16,6 +16,7 @@ import type { AuditedRequestOptions, RequestOptions } from "#sdk/client"
 export interface Webhooks {
     /**
      * Create an incoming webhook in a text, voice, announcement, forum or media channel using the bot's permissions.
+     * Fluxer requires ViewChannel and ManageWebhooks on the channel.
      * The result separates metadata from redacted credentials, which expose the token only through revealToken.
      * Credentials passed to createWebhookClient must remain private.
      * An unknown outcome may have left the webhook created
@@ -27,12 +28,14 @@ export interface Webhooks {
     ): Effect.Effect<CreatedWebhook, WebhookOperationFailure>
     /**
      * Fetch incoming, follower or unknown-kind metadata by decimal ID, discarding any returned token.
+     * Fluxer requires ViewChannel and ManageWebhooks on the webhook's channel.
      * Follower sources are present only while they exist and the original creator can view them.
      * Missing source metadata does not prove deletion. A missing webhook fails with reason notFound
      */
     fetch(id: string, options?: RequestOptions): Effect.Effect<Webhook, WebhookOperationFailure>
     /**
      * Fetch an incoming webhook by decimal ID together with its redacted token credentials.
+     * Fluxer requires ViewChannel and ManageWebhooks on the webhook's channel.
      * Returns both metadata and separate WebhookCredentials suitable for createWebhookClient.
      * Fails with WebhookOperationError reason response when the target is a channel follower or when Fluxer omits the
      * token. Keep credentials private and out of logs
@@ -40,6 +43,7 @@ export interface Webhooks {
     fetchCredentials(id: string, options?: RequestOptions): Effect.Effect<CreatedWebhook, WebhookOperationFailure>
     /**
      * List the channel's accessible incoming, follower and unknown-kind webhook metadata without pagination.
+     * Fluxer requires ViewChannel and ManageWebhooks on the channel.
      * No tokens are retained and no webhook cache is filled
      */
     fetchForChannel(
@@ -48,12 +52,15 @@ export interface Webhooks {
     ): Effect.Effect<readonly Webhook[], WebhookOperationFailure>
     /**
      * List the community's accessible incoming, follower and unknown-kind webhook metadata.
-     * Fluxer permissions determine visibility.
+     * Fluxer requires ManageWebhooks at the community level and returns only webhooks in channels where the bot has
+     * ViewChannel and ManageWebhooks.
      * Concurrent changes mean this is not a stable snapshot
      */
     fetchForGuild(guildId: string, options?: RequestOptions): Effect.Effect<readonly Webhook[], WebhookOperationFailure>
     /**
      * Change the supplied incoming or follower webhook settings, including its destination channel.
+     * Fluxer requires ViewChannel and ManageWebhooks on the webhook's channel, and also on the destination channel when
+     * moving it.
      * Followers can be renamed or moved to a text channel in the same community, but an avatar change fails
      * with field avatar and Fluxer code INVALID_FORMAT. Incoming webhooks allow text, voice, announcement, forum or media destinations in the same community.
      * Moving emits Webhooks Update for the old and new channel. The SDK does not synthesize those events.
@@ -66,6 +73,7 @@ export interface Webhooks {
     ): Effect.Effect<Webhook, WebhookOperationFailure>
     /**
      * Delete an incoming webhook and revoke its credential, or delete a follower webhook to unfollow its source.
+     * Fluxer requires ViewChannel and ManageWebhooks on the webhook's channel.
      * Existing webhook messages remain. Fluxer emits Webhooks Update for the destination channel.
      * The SDK does not synthesize that event. A failure does not restore a deleted follow or revoked credential
      */

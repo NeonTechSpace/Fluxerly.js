@@ -5,6 +5,12 @@
         "lint": "node scripts/lint.mjs",
         "check": "node scripts/check.mjs",
         "check:all": "node scripts/check.mjs --all",
+        "check:parity": "node scripts/check.mjs --preset parity",
+        "parity:check": "node sdk/scripts/fluxer-parity.mjs",
+        "parity:report": "node sdk/scripts/fluxer-parity.mjs --report",
+        "check:sdk:fast": "node scripts/check.mjs --preset sdk-fast",
+        "check:web:fast": "node scripts/check.mjs --preset web-fast",
+        "check:docs-gate": "node scripts/check.mjs --preset docs-gate",
         "verify:changed": "node scripts/check.mjs --changed",
         "verify:deep": "FLUXERLY_FUZZ_ITERATIONS=${FLUXERLY_FUZZ_ITERATIONS:-500} pnpm --filter @neontechspace/fluxerly exec vitest run tests/client/wire-fuzz.test.ts tests/client/rate-limits-model.test.ts tests/resources/cache/cache-linearizability.test.ts tests/events/event-source-property.test.ts tests/client/gateway-pacer-property.test.ts tests/client/chaos-simulation.test.ts tests/unit/voice-workflow-property.test.ts tests/resources/cache/cache-snapshot-property.test.ts",
         "format:scripts": "pnpm --dir sdk exec prettier --config .prettierrc.json --cache --cache-location node_modules/.cache/prettier/.scripts-cache --write \"../scripts/*.{mjs,d.mts}\"",
@@ -35,9 +41,9 @@
         }
     },
     "devDependencies": {
-        "cspell": "10.5.2",
-        "knip": "6.48.0",
+        "cspell": "10.6.0",
+        "knip": "6.49.0",
         "oxlint": "1.95.0",
-        "oxlint-tsgolint": "7.0.2008"
+        "oxlint-tsgolint": "7.0.2009"
     }
 }

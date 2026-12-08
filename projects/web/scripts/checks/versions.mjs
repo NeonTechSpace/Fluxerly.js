@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { concurrencyOverride, parallelLanes, parsePositiveInt, runBounded } from "../../../scripts/concurrency.mjs"
@@ -174,6 +174,18 @@ export async function checkScreensInMenu({ browsers, siteUrl, concurrency, scree
                                 if (lines.getClientRects().length > 1)
                                     return `${number.textContent} is split across lines`
                             }
+                            for (const badge of menu.querySelectorAll(".version-nightly-ahead, .version-matches-stable")) {
+                                const box = badge.getBoundingClientRect()
+                                const parent = badge.parentElement
+                                if (badge.scrollWidth > badge.clientWidth + 1 || !inside(box, parent.getBoundingClientRect()))
+                                    return `${badge.textContent.trim()} is cut`
+                                const label = parent.querySelector(".version-label")
+                                if (label) {
+                                    const labelBox = label.getBoundingClientRect()
+                                    if (meets(box, labelBox) || box.top >= labelBox.bottom - 1)
+                                        return `${badge.textContent.trim()} wraps off its label line`
+                                }
+                            }
                             const summary = menu.querySelector("summary")
                             const caret = summary.querySelector(".version-caret").getBoundingClientRect()
                             if (
@@ -257,7 +269,8 @@ async function main() {
         const path = join(entry.parentPath, entry.name)
         files.push({ path: relative(content, path).replaceAll("\\", "/"), content: await readFile(path, "utf8") })
     }
-    const nightly = "1000.0.0-nightly.20261101.1"
+    const nightly = "1000.2.0-nightly.20261101.1"
+    const staleNightly = "1000.1.0-nightly.20261101.1"
     const stable = "1000.1.0"
     const older = "1000.0.0"
     // Each version names the Fluxer commit its own snapshot was checked against: The older one gets another pin, and the newest keeps the generated one
@@ -283,7 +296,9 @@ async function main() {
     const registry = join(temporary, "registry.json")
     await writeFile(
         registry,
-        JSON.stringify({ versions: { [stable]: {}, [nightly]: {}, [older]: { deprecated: deprecation } } }),
+        JSON.stringify({
+            versions: { [stable]: {}, [nightly]: {}, [staleNightly]: {}, [older]: { deprecated: deprecation } },
+        }),
     )
 
     // Before the first Stable there's only Nightly, and npm's plain install wouldn't be what the homepage describes.
@@ -295,15 +310,24 @@ async function main() {
         join(nightlyOnly, `${nightly}.json`),
         JSON.stringify({ schemaVersion: 3, version: nightly, sourceCommit, files }),
     )
+    // When Stable is newer than or equal to Nightly, /docs/nightly/ redirects to /docs/ and Nightly stays visible as a disabled menu row
+    const matchedReleased = join(temporary, "matched-released")
+    const matchedOut = join(temporary, "matched-out")
+    await mkdir(matchedReleased, { recursive: true })
+    for (const version of [stable, staleNightly])
+        await writeFile(
+            join(matchedReleased, `${version}.json`),
+            JSON.stringify({ schemaVersion: 3, version, sourceCommit, files }),
+        )
     const buildPlan = planVersionBuildConcurrency()
-    const startNightlyBuild = () => {
+    const startFixtureBuild = (fixtureDir, outputDir) => {
         const build = runNode(
             [
                 "scripts/docs/build-public.mjs",
                 "--released",
-                nightlyOnly,
+                fixtureDir,
                 "--out",
-                nightlyOut,
+                outputDir,
                 "--registry",
                 registry,
                 "--skip-search",
@@ -317,10 +341,13 @@ async function main() {
         build.catch(() => {})
         return build
     }
+    const startNightlyBuild = () => startFixtureBuild(nightlyOnly, nightlyOut)
+    const startMatchedBuild = () => startFixtureBuild(matchedReleased, matchedOut)
 
     const problems = []
     const expect = (ok, message) => ok || problems.push(message)
     let nightlyBuild
+    let matchedBuild
     try {
         if (buildPlan.overlapWithPrimary) nightlyBuild = startNightlyBuild()
 
@@ -330,8 +357,10 @@ async function main() {
             FLUXERLY_PUBLIC_BUILD_CONCURRENCY: String(buildPlan.primary),
         })
 
-        // On low-core and 4-core CI hosts, keep peak Astro builds at 1 during Build 1 and overlap nightlyBuild with Playwright instead
+        // On low-core and 4-core CI hosts, keep peak Astro builds at 1 during Build 1 and overlap secondary builds with Playwright instead
         if (!nightlyBuild) nightlyBuild = startNightlyBuild()
+        matchedBuild = nightlyBuild.then(() => startMatchedBuild())
+        matchedBuild.catch(() => {})
 
         const read = (path) => readFile(join(out, path), "utf8")
         const newest = await read("docs/commands/index.html")
@@ -341,7 +370,7 @@ async function main() {
             "the newest version's pages must be open to search engines",
         )
         expect(
-            !other.includes('rel="canonical"') && other.includes('name="robots" content="noindex"'),
+            !other.includes('rel="canonical"') && other.includes('name="robots" content="noindex, nofollow"'),
             "another version's pages must stay out of search results",
         )
         expect(
@@ -365,13 +394,19 @@ async function main() {
             "the sitemap must keep Effect index pages and exclude thin error classes and Effect detail twins",
         )
         expect(!sitemap.includes("/docs/nightly/"), "the sitemap must list only the newest version")
+        const headers = await read("_headers")
         expect(
-            (await read("_headers")).includes("/docs/nightly/*"),
-            "another version's address must carry the noindex header",
+            headers.includes("/docs/nightly/*") && headers.includes("X-Robots-Tag: noindex, nofollow"),
+            "another version's address must carry the noindex, nofollow header",
+        )
+        const robots = await read("robots.txt")
+        expect(
+            robots.includes("Disallow: /docs/nightly/") && robots.includes(`Disallow: /docs/${older}/`),
+            "robots.txt must disallow non-newest version trees",
         )
         const olderPage = await read(`docs/${older}/commands/index.html`)
         expect(
-            olderPage.includes('name="robots" content="noindex"'),
+            olderPage.includes('name="robots" content="noindex, nofollow"'),
             "an older version's pages must stay out of search results",
         )
         expect(
@@ -417,7 +452,7 @@ async function main() {
         )
         // npm's deprecation shows in every version's menu and on the deprecated version's own pages, and nowhere else
         const menuEntry = (page, version) =>
-            new RegExp(`data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</a>`).exec(
+            new RegExp(`data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</(?:a|button)>`).exec(
                 page,
             )?.[0] ?? ""
         expect(
@@ -433,6 +468,26 @@ async function main() {
         expect(
             olderPage.includes("version-note") && olderPage.includes(deprecation) && !newest.includes("version-note"),
             "a deprecated version's pages must say so with npm's message, and only its pages",
+        )
+        // When a live Nightly is strictly newer than Stable, Stable's summary shows the violet Newer Nightly pill and Nightly's row shows Newer
+        const summaryHtml = (page) =>
+            /<details[^>]*class="version-menu"[^>]*>\s*<summary[^>]*>[\s\S]*?<\/summary>/.exec(page)?.[0] ?? ""
+        expect(
+            summaryHtml(newest).includes("version-nightly-ahead") &&
+                summaryHtml(newest).includes("version-nightly-dot") &&
+                summaryHtml(newest).includes("Newer Nightly"),
+            "Stable must show the Newer Nightly pill when a live Nightly is strictly newer",
+        )
+        expect(
+            menuEntry(newest, "nightly").includes("version-nightly-ahead") &&
+                menuEntry(newest, "nightly").includes("Newer") &&
+                menuEntry(other, "nightly").includes("version-nightly-ahead"),
+            "the Nightly menu row must show the Newer pill when strictly newer than Stable",
+        )
+        expect(
+            !summaryHtml(other).includes("version-nightly-ahead") &&
+                !summaryHtml(olderPage).includes("version-nightly-ahead"),
+            "Nightly and deprecated older summaries must not show the Newer Nightly pill",
         )
         expect(
             other.includes(`"https://fluxerly.neontechspace.com/docs/nightly/commands/`) &&
@@ -686,8 +741,113 @@ async function main() {
                             "a glossary hover on another version's pages must say it opens the glossary",
                         )
                         await page.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
+                        // Stable's summary carries the Newer Nightly pill cleanly in its accessible name and without growing the button height
+                        {
+                            const readSummaryAx = async () => {
+                                const cdp = await page.context().newCDPSession(page)
+                                try {
+                                    const { root } = await cdp.send("DOM.getDocument")
+                                    const { nodeId } = await cdp.send("DOM.querySelector", {
+                                        nodeId: root.nodeId,
+                                        selector: ".version-menu summary",
+                                    })
+                                    const { nodes } = await cdp.send("Accessibility.getPartialAXTree", {
+                                        nodeId,
+                                        fetchRelatives: false,
+                                    })
+                                    return String(nodes[0]?.name?.value ?? "").replace(/\s+/g, " ")
+                                } finally {
+                                    await cdp.detach()
+                                }
+                            }
+                            const stableSpoken = await readSummaryAx()
+                            const stableShown = await page.evaluate(() =>
+                                [
+                                    ...document.querySelectorAll(
+                                        ".version-menu summary :is(.version-label, .version-number, .version-deprecated, .version-removed, .version-nightly-ahead)",
+                                    ),
+                                ]
+                                    .filter((part) => part.getClientRects().length > 0)
+                                    .map((part) => part.textContent.trim())
+                                    .join(" "),
+                            )
+                            check(
+                                stableShown.includes("Stable") &&
+                                    stableShown.includes("Newer Nightly") &&
+                                    stableShown.includes(stable) &&
+                                    stableSpoken.includes(stableShown),
+                                `Stable's summary button must expose its pill in its accessible name: shows "${stableShown}" and is named "${stableSpoken}"`,
+                            )
+                            // Check the pill fits on Stable's label line with zero clipping across tight phone, tablet-rail and desktop widths
+                            const pillContext = await browser.newContext({
+                                viewport: { width: 1440, height: 780 },
+                                extraHTTPHeaders: { "x-check-blank-images": "1" },
+                            })
+                            try {
+                                const pillPage = await pillContext.newPage()
+                                await pillPage.addInitScript(
+                                    ([tour, experience]) => {
+                                        localStorage.setItem(tour, "1")
+                                        localStorage.setItem(experience, "still")
+                                    },
+                                    [tourKey, experienceKey],
+                                )
+                                await pillPage.goto(`${site.url}/docs/nightly/commands/`, { waitUntil: "load" })
+                                await pillPage.evaluate(() => document.fonts.ready.then(() => {}))
+                                const nightlySummaryHeight = await pillPage.evaluate(
+                                    () => document.querySelector(".version-menu summary").getBoundingClientRect().height,
+                                )
+                                await pillPage.goto(`${site.url}/docs/commands/`, { waitUntil: "load" })
+                                await pillPage.evaluate(() => document.fonts.ready.then(() => {}))
+                                for (const [width, height] of [
+                                    [1440, 780],
+                                    [1280, 720],
+                                    [900, 700],
+                                    [390, 844],
+                                    [344, 790],
+                                    [320, 568],
+                                ]) {
+                                    await pillPage.setViewportSize({ width, height })
+                                    await waitFrames(pillPage)
+                                    const menuButton = pillPage.locator(".side-open").first()
+                                    if (await menuButton.isVisible()) await menuButton.click()
+                                    const summaryProblem = await pillPage.evaluate((expectedHeight) => {
+                                        const inside = (inner, outer) =>
+                                            inner.left >= outer.left - 1 &&
+                                            inner.right <= outer.right + 1 &&
+                                            inner.top >= outer.top - 1 &&
+                                            inner.bottom <= outer.bottom + 1
+                                        const meets = (a, b) =>
+                                            Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                                            Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)
+                                        const summary = document.querySelector(".version-menu summary")
+                                        const summaryBox = summary.getBoundingClientRect()
+                                        const labelBox = summary.querySelector(".version-label").getBoundingClientRect()
+                                        const pill = summary.querySelector(".version-nightly-ahead")
+                                        const pillBox = pill.getBoundingClientRect()
+                                        const caretBox = summary.querySelector(".version-caret").getBoundingClientRect()
+                                        if (pill.scrollWidth > pill.clientWidth + 1 || !inside(pillBox, summaryBox))
+                                            return "Newer Nightly pill is cut"
+                                        if (meets(pillBox, labelBox) || meets(pillBox, caretBox))
+                                            return "Newer Nightly pill overlaps label or caret"
+                                        if (pillBox.top >= labelBox.bottom - 1)
+                                            return "Newer Nightly pill wrapped onto a second line"
+                                        if (Math.abs(summaryBox.height - expectedHeight) > 1.5)
+                                            return `Stable summary height ${summaryBox.height.toFixed(1)} differs from Nightly ${expectedHeight.toFixed(1)}`
+                                        return ""
+                                    }, nightlySummaryHeight)
+                                    check(!summaryProblem, `Stable summary at ${width}x${height}: ${summaryProblem}`)
+                                    await pillPage.evaluate(() => {
+                                        if (document.querySelector("[data-side][data-open]"))
+                                            document.querySelector("button[data-side-close]")?.click()
+                                    })
+                                }
+                            } finally {
+                                await pillContext.close()
+                            }
+                        }
                         await page.locator(".version-menu summary").click()
-                        await page.locator(`.version-list a[data-docs-version="/docs/${older}/"]`).click()
+                        await page.locator(`.version-list [data-docs-version="/docs/${older}/"]`).click()
                         await page.waitForURL(`${site.url}/docs/${older}/commands/`)
                         check(
                             (await page.locator(".version-menu summary .version-number").textContent()).trim() ===
@@ -702,7 +862,7 @@ async function main() {
                                 getComputedStyle(number).opacity === "1"
                             const label = document.querySelector(".version-menu summary .version-label")
                             return {
-                                listed: bright(document.querySelector(".version-list a[aria-current] .version-number")),
+                                listed: bright(document.querySelector(".version-list [aria-current] .version-number")),
                                 summary: !label.hidden && label.getClientRects().length > 0 && bright(label),
                             }
                         })
@@ -722,7 +882,7 @@ async function main() {
                             const shown = await page.evaluate(() =>
                                 [
                                     ...document.querySelectorAll(
-                                        ".version-menu summary :is(.version-label, .version-number, .version-deprecated)",
+                                        ".version-menu summary :is(.version-label, .version-number, .version-deprecated, .version-removed, .version-nightly-ahead)",
                                     ),
                                 ]
                                     .filter((part) => part.getClientRects().length > 0)
@@ -772,7 +932,7 @@ async function main() {
                                 if (await menuButton.isVisible()) await menuButton.click()
                                 await small.evaluate(() => {
                                     const list = document.querySelector(".version-list")
-                                    const row = list.querySelector("a:last-of-type")
+                                    const row = [...list.querySelectorAll("[data-docs-version]")].at(-1)
                                     for (let index = 0; index < 30; index++) list.append(row.cloneNode(true))
                                 })
                                 await small.locator(".version-menu summary").click()
@@ -821,6 +981,93 @@ async function main() {
                         )
                         expect(result.last <= result.bottom + 1, `the last version must be reachable at ${where}`)
                     }
+
+                    // Verify the Stable >= Nightly build interactively while the browser pool is still open
+                    await matchedBuild
+                    const matchedSite = await serveSite(matchedOut)
+                    try {
+                        const matchedContext = await browsers[0].newContext({
+                            viewport: { width: 1440, height: 780 },
+                            extraHTTPHeaders: { "x-check-blank-images": "1" },
+                        })
+                        try {
+                            const matchedPage = await matchedContext.newPage()
+                            await matchedPage.addInitScript(
+                                ([tour, experience]) => {
+                                    localStorage.setItem(tour, "1")
+                                    localStorage.setItem(experience, "still")
+                                },
+                                [tourKey, experienceKey],
+                            )
+                            await matchedPage.goto(`${matchedSite.url}/docs/commands/`, { waitUntil: "load" })
+                            await matchedPage.evaluate(() => document.fonts.ready.then(() => {}))
+                            for (const [width, height] of [
+                                [1440, 780],
+                                [900, 700],
+                                [390, 844],
+                                [320, 568],
+                            ]) {
+                                await matchedPage.setViewportSize({ width, height })
+                                await waitFrames(matchedPage)
+                                const menuButton = matchedPage.locator(".side-open").first()
+                                if (await menuButton.isVisible()) await menuButton.click()
+                                await matchedPage.locator(".version-menu summary").click()
+                                const disabledProblem = await matchedPage.evaluate(() => {
+                                    const inside = (inner, outer) =>
+                                        inner.left >= outer.left - 1 &&
+                                        inner.right <= outer.right + 1 &&
+                                        inner.top >= outer.top - 1 &&
+                                        inner.bottom <= outer.bottom + 1
+                                    const meets = (a, b) =>
+                                        Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                                        Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)
+                                    const list = document.querySelector(".version-list")
+                                    const disabled = list?.querySelector('.version-disabled[aria-disabled="true"]')
+                                    if (!disabled) return "missing disabled Nightly row"
+                                    if (list.querySelectorAll("[data-docs-version]").length !== 1)
+                                        return "expected only Stable to be selectable when Stable >= Nightly"
+                                    const listBox = list.getBoundingClientRect()
+                                    const rowBox = disabled.getBoundingClientRect()
+                                    const labelBox = disabled.querySelector(".version-label").getBoundingClientRect()
+                                    const badge = disabled.querySelector(".version-matches-stable")
+                                    const badgeBox = badge.getBoundingClientRect()
+                                    const noteBox = disabled
+                                        .querySelector(".version-disabled-note")
+                                        .getBoundingClientRect()
+                                    if (!inside(rowBox, listBox) || !inside(noteBox, rowBox))
+                                        return "disabled Nightly row is cut"
+                                    if (badge.scrollWidth > badge.clientWidth + 1 || !inside(badgeBox, rowBox))
+                                        return "Matches Stable badge is cut"
+                                    if (meets(badgeBox, labelBox) || badgeBox.top >= labelBox.bottom - 1)
+                                        return "Matches Stable badge wraps off Nightly line"
+                                    return ""
+                                })
+                                expect(
+                                    !disabledProblem,
+                                    `disabled Nightly menu at ${width}x${height}: ${disabledProblem}`,
+                                )
+                                await matchedPage.locator('.version-list .version-disabled[aria-disabled="true"]').click()
+                                await waitFrames(matchedPage)
+                                expect(
+                                    matchedPage.url() === `${matchedSite.url}/docs/commands/` &&
+                                        (await matchedPage.evaluate(
+                                            () => Boolean(document.querySelector(".version-menu")?.open),
+                                        )),
+                                    `clicking the disabled Nightly row at ${width}x${height} must not navigate or close the menu`,
+                                )
+                                await matchedPage.evaluate(() => {
+                                    const menu = document.querySelector(".version-menu")
+                                    if (menu) menu.open = false
+                                    if (document.querySelector("[data-side][data-open]"))
+                                        document.querySelector("button[data-side-close]")?.click()
+                                })
+                            }
+                        } finally {
+                            await matchedContext.close()
+                        }
+                    } finally {
+                        matchedSite.close()
+                    }
                 } finally {
                     await Promise.allSettled(playwrightTasks)
                 }
@@ -838,6 +1085,14 @@ async function main() {
                 home.includes("npx @neontechspace/fluxerly@nightly init"),
             "with no Stable yet, the homepage must install the nightly",
         )
+        const nightlyOnlyDocs = await readFile(join(nightlyOut, "docs/commands/index.html"), "utf8")
+        expect(
+            nightlyOnlyDocs.includes("version-single") &&
+                nightlyOnlyDocs.includes("Nightly") &&
+                !nightlyOnlyDocs.includes("version-disabled") &&
+                !nightlyOnlyDocs.includes("version-nightly-ahead"),
+            "with no Stable yet, Nightly must remain the active single version and never appear disabled",
+        )
         for (const path of ["index.html", "first-reply/index.html", "cli/index.html"]) {
             const words = (await readFile(join(nightlyOut, path), "utf8")).replace(/<[^>]+>/g, "")
             expect(
@@ -845,8 +1100,37 @@ async function main() {
                 `with no Stable yet, ${path} must not offer an untagged command`,
             )
         }
+
+        await matchedBuild
+        const hasStaleNightlyDir = await access(join(matchedOut, "docs/nightly")).then(
+            () => true,
+            () => false,
+        )
+        expect(!hasStaleNightlyDir, "when Stable >= Nightly, /docs/nightly/ must not be built")
+        const matchedRedirects = await readFile(join(matchedOut, "_redirects"), "utf8")
+        for (const line of ["/docs/nightly /docs/ 302", "/docs/nightly/* /docs/:splat 302"]) {
+            expect(matchedRedirects.includes(line), `when Stable >= Nightly, missing redirect: ${line}`)
+        }
+        const matchedLlms = await readFile(join(matchedOut, "llms.txt"), "utf8")
+        const matchedDocsLlms = await readFile(join(matchedOut, "docs/llms.txt"), "utf8")
+        expect(
+            !matchedLlms.includes("/docs/nightly/") && !matchedDocsLlms.includes("/docs/nightly/"),
+            "when Stable >= Nightly, llms.txt must not link to a non-existent /docs/nightly/ build",
+        )
+        const matchedDocs = await readFile(join(matchedOut, "docs/commands/index.html"), "utf8")
+        expect(
+            matchedDocs.includes('<details class="version-menu"') &&
+                !matchedDocs.includes("version-single") &&
+                !summaryHtml(matchedDocs).includes("version-nightly-ahead") &&
+                matchedDocs.includes('class="version-disabled" aria-disabled="true"') &&
+                matchedDocs.includes("Matches Stable") &&
+                matchedDocs.includes(`Stable ${stable} includes the latest changes`) &&
+                !matchedDocs.includes('data-docs-version="/docs/nightly/"'),
+            "when Stable >= Nightly, the menu must stay openable with Nightly shown as disabled Matches Stable",
+        )
     } finally {
         if (nightlyBuild) await Promise.allSettled([nightlyBuild])
+        if (matchedBuild) await Promise.allSettled([matchedBuild])
         await rm(temporary, { recursive: true, force: true })
     }
     if (problems.length) {

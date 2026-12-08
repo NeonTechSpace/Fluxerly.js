@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { parse } from "yaml"
 import { readResults, renderSummary } from "../../../.github/actions/summary/summary.mjs"
-import { failureLine } from "../../scripts/check.mjs"
+import { failureExcerpt, failureLine } from "../../scripts/check.mjs"
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url))
 
@@ -153,6 +153,41 @@ test("The first useful error line of a failed step skips exit reports, colors an
     ]
     for (const [lines, expected] of cases) assert.equal(failureLine(lines.join("\n")), expected)
     assert.equal(failureLine(`error ${"x".repeat(400)}`).length, 300)
+})
+
+test("failureLine and failureExcerpt prefer Vitest FAIL, AssertionError and node --test failure markers over generic banners", () => {
+    const vitestOutput = [
+        "> @neontechspace/fluxerly@1 test:unit",
+        "▶ error handling",
+        "stderr | tests/unit/error-mapping.test.ts > maps error codes",
+        "Error: synthetic diagnostic banner",
+        " FAIL  |sdk| tests/unit/error-mapping.test.ts > maps error codes",
+        "AssertionError: expected 400 to be 429",
+        "  - Expected: 429",
+        "  + Received: 400",
+        " ❯ tests/unit/error-mapping.test.ts:42:18",
+        " ELIFECYCLE  Command failed with exit code 1.",
+    ].join("\n")
+    assert.equal(failureLine(vitestOutput), "FAIL  |sdk| tests/unit/error-mapping.test.ts > maps error codes")
+
+    const excerpt = failureExcerpt(vitestOutput, 6)
+    assert.equal(excerpt.length, 6)
+    assert.ok(excerpt.includes(" FAIL  |sdk| tests/unit/error-mapping.test.ts > maps error codes"))
+    assert.ok(excerpt.includes("AssertionError: expected 400 to be 429"))
+    assert.ok(!excerpt.some((line) => line.includes("ELIFECYCLE")))
+
+    const nodeTestOutput = [
+        "▶ error recovery suite",
+        "  ℹ handling expected error case",
+        "  ✖ rejects stale cursor (3.4ms)",
+        "    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal",
+    ].join("\n")
+    assert.equal(failureLine(nodeTestOutput), "✖ rejects stale cursor (3.4ms)")
+    assert.equal(
+        failureLine("stderr | tests/unit/error-case.test.ts\nAssertionError: expected ok to be true"),
+        "AssertionError: expected ok to be true",
+    )
+    assert.deepEqual(failureExcerpt(""), ["No output"])
 })
 
 test("Every summary step names real step ids, and each result file is the one its step writes", () => {

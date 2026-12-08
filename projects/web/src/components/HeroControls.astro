@@ -53,9 +53,9 @@ import { links } from "../lib/links"
         border-radius: var(--corner-round);
         isolation: isolate;
         transition:
-            color var(--speed-fast) ease,
-            box-shadow var(--speed-normal) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     /* Each glass control draws its rim as a one pixel ring in a pseudo element. The ring is a masked
@@ -93,9 +93,9 @@ import { links } from "../lib/links"
             0 10px 28px -16px rgb(70 227 239 / 0.45);
         overflow: hidden;
         transition:
-            color var(--speed-normal) ease,
-            box-shadow var(--speed-slow) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .primary::before {
@@ -108,7 +108,7 @@ import { links } from "../lib/links"
             rgb(236 196 110 / 0.4) 84%,
             rgb(250 220 140 / 0.85) 100%
         );
-        transition: filter var(--speed-slow) ease;
+        transition: filter var(--speed-normal) var(--ease-out);
     }
 
     /* A soft light that travels across the glass on hover. Transform only, on its own layer */
@@ -124,7 +124,7 @@ import { links } from "../lib/links"
 
     .primary:hover::after,
     .primary:focus-visible::after {
-        transition: transform 900ms cubic-bezier(0.2, 0.7, 0.2, 1);
+        transition: transform 780ms var(--ease-fluid);
         transform: translateX(70%);
     }
 
@@ -150,12 +150,20 @@ import { links } from "../lib/links"
         stroke-width: 1.7;
         stroke-linecap: round;
         filter: drop-shadow(0 0 4px rgb(70 227 239 / 0.6));
-        transition: stroke var(--speed-fast) ease;
+        transition:
+            stroke var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     .primary:hover .waves,
     .primary:focus-visible .waves {
         stroke: #ffffff;
+    }
+
+    @media (hover: hover) {
+        :global(html:not([data-still])) .primary:hover .waves {
+            transform: translateX(1.5px);
+        }
     }
 
     /* Secondary: clear glass with a violet rim of light. On hover a brighter charge runs once around
@@ -187,11 +195,11 @@ import { links } from "../lib/links"
             inset 0 1px 0 rgb(255 255 255 / 0.14),
             0 10px 26px -14px rgb(0 0 0 / 0.88);
         transition:
-            --rim-angle 900ms cubic-bezier(0.3, 0.6, 0.2, 1),
-            --nebula var(--speed-slow) ease,
-            color var(--speed-normal) ease,
-            box-shadow var(--speed-slow) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            --rim-angle 820ms var(--ease-fluid),
+            --nebula var(--speed-slow) var(--ease-out),
+            color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .secondary::before {
@@ -235,12 +243,12 @@ import { links } from "../lib/links"
         box-shadow:
             inset 0 1px 0 rgb(255 255 255 / 0.2),
             0 8px 22px -12px rgb(0 0 0 / 0.85);
-        transition: box-shadow var(--speed-normal) ease;
+        transition: box-shadow var(--speed-normal) var(--ease-out);
     }
 
     .coin::before {
         background: linear-gradient(135deg, rgb(238 240 255 / 0.55), rgb(165 124 255 / 0.3) 55%, rgb(70 227 239 / 0.4));
-        transition: filter var(--speed-normal) ease;
+        transition: filter var(--speed-normal) var(--ease-out);
     }
 
     .github:hover,
@@ -264,7 +272,7 @@ import { links } from "../lib/links"
 
     /* The mark turns a little, like a coin catching light */
     .coin :global(svg) {
-        transition: transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        transition: transform var(--speed-normal) var(--ease-spring);
     }
 
     .github:hover .coin :global(svg),
@@ -279,9 +287,9 @@ import { links } from "../lib/links"
 
     :global(html[data-still]) .secondary {
         transition:
-            --nebula var(--speed-slow) ease,
-            color var(--speed-normal) ease,
-            box-shadow var(--speed-slow) ease;
+            --nebula var(--speed-slow) var(--ease-out),
+            color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out);
     }
 
     :global(html[data-still]) .secondary:hover,
@@ -289,10 +297,12 @@ import { links } from "../lib/links"
         --rim-angle: 118deg;
     }
 
+    :global(html[data-still]) .waves,
     :global(html[data-still]) .coin :global(svg) {
         transition: none;
     }
 
+    :global(html[data-still]) .primary:hover .waves,
     :global(html[data-still]) .github:hover .coin :global(svg),
     :global(html[data-still]) .github:focus-visible .coin :global(svg) {
         transform: none;

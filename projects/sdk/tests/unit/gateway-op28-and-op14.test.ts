@@ -160,12 +160,13 @@ describe("Opcode 28 REQUEST_FORUM_UNREADS and FORUM_UNREADS", () => {
     })
 })
 
-describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
-    test("validates all 10 Fluxer fields, maps camelCase to wire names, and enforces all upstream bounds", () => {
+describe("Opcode 14 LAZY_REQUEST full 12 fields", () => {
+    test("validates all 12 Fluxer fields, maps camelCase to wire names, and enforces all upstream bounds", () => {
         const wire = validateGuildSubscriptions({
             "100": {
                 active: true,
                 sync: true,
+                syncNonce: 42,
                 typing: false,
                 memberListChannels: {
                     "200": [
@@ -173,6 +174,7 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
                         [100, 199],
                     ],
                 },
+                memberListOps: 1,
                 members: ["300", "301"],
                 focusedChannelId: "200",
                 threads: true,
@@ -188,7 +190,8 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
             },
             "101": {
                 focusedChannelId: null,
-                stageAudience: {},
+                memberListChannels: { "201": [] },
+                stageAudience: { "502": [] },
                 stageWatch: [],
             },
         })
@@ -197,6 +200,7 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
                 "100": {
                     active: true,
                     sync: true,
+                    sync_nonce: 42,
                     typing: false,
                     member_list_channels: {
                         "200": [
@@ -204,6 +208,7 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
                             [100, 199],
                         ],
                     },
+                    member_list_ops: 1,
                     members: ["300", "301"],
                     focused_channel_id: "200",
                     threads: true,
@@ -219,7 +224,8 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
                 },
                 "101": {
                     focused_channel_id: null,
-                    stage_audience: {},
+                    member_list_channels: { "201": [] },
+                    stage_audience: { "502": [] },
                     stage_watch: [],
                 },
             },
@@ -234,21 +240,28 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
         expect(
             validateGuildSubscriptions({ "100": { memberListChannels: { "200": [[99_950, 100_001]] } } }),
         ).toHaveProperty("detail.constraint", "range")
-        // >10 ranges per channel and empty range array for a channel
+        // >10 ranges per channel and empty map {} rejected (use { [channelId]: [] } to unsubscribe)
         expect(
             validateGuildSubscriptions({
                 "100": { memberListChannels: { "200": Array.from({ length: 11 }, () => [0, 9] as const) } },
             }),
         ).toHaveProperty("detail.constraint", "length")
-        expect(validateGuildSubscriptions({ "100": { memberListChannels: { "200": [] } } })).toHaveProperty(
+        expect(validateGuildSubscriptions({ "100": { memberListChannels: {} } })).toHaveProperty(
             "detail.constraint",
-            "length",
+            "required",
         )
         // >50 channels per guild
         const tooManyChannels = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [String(i + 1), [[0, 9]]]))
         expect(validateGuildSubscriptions({ "100": { memberListChannels: tooManyChannels } })).toHaveProperty(
             "detail.constraint",
             "length",
+        )
+        // syncNonce and memberListOps validation
+        expect(validateGuildSubscriptions({ "100": { syncNonce: 1.5 } })).toHaveProperty("detail.constraint", "range")
+        expect(validateGuildSubscriptions({ "100": { syncNonce: "1" } })).toHaveProperty("detail.constraint", "type")
+        expect(validateGuildSubscriptions({ "100": { memberListOps: 2 } })).toHaveProperty(
+            "detail.constraint",
+            "allowedValue",
         )
         // >1,000 members and duplicate member IDs
         expect(
@@ -268,15 +281,15 @@ describe("Opcode 14 LAZY_REQUEST full 10 fields", () => {
             "detail.constraint",
             "unique",
         )
-        // stageAudience: >1 stage channel, empty range array for a stage channel, >3 ranges per stage channel
+        // stageAudience: >1 stage channel, empty map {} rejected, >3 ranges per stage channel
         expect(
             validateGuildSubscriptions({
                 "100": { stageAudience: { "500": [[0, 9]], "501": [[0, 9]] } },
             }),
         ).toHaveProperty("detail.constraint", "length")
-        expect(validateGuildSubscriptions({ "100": { stageAudience: { "500": [] } } })).toHaveProperty(
+        expect(validateGuildSubscriptions({ "100": { stageAudience: {} } })).toHaveProperty(
             "detail.constraint",
-            "length",
+            "required",
         )
         expect(
             validateGuildSubscriptions({

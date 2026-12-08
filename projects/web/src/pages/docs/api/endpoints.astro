@@ -92,7 +92,8 @@ const searchText = (route: EndpointRoute) =>
         </p>
         <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through <code>client.rest.call</code> or <code>client.rest.request</code> and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them</p>
 
-        <form class="ep-tools" role="search" aria-label="Filter Routes" hidden data-ep-tools data-pagefind-ignore>
+        <noscript><style is:inline>form.ep-tools[data-ep-tools] { display: none; }</style></noscript>
+        <form class="ep-tools" role="search" aria-label="Filter Routes" data-ep-tools data-pagefind-ignore>
             <label class="ep-field ep-find">
                 <span class="ep-label">Find a Route</span>
                 <input type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Such as /channels/123/messages or ban" data-ep-query />
@@ -119,8 +120,8 @@ const searchText = (route: EndpointRoute) =>
                 }
             </div>
             <div class="ep-status-row">
-                <p class="ep-status" role="status" aria-live="polite" data-ep-status></p>
-                <button class="ep-clear" type="button" hidden data-ep-clear>Clear Filters</button>
+                <p class="ep-status" role="status" aria-live="polite" data-ep-status>All {counts.routes} routes</p>
+                <button class="ep-clear" type="button" data-ep-clear data-inactive aria-hidden="true" inert>Clear Filters</button>
             </div>
         </form>
 
@@ -274,8 +275,12 @@ const searchText = (route: EndpointRoute) =>
             }
             for (const section of areas) section.hidden = !section.querySelector("[data-ep-row]:not([hidden])")
             const filtering = Boolean(value || area || activeKind)
-            status.textContent = filtering ? `${shown} of ${rows.length} routes` : ""
-            clear.hidden = !filtering && shown > 0
+            status.textContent = filtering ? `${shown} of ${rows.length} routes` : `All ${rows.length} routes`
+            const hideClear = !filtering && shown > 0
+            clear.toggleAttribute("data-inactive", hideClear)
+            clear.inert = hideClear
+            if (hideClear) clear.setAttribute("aria-hidden", "true")
+            else clear.removeAttribute("aria-hidden")
             empty.hidden = shown > 0
             syncPills()
             if (sync) syncHistory()
@@ -288,7 +293,6 @@ const searchText = (route: EndpointRoute) =>
         const kind = params.get("kind")
         if (kind && kindPills.some((pill) => (pill.dataset.epKindPick ?? "") === kind)) activeKind = kind
         syncPills()
-        tools.hidden = false
         query.addEventListener("input", () => apply())
         pick.addEventListener("change", () => apply())
         for (const pill of kindPills) {

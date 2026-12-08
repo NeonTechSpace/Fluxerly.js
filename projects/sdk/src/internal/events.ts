@@ -634,7 +634,10 @@ export class EventBus<M extends MessageCore = Message> {
                 })
                 return yield* runManagedSubscription<K, M, E, R, E2 | E3, R2 | R3>(bus.#managedHost(), source, {
                     deliver: (deliveryEvent, message, context) =>
-                        handler(Object.freeze({ event: deliveryEvent, payload: message }) as EventEntry<K, M>, context),
+                        handler(
+                            Object.freeze({ event: deliveryEvent, payload: message }) as unknown as EventEntry<K, M>,
+                            context,
+                        ),
                     onError,
                     scope,
                     partitionReady,

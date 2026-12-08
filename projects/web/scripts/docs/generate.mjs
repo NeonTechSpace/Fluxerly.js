@@ -13,7 +13,7 @@ import { cpuBudget, parallelLanes, runBounded } from "../../../scripts/concurren
 const site = fileURLToPath(new URL("../../", import.meta.url))
 const sdk = resolve(site, "../sdk")
 const ioConcurrency = Math.min(32, Math.max(8, cpuBudget() * 2))
-const stampVersion = 1
+const stampVersion = 2
 
 export const defaultGenerateCacheFile = join(site, "node_modules/.cache/docs-generate/stamp.json")
 
@@ -79,14 +79,14 @@ async function collectFiles(rootDir, { filterDir = () => true, filterFile = () =
 
 const normalizeRelative = (base, target) => relative(base, target).replaceAll("\\", "/")
 
-// Compute a content-verified SHA-256 over every file, script, flag and git state that affects generated docs content
+// Compute a content-verified SHA-256 over every file, script and flag that affects generated docs content.
+// Unrelated git HEAD moves are excluded because endpoints.json's source.sdk.commit is patched on cache hit
 export async function computeGenerateInputHash({
     siteDir = site,
     sdkDir = sdk,
     workspaceDir = resolve(siteDir, ".."),
     withPending = false,
     env = process.env,
-    gitHead,
 } = {}) {
     const examplesDir = join(sdkDir, "examples")
     const [distFiles, srcFiles, exampleFiles, docsScriptFiles, changesetFiles] = await Promise.all([
@@ -126,14 +126,12 @@ export async function computeGenerateInputHash({
         bytes: await readFile(entry.file).catch(() => null),
     }))
 
-    const resolvedGitHead = gitHead !== undefined ? gitHead : readGitHead(resolve(workspaceDir, ".."))
     const hash = createHash("sha256")
     hash.update(
         JSON.stringify({
             version: stampVersion,
             withPending: Boolean(withPending),
             fluxerSourceCache: env.FLUXER_SOURCE_CACHE ?? "",
-            gitHead: resolvedGitHead ?? null,
         }),
     )
     hash.update("\0")
@@ -272,6 +270,31 @@ async function runDefaultGeneration(out, { withPending, env, siteDir, sdkDir, wo
     await writeFile(join(out, "changelog.md"), changelogPage(changelog, pending))
 }
 
+// Patches source.sdk.commit inside reference/endpoints.json on cache hit so unrelated commits keep the cache warm
+async function patchEndpointsCommit(out, resolvedGitHead) {
+    const endpointsFile = join(out, "reference/endpoints.json")
+    let parsed
+    try {
+        parsed = JSON.parse(await readFile(endpointsFile, "utf8"))
+    } catch {
+        return false
+    }
+    if (!parsed || typeof parsed !== "object") return false
+    if (parsed.source?.sdk && typeof parsed.source.sdk === "object") {
+        const desired = resolvedGitHead ?? null
+        if (parsed.source.sdk.commit !== desired) {
+            parsed.source.sdk.commit = desired
+            const tempFile = join(
+                dirname(endpointsFile),
+                `.endpoints.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
+            )
+            await writeFile(tempFile, JSON.stringify(parsed, null, 1) + "\n")
+            await rename(tempFile, endpointsFile)
+        }
+    }
+    return true
+}
+
 export async function generate(
     out,
     {
@@ -290,15 +313,18 @@ export async function generate(
     let inputHash = null
 
     if (cacheEnabled) {
-        const computed = await computeGenerateInputHash({ siteDir, sdkDir, workspaceDir, withPending, env, gitHead })
+        const computed = await computeGenerateInputHash({ siteDir, sdkDir, workspaceDir, withPending, env })
         inputHash = computed.hash
         const stamp = await readStamp(cacheFile)
         if (
             stamp.outputs[resolvedOut] === inputHash &&
             (await hasExpectedGenerateOutputs(resolvedOut, computed.expectedExampleFiles))
         ) {
-            console.log("Docs content is up to date, skipping generation")
-            return { skipped: true, hash: inputHash }
+            const resolvedGitHead = gitHead !== undefined ? gitHead : readGitHead(resolve(workspaceDir, ".."))
+            if (await patchEndpointsCommit(resolvedOut, resolvedGitHead)) {
+                console.log("Docs content is up to date, skipping generation")
+                return { skipped: true, hash: inputHash }
+            }
         }
     }
 

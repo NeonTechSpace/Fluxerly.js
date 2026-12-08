@@ -5,6 +5,7 @@ import type {
     ForumUnreadsRequest,
     GatewayBotInfo,
     GatewayOperationFailure,
+    GatewayReadyInfo,
     GatewaySendFailure,
     GuildSubscriptionsInput,
 } from "#sdk/gateway"
@@ -133,14 +134,18 @@ export interface GatewayCommands {
     ): ResultAsync<void, GatewaySendFailure | CancelledError | ConfigurationError>
 
     /**
-     * Update per-community gateway subscriptions by sending opcode 14 Lazy Request across all ten Fluxer subscription
-     * fields (`active`, `sync`, `typing`, `memberListChannels`, `members`, `focusedChannelId`, `threads`,
-     * `threadMemberLists`, `stageAudience` and `stageWatch`).
+     * Update per-community gateway subscriptions by sending opcode 14 Lazy Request across all twelve Fluxer
+     * subscription fields (`active`, `sync`, `syncNonce`, `typing`, `memberListChannels`, `memberListOps`, `members`,
+     * `focusedChannelId`, `threads`, `threadMemberLists`, `stageAudience` and `stageWatch`).
      * Validates all upstream Fluxer bounds locally before routing each community to its owning shard.
      * Member lists allow up to 50 channels and 10 ranges per channel, and stage audience lists allow 1 stage channel
      * and up to 3 ranges, with each range satisfying `0 <= start <= end <= 100,000` and `end - start <= 99`.
+     * Pass `{ [channelId]: [] }` inside `memberListChannels` or `stageAudience` to unsubscribe from a channel. Passing
+     * an empty map `{}` is rejected locally as an input error.
      * Communities also cap explicit members at 1,000, thread member lists at 10, watched stages at 2 and the encoded
      * frame at 16,384 bytes.
+     * Subscribe to `guildMemberListUpdate`, `threadMemberListUpdate`, `stageAudienceListUpdate` or `guildSync` to
+     * receive decoded replies. Automatic `gateway.ignoredEvents: "auto"` keeps those four dispatches enabled.
      * Verifies ownership and readiness of every referenced shard before handing any frame to a socket.
      * Fails with `GatewaySendError` reason `input`, `notOwned`, `notReady` or `busy`, or `ClientClosedError` when
      * closed
@@ -153,4 +158,34 @@ export interface GatewayCommands {
         subscriptions: GuildSubscriptionsInput,
         options?: OperationOptions,
     ): ResultAsync<void, GatewaySendFailure | CancelledError | ConfigurationError>
+
+    /**
+     * Read the frozen READY metadata snapshot for a local shard, without a request.
+     * When `shardId` is omitted, reads shard 0 when owned, otherwise the sole owned shard when this client runs one
+     * shard.
+     * Returns `undefined` before READY arrives, after a session reset or reshard before the next READY, for a shard
+     * this client does not run, or when the client is closing or closed.
+     * Session credentials are intentionally excluded from `GatewayReadyInfo` (use `getSessionId` only when the
+     * sensitive session ID is required).
+     * An invalid `shardId` (not a non-negative safe integer) fails locally with `ConfigurationError`
+     *
+     * @remarks
+     * Returns the value synchronously and throws `ConfigurationError` for an invalid `shardId`
+     */
+    getReadyInfo(shardId?: number): GatewayReadyInfo | undefined
+
+    /**
+     * Read the current gateway session ID for a local shard, without a request.
+     * When `shardId` is omitted, reads shard 0 when owned, otherwise the sole owned shard when this client runs one
+     * shard.
+     * Returns `undefined` before READY arrives, when the shard has no resumable session, for a shard this client does
+     * not run, or when the client is closing or closed.
+     * The returned session ID is a sensitive credential that allows resuming the gateway session, so keep it out of
+     * logs and diagnostics.
+     * An invalid `shardId` (not a non-negative safe integer) fails locally with `ConfigurationError`
+     *
+     * @remarks
+     * Returns the value synchronously and throws `ConfigurationError` for an invalid `shardId`
+     */
+    getSessionId(shardId?: number): string | undefined
 }

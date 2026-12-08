@@ -4,7 +4,7 @@ navTitle: First Effect bot
 description: Understand the small set of Effect concepts needed to send a message and run a bot
 ---
 
-Effect is optional. The [default JavaScript and TypeScript API](/docs/quick-start/) supports the same SDK capabilities with `async` functions and Results
+Effect is optional. The [default JavaScript and TypeScript API](/docs/quick-start/) supports the same SDK capabilities with `async` functions and Results. The [Effect API feature overview](/effect/) summarizes typed failures, scoped cleanup and Layers at a glance
 
 Use the native Effect API when several bot operations must stop together, resources must close and failures need separate handling. Those operations can use the same services and cleanup scope as the rest of an Effect application
 
@@ -135,4 +135,4 @@ export async function announce(token: string, channelId: string) {
 
 Effect represents expected errors, defects and interruption. A defect is an unexpected fault, and interruption means cancellation. Effect's Cause can retain these together, including cleanup failures. Do not turn every Cause into a retry
 
-Continue with [scoped workflows](/docs/effect-workflows/) to combine collectors, failure handling and concurrent reads
+Continue with [scoped workflows](/docs/effect-workflows/) to combine collectors, failure handling and concurrent reads, or inspect the [`FluxerClient`](/docs/api/effect/fluxerclient/) service reference to provide the client as a `Layer`

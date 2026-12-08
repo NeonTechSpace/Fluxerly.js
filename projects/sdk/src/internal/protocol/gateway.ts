@@ -86,13 +86,19 @@ export const reservedClientOpcodes: ReadonlySet<number> = new Set([
 export const maxClientPayloadBytes = 16_384
 
 /**
- * Identify session flags sent by this SDK. Fluxer also defines CHANNEL_THREADS at bit 2 and GUILD_VISITS at bit 3
+ * Identify session flags defined by Fluxer.
+ * The SDK always sets STAGE_CHANNELS (16), exposes DEBOUNCE_MESSAGE_REACTIONS (2) through gateway.flags, and keeps
+ * CHANNEL_THREADS (4) and GUILD_VISITS (8) available as protocol constants for reference and raw Identify tooling
  */
 export const IdentifyFlag = Object.freeze({
     /** DEBOUNCE_MESSAGE_REACTIONS: Buffer community and direct-message reaction additions for 650 ms (cap 512) and flush multi-reaction runs as MESSAGE_REACTION_ADD_MANY */
-    debounceMessageReactions: 1 << 1,
+    debounceMessageReactions: 2,
+    /** CHANNEL_THREADS: Client-rollout bit for channel thread support */
+    channelThreads: 4,
+    /** GUILD_VISITS: User-only guild visit feature bit */
+    guildVisits: 8,
     /** STAGE_CHANNELS: Opt in to stage channel dispatches and stage voice joins */
-    stageChannels: 1 << 4,
+    stageChannels: 16,
 } as const)
 
 /** Most ignored_events entries Fluxer accepts in one Identify. A longer array closes with 4002 */
@@ -121,6 +127,7 @@ export const resumePreservingCloseCode = 4000
 export const CloseCode = Object.freeze({
     normal: 1000,
     goingAway: 1001,
+    protocolError: 1002,
     abnormal: 1006,
     invalidPayload: 1007,
     messageTooBig: 1009,
@@ -159,6 +166,14 @@ export interface CloseCodeInfo {
 const closeCodes: ReadonlyMap<number, CloseCodeInfo> = new Map<number, CloseCodeInfo>([
     [CloseCode.normal, { name: "NORMAL", action: "resume", meaning: "The gateway closed the connection normally" }],
     [CloseCode.goingAway, { name: "GOING_AWAY", action: "resume", meaning: "The gateway is restarting or going away" }],
+    [
+        CloseCode.protocolError,
+        {
+            name: "PROTOCOL_ERROR",
+            action: "resume",
+            meaning: "The WebSocket connection closed after a protocol error",
+        },
+    ],
     [
         CloseCode.abnormal,
         { name: "ABNORMAL", action: "resume", meaning: "The connection dropped without a close frame" },

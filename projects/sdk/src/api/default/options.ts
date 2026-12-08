@@ -1,3 +1,5 @@
+import type { AssetQuality } from "#sdk/assets"
+import type { AttachmentTransformFormat } from "#sdk/attachments"
 import type { OperationOptions } from "#sdk/client"
 import type { PageTurners } from "#sdk/reaction-pages"
 import type { ReactionEmojiInput } from "#sdk/reactions"
@@ -126,6 +128,20 @@ export interface AttachmentDownloadOptions extends OperationOptions {
      * the original deadline. Defaults to false
      */
     readonly refreshOnExpiry?: boolean
+    /** Requested media-proxy width in pixels, an integer from 1 through 8,192. Appended as the width query parameter on GET */
+    readonly width?: number
+    /** Requested media-proxy height in pixels, an integer from 1 through 8,192. Appended as the height query parameter on GET */
+    readonly height?: number
+    /** Requested media-proxy output encoding. Appended as the format query parameter on GET */
+    readonly format?: AttachmentTransformFormat
+    /** Requested media-proxy quality level from AssetQualities. Appended as the quality query parameter on GET */
+    readonly quality?: AssetQuality
+    /** Request animation preservation or a still frame. Appended as the animated query parameter on GET */
+    readonly animated?: boolean
+    /** Request Content-Disposition attachment download headers. Appended as the download query parameter on GET */
+    readonly download?: boolean
+    /** Requested encoder compression effort, an integer from 0 through 9. Appended as the effort query parameter on GET */
+    readonly effort?: number
 }
 
 /**
@@ -303,6 +319,20 @@ export interface AttachmentStreamOptions extends OperationOptions {
      * the original deadline. Defaults to false
      */
     readonly refreshOnExpiry?: boolean
+    /** Requested media-proxy width in pixels, an integer from 1 through 8,192. Appended as the width query parameter on GET */
+    readonly width?: number
+    /** Requested media-proxy height in pixels, an integer from 1 through 8,192. Appended as the height query parameter on GET */
+    readonly height?: number
+    /** Requested media-proxy output encoding. Appended as the format query parameter on GET */
+    readonly format?: AttachmentTransformFormat
+    /** Requested media-proxy quality level from AssetQualities. Appended as the quality query parameter on GET */
+    readonly quality?: AssetQuality
+    /** Request animation preservation or a still frame. Appended as the animated query parameter on GET */
+    readonly animated?: boolean
+    /** Request Content-Disposition attachment download headers. Appended as the download query parameter on GET */
+    readonly download?: boolean
+    /** Requested encoder compression effort, an integer from 0 through 9. Appended as the effort query parameter on GET */
+    readonly effort?: number
 }
 
 /**
@@ -330,4 +360,77 @@ export interface VoiceJoinWaitOptions extends OperationOptions {
      * default 15,000
      */
     readonly timeoutMs?: number
+}
+
+/**
+ * Target shard selection and optional AbortSignal for client.voice.disconnectAll.
+ * Omit shardId to send the disconnect command on every ready local shard
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceDisconnectAllOptions extends OperationOptions {
+    /** Local shard ID to disconnect, as a non-negative integer. Omit to send the disconnect command on every ready local shard */
+    readonly shardId?: number
+}
+
+/**
+ * Request options for client.instance.fetchExperiments, adding conditional ETag validation and an optional AbortSignal
+ *
+ * @category Options
+ */
+export interface ExperimentFetchOptions extends RequestOptions {
+    /** Previously returned ETag header value, sent as If-None-Match so Fluxer may answer HTTP 304 when unchanged */
+    readonly etag?: string
+}
+
+/**
+ * Request options for deleting a community channel, adding whether to also delete messages authored by the caller
+ *
+ * @category Options
+ */
+export interface ChannelDeleteOptions extends AuditedRequestOptions {
+    /** Whether to also delete messages authored by the caller in the channel when supported. Defaults to false */
+    readonly deleteMessages?: boolean
+}
+
+/**
+ * Request options for closing a private conversation or removing a group DM recipient
+ *
+ * @category Options
+ */
+export interface DirectMessageCloseOptions extends RequestOptions {
+    /** Whether to suppress the system message when leaving a group DM. Defaults to false */
+    readonly silent?: boolean
+    /** Whether to also delete all messages the caller authored in the group DM before leaving. Defaults to false */
+    readonly deleteMessages?: boolean
+}
+
+/**
+ * Request options for leaving a community with client.guilds.leave
+ *
+ * @category Options
+ */
+export interface GuildLeaveOptions extends RequestOptions {
+    /** Whether to also delete every message the caller authored in the community before leaving. Defaults to false */
+    readonly deleteMessages?: boolean
+}
+
+/**
+ * Request options for sending a message with WebhookClient.send
+ *
+ * @category Options
+ */
+export interface WebhookSendOptions extends RequestOptions {
+    /** Whether Fluxer should wait and return the created Message (true, default) or return HTTP 204 with no body (false) */
+    readonly wait?: boolean
+}
+
+/**
+ * Request options for adding or removing a message reaction with an optional gateway session synchronization ID
+ *
+ * @category Options
+ */
+export interface ReactionRequestOptions extends RequestOptions {
+    /** Optional gateway session identifier (1 through 64 characters) sent as the session_id query parameter */
+    readonly sessionId?: string
 }

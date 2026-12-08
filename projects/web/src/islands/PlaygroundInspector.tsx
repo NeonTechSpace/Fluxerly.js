@@ -88,12 +88,16 @@ function WirePayloadCard({
                 {header}
                 {hasDetails && (
                     <button type="button" className="pg-disclosure-btn" aria-expanded={isOpen} onClick={onToggle}>
-                        {isOpen ? (
-                            <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
-                        ) : (
-                            <CaretRightIcon size={14} weight="bold" aria-hidden="true" />
-                        )}
-                        <span>{isOpen ? "Collapse" : "Expand"}</span>
+                        <span className="pg-btn-slot pg-wire-btn-slot" data-reserve="Collapse">
+                            <span className="pg-btn-content">
+                                {isOpen ? (
+                                    <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
+                                ) : (
+                                    <CaretRightIcon size={14} weight="bold" aria-hidden="true" />
+                                )}
+                                <span>{isOpen ? "Collapse" : "Expand"}</span>
+                            </span>
+                        </span>
                     </button>
                 )}
             </div>
@@ -107,14 +111,24 @@ function WirePayloadCard({
                             data-error={copyStatus === "failed" ? "true" : undefined}
                             onClick={onCopy}
                         >
-                            {copyStatus === "copied" ? (
-                                <CheckIcon size={14} weight="bold" aria-hidden="true" />
-                            ) : copyStatus === "failed" ? (
-                                <WarningCircleIcon size={14} weight="bold" aria-hidden="true" />
-                            ) : (
-                                <CopyIcon size={14} weight="bold" aria-hidden="true" />
-                            )}
-                            <span>{copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy Failed" : "Copy JSON"}</span>
+                            <span className="pg-btn-slot pg-wire-btn-slot" data-reserve="Copy Failed">
+                                <span className="pg-btn-content">
+                                    {copyStatus === "copied" ? (
+                                        <CheckIcon size={14} weight="bold" aria-hidden="true" />
+                                    ) : copyStatus === "failed" ? (
+                                        <WarningCircleIcon size={14} weight="bold" aria-hidden="true" />
+                                    ) : (
+                                        <CopyIcon size={14} weight="bold" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                        {copyStatus === "copied"
+                                            ? "Copied"
+                                            : copyStatus === "failed"
+                                              ? "Copy Failed"
+                                              : "Copy JSON"}
+                                    </span>
+                                </span>
+                            </span>
                         </button>
                     </div>
                     {sections.map((section, index) => (

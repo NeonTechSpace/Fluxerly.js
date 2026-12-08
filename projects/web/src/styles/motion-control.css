@@ -12,10 +12,10 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-normal) ease,
-        border-color var(--speed-normal) ease,
-        background-color var(--speed-normal) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 /* Before the module script reconciles the visitor's choice, hold transitions so Still never animates into place */

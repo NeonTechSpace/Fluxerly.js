@@ -603,6 +603,59 @@ test.each(modes)("%s preserves supplied metadata from webhook message responses 
     expect(fetch).toHaveBeenCalledTimes(1)
 })
 
+test.each(modes)(
+    "%s handles webhook-scoped foreign-message UNKNOWN_MESSAGE failures and stripped foreign reply responses",
+    async (mode) => {
+        stubFetchWithHostedDiscovery(async (_url, init) => {
+            if (init.method === "POST") {
+                const body = JSON.parse(String(init.body)) as { message_reference?: { type?: number } }
+                if (body.message_reference?.type === 1)
+                    return Response.json({ code: "UNKNOWN_MESSAGE", message: "Unknown Message" }, { status: 404 })
+                // Fluxer omits referenced_message and strips non-content mentions when replying to a foreign message
+                return Response.json({
+                    id: "402",
+                    channel_id: "300",
+                    webhook_id: "100",
+                    content: "replying to another author",
+                    author: { id: "100", username: "Deployments" },
+                    mentions: [],
+                    message_reference: { message_id: "401", channel_id: "300", type: 0 },
+                })
+            }
+            return Response.json({ code: "UNKNOWN_MESSAGE", message: "Unknown Message" }, { status: 404 })
+        })
+        const { webhook } = await setup(mode)
+
+        const reply = await settle(
+            webhook.send({
+                content: "replying to another author",
+                messageReference: { type: "reply", target: { id: "401", channelId: "300" } },
+            }),
+        )
+        expect(reply.id).toBe("402")
+        expect(reply.referencedMessage).toBeUndefined()
+        expect(reply.mentions).toEqual([])
+
+        const failures = [
+            await expectErr(
+                webhook.send({
+                    messageReference: { type: "forward", source: { source: { id: "401", channelId: "300" } } },
+                }),
+            ),
+            await expectErr(webhook.fetchMessage("401")),
+            await expectErr(webhook.editMessage("401", { content: "edited" })),
+            await expectErr(webhook.deleteMessage("401")),
+        ]
+        for (const failed of failures) {
+            expect(failed).toMatchObject({
+                reason: "notFound",
+                status: 404,
+                apiError: { code: "unknownResource", providerCode: "UNKNOWN_MESSAGE" },
+            })
+        }
+    },
+)
+
 test.each(modes)("%s rejects invalid input before any dispatch", async (mode) => {
     const fetch = vi.fn()
     stubFetchWithHostedDiscovery(fetch)
@@ -1388,5 +1441,61 @@ test.each(modes)(
             },
         })
         expect(bothRevealCalls).toBe(0)
+    },
+)
+
+test.each(modes)(
+    "%s webhook.send supports wait=false (HTTP 204 void), wait=true (HTTP 200 Message) and rejects non-boolean wait",
+    async (mode) => {
+        const requests: string[] = []
+        stubFetchWithHostedDiscovery(async (url: string) => {
+            requests.push(url)
+            const wait = new URL(url).searchParams.get("wait")
+            if (wait === "false") return new Response(null, { status: 204 })
+            return Response.json(message({ content: "waited" }))
+        })
+        const scope = Scope.makeUnsafe()
+        const client =
+            mode === "default"
+                ? createWebhookClient({ id: "100", token: secret })
+                : await Effect.runPromise(
+                      createNativeWebhook({ id: "100", token: secret }).pipe(Effect.provideService(Scope.Scope, scope)),
+                  )
+        onTestFinished(async () => {
+            if (mode === "default") await (client as ReturnType<typeof createWebhookClient>).shutdown()
+            await Effect.runPromise(Scope.close(scope, Exit.void))
+        })
+
+        // Omitted wait defaults to wait=true and returns Message
+        const waited = await settle(client.send({ content: "hello" }))
+        expect(waited.id).toBe("400")
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("true")
+
+        // Explicit wait: true returns Message
+        const explicitTrue = await settle(client.send({ content: "hello" }, { wait: true }))
+        expect(explicitTrue.id).toBe("400")
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("true")
+
+        // Explicit wait: false sends wait=false, accepts HTTP 204 and resolves to undefined
+        const fireAndForget: void = await settle(client.send({ content: "hello" }, { wait: false }))
+        expect(fireAndForget).toBeUndefined()
+        expect(new URL(requests.at(-1)!).searchParams.get("wait")).toBe("false")
+
+        // Dynamic boolean narrows cleanly to Message | void
+        const dynamicFlag: boolean = false
+        const dynamicResult = await settle(client.send({ content: "hello" }, { wait: dynamicFlag }))
+        expect(dynamicResult).toBeUndefined()
+
+        // Invalid wait fails locally before dispatch
+        const beforeInvalid = requests.length
+        const badWait = await expectErr(client.send({ content: "hello" }, { wait: "false" as never }))
+        expect(badWait).toMatchObject({
+            _tag: "WebhookOperationError",
+            operation: "webhooks.send",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "options.wait", constraint: "type" },
+        })
+        expect(requests).toHaveLength(beforeInvalid)
     },
 )

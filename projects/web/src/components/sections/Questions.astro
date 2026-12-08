@@ -4,7 +4,7 @@ import Companion from "./Companion.astro"
 import Depth from "./Depth.astro"
 import { guide } from "../../lib/links"
 
-export interface Question {
+interface Question {
     // The anchor after #question-, named for the topic so a link keeps its question when the list is reordered
     id: string
     question: string
@@ -15,120 +15,84 @@ export interface Question {
     link?: string
 }
 
-// Fifteen questions read better as three short lists. The order of the list below decides nothing else
+// Ten high-intent evaluation and design questions grouped into two short lists
 const groups = [
-    { title: "Using Fluxerly", ids: ["slash-commands", "effect", "intents", "node", "voice", "rate-limits"] },
-    { title: "How It Behaves", ids: ["stable", "results", "testing", "message-methods", "missing-method"] },
-    { title: "Fluxerly and AI", ids: ["built-with-ai", "why-ai", "trust-ai-code", "avoid-ai"] },
+    { title: "Evaluating Fluxerly", ids: ["slash-commands", "stable", "self-hosted", "effect", "voice"] },
+    { title: "Design and Verification", ids: ["results", "message-methods", "missing-method", "testing", "ai-workflow"] },
 ]
 
-export const questions: Question[] = [
+const questions: Question[] = [
     {
         id: "slash-commands",
         question: "Where Are Slash Commands?",
-        answer: 'Fluxer does not let bots register slash commands yet. Fluxerly will add them as soon as Fluxer supports them. Until then, Fluxerly commands are prefix commands, messages such as <code class="inline-code">!ping</code> that start with a chosen prefix, with typed arguments, guards, cooldowns, groups and generated help',
-        href: guide("commands"),
-        link: "Commands Guide",
-    },
-    {
-        id: "effect",
-        question: "Do I Have to Learn Effect?",
-        answer: 'No. The default entry point uses <code class="inline-code">async</code> and <code class="inline-code">await</code> with Results. The SDK uses Effect inside, and npm, pnpm and Bun install it automatically, while the Effect entry point is there for applications that already use it',
-        href: guide("effect-first-bot"),
-        link: "First Effect Bot",
+        answer: 'Fluxer does not let bots register slash commands yet, and Fluxerly will add them as soon as Fluxer supports them. Until then, the built-in prefix router handles commands such as <code class="inline-code">!ping</code> with typed arguments, permission guards, cooldowns, command groups and generated help',
+        href: "/commands/",
+        link: "Commands with the Plumbing Done",
     },
     {
         id: "stable",
-        question: "Is It Stable?",
-        answer: "Yes. Stable releases follow Epoch Semantic Versioning, so only a new major version or epoch can break existing code, and minor and patch releases are safe to take. Nightly builds can include breaking changes at any time",
-        href: guide("support-and-compatibility"),
-        link: "Support and Compatibility",
+        question: "Is Fluxerly Ready for Production?",
+        answer: "Yes. Stable releases follow Epoch Semantic Versioning so breaking changes land only on major or epoch bumps while minor and patch updates stay safe to take, alongside automatic sharding, session resume, graceful drain and a built-in process supervisor. Twice-daily nightlies track main separately",
+        href: "/production/",
+        link: "A Bot That Stays Up",
     },
     {
-        id: "intents",
-        question: "Do I Have to Enable Intents or Events?",
-        answer: 'No. Fluxer has no gateway intents. Messages arrive when the bot can read the channel. Presence updates for chosen community members also need <code class="inline-code">client.presence.setMembers</code> with their IDs',
-        href: guide("configuration", "events-and-the-gateway"),
-        link: "Events and the Gateway",
+        id: "self-hosted",
+        question: "Does It Work with Self-Hosted Fluxer?",
+        answer: 'Yes. Pass an <code class="inline-code">instance</code> option to point REST calls, gateway discovery and reconnects at a self-hosted Fluxer deployment, and run <code class="inline-code">fluxerly verify --instance</code> to check credentials against that host on demand',
+        href: guide("self-hosted"),
+        link: "Self-Hosted Instances Guide",
     },
     {
-        id: "node",
-        question: "Which Node.js and Module System?",
-        answer: 'Node.js with ES modules only. JavaScript needs no compiler, and TypeScript projects add TypeScript 7 and <code class="inline-code">@types/node</code>. The supported Node.js and TypeScript versions are listed in the support guide',
-        href: guide("support-and-compatibility"),
-        link: "Support and Compatibility",
-    },
-    {
-        id: "results",
-        question: "Why Do Calls Return a Result Instead of Throwing?",
-        answer: 'Expected failures such as a missing permission, a network error or a rate limit stay visible in the return type, so they are handled where they happen. Invalid options still throw at once, and <code class="inline-code">orThrow</code> is there for code that prefers exceptions',
-        href: guide("reliability"),
-        link: "Reliability Guide",
+        id: "effect",
+        question: "Do I Need Effect or TypeScript?",
+        answer: 'No. Plain JavaScript with ES modules and <code class="inline-code">async</code>/<code class="inline-code">await</code> works on Node.js with no build step, while TypeScript 7 adds full inference. The <code class="inline-code">/effect</code> entry point is optional for teams already building on Effect 4',
+        href: "/effect/",
+        link: "Effect, When You Want It",
     },
     {
         id: "voice",
-        question: "Can It Join Voice?",
-        answer: 'Yes for gateway signaling, stage channels and member controls. Today <code class="inline-code">client.voice</code> handles joins via <code class="inline-code">joinAndWait</code>, voice-state caching and typed grants, signals and refusals alongside <code class="inline-code">client.stages</code>, moderation controls and voice notes. Built-in audio streaming is planned for Fluxer\'s native voice engine, and bots needing audio now can hand the typed grant straight to their own media client',
+        question: "What Voice Features Work Today?",
+        answer: 'Gateway voice signaling via <code class="inline-code">client.voice.joinAndWait</code>, voice-state caching, stage channels through <code class="inline-code">client.stages</code>, member voice controls and voice notes work today. Built-in audio transport is planned for Fluxer\'s native voice engine, and bots needing audio now can pass the typed grant straight to their own media client',
         href: guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection"),
         link: "Voice Controls and Signaling",
     },
     {
-        id: "built-with-ai",
-        question: "Is Fluxerly Built with AI?",
-        answer: "Yes. Fluxerly is built with AI as a core part of its workflow, not an afterthought. Automation handles implementation, broad research across Fluxer's source and parallel passes at a pace hand-typing cannot match, which lets Fluxerly stay closer to upstream changes, ship deeper coverage and keep maintainers focused on architecture, standards and priorities",
-        href: "#quality",
-        link: "Quality, Speed and Security",
-    },
-    {
-        id: "why-ai",
-        question: "Why Not Write Everything by Hand?",
-        answer: "Writing every line by hand is not inherently better software engineering. Tracking a fast-moving platform takes constant reading of upstream commits, parallel audits, exhaustive edge-case coverage and repetitive contract updates that automation handles faster and more thoroughly than manual effort alone. That extra reach shows up directly in fewer missed edge cases, quicker fixes and more complete documentation",
-    },
-    {
-        id: "trust-ai-code",
-        question: "How Is AI-Written Code Verified?",
-        answer: "The same way any reliable software is verified: By what it proves under test, not by how it was typed. Because automation makes thorough testing and multi-pass review cheap to run on every change, work goes through strict type checks, contract checks against Fluxer's pinned source, isolated fuzz and simulation runs, independent review passes and live sandbox runs against Fluxer before a stable release ships",
-        href: "#quality",
-        link: "Quality, Speed and Security",
-    },
-    {
-        id: "avoid-ai",
-        question: "Does Fluxerly Require AI Tools to Use?",
-        answer: "No. Everything in the SDK works cleanly without an AI tool: Guides are organized by task with copyable examples, hover definitions explain terms inline, and strict TypeScript types show valid options and errors directly in the editor. For developers who do use coding agents, Fluxerly also ships ready-to-use agent rules, machine-readable docs and a CLI setup command",
-        href: guide("quick-start"),
-        link: "Quick Start",
-    },
-    {
-        id: "rate-limits",
-        question: "What About Rate Limits?",
-        answer: 'Fluxerly handles them automatically. When Fluxer answers with HTTP 429 and names a delay, the SDK waits and sends again if the wait fits the request\'s deadline. A webhook message, or a message on an instance without direct uploads, that carries a Blob, File or stream attachment fails instead, because its body cannot be sent twice. Waits of a second or more are logged as warnings with the code <code class="inline-code">ratelimit.wait</code>',
-        href: guide("reliability", "limits-and-retry-rules"),
-        link: "Limits and Retry Rules",
-    },
-    {
-        id: "testing",
-        question: "How Do I Test Without a Token?",
-        answer: 'The testing entry point connects a real client to an in-memory Fluxer so tests deliver events, stub responses and check replies with no network or account. For interactive local runs, <code class="inline-code">fluxerly simulate</code> exercises the bot offline and exports recorded sessions as tests. Once a real token is ready, opt-in <code class="inline-code">fluxerly verify</code> confirms the credentials and gateway discovery read-only on demand',
-        href: guide("testing"),
-        link: "Testing Guide",
+        id: "results",
+        question: "Why Return Results Instead of Throwing?",
+        answer: 'Misconfigured options throw immediately at startup so broken deploys fail fast, whereas missing permissions, network drops and HTTP 429 limits are routine runtime outcomes kept visible in a <code class="inline-code">Result</code>. Call <code class="inline-code">orThrow</code> wherever exceptions fit the code better',
+        href: "/results/",
+        link: "Read Every Failure",
     },
     {
         id: "message-methods",
-        question: "Why Do Messages Have No Methods?",
-        answer: 'Messages are plain, read-only data, so no network call hides behind a property. A handler receives a <code class="inline-code">reply</code> function, and <code class="inline-code">client.messages.send</code> sends to any channel',
+        question: "Why Are Messages Plain Data?",
+        answer: 'Messages are read-only objects with no hidden network calls behind properties or getters. Handlers receive an explicit <code class="inline-code">reply</code> helper and call <code class="inline-code">client.messages.send</code> for other channels, keeping every I/O boundary visible and easy to test',
         href: guide("messages"),
         link: "Messages Guide",
     },
     {
         id: "missing-method",
-        question: "What if a Fluxer Route Has No Method?",
-        answer: 'The <code class="inline-code">client.rest.call</code> method reaches every route that accepts a bot token, typed with Fluxer\'s own field names, so a misspelled field fails to compile. For a route newer than the SDK, <code class="inline-code">client.rest.request</code> sends it untyped. Each gateway event the bot receives also arrives as the <code class="inline-code">raw</code> event, typed when Fluxer\'s documentation describes it',
+        question: "What if Fluxer Ships a New Route First?",
+        answer: 'The <code class="inline-code">client.rest.call</code> method covers every bot route typed from Fluxer\'s pinned OpenAPI spec, <code class="inline-code">client.rest.request</code> reaches newer routes through the same rate-limit queue and retries, and the <code class="inline-code">raw</code> event delivers every gateway dispatch in Fluxer\'s wire shape',
         href: "/raw/",
         link: "Raw Access, Still Typed",
     },
+    {
+        id: "testing",
+        question: "How Do Bots Test Without a Live Token?",
+        answer: 'Import <code class="inline-code">createTestBot</code> and <code class="inline-code">createTestWorld</code> from <code class="inline-code">/testing</code> to run the bot\'s real options against an in-memory Fluxer with a manual test clock. For interactive checks, <code class="inline-code">fluxerly simulate</code> exercises commands and fault injection offline and exports a <code class="inline-code">node:test</code> file',
+        href: "/testing/",
+        link: "Tests Without a Token",
+    },
+    {
+        id: "ai-workflow",
+        question: "How Is Fluxerly Built and Verified?",
+        answer: "Maintainers pair AI-assisted automation with strict type checks, contract verification against Fluxer's pinned server source, offline simulation, multi-pass security reviews and live sandbox runs before every stable release. Building a bot with Fluxerly requires no AI tools, though optional agent rules and triage commands ship in the CLI",
+        href: "#quality",
+        link: "Quality, Speed and Security",
+    },
 ]
-
-export const homeFaq = questions.map(({ question, answer }) => ({ question, answer: answer.replace(/<[^>]+>/g, "") }))
 
 ---
 
@@ -291,7 +255,7 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         border-bottom: 1px solid var(--color-divider);
         border-radius: var(--corner-medium);
         corner-shape: squircle;
-        transition: background-color var(--speed-fast) ease;
+        transition: background-color var(--speed-fast) var(--ease-out);
     }
 
     @media (hover: hover) {
@@ -335,8 +299,8 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     summary::-webkit-details-marker {
@@ -344,7 +308,7 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
     }
 
     summary .question {
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     summary:hover .question {
@@ -361,8 +325,8 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         stroke-width: 1.7;
         stroke-linecap: round;
         transition:
-            stroke var(--speed-fast) ease,
-            transform var(--speed-fast) ease;
+            stroke var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -378,7 +342,7 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
 
     .mark path {
         d: path("M1.5 7c2.3-2.9 4.6-2.9 6.9 0s4.6 2.9 6.9 0 2.5-2.1 3.2-1.4");
-        transition: d var(--speed-normal) cubic-bezier(0.16, 1, 0.3, 1);
+        transition: d var(--speed-normal) var(--ease-fluid);
     }
 
     .item[open] .mark path {
@@ -395,8 +359,8 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         overflow: clip;
         opacity: 0;
         transition:
-            height var(--speed-normal) cubic-bezier(0.16, 1, 0.3, 1),
-            opacity var(--speed-fast) ease,
+            height var(--speed-normal) var(--ease-fluid),
+            opacity var(--speed-fast) var(--ease-out),
             content-visibility var(--speed-normal) allow-discrete;
     }
 
@@ -413,7 +377,7 @@ export const homeFaq = questions.map(({ question, answer }) => ({ question, answ
         border-radius: var(--corner-medium);
         corner-shape: squircle;
         background: linear-gradient(90deg, var(--accent-soft), transparent 55%);
-        animation: question-ripple var(--speed-slow) ease-out forwards;
+        animation: question-ripple var(--speed-slow) var(--ease-fluid) forwards;
         pointer-events: none;
     }
 

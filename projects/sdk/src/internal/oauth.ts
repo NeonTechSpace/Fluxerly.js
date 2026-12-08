@@ -52,7 +52,7 @@ import {
 import { InstanceResolver, instanceConfiguration } from "#sdk/internal/instance"
 import { decodeGuild, decodeRoles } from "#sdk/internal/guilds"
 import { guildList } from "#sdk/internal/guild-lifecycle"
-import { decodeUser } from "#sdk/internal/users"
+import { decodeSelfUser } from "#sdk/internal/decode/self-user"
 import { fieldsOnce, identifier, inputId, int32, record } from "#sdk/internal/decode/primitives"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { failingFieldPath, rejectCheck } from "#sdk/internal/decode/trace"
@@ -60,7 +60,7 @@ import { readCaller, suspendInput, suspendMarked } from "#sdk/internal/defects"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
-import type { User } from "#sdk/users"
+import type { SelfUser } from "#sdk/users"
 import {
     InputValidationFailure,
     inputValidationFailure,
@@ -1407,7 +1407,7 @@ export class OAuthOwner {
     fetchUser(
         accessToken: string,
         options?: RequestOptions,
-    ): Effect.Effect<User, OAuthOperationError | ClientClosedError> {
+    ): Effect.Effect<SelfUser, OAuthOperationError | ClientClosedError> {
         if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
             return Effect.fail(
                 inputError(
@@ -1426,7 +1426,7 @@ export class OAuthOwner {
                     `${api}/v1`,
                     "/users/@me",
                     { method: "GET", headers: { authorization: `Bearer ${accessToken}` } },
-                    decodeUser,
+                    decodeSelfUser,
                     progress,
                     false,
                     { read: true, logRoute: "/users/@me" },

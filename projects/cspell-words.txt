@@ -20,7 +20,9 @@ unpatch
 zizmor
 
 # Protocol and provider terms
+altcha
 apng
+wordmark
 authorise
 colour
 sanitised

@@ -14,7 +14,13 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
-import type { Attachment, AttachmentDownloadFailure, AttachmentDownloadOptions } from "#sdk/attachments"
+import { AssetQualities, type AssetQuality } from "#sdk/assets"
+import type {
+    Attachment,
+    AttachmentDownloadFailure,
+    AttachmentDownloadOptions,
+    AttachmentTransformFormat,
+} from "#sdk/attachments"
 import { AttachmentDownloadError, AttachmentRefreshError } from "#sdk/attachments"
 import { ClientClosedError, ConnectionError } from "#sdk/errors"
 import type { MessageCore } from "#sdk/messages"
@@ -425,6 +431,100 @@ export class AttachmentDownloadSource {
     )
 }
 
+const transformFormats = new Set<string>(["webp", "png", "jpeg", "jpg", "avif", "gif"])
+const transformQualities = new Set<string>(Object.values(AssetQualities))
+const maxTransformDimension = 8_192
+
+interface DownloadTransforms {
+    readonly width?: number
+    readonly height?: number
+    readonly format?: AttachmentTransformFormat
+    readonly quality?: AssetQuality
+    readonly animated?: boolean
+    readonly download?: boolean
+    readonly effort?: number
+}
+
+function downloadTransformParams(
+    options: Record<string, unknown>,
+    invalid: (path: string, constraint: InputValidationConstraint, explanation: string) => AttachmentDownloadError,
+): DownloadTransforms | AttachmentDownloadError {
+    const width = options.width
+    if (
+        width !== undefined &&
+        (typeof width !== "number" || !Number.isInteger(width) || width < 1 || width > maxTransformDimension)
+    )
+        return invalid(
+            "options.width",
+            "range",
+            `Attachment width must be an integer from 1 through ${maxTransformDimension}`,
+        )
+    const height = options.height
+    if (
+        height !== undefined &&
+        (typeof height !== "number" || !Number.isInteger(height) || height < 1 || height > maxTransformDimension)
+    )
+        return invalid(
+            "options.height",
+            "range",
+            `Attachment height must be an integer from 1 through ${maxTransformDimension}`,
+        )
+    const format = options.format
+    if (format !== undefined && (typeof format !== "string" || !transformFormats.has(format)))
+        return invalid(
+            "options.format",
+            "allowedValue",
+            "Attachment format must be one of webp, png, jpeg, jpg, avif or gif",
+        )
+    const quality = options.quality
+    if (quality !== undefined && (typeof quality !== "string" || !transformQualities.has(quality)))
+        return invalid(
+            "options.quality",
+            "allowedValue",
+            "Attachment quality must be one of low, high, lossless or auto",
+        )
+    const animated = options.animated
+    if (animated !== undefined && typeof animated !== "boolean")
+        return invalid("options.animated", "type", 'The option "animated" must be a boolean')
+    const download = options.download
+    if (download !== undefined && typeof download !== "boolean")
+        return invalid("options.download", "type", 'The option "download" must be a boolean')
+    const effort = options.effort
+    if (effort !== undefined && (typeof effort !== "number" || !Number.isInteger(effort) || effort < 0 || effort > 9))
+        return invalid("options.effort", "range", "Attachment effort must be an integer from 0 through 9")
+    return {
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(format === undefined ? {} : { format: format as AttachmentTransformFormat }),
+        ...(quality === undefined ? {} : { quality: quality as AssetQuality }),
+        ...(animated === undefined ? {} : { animated }),
+        ...(download === undefined ? {} : { download }),
+        ...(effort === undefined ? {} : { effort }),
+    }
+}
+
+function applyDownloadTransforms(rawUrl: string, transforms: DownloadTransforms): string {
+    if (
+        transforms.width === undefined &&
+        transforms.height === undefined &&
+        transforms.format === undefined &&
+        transforms.quality === undefined &&
+        transforms.animated === undefined &&
+        transforms.download === undefined &&
+        transforms.effort === undefined
+    )
+        return rawUrl
+    const url = new URL(rawUrl)
+    if (transforms.width !== undefined) url.searchParams.set("width", String(transforms.width))
+    if (transforms.height !== undefined) url.searchParams.set("height", String(transforms.height))
+    if (transforms.format !== undefined) url.searchParams.set("format", transforms.format)
+    if (transforms.quality !== undefined) url.searchParams.set("quality", transforms.quality)
+    if (transforms.animated !== undefined) url.searchParams.set("animated", String(transforms.animated))
+    if (transforms.download !== undefined) url.searchParams.set("download", String(transforms.download))
+    if (transforms.effort !== undefined) url.searchParams.set("effort", String(transforms.effort))
+    return url.toString()
+}
+
 function downloadInput(
     attachment: Attachment,
     options: AttachmentDownloadOptions | undefined,
@@ -443,7 +543,19 @@ function downloadInput(
     const expired = attachment?.expired === true
     // Buffered default calls validate cancellation at their operation adapter, while a stream owns its idle signal
     const validated = validateRequestOptions(options, {
-        keys: ["maxBytes", "timeoutMs", "signal", "refreshOnExpiry"],
+        keys: [
+            "maxBytes",
+            "timeoutMs",
+            "signal",
+            "refreshOnExpiry",
+            "width",
+            "height",
+            "format",
+            "quality",
+            "animated",
+            "download",
+            "effort",
+        ],
         required: true,
         defaultTimeoutMs,
         validateSignal: streamed,
@@ -466,18 +578,21 @@ function downloadInput(
         return invalid("options.maxBytes", "range", "Attachment maxBytes must be a positive safe integer")
     if (refreshOnExpiry !== undefined && typeof refreshOnExpiry !== "boolean")
         return invalid("options.refreshOnExpiry", "type", 'The option "refreshOnExpiry" must be a boolean')
+    const transforms = downloadTransformParams(options, invalid)
+    if (transforms instanceof AttachmentDownloadError) return transforms
     return {
         maxBytes,
         timeout: validated.timeoutMs!,
         attachmentUrl,
         refreshOnExpiry: refreshOnExpiry === true,
         expired,
+        transforms,
     }
 }
 
-/** Fluxer's API-proxied attachment route shape, matching AttachmentPublicUrl.ts at 66cede64 */
+/** Fluxer's API-proxied attachment route shape, supporting multi-segment filenames */
 const apiVersionPrefix = /^\/v[0-9]+(?=\/)/u
-const apiAttachmentPath = /^\/channels\/([0-9]{1,20})\/attachments\/([0-9]{1,20})\/([^/]+)$/u
+const apiAttachmentPath = /^\/channels\/([0-9]{1,20})\/attachments\/([0-9]{1,20})\/(.+)$/u
 const encodedSeparator = /%(?:2e|2f|5c)/iu
 
 interface TrustedDownloadTarget {
@@ -500,21 +615,33 @@ function sameTrustedBase(url: URL, base: URL, allowInsecure: boolean): boolean {
 }
 
 function safeApiAttachmentFilename(raw: string): boolean {
-    if (encodedSeparator.test(raw)) return false
-    try {
-        const decoded = decodeURIComponent(raw)
-        return (
-            decoded.length > 0 &&
-            decoded !== "." &&
-            decoded !== ".." &&
-            !decoded.includes("/") &&
-            !decoded.includes("\\") &&
-            !decoded.includes("\0")
-        )
-    } catch {
-        // allow-silent: Malformed percent-encoding in an attachment filename is rejected as untrusted
-        return false
-    }
+    const segments = raw.split("/")
+    return segments.every((segment) => {
+        if (segment.length === 0 || encodedSeparator.test(segment)) return false
+        try {
+            const decoded = decodeURIComponent(segment)
+            return (
+                decoded.length > 0 &&
+                decoded !== "." &&
+                decoded !== ".." &&
+                !decoded.includes("/") &&
+                !decoded.includes("\\") &&
+                !decoded.includes("\0")
+            )
+        } catch {
+            // allow-silent: Malformed percent-encoding in an attachment filename is rejected as untrusted
+            return false
+        }
+    })
+}
+
+function rawPathHasUnsafeSegment(rawUrl: string): boolean {
+    const schemeEnd = rawUrl.indexOf("://")
+    if (schemeEnd === -1) return true
+    const pathStart = rawUrl.indexOf("/", schemeEnd + 3)
+    if (pathStart === -1) return false
+    const rawPath = rawUrl.slice(pathStart).split(/[?#]/, 1)[0] ?? ""
+    return rawPath.includes("\\") || rawPath.split("/").some((segment) => segment === "." || segment === "..")
 }
 
 function attachmentDownloadTarget(
@@ -531,7 +658,11 @@ function attachmentDownloadTarget(
         }
         const apiBase = new URL(instance.apiPublic)
         const apiBasePath = apiBase.pathname === "/" ? "" : apiBase.pathname.replace(/\/$/, "")
-        if (sameTrustedBase(url, apiBase, instance.allowInsecure) && url.pathname.startsWith(`${apiBasePath}/`)) {
+        if (
+            !rawPathHasUnsafeSegment(value) &&
+            sameTrustedBase(url, apiBase, instance.allowInsecure) &&
+            url.pathname.startsWith(`${apiBasePath}/`)
+        ) {
             const remainder = url.pathname.slice(apiBasePath.length).replace(apiVersionPrefix, "")
             const match = apiAttachmentPath.exec(remainder)
             if (match && safeApiAttachmentFilename(match[3]!)) {
@@ -671,7 +802,7 @@ export function openAttachmentStream<M extends MessageCore>(
         if (runtime.closed) return Effect.fail(new ClientClosedError())
         const input = readCaller(() => downloadInput(attachment, options, true, runtime.settings.defaultTimeoutMs))
         if (input instanceof AttachmentDownloadError) return Effect.fail(input)
-        const { maxBytes, timeout, attachmentUrl, refreshOnExpiry, expired } = input
+        const { maxBytes, timeout, attachmentUrl, refreshOnExpiry, expired, transforms } = input
         return Effect.uninterruptibleMask((restore) => {
             if (runtime.closed) return Effect.fail(new ClientClosedError())
             const operation = Deferred.makeUnsafe<void>()
@@ -712,7 +843,11 @@ export function openAttachmentStream<M extends MessageCore>(
                         runtime.downloads.add(created)
                         return Effect.gen(function* () {
                             const response = yield* Effect.tryPromise({
-                                try: () => created.open(target.url, downloadHeaders(target, token)),
+                                try: () =>
+                                    created.open(
+                                        applyDownloadTransforms(target.url, transforms),
+                                        downloadHeaders(target, token),
+                                    ),
                                 // Shutdown fails the source with ClientClosedError, and timeout fails it with AttachmentDownloadError
                                 catch: (error) =>
                                     created.failure ??
@@ -820,7 +955,7 @@ export function downloadAttachment<M extends MessageCore>(
         if (runtime.closed) return Effect.fail(new ClientClosedError())
         const input = readCaller(() => downloadInput(attachment, options, false, runtime.settings.defaultTimeoutMs))
         if (input instanceof AttachmentDownloadError) return Effect.fail(input)
-        const { maxBytes, timeout, attachmentUrl, refreshOnExpiry, expired } = input
+        const { maxBytes, timeout, attachmentUrl, refreshOnExpiry, expired, transforms } = input
         return Effect.uninterruptibleMask((restore) => {
             if (runtime.closed) return Effect.fail(new ClientClosedError())
             const operation = Deferred.makeUnsafe<void>()
@@ -862,7 +997,7 @@ export function downloadAttachment<M extends MessageCore>(
                             Effect.tryPromise({
                                 try: () => {
                                     const work = (async () => {
-                                        response = await runtime.http(target.url, {
+                                        response = await runtime.http(applyDownloadTransforms(target.url, transforms), {
                                             method: "GET",
                                             ...(headers ? { headers } : {}),
                                             redirect: "error",

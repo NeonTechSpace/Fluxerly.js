@@ -188,14 +188,14 @@ await runBot({
 })
 ```
 
-Start this file twice, once with `SHARD_IDS=0,1` and once with `SHARD_IDS=2,3`. Shard 0 also receives direct messages, so only the process that owns it sees them. Omit `shardIds` to own every shard in one process
+Start this file twice, once with `SHARD_IDS=0,1` and once with `SHARD_IDS=2,3`. Shard 0 also receives direct messages and owns private-call voice signaling (`guildId: null` and `voice.leaveCall`), so only the process that owns shard 0 handles them. Handle `shardReady` or call `client.gateway.getReadyInfo(shardId?)` and `client.gateway.getSessionId(shardId?)` to inspect per-shard READY metadata. Omit `shardIds` to own every shard in one process
 
 To find the process that owns a community, pass its guild ID and the total to `snowflakes.shardFor(guildId, totalShards)`, which returns the shard Fluxer routes it to. Inside a process, `client.shardIdForGuild(guildId)` returns the local shard for that community, or `undefined` when another process owns it
 
 <details>
 <summary>Coordinate new sessions across processes</summary>
 
-Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other
+Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other. When Fluxer rate-limits Identify (opcode 2) with a `RATE_LIMITED` dispatch carrying `retry_after` followed by close code 4008, the SDK emits the typed `rateLimited` event, waits at least that delay and reconnects cleanly rather than counting it as a protocol failure
 
 Pass `sharding.identify` with a `permit(shardId, totalShards, signal)` function, backed for example by a shared lock service, to make every process wait for its turn. The SDK calls it before each new session, never before a resume. Resumes still count toward Fluxer's limit, so leave room for them when spacing permits. The SDK sends Identify as soon as the permit resolves. The coordinator then owns the pacing, so it should space its permits
 
@@ -352,4 +352,4 @@ A connected shard can still have a stopped subscription. The [application superv
 
 Pass `hungHandlerMs` on any `client.on` or `runBot` event or command handler to log `events.handlerHung` at Warn whenever a callback runs longer than the threshold without interrupting it
 
-In the Effect entry point, `FluxerClient.layer({ ..., shutdownDrainMs })` and `FluxerClient.layerConfig({ ..., shutdownDrainMs })` drain running handlers, scheduled tasks and REST requests before Scope teardown. Both `sharding.sessions` and `sharding.identify` also accept Effect-native `EffectSessionStore` and `EffectIdentifyCoordinator` hooks (returning either an Effect or a Promise) so shard lifecycle hooks participate directly in the application's Effect services and interruption
+In the Effect entry point, [`FluxerClient.layer`](/docs/api/effect/fluxerclient/) and `FluxerClient.layerConfig` accept `shutdownDrainMs` to drain running handlers, scheduled tasks and REST requests before Scope teardown. Both `sharding.sessions` and `sharding.identify` also accept Effect-native `EffectSessionStore` and `EffectIdentifyCoordinator` hooks (returning either an Effect or a Promise) so shard lifecycle hooks participate directly in the application's Effect services and interruption. See the [production operations feature overview](/production/) for a summary of sharding, resume and supervision

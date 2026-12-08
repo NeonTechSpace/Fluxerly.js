@@ -1,7 +1,7 @@
 ---
 title: Use the Fluxerly CLI
 navTitle: CLI
-description: Scaffold starter or example bots, check project setup offline, verify tokens on demand, simulate locally, triage issues, build install URLs and sync coding-agent rules
+description: Scaffold bots, check setup offline with doctor, verify tokens, simulate locally, triage failures, build invite URLs and sync agent rules
 search:
     - fluxerly doctor
     - fluxerly verify
@@ -14,7 +14,7 @@ search:
 
 The `@neontechspace/fluxerly` package ships the `fluxerly` CLI with subcommands for scaffolding, checking, verifying, simulating, triage, invites and agent rules (`init`, `doctor`, `verify`, `simulate`, `triage`, `invite` and `agents`). Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. Both `doctor` and `triage` run even on Node.js older than 26.13 so version mismatches report cleanly instead of crashing on load
 
-Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm
+Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm. The [CLI tools feature overview](/cli/) summarizes each subcommand with example terminal output
 
 ## Generate a starter with init
 
@@ -62,7 +62,7 @@ This command never runs automatically, never prints token values and stops immed
 Available options:
 
 - `--dir <folder>`: Targets a bot folder whose `.env` file should be read
-- `--instance <url>`: Verifies against a self-hosted Fluxer instance origin instead of hosted Fluxer
+- `--instance <url>`: Verifies against a [self-hosted Fluxer instance](/docs/self-hosted/) origin instead of hosted Fluxer
 - `--timeout <duration>`: Bounds the entire verification run across discovery, `GET /users/@me` and `GET /gateway/bot` (milliseconds or seconds such as `5000` or `15s`, from 1 ms through 120 s, default 10 s)
 - `--json`: Prints structured JSON verification output for scripts or deployment gates
 
@@ -130,7 +130,7 @@ Generate a Fluxer bot installation URL offline from a decimal application ID, va
 Available options:
 
 - `--permissions <value>`: Accepts comma-separated permission names or a decimal bitfield
-- `--instance <url>`: Targets a self-hosted Fluxer instance origin instead of hosted Fluxer
+- `--instance <url>`: Targets a [self-hosted Fluxer instance](/docs/self-hosted/) origin instead of hosted Fluxer
 
 See [create a bot](/docs/create-a-bot/#3-invite-the-bot-to-a-community) for application setup and community authorization steps
 

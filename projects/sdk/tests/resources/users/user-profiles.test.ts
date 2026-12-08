@@ -35,16 +35,42 @@ const fields = (extra: Record<string, unknown> = {}) => ({
     ...extra,
 })
 
+const connection = (extra: Record<string, unknown> = {}) => ({
+    id: "conn-1",
+    type: "bsky",
+    name: "fixture.bsky.social",
+    verified: true,
+    visibility_flags: 1,
+    sort_order: 0,
+    provider_id: null,
+    url: "https://bsky.app/profile/fixture.bsky.social",
+    ...extra,
+})
+
+const memberWire = (id = "30", guildId = "20", extra: Record<string, unknown> = {}) => ({
+    guild_id: guildId,
+    user: user(id),
+    nick: "Guild Nick",
+    avatar: null,
+    roles: ["41"],
+    joined_at: "2025-01-02T00:00:00.000Z",
+    mute: false,
+    deaf: false,
+    ...extra,
+})
+
 const profile = (id = "30", extra: Record<string, unknown> = {}) => ({
     user: user(id),
     user_profile: fields(),
-    connected_accounts: [{ type: "github", id: "private-connection" }],
+    connected_accounts: [connection()],
     mutual_friends: [user("31")],
-    mutual_guilds: [{ id: "20", nick: "private nickname" }],
+    mutual_guilds: [{ id: "20", nick: "Guild Nick" }],
     timezone_offset: 60,
     premium_type: 1,
     premium_since: "2025-01-01T00:00:00.000Z",
     premium_lifetime_sequence: 7,
+    operator_pass_since: null,
+    hidden_profile_badge_count: 2,
     ...extra,
 })
 
@@ -88,7 +114,7 @@ test.each(modes)("%s projects an explicit guild-context profile without private 
         })
         return Response.json(
             profile("30", {
-                guild_member: { guild_id: "20", user: { id: "30" } },
+                guild_member: memberWire("30", "20"),
                 guild_member_profile: guildFields(),
                 email: "private@example.test",
             }),
@@ -117,19 +143,78 @@ test.each(modes)("%s projects an explicit guild-context profile without private 
             bannerColor: 11,
             accentColor: 22,
         },
+        guildMember: {
+            guildId: "20",
+            userId: "30",
+            username: "fixture",
+            avatar: null,
+            nickname: "Guild Nick",
+            roleIds: ["41"],
+            joinedAt: "2025-01-02T00:00:00.000Z",
+            isBot: false,
+            isMuted: false,
+            isDeafened: false,
+            user: {
+                id: "30",
+                username: "fixture",
+                discriminator: "0001",
+                displayName: "Fixture",
+                avatar: "avatar-hash",
+                avatarColor: 42,
+                isBot: false,
+                isSystem: false,
+                flags: 7,
+            },
+        },
         guildProfile: {
             bio: "Guild biography",
             pronouns: "she/her",
             banner: "guild-banner-hash",
             accentColor: 33,
         },
+        mutualGuilds: [{ id: "20", nickname: "Guild Nick" }],
+        mutualFriends: [
+            {
+                id: "31",
+                username: "fixture",
+                discriminator: "0001",
+                displayName: "Fixture",
+                avatar: "avatar-hash",
+                avatarColor: 42,
+                isBot: false,
+                isSystem: false,
+                flags: 7,
+            },
+        ],
+        connectedAccounts: [
+            {
+                id: "conn-1",
+                type: "bsky",
+                name: "fixture.bsky.social",
+                verified: true,
+                visibilityFlags: 1,
+                sortOrder: 0,
+                providerId: null,
+                url: "https://bsky.app/profile/fixture.bsky.social",
+            },
+        ],
+        timezoneOffset: 60,
+        premiumType: 1,
+        premiumSince: "2025-01-01T00:00:00.000Z",
+        premiumLifetimeSequence: 7,
+        operatorPassSince: null,
+        hiddenProfileBadgeCount: 2,
         isLimited: false,
     })
     expect(
         Object.isFrozen(result) &&
             Object.isFrozen(result.user) &&
             Object.isFrozen(result.profile) &&
-            Object.isFrozen(result.guildProfile),
+            Object.isFrozen(result.guildMember) &&
+            Object.isFrozen(result.guildProfile) &&
+            Object.isFrozen(result.mutualGuilds) &&
+            Object.isFrozen(result.mutualFriends) &&
+            Object.isFrozen(result.connectedAccounts),
     ).toBe(true)
     expect(JSON.stringify(result)).not.toContain("private")
     expect(calls).toEqual([

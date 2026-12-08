@@ -8,6 +8,7 @@ import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import { MessageFlags } from "#sdk/messages"
 import type {
     Message,
+    MessageCall,
     CrosspostSource,
     CrosspostSourceGuild,
     MessageInput,
@@ -214,6 +215,8 @@ function decodeMessageParts(
     if (referencedMessage === undefined) return undefined
     const thread = value.thread === undefined ? undefined : decodeThread(value.thread)
     if (value.thread !== undefined && thread === undefined) return undefined
+    const call = decodeMessageCall(value.call, selected("call"))
+    if (call === undefined) return undefined
     return {
         embeds,
         attachments,
@@ -228,6 +231,7 @@ function decodeMessageParts(
         messageSnapshots,
         referencedMessage,
         thread,
+        call,
     }
 }
 
@@ -255,7 +259,7 @@ function messagePartFields(
     selected: (field: MessageField) => boolean,
 ) {
     const { embeds, attachments, stickers, mentions, referencedUsers, mentionRoles, nsfwEmojiIds } = parts
-    const { mentionChannels, reactions, messageReference, messageSnapshots, referencedMessage, thread } = parts
+    const { mentionChannels, reactions, messageReference, messageSnapshots, referencedMessage, thread, call } = parts
     return {
         ...(embeds === true ? {} : { embeds }),
         ...(attachments === true ? {} : { attachments }),
@@ -270,6 +274,7 @@ function messagePartFields(
         ...(messageSnapshots.value === undefined ? {} : { messageSnapshots: messageSnapshots.value }),
         ...(referencedMessage.value === undefined ? {} : { referencedMessage: referencedMessage.value }),
         ...(!selected("thread") || thread === undefined ? {} : { thread }),
+        ...(call.value === undefined ? {} : { call: call.value }),
     }
 }
 
@@ -320,7 +325,7 @@ function decodeStickers(value: unknown, construct = true): readonly MessageStick
 /** Whether a reply mention preference is one this SDK knows. Users and message users leave out any other value instead
  * of failing, so a preference Fluxer adds later cannot break reads of a descriptive field
  */
-export const mentionPreferenceKnown = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2
+const mentionPreferenceKnown = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2
 
 /** Also decodes reaction-user page items, which carry the same partial user fields */
 export function decodeMessageUser(value: unknown, construct = true): MessageUser | true | undefined {
@@ -427,6 +432,25 @@ function decodeReactionSummaries(
             )
     }
     return reactions ? { value: Object.freeze(reactions) } : unobserved
+}
+
+function decodeMessageCall(value: unknown, construct = true): Observed<MessageCall | null> | undefined {
+    if (value === undefined) return unobserved
+    if (value === null) return construct ? { value: null } : unobserved
+    if (
+        !record(value) ||
+        !Array.isArray(value.participants) ||
+        !value.participants.every((participant) => typeof participant === "string") ||
+        (value.ended_timestamp !== undefined && value.ended_timestamp !== null && !timestamp(value.ended_timestamp))
+    )
+        return undefined
+    if (!construct) return unobserved
+    return {
+        value: Object.freeze({
+            participants: Object.freeze([...(value.participants as string[])]),
+            endedAt: value.ended_timestamp ?? null,
+        }),
+    }
 }
 
 function decodeMessageReference(

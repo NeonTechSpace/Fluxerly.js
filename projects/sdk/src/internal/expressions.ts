@@ -45,7 +45,8 @@ function decodeExpression<K extends ExpressionKind>(
         !record(value) ||
         !identifier(value.id) ||
         typeof value.name !== "string" ||
-        typeof value.animated !== "boolean"
+        typeof value.animated !== "boolean" ||
+        (value.nsfw !== undefined && typeof value.nsfw !== "boolean")
     )
         return undefined
     // Only list reads include the uploader, as a partial user
@@ -55,6 +56,7 @@ function decodeExpression<K extends ExpressionKind>(
         id: value.id,
         name: value.name,
         animated: value.animated,
+        nsfw: value.nsfw === true,
         ...(creatorId === undefined ? {} : { creatorId }),
     }
     if (kind === "emojis") return Object.freeze(base) as ExpressionResources[K]
@@ -142,11 +144,18 @@ export function expressionMetadata(
                 !record(value) ||
                 !identifier(value.guild_id) ||
                 value.id !== id ||
+                typeof value.name !== "string" ||
+                typeof value.animated !== "boolean" ||
                 typeof value.allow_cloning !== "boolean"
             )
                 return undefined
-            const base = decodeExpression("emojis", value, value.guild_id)
-            return base && Object.freeze({ ...base, allowCloning: value.allow_cloning })
+            return Object.freeze({
+                guildId: value.guild_id,
+                id: value.id,
+                name: value.name,
+                animated: value.animated,
+                allowCloning: value.allow_cloning,
+            })
         },
     }
 }
@@ -374,7 +383,7 @@ export function expressionEdit<K extends ExpressionKind>(
             return inputValidationFailure("input", "required", "Sticker edit requires name, description, and tags")
         const unsupported = unsupportedKeyFailure(
             input,
-            ["name", "description", "tags", "guildId", "id", "animated", "creatorId"],
+            ["name", "description", "tags", "guildId", "id", "animated", "nsfw", "creatorId"],
             "input",
             "the sticker edit",
         )
@@ -382,7 +391,8 @@ export function expressionEdit<K extends ExpressionKind>(
         if (
             (input.id !== undefined && inputId(input.id) !== id) ||
             (input.guildId !== undefined && inputId(input.guildId) !== guildId) ||
-            (input.animated !== undefined && typeof input.animated !== "boolean")
+            (input.animated !== undefined && typeof input.animated !== "boolean") ||
+            (input.nsfw !== undefined && typeof input.nsfw !== "boolean")
         )
             return inputValidationFailure(
                 "input",

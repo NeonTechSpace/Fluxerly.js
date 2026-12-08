@@ -21,7 +21,7 @@ import type {
 } from "#sdk/messages"
 import type { MessageSearchContext, MessageSearchIterationLimits, MessageSearchQuery } from "#sdk/message-search"
 import type { MessagePinsQuery } from "#sdk/pins"
-import type { ReactionEmojiInput, ReactionUsersQuery } from "#sdk/reactions"
+import type { ReactionEmojiInput, ReactionRequestOptions, ReactionUsersQuery } from "#sdk/reactions"
 import type { MessageCleanupOptions, MessageCleanupPlan, MessageCleanupSelection } from "#sdk/message-cleanup"
 import { cleanup, previewCleanup } from "#sdk/internal/message-cleanup"
 import { configureLogging } from "#sdk/internal/logging"
@@ -34,9 +34,11 @@ import { searchMessagePagination } from "#sdk/internal/message-search-workflow"
 import type {
     BanInput,
     GuildEdit,
+    GuildLeaveOptions,
     GuildListQuery,
     CanManageOptions,
     GuildMember,
+    MemberEdit,
     MemberProfileEdit,
     MemberQuery,
     MemberReference,
@@ -61,8 +63,8 @@ import type {
     StageInstanceEdit,
     UserVoiceStateUpdate,
 } from "#sdk/stages"
-import type { VoiceJoinInput, VoiceJoinWaitOptions, VoiceStateUpdateInput } from "#sdk/voice"
-import type { DirectMessageGroupEdit, UserProfileQuery } from "#sdk/users"
+import type { VoiceDisconnectAllOptions, VoiceJoinInput, VoiceJoinWaitOptions, VoiceStateUpdateInput } from "#sdk/voice"
+import type { DirectMessageCloseOptions, DirectMessageGroupEdit, UserProfileQuery, UserTagCheckInput } from "#sdk/users"
 import type { WebhookCreate, WebhookEdit } from "#sdk/webhooks"
 import type {
     EmojiCreate,
@@ -83,6 +85,7 @@ import type {
 } from "#sdk/pagination"
 import type {
     ChannelCreate,
+    ChannelDeleteOptions,
     ChannelEdit,
     ChannelFollowInput,
     ChannelPosition,
@@ -102,8 +105,10 @@ import type {
     ThreadSearchQuery,
 } from "#sdk/threads"
 import type { MemberSearchIterationLimits, MemberSearchQuery } from "#sdk/member-search"
-import type { InstanceBadgeQuery } from "#sdk/instance"
+import type { ExperimentFetchOptions, InstanceBadgeQuery } from "#sdk/instance"
 import { instanceBadges } from "#sdk/internal/instance-badges"
+import { instanceExperiments } from "#sdk/internal/instance-experiments"
+import { giftFetch } from "#sdk/internal/gifts"
 import type { PermissionFetchOptions, PermissionInput, PermissionTarget } from "#sdk/permissions"
 import type { Attachment, AttachmentDownloadOptions } from "#sdk/attachments"
 import type { ClientOwner } from "#sdk/internal/client"
@@ -157,6 +162,7 @@ import { guildList } from "#sdk/internal/guild-lifecycle"
 import { guildEdit } from "#sdk/internal/guild-settings"
 import {
     guildFetch,
+    memberEdit,
     memberEditSelf,
     memberFetch,
     memberNicknameEdit,
@@ -206,7 +212,10 @@ import {
     directMessageLatestMessages,
     directMessageList,
     directMessageOpen,
+    directMessageOpenGroup,
+    userCheckTag,
     userFetch,
+    userFetchSelf,
     userProfile,
 } from "#sdk/internal/users"
 import {
@@ -362,6 +371,14 @@ function defineOperations<M extends MessageCore>() {
             fetchBadges: op(1, (owner: Owner, query?: InstanceBadgeQuery, options?: RequestOptions) =>
                 owner.guild("instance.fetchBadges", () => instanceBadges(query), options),
             ),
+            fetchExperiments: op(0, (owner: Owner, options?: ExperimentFetchOptions) =>
+                owner.guild("instance.fetchExperiments", () => instanceExperiments(options), options),
+            ),
+        },
+        gifts: {
+            fetch: op(1, (owner: Owner, code: string, options?: RequestOptions) =>
+                owner.gift("gifts.fetch", () => giftFetch(code), options),
+            ),
         },
         presence: {
             set: lookup((owner: Owner, input: PresenceInput) => owner.setPresence(input)),
@@ -400,6 +417,8 @@ function defineOperations<M extends MessageCore>() {
                 (owner: Owner, subscriptions: GuildSubscriptionsInput, ...options: readonly []) =>
                     owner.gatewayUpdateSubscriptions(subscriptions, (options as readonly unknown[])[0], true),
             ),
+            getReadyInfo: get((owner: Owner, shardId?: number) => owner.gatewayGetReadyInfo(shardId)),
+            getSessionId: get((owner: Owner, shardId?: number) => owner.gatewayGetSessionId(shardId)),
         },
         voice: {
             // The default API passes OperationOptions as a second argument, which the public Effect member does not have
@@ -412,18 +431,24 @@ function defineOperations<M extends MessageCore>() {
             leave: op(1, (owner: Owner, guildId: string, ...options: readonly []) =>
                 owner.voiceLeave(guildId, (options as readonly unknown[])[0]),
             ),
+            leaveCall: op(1, (owner: Owner, connectionId: string, ...options: readonly []) =>
+                owner.voiceLeaveCall(connectionId, (options as readonly unknown[])[0]),
+            ),
+            disconnectAll: op(0, (owner: Owner, options?: VoiceDisconnectAllOptions) =>
+                owner.voiceDisconnectAll(options, true),
+            ),
             updateState: op(1, (owner: Owner, input: VoiceStateUpdateInput, ...options: readonly []) =>
                 owner.voiceUpdateState(input, (options as readonly unknown[])[0]),
             ),
             getRegions: get((owner: Owner) => owner.voiceGetRegions()),
-            getState: get((owner: Owner, guildId: string, connectionId: string) =>
+            getState: get((owner: Owner, guildId: string | null, connectionId: string) =>
                 owner.voiceGetState(guildId, connectionId),
             ),
             getGuildStates: get((owner: Owner, guildId: string) => owner.voiceGetGuildStates(guildId)),
-            getChannelStates: get((owner: Owner, guildId: string, channelId: string) =>
+            getChannelStates: get((owner: Owner, guildId: string | null, channelId: string) =>
                 owner.voiceGetChannelStates(guildId, channelId),
             ),
-            getUserStates: get((owner: Owner, guildId: string, userId: string) =>
+            getUserStates: get((owner: Owner, guildId: string | null, userId: string) =>
                 owner.voiceGetUserStates(guildId, userId),
             ),
             fetchSelfState: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
@@ -475,10 +500,13 @@ function defineOperations<M extends MessageCore>() {
                 owner.getOrFetchUser(id, options),
             ),
             fetchSelf: op(0, (owner: Owner, options?: RequestOptions) =>
-                owner.user("users.fetchSelf", () => userFetch("@me"), options),
+                owner.user("users.fetchSelf", () => userFetchSelf(), options),
             ),
             fetchProfile: op(2, (owner: Owner, id: string, query?: UserProfileQuery, options?: RequestOptions) =>
                 owner.user("users.fetchProfile", () => userProfile(id, query), options),
+            ),
+            checkTag: op(1, (owner: Owner, input: UserTagCheckInput, options?: RequestOptions) =>
+                owner.user("users.checkTag", () => userCheckTag(input), options),
             ),
         },
         directMessages: {
@@ -494,6 +522,9 @@ function defineOperations<M extends MessageCore>() {
             get: get((owner: Owner, id: string) => owner.getUserResource("directMessages", id)),
             open: op(1, (owner: Owner, userId: string, options?: RequestOptions) =>
                 owner.user("directMessages.open", () => directMessageOpen(userId), options),
+            ),
+            openGroup: op(1, (owner: Owner, recipientIds: readonly string[], options?: RequestOptions) =>
+                owner.user("directMessages.openGroup", () => directMessageOpenGroup(recipientIds), options),
             ),
             fetch: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
                 owner.user("directMessages.fetch", () => directMessageFetch(id), options),
@@ -514,11 +545,11 @@ function defineOperations<M extends MessageCore>() {
             editGroup: op(2, (owner: Owner, id: string, input: DirectMessageGroupEdit, options?: RequestOptions) =>
                 owner.user("directMessages.editGroup", () => directMessageEdit(id, input), options),
             ),
-            close: op(1, (owner: Owner, id: string, options?: RequestOptions) =>
-                owner.user("directMessages.close", () => directMessageClose(id), options),
+            close: op(1, (owner: Owner, id: string, options?: DirectMessageCloseOptions) =>
+                owner.user("directMessages.close", () => directMessageClose(id, undefined, options), options),
             ),
-            removeRecipient: op(2, (owner: Owner, id: string, userId: string, options?: RequestOptions) =>
-                owner.user("directMessages.removeRecipient", () => directMessageClose(id, userId), options),
+            removeRecipient: op(2, (owner: Owner, id: string, userId: string, options?: DirectMessageCloseOptions) =>
+                owner.user("directMessages.removeRecipient", () => directMessageClose(id, userId, options), options),
             ),
         },
         webhooks: {
@@ -665,7 +696,7 @@ function defineOperations<M extends MessageCore>() {
             iterate: page(1, (owner: Owner, query: GuildIterationQuery, options?: RequestOptions) =>
                 guildPagination(owner, query, options),
             ),
-            leave: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+            leave: op(1, (owner: Owner, guildId: string, options?: GuildLeaveOptions) =>
                 owner.leaveGuild(guildId, options),
             ),
             deleteOwnMessages: op(1, (owner: Owner, guildId: string, options: OwnMessageDeletionOptions) =>
@@ -720,8 +751,8 @@ function defineOperations<M extends MessageCore>() {
             edit: op(2, (owner: Owner, channelId: string, input: ChannelEdit, options?: AuditedRequestOptions) =>
                 owner.channel("channels.edit", () => channelEdit(channelId, input), options),
             ),
-            delete: op(1, (owner: Owner, channelId: string, options?: AuditedRequestOptions) =>
-                owner.channel("channels.delete", () => channelDelete(channelId), options),
+            delete: op(1, (owner: Owner, channelId: string, options?: ChannelDeleteOptions) =>
+                owner.channel("channels.delete", () => channelDelete(channelId, options), options),
             ),
             reorder: op(
                 2,
@@ -787,6 +818,9 @@ function defineOperations<M extends MessageCore>() {
                     limits: MemberSearchIterationLimits,
                     options?: RequestOptions,
                 ) => searchMemberPagination(owner, guildId, filters, limits, options),
+            ),
+            edit: op(2, (owner: Owner, member: MemberReference, input: MemberEdit, options?: AuditedRequestOptions) =>
+                owner.guild("members.edit", () => memberEdit(member, input), options),
             ),
             editSelf: op(
                 2,
@@ -1080,7 +1114,7 @@ function defineOperations<M extends MessageCore>() {
                         message: MessageReference,
                         emoji: ReactionEmojiInput,
                         userId: string,
-                        options?: RequestOptions,
+                        options?: ReactionRequestOptions,
                     ) => owner.reaction("removeUserReaction", message, emoji, options, userId),
                 ),
             ),
@@ -1142,14 +1176,26 @@ function defineOperations<M extends MessageCore>() {
             ),
             addReaction: named(
                 "addReaction",
-                op(2, (owner: Owner, message: MessageReference, emoji: ReactionEmojiInput, options?: RequestOptions) =>
-                    owner.reaction("addReaction", message, emoji, options),
+                op(
+                    2,
+                    (
+                        owner: Owner,
+                        message: MessageReference,
+                        emoji: ReactionEmojiInput,
+                        options?: ReactionRequestOptions,
+                    ) => owner.reaction("addReaction", message, emoji, options),
                 ),
             ),
             removeReaction: named(
                 "removeReaction",
-                op(2, (owner: Owner, message: MessageReference, emoji: ReactionEmojiInput, options?: RequestOptions) =>
-                    owner.reaction("removeReaction", message, emoji, options),
+                op(
+                    2,
+                    (
+                        owner: Owner,
+                        message: MessageReference,
+                        emoji: ReactionEmojiInput,
+                        options?: ReactionRequestOptions,
+                    ) => owner.reaction("removeReaction", message, emoji, options),
                 ),
             ),
             collect: custom(defaultCollect<M>, nativeCollect<M>),

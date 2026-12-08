@@ -256,11 +256,69 @@ export interface EmbedMedia {
     readonly placeholder?: string
     /** Duration in seconds */
     readonly duration?: number
-    /** Platform media bits: Explicit media is `1 << 4` and animated media is `1 << 5`. Unknown bits are kept as received.
+    /** Platform media bits: Explicit media is `EmbedMediaFlags.ContainsExplicitMedia` and animated media is `EmbedMediaFlags.IsAnimated`. Unknown bits are kept as received.
      * Fluxer leaves flags out of media stored without them, which reads as 0
      */
     readonly flags: number
 }
+
+/** Known bits in EmbedMedia.flags
+ *
+ * @category Messages
+ */
+export const EmbedMediaFlags: Readonly<{
+    /** Media is flagged as explicit content (1 << 4) */
+    ContainsExplicitMedia: 16
+    /** Media is animated (1 << 5) */
+    IsAnimated: 32
+}> = Object.freeze({
+    ContainsExplicitMedia: 16,
+    IsAnimated: 32,
+})
+
+/** One known bit from EmbedMediaFlags
+ *
+ * @category Messages
+ */
+export type EmbedMediaFlag = (typeof EmbedMediaFlags)[keyof typeof EmbedMediaFlags]
+
+/** Known values of EmbedChild.type returned by Fluxer. Unknown future types are still retained as strings
+ *
+ * @category Messages
+ */
+export const MessageEmbedTypes: Readonly<{
+    /** Rich card embed */
+    Rich: "rich"
+    /** Link preview embed */
+    Link: "link"
+    /** Image preview embed */
+    Image: "image"
+    /** Video preview embed */
+    Video: "video"
+    /** Audio preview embed */
+    Audio: "audio"
+    /** Animated GIF video preview embed */
+    Gifv: "gifv"
+    /** Article preview embed */
+    Article: "article"
+    /** Bluesky post preview embed */
+    Bluesky: "bluesky"
+}> = Object.freeze({
+    Rich: "rich",
+    Link: "link",
+    Image: "image",
+    Video: "video",
+    Audio: "audio",
+    Gifv: "gifv",
+    Article: "article",
+    Bluesky: "bluesky",
+})
+
+/** One known embed type from MessageEmbedTypes
+ *
+ * @category Messages
+ */
+export type MessageEmbedType = (typeof MessageEmbedTypes)[keyof typeof MessageEmbedTypes]
 
 /**
  * A heading and body pair received within an embed. This object is frozen

@@ -26,10 +26,10 @@ import type { MessageCache } from "../cache.js"
 import type { ChannelCache } from "../channel-cache.js"
 import { maximumTimerMs } from "../clock.js"
 import { inputId, record } from "../decode/primitives.js"
-import { validateVoiceOptions, type GatewayVoiceStateUpdate } from "../decode/voice.js"
+import { validateVoiceDisconnectAll, validateVoiceOptions, type GatewayVoiceStateUpdate } from "../decode/voice.js"
 import { readCaller, suspendInput, suspendMarked } from "../defects.js"
 import { mapFailureCause } from "../effect-failures.js"
-import { isSubmitFailure } from "../gateway/commands.js"
+import { isSubmitFailure, type SubmitFailure } from "../gateway/commands.js"
 import type { GuildCache, ResourceKind, Resources } from "../guild-cache.js"
 import { ownDeletionOptions } from "../guild-lifecycle.js"
 import type { ClientLogger } from "../logging.js"
@@ -112,7 +112,12 @@ export function executeUserOperation<M extends MessageCore, A>(
         // Read the caller's options here, where a throwing getter is reported as an application fault
         const timeout = options?.timeoutMs ?? host.rest.defaultTimeoutMs
         const unsupportedOption = record(options)
-            ? unsupportedKeyFailure(options, ["timeoutMs", "signal"], "options", "the operation options")
+            ? unsupportedKeyFailure(
+                  options,
+                  request.optionKeys ?? ["timeoutMs", "signal"],
+                  "options",
+                  "the operation options",
+              )
             : undefined
         return Effect.gen(function* () {
             if (options !== undefined && !record(options))
@@ -152,7 +157,9 @@ export function executeUserOperation<M extends MessageCore, A>(
                 )
             const deadline = host.logical.now() + timeout
             if (request.verifyType) {
-                const channel = yield* host.rest.user(token, operation, () => directMessageFetch(request.id!), options)
+                const channel = yield* host.rest.user(token, operation, () => directMessageFetch(request.id!), {
+                    timeoutMs: timeout,
+                })
                 if (request.verifyType === "group" && channel.type !== "group")
                     return yield* Effect.fail(
                         new UserOperationError({
@@ -183,14 +190,18 @@ export function executeUserOperation<M extends MessageCore, A>(
                 .user(token, operation, () => request, { timeoutMs: remaining }, guard)
                 .pipe(
                     Effect.tap((value) =>
-                        Effect.sync(() =>
-                            host.userCache.complete(
-                                guard,
-                                (value === undefined ? [] : Array.isArray(value) ? value : [value]) as readonly (
-                                    User | DirectMessageChannel
-                                )[],
-                            ),
-                        ),
+                        Effect.sync(() => {
+                            const cached =
+                                request.cacheProject !== undefined
+                                    ? [request.cacheProject(value)]
+                                    : value === undefined
+                                      ? []
+                                      : Array.isArray(value)
+                                        ? value
+                                        : [value]
+                            host.userCache.complete(guard, cached as readonly (User | DirectMessageChannel)[])
+                            if (request.clearMessages && request.id) host.cache?.deleteChannel(request.id)
+                        }),
                     ),
                     Effect.onExit((exit) =>
                         Effect.sync(() => {
@@ -519,7 +530,7 @@ export function sendVoiceState<M extends MessageCore>(
             )
         if (host.state.plan === undefined)
             return Effect.fail(new VoiceError({ operation, reason: "notReady", guildId }))
-        const shardId = guildShardId(guildId, host.state.plan.totalShards)
+        const shardId = guildId === null ? 0 : guildShardId(guildId, host.state.plan.totalShards)
         const shard = host.state.shards.get(shardId)
         if (!shard) return Effect.fail(new VoiceError({ operation, reason: "notOwned", guildId, shardId }))
         if (shard.state !== "Connected" || shard.submit === undefined)
@@ -532,6 +543,96 @@ export function sendVoiceState<M extends MessageCore>(
                     : new VoiceError({ operation, reason: "notReady", guildId, shardId })
             }),
         )
+    })
+}
+
+const disconnectAllPayload: GatewayVoiceStateUpdate = Object.freeze({
+    guild_id: null,
+    channel_id: null,
+    self_mute: false,
+    self_deaf: false,
+})
+
+/** Send opcode 4 { guild_id: null, channel_id: null } on one specific shard or every ready local shard */
+export function disconnectAllVoiceOperation<M extends MessageCore>(
+    host: ClientOperationHost<M>,
+    options?: unknown,
+    allowSignal = false,
+): Effect.Effect<void, VoiceFailure> {
+    return suspendMarked((): Effect.Effect<void, VoiceFailure> => {
+        if (host.state.closingOrClosed()) return Effect.fail(new ClientClosedError())
+        const validated = readCaller(() => validateVoiceDisconnectAll(options, allowSignal))
+        if (validated instanceof InputValidationFailure)
+            return Effect.fail(
+                new VoiceError({
+                    operation: "voice.disconnectAll",
+                    reason: "input",
+                    inputValidation: validated.detail,
+                }),
+            )
+        if (host.state.plan === undefined)
+            return Effect.fail(
+                new VoiceError({
+                    operation: "voice.disconnectAll",
+                    reason: "notReady",
+                    shardId: validated.shardId ?? null,
+                }),
+            )
+        const submitOnShard = (
+            shardId: number,
+            submit: (
+                op: number,
+                d: unknown,
+                sent?: () => void,
+                logApplication?: boolean,
+            ) => Effect.Effect<void, SubmitFailure>,
+        ): Effect.Effect<void, VoiceFailure> =>
+            submit(Opcode.voiceStateUpdate, disconnectAllPayload, undefined, false).pipe(
+                mapFailureCause(isSubmitFailure, (reason): VoiceFailure => {
+                    if (reason === "busy")
+                        return new VoiceError({ operation: "voice.disconnectAll", reason: "busy", shardId })
+                    return host.state.closingOrClosed()
+                        ? new ClientClosedError()
+                        : new VoiceError({ operation: "voice.disconnectAll", reason: "notReady", shardId })
+                }),
+            )
+        if (validated.shardId !== undefined) {
+            const shard = host.state.shards.get(validated.shardId)
+            if (!shard)
+                return Effect.fail(
+                    new VoiceError({
+                        operation: "voice.disconnectAll",
+                        reason: "notOwned",
+                        shardId: validated.shardId,
+                    }),
+                )
+            if (shard.state !== "Connected" || shard.submit === undefined)
+                return Effect.fail(
+                    new VoiceError({
+                        operation: "voice.disconnectAll",
+                        reason: "notReady",
+                        shardId: validated.shardId,
+                    }),
+                )
+            return submitOnShard(validated.shardId, shard.submit)
+        }
+        const readyShards: {
+            readonly shardId: number
+            readonly submit: NonNullable<
+                (typeof host.state.shards extends ReadonlyMap<number, infer S> ? S : never)["submit"]
+            >
+        }[] = []
+        for (const [shardId, shard] of host.state.shards) {
+            if (shard.state === "Connected" && shard.submit !== undefined) {
+                readyShards.push({ shardId, submit: shard.submit })
+            }
+        }
+        if (readyShards.length === 0)
+            return Effect.fail(new VoiceError({ operation: "voice.disconnectAll", reason: "notReady" }))
+        return Effect.forEach(readyShards, ({ shardId, submit }) => submitOnShard(shardId, submit), {
+            concurrency: "unbounded",
+            discard: true,
+        })
     })
 }
 

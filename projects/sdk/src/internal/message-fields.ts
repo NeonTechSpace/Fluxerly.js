@@ -42,6 +42,7 @@ const fields: Record<MessageField, true> = {
     messageSnapshots: true,
     referencedMessage: true,
     thread: true,
+    call: true,
     member: true,
 }
 

@@ -17,6 +17,7 @@ export type Paired = {
     Discovery: [Default.Discovery, Native.Discovery]
     Presence: [Default.Presence, Native.Presence]
     CurrentBotApplication: [Default.CurrentBotApplication, Native.CurrentBotApplication]
+    Gifts: [Default.Gifts, Native.Gifts]
     Users: [Default.Users, Native.Users]
     DirectMessages: [Default.DirectMessages, Native.DirectMessages]
     Webhooks: [Default.Webhooks, Native.Webhooks]
@@ -69,6 +70,7 @@ type Lookups = {
     ClientCache: "entries"
     DirectMessages: "get"
     Emojis: "get"
+    GatewayCommands: "getReadyInfo" | "getSessionId"
     Guilds: "get"
     Members: "get" | "getSelf"
     Messages: "get"

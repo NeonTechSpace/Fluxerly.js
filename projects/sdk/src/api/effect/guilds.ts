@@ -1,6 +1,7 @@
 import type { CountOperationFailure, GuildCountsResult } from "#sdk/counts"
 import type {
     GuildListQuery,
+    GuildLeaveOptions,
     GuildListSummary,
     GuildEdit,
     GuildVanityUrl,
@@ -135,7 +136,7 @@ export interface Guilds {
         options?: RequestOptions,
     ): Stream.Stream<GuildListSummary, GuildOperationFailure | PaginationError>
     /**
-     * Remove this bot from one community while preserving its authored messages.
+     * Remove this bot from one community, preserving its authored messages by default unless options.deleteMessages is true.
      * HTTP 204 completes the removal, without waiting for a gateway event.
      * The client remains usable for other communities
      *
@@ -151,7 +152,7 @@ export interface Guilds {
      * Objects already returned to the caller stay unchanged.
      * This neither deletes the community nor shuts down the client
      */
-    leave(guildId: string, options?: RequestOptions): Effect.Effect<void, GuildOperationFailure>
+    leave(guildId: string, options?: GuildLeaveOptions): Effect.Effect<void, GuildOperationFailure>
     /**
      * Irreversibly delete this bot's entire authored message history across one community.
      * Use a decimal guild ID.

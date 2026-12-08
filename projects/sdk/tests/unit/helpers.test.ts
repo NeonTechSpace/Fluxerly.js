@@ -161,6 +161,7 @@ test("label gives Fluxer's name for every permission and rejects unknown names",
     expect(defaultApi.permissionBits.label("MentionEveryone")).toBe("Use @everyone/@here and @roles")
     expect(defaultApi.permissionBits.label("ManageExpressions")).toBe("Manage emoji & stickers")
     expect(defaultApi.permissionBits.label("UpdateRtcRegion")).toBe("Set voice region")
+    expect(defaultApi.permissionBits.label("ModerateStage")).toBe("Moderate stage")
     for (const name of ["NotAPermission", "toString", 7, undefined])
         expect(thrown(() => defaultApi.permissionBits.label(name as never))).toMatchObject({
             _tag: "HelperError",

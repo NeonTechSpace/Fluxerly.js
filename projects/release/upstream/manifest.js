@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { defaultMaxBytes, upstreamCachePath } from "../upstream-cache.js"
 
 export const manifestPath = fileURLToPath(new URL("./manifest.json", import.meta.url))
+export const fluxerPinPath = fileURLToPath(new URL("../../sdk/src/internal/fluxer-pin.ts", import.meta.url))
 // The CLI, the SDK's fixture generators, its guild feature check and the website's endpoint map share this gitignored
 // cache folder: Top-level Git object IDs alongside sha256/<sha256> content-addressed copies
 export const copiesPath = upstreamCachePath
@@ -51,6 +52,64 @@ export const watchedPaths = [
     "fluxer_docs/src/content/docs/topics",
     "pnpm-workspace.yaml",
 ]
+
+// Bot-impact areas grouping every watched upstream path for triaging drift reports with --commits
+/** @type {readonly { area: string, paths: readonly string[] }[]} */
+export const watchedPathAreas = [
+    {
+        area: "REST API & HTTP docs",
+        paths: ["fluxer_api/src/api", "fluxer_docs/src/content/docs/http-api", "fluxer_docs/src/content/docs/topics"],
+    },
+    {
+        area: "Gateway",
+        paths: [
+            "fluxer_gateway/src",
+            "fluxer_gateway/gleam.toml",
+            "fluxer_gateway/manifest.toml",
+            "fluxer_gateway/rust",
+            "fluxer_docs/src/content/docs/gateway",
+        ],
+    },
+    {
+        area: "Schemas, constants, limits & errors",
+        paths: [
+            "packages/schema",
+            "packages/constants",
+            "packages/limits/src",
+            "packages/errors",
+            "packages/instance_bootstrap",
+        ],
+    },
+    {
+        area: "Messages, users & common services",
+        paths: ["fluxer_messages/src", "fluxer_users/src", "fluxer_common/src"],
+    },
+    {
+        area: "Rate limits & media",
+        paths: [
+            "fluxer_api/pkgs/rate_limit",
+            "fluxer_api/pkgs/elasticsearch_search/src",
+            "fluxer_api/pkgs/mime_utils/src",
+            "fluxer_api/pkgs/media_proxy_utils/src",
+            "fluxer_media_proxy/src",
+            "fluxer_unfurl/src",
+        ],
+    },
+    {
+        area: "Workspace & tooling",
+        paths: ["pnpm-workspace.yaml"],
+    },
+]
+
+const areaByPath = new Map(
+    watchedPathAreas.flatMap(({ area, paths }) => paths.map((path) => /** @type {[string, string]} */ ([path, area]))),
+)
+
+/**
+ * Maps a watched upstream path to its bot-impact review area
+ * @param {string} path
+ */
+export const areaOfWatchedPath = (path) => areaByPath.get(path) ?? "Other"
 
 // Folders whose subfolders are compared with the baseline's: The repository root and Fluxer's package folders. A new
 // subfolder whose name matches voiceNames may hold Fluxer's new voice system, which no watched path can name before it

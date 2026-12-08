@@ -19,7 +19,25 @@ interface Props {
 
 const { entry } = Astro.props
 const current = entry.url
+const isTesting = entry.key === "testing"
+const isEffectTesting = entry.key === "effect-testing"
+const entryDoc = isEffectTesting ? { ...entry.doc, remarks: undefined } : entry.doc
+const categoryLabel = (slug: string, title: string) =>
+    isTesting && slug === "testing"
+        ? "Testing Helpers and Test Bot"
+        : isEffectTesting && slug === "testing"
+          ? "Scoped Testing Helpers"
+          : title
 const toc: TocItem[] = [
+    ...(isTesting ? [{ depth: 2 as const, text: "Default Harness Workflow", id: "default-harness-workflow" }] : []),
+    ...(isEffectTesting
+        ? [
+              { depth: 2 as const, text: "Scoped Lifetimes and Layers", id: "scoped-lifetimes-and-layers" },
+              { depth: 2 as const, text: "Typed Error Channels and Defects", id: "typed-errors-and-defects" },
+              { depth: 2 as const, text: "Effect TestClock Integration", id: "testclock-integration" },
+              { depth: 2 as const, text: "Choosing Between Testing Entry Points", id: "choosing-testing-entry-points" },
+          ]
+        : []),
     { depth: 2, text: "Categories", id: "categories" },
     ...(entry.uncategorized.length ? [{ depth: 2 as const, text: "Other", id: "other" }] : []),
 ]
@@ -34,16 +52,107 @@ const toc: TocItem[] = [
     crumbs={[{ title: "Reference", href: referenceUrl }]}
 >
     <div class="ref">
-        <DocText doc={entry.doc} part="lead" />
-        <DocText doc={entry.doc} part="body" />
-        <DocText doc={entry.doc} part="rest" />
+        <DocText doc={entryDoc} part="lead" />
+        <DocText doc={entryDoc} part="body" />
+        <DocText doc={entryDoc} part="rest" />
+        {
+            isTesting && (
+                <section class="ref-group ref-prose">
+                    <Heading level={2} id="default-harness-workflow">Default Harness Workflow</Heading>
+                    <p>
+                        Default JavaScript and TypeScript test suites drive <Code text="createTestBot" /> or <Code text="createTestClient" /> with ordinary <Code text="async" /> functions and <Code text="await using" /> so client shutdown, teardown hooks and transport cleanup run automatically when each test ends
+                    </p>
+                    <ul>
+                        <li>
+                            <strong>Bot option reuse:</strong> Export options through <Code text="defineBot" /> behind <Code text="if (import.meta.main)" /> and pass that object straight into <Code text="createTestBot(bot)" /> without starting a live gateway or setting <Code text="FLUXER_BOT_TOKEN" />
+                        </li>
+                        <li>
+                            <strong>Stateful personas with TestWorld:</strong> Attach <Code text="createTestWorld()" /> to exercise multi-channel flows, role checks and reactions through <Code text="say(content, { persona })" /> and <Code text="react(target, emoji, { persona })" />
+                        </li>
+                        <li>
+                            <strong>Manual JavaScript timers:</strong> Pass <Code text='clock: "manual"' /> and step cooldowns, reminders and collector deadlines forward instantly with <Code text="await test.advance(ms)" />
+                        </li>
+                        <li>
+                            <strong>Promise failure assertions:</strong> Unreported handler or command failures reject <Code text="shutdown()" /> (and <Code text="await using" /> cleanup) with <Code text="UnhandledTestFailuresError" /> unless inspected through <Code text="test.failures()" />
+                        </li>
+                    </ul>
+                    <p>
+                        See <a href="/docs/testing/">Testing a Bot</a> for runnable <Code text="node:test" /> suites, the <a href="/testing/">offline testing feature overview</a> for a visual tour, or <a href="/docs/api/effect-testing/">Effect Testing</a> when testing native Effect 4 programs
+                    </p>
+                </section>
+            )
+        }
+        {
+            isEffectTesting && (
+                <>
+                    <section class="ref-group ref-prose">
+                        <Heading level={2} id="scoped-lifetimes-and-layers">Scoped Lifetimes and Layers</Heading>
+                        <p>
+                            Every harness constructor in <Code text="@neontechspace/fluxerly/effect/testing" /> participates directly in Effect 4 structured concurrency and resource management. Calling <Code text="createTestClient(options)" /> or <Code text="createTestBot(options)" /> returns a scoped <Code text="Effect" /> requiring <Code text="Scope.Scope" /> instead of a handle disposed with <Code text="await using" />. Closing the enclosing <Code text="Effect.scoped" /> block or <Code text="Layer" /> stops the native client, executes any <Code text="runBot" /> teardown Effect and closes the in-memory transport in finalizer order
+                        </p>
+                        <p>
+                            For applications that read the SDK through dependency injection, <a href="/docs/api/effect-testing/fluxertestclient/"><Code text="FluxerTestClient.layer(options)" /></a> builds one in-memory harness and provides both <a href="/docs/api/effect/fluxerclient/"><Code text="FluxerClient" /></a> and <Code text="FluxerTestClient" /> in a shared <Code text="Context" />. Application layers and handlers resolve <Code text="FluxerClient" /> unchanged while test code reads <Code text="FluxerTestClient" /> to run <Code text="ready()" />, <Code text="emit()" />, <Code text="rest.respond()" />, <Code text="gateway.onCommand()" /> and <Code text="idle()" />
+                        </p>
+                        <ul>
+                            <li>
+                                <strong>Full message service contract:</strong> The <Code text="FluxerTestClient.layer" /> constructor accepts every <Code text="createTestClient" /> option except <Code text="messageFields" />, matching <Code text="FluxerClient" /> which carries full <Code text="Message" /> records
+                            </li>
+                            <li>
+                                <strong>Service requirements stay typed:</strong> Services requested by handlers, commands, <Code text="setup" />, <Code text="teardown" /> or Effect-native sharding hooks remain in the returned Effect <Code text="R" /> channel so tests satisfy them with fake <Code text="Layer" /> values directly
+                            </li>
+                            <li>
+                                <strong>Redacted credentials and shared world:</strong> Both <Code text="TestClientOptions" /> and <Code text="TestBotOptions" /> accept <Code text="Redacted.Redacted&lt;string&gt;" /> tokens (defaulting to the local fixture token) and support <Code text="createTestWorld()" /> personas for multi-user conversations
+                            </li>
+                        </ul>
+                    </section>
+                    <section class="ref-group ref-prose">
+                        <Heading level={2} id="typed-errors-and-defects">Typed Error Channels and Defects</Heading>
+                        <p>
+                            Unlike the Promise-based <a href="/docs/api/testing/"><Code text="@neontechspace/fluxerly/testing" /></a> entry point, native Effect test controls separate expected test outcomes in the typed error channel from test misuse in the defect channel. Tests assert expected outcomes directly with <Code text="Effect.exit" />, <Code text="Effect.flip" /> and <Code text="describeError(exit.cause)" />
+                        </p>
+                        <ul>
+                            <li>
+                                <strong>Timed waits fail with TestTimeoutError:</strong> Calling <Code text="idle({ timeoutMs })" />, <Code text="say(content, { timeoutMs })" />, <Code text="react(target, emoji, { timeoutMs })" />, <Code text="route.next({ timeoutMs })" /> or <Code text="gatewayRoute.next({ timeoutMs })" /> surfaces <Code text="TestTimeoutError" /> in the Effect error channel when nothing settles in time, and cancels cleanly on fiber interruption
+                            </li>
+                            <li>
+                                <strong>Connection and setup outcomes:</strong> Running <Code text="test.ready()" /> fails with <Code text="ConnectError" /> on <Code text="TestClient" />, or <Code text="ConnectError | ApplicationError" /> on <Code text="TestBot" /> when the bot's <Code text="setup" /> Effect fails before connecting
+                            </li>
+                            <li>
+                                <strong>Explicit shutdown versus scope teardown:</strong> Calling <Code text="test.shutdown()" /> explicitly fails in the error channel with <Code text="UnhandledTestFailuresError" /> (and <Code text="ApplicationError" /> if <Code text="teardown" /> fails) when a handler or command failed without an <Code text="onError" /> hook and <Code text="failures()" /> was not read. Letting the owning <Code text="Scope" /> close instead dies with <Code text="UnhandledTestFailuresError" /> so broken handlers never pass silently
+                            </li>
+                            <li>
+                                <strong>Control misuse dies fast:</strong> Emitting before <Code text="ready()" />, emitting a dispatch suppressed by <Code text="gateway.ignoredEvents" />, passing invalid options or driving a closed harness dies with <Code text="ConfigurationError" /> or <Code text="ClientClosedError" />
+                            </li>
+                        </ul>
+                    </section>
+                    <section class="ref-group ref-prose">
+                        <Heading level={2} id="testclock-integration">Effect TestClock Integration</Heading>
+                        <p>
+                            Native clients capture the Effect <Code text="Clock" /> service active when creation runs, so Effect tests use <Code text="TestClock.layer()" /> and <Code text="TestClock.adjust(...)" /> from <Code text="effect/testing" /> rather than the default harness's <Code text='clock: "manual"' /> option. Providing <Code text="TestClock.layer()" /> around <Code text="createTestClient" />, <Code text="createTestBot" /> or <Code text="FluxerTestClient.layer()" /> advances scheduled tasks, native command cooldowns, message and reaction collector timeouts, member-chunk timeouts, REST request deadlines, cache expiry and presence pacing deterministically without wall-clock sleeps
+                        </p>
+                        <p>
+                            Because <Code text="say()" /> waits for all running handlers to finish, commands that wait on a reply collector or pause on <Code text="TestClock" /> should start with <Code text="test.emit()" />, await any bot prompt through <Code text="test.rest.respond(...).next()" />, advance logical time with <Code text="TestClock.adjust(...)" /> and then confirm completion with <Code text="test.idle()" />. Harness wait deadlines (<Code text="timeoutMs" /> on <Code text="idle" />, <Code text="say" />, <Code text="react" /> and <Code text="next" />) stay on real time, and <Code text="idle()" /> relies on real <Code text="setImmediate" /> turns
+                        </p>
+                        <p>
+                            Captured SDK log records stay inside <Code text="test.logs()" /> and any configured <Code text="logging" /> sinks rather than writing to the Effect logger, while <Code text="test.failures()" /> records every unhandled failure regardless of log level or deduplication. Run suites with <Code text="node --test --test-timeout=10000 --test-force-exit" /> so an unsettled wait never hangs CI
+                        </p>
+                    </section>
+                    <section class="ref-group ref-prose">
+                        <Heading level={2} id="choosing-testing-entry-points">Choosing Between Testing Entry Points</Heading>
+                        <p>
+                            Both testing entry points share the exact same wire fixture builders (<Code text="fixtures" />, <Code text="createFixtures" />), <Code text="createTestWorld" /> persona simulator and in-memory Fluxer gateway and HTTP transport. Import <Code text="@neontechspace/fluxerly/effect/testing" /> for bots built on <Code text="@neontechspace/fluxerly/effect" /> that need <Code text="Scope" />, <Code text="FluxerTestClient.layer()" />, <Code text="TestClock" /> and typed Effect failures. Import <a href="/docs/api/testing/"><Code text="@neontechspace/fluxerly/testing" /></a> for Promise and <Code text="Result" /> bots using <Code text="@neontechspace/fluxerly" />. Walk through full service and <Code text="TestClock" /> suites in <a href="/docs/effect-application-testing/">Effect Application Testing</a>
+                        </p>
+                    </section>
+                </>
+            )
+        }
         <section class="ref-group">
             <Heading level={2} id="categories">Categories</Heading>
             <ul class="ref-categories">
                 {
                     entry.categories.map((category) => (
                         <li class="ref-category">
-                            <a href={category.url}>{category.title}</a>
+                            <a href={category.url}>{categoryLabel(category.slug, category.title)}</a>
                             <p class="ref-count">{category.items.length} {category.items.length === 1 ? "symbol" : "symbols"}</p>
                             <p class="ref-top">
                                 {category.top.map((name, index) => (

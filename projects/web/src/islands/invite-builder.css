@@ -27,9 +27,8 @@
 
 .ib-head {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    align-items: flex-start;
     gap: 10px 16px;
     padding-bottom: 14px;
     border-bottom: 1px solid var(--hair);
@@ -55,10 +54,12 @@
 }
 
 .ib-bitfield-pill {
-    display: inline-flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: 8px;
+    gap: 4px 10px;
+    box-sizing: border-box;
+    width: 100%;
     padding: 6px 12px;
     font-size: var(--type-small);
     line-height: 1.3;
@@ -73,19 +74,54 @@
 
 .ib-bitfield-label {
     color: var(--ink-muted);
+    white-space: nowrap;
 }
 
 .ib-bitfield-value {
+    grid-column: 1 / -1;
+    overflow-x: auto;
     font-family: var(--font-mono);
     font-weight: var(--weight-semibold);
     color: var(--accent-bright);
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    scrollbar-width: none;
 }
 
 .ib-bitfield-count {
-    padding-left: 8px;
+    justify-self: end;
     color: var(--ink-muted);
-    border-left: 1px solid var(--hair);
+    white-space: nowrap;
+}
+
+@container ib (min-width: 600px) {
+    .ib-head {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        align-items: center;
+        justify-content: space-between;
+    }
+
+    .ib-bitfield-pill {
+        display: inline-flex;
+        flex: none;
+        flex-wrap: nowrap;
+        gap: 8px;
+        width: auto;
+    }
+
+    .ib-bitfield-value {
+        grid-column: auto;
+        min-width: 17ch;
+        overflow-x: visible;
+        text-align: right;
+    }
+
+    .ib-bitfield-count {
+        min-width: 12ch;
+        padding-left: 8px;
+        text-align: right;
+        border-left: 1px solid var(--hair);
+    }
 }
 
 /* Inputs: Application ID and optional Self-Hosted Instance */
@@ -140,8 +176,8 @@
     corner-shape: squircle;
     box-shadow: var(--well-shade);
     transition:
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out);
 }
 
 .ib-input::placeholder {
@@ -200,10 +236,10 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 @media (hover: hover) {
@@ -269,7 +305,7 @@
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--well-shade);
-    transition: border-color var(--speed-fast) ease;
+    transition: border-color var(--speed-fast) var(--ease-out);
 }
 
 .ib-filter-input::placeholder {
@@ -296,7 +332,9 @@
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     cursor: pointer;
-    transition: color var(--speed-fast) ease;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 @media (hover: hover) {
@@ -307,7 +345,7 @@
 
 /* Grouped permission checklist well */
 .ib-perms-well {
-    max-height: 312px;
+    height: 312px;
     padding: 12px;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -376,8 +414,8 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out);
 }
 
 @media (hover: hover) {
@@ -540,19 +578,40 @@
 
 .docs-prose .ib .ib-output-code {
     flex: 1 1 220px;
+    box-sizing: border-box;
     min-width: 0;
-    padding: 0;
+    height: 44px;
+    padding: 10px 0 0;
+    overflow-x: auto;
+    overflow-y: hidden;
     font-family: var(--font-mono);
     font-size: var(--type-small);
     line-height: 1.5;
     color: var(--ink-soft);
+    white-space: nowrap;
     background: none;
     border-radius: 0;
-    overflow-wrap: break-word;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
 }
 
-.ib-nowrap {
-    white-space: nowrap;
+.ib-cli-stack {
+    display: grid;
+    flex: 1 1 220px;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+}
+
+.docs-prose .ib .ib-cli-stack > .ib-output-code {
+    grid-area: 1 / 1;
+    flex: none;
+    width: 100%;
+}
+
+.docs-prose .ib .ib-cli-stack > .ib-output-code[data-inactive="true"] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
 }
 
 .docs-prose .ib .ib-output-box-url .ib-output-code {
@@ -580,6 +639,8 @@
 }
 
 .docs-prose .ib pre.ib-snippet-pre {
+    box-sizing: border-box;
+    min-height: calc(4lh + 46px);
     margin: 0;
     padding: 14px 28px 14px 14px;
     overflow-x: auto;
@@ -594,6 +655,10 @@
     box-shadow: none;
     scrollbar-width: thin;
     scrollbar-color: var(--hair-strong) transparent;
+}
+
+.docs-prose .ib pre.ib-snippet-pre[data-custom-instance="true"] {
+    min-height: calc(6lh + 46px);
 }
 
 .docs-prose .ib pre.ib-snippet-pre:focus-visible {
@@ -642,15 +707,72 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ib-action-btn[data-copied="true"] {
     color: var(--color-cyan-light);
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.ib-action-icon {
+    display: inline-grid;
+    place-items: center;
+}
+
+.ib-action-icon > svg {
+    grid-area: 1 / 1;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-spring);
+}
+
+.ib-action-btn .ib-icon-done {
+    color: var(--color-cyan-light);
+    opacity: 0;
+    transform: scale(0.65) rotate(-10deg);
+}
+
+.ib-action-btn[data-copied="true"] .ib-icon-copy {
+    opacity: 0;
+    transform: scale(0.7);
+}
+
+.ib-action-btn[data-copied="true"] .ib-icon-done {
+    opacity: 1;
+    transform: none;
+}
+
+.ib-action-label {
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+}
+
+.ib-action-label > span {
+    grid-area: 1 / 1;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-fast) var(--ease-out);
+}
+
+.ib-action-btn .ib-label-done {
+    color: var(--color-cyan-light);
+    opacity: 0;
+    transform: translateY(3px);
+}
+
+.ib-action-btn[data-copied="true"] .ib-label-idle {
+    opacity: 0;
+    transform: translateY(-3px);
+}
+
+.ib-action-btn[data-copied="true"] .ib-label-done {
+    opacity: 1;
+    transform: none;
 }
 
 .docs-prose .ib a.ib-open {
@@ -693,6 +815,7 @@
     gap: 7px;
     min-height: 44px;
     padding: 0 12px;
+    font: inherit;
     font-size: var(--type-small);
     font-weight: var(--weight-medium);
     line-height: 1;
@@ -726,8 +849,9 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ib-pm button::before {
@@ -747,8 +871,8 @@
     transform: scaleX(0);
     transform-origin: center;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 @media (hover: hover) {

@@ -107,8 +107,15 @@ test.each(modes)("%s projects frozen public users and private conversations with
         isSystem: false,
         flags: 7,
     })
-    expect(self).toMatchObject({ id: "99", displayName: null, avatar: null, avatarColor: null })
-    expect(JSON.stringify({ fetched, self, dm, channels })).not.toContain("fixture-private@example.test")
+    expect(self).toMatchObject({
+        id: "99",
+        displayName: null,
+        avatar: null,
+        avatarColor: null,
+        email: "fixture-private@example.test",
+        mfaEnabled: true,
+    })
+    expect(JSON.stringify({ fetched, dm, channels })).not.toContain("fixture-private@example.test")
     expect(dm).toEqual({
         id: "10",
         type: "dm",

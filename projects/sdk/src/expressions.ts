@@ -12,19 +12,26 @@ export interface ExpressionReference {
     readonly id: string
 }
 
-/** A community's custom emoji identity, name and animation flag, and the uploader's user ID when Fluxer sent it.
- * Pass this snapshot to message reaction helpers or emoji management methods. It contains no image bytes or
- * creator account, and it does not update when the emoji is renamed or deleted.
- * Fluxer's nsfw field is not kept, because Fluxer marks it deprecated and always sends false. A raw
- * client.rest.request GET of /guilds/{guild_id}/emojis returns it
+/** Identity, name and animation flag shared by community emojis, stickers and public expression metadata
  *
  * @category Emoji and stickers
  */
-export interface GuildEmoji extends ExpressionReference {
-    /** Emoji name */
+export interface ExpressionBase extends ExpressionReference {
+    /** Expression name */
     readonly name: string
     /** Whether the image is animated */
     readonly animated: boolean
+}
+
+/** A community's custom emoji identity, name, animation flag, NSFW flag and optional uploader user ID.
+ * Pass this snapshot to message reaction helpers or emoji management methods. It contains no image bytes or
+ * creator account, and it does not update when the emoji is renamed or deleted
+ *
+ * @category Emoji and stickers
+ */
+export interface GuildEmoji extends ExpressionBase {
+    /** Whether Fluxer flagged the emoji as adult content */
+    readonly nsfw: boolean
     /** User ID of the account that uploaded it, from list reads such as emojis.fetchAll and stickers.fetchAll.
      * Absent from other sources: Creations, edits and the gateway's community snapshots and expression updates do not
      * include it, so a cached emoji or sticker can lack it. Fetch the list for a value
@@ -34,9 +41,7 @@ export interface GuildEmoji extends ExpressionReference {
 
 /** A community's custom sticker identity and display metadata, including its description and suggestion tags.
  * This frozen snapshot contains no image bytes or creator account. Use stickers.edit to replace metadata,
- * not to replace the underlying image.
- * Fluxer's nsfw field is not kept, because Fluxer marks it deprecated and always sends false. A raw
- * client.rest.request GET of /guilds/{guild_id}/stickers returns it
+ * not to replace the underlying image
  *
  * @category Emoji and stickers
  */
@@ -53,7 +58,7 @@ export interface GuildSticker extends GuildEmoji {
  *
  * @category Emoji and stickers
  */
-export interface ExpressionMetadata extends GuildEmoji {
+export interface ExpressionMetadata extends ExpressionBase {
     /** Provider's current cloning hint, not authorization or a guarantee that a later clone will succeed */
     readonly allowCloning: boolean
 }
@@ -126,7 +131,7 @@ export interface EmojiEdit {
 }
 
 /** Replace sticker metadata without reading or merging remote state. Images cannot be replaced.
- * A fetched sticker can be spread into this input. Its matching identity, animation and creatorId fields are ignored
+ * A fetched sticker can be spread into this input. Its matching identity, animation, nsfw and creatorId fields are ignored
  *
  * @category Emoji and stickers
  */

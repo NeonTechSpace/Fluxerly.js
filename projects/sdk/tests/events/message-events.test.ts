@@ -717,7 +717,7 @@ test("a malformed supplied initial voice collection closes the gateway instead o
     expect(server.requests).toBe(0)
 })
 
-test("private-call voice updates are ignored without interrupting guild voice observations", async () => {
+test("private-call voice updates decode with guildId null alongside guild voice observations", async () => {
     const server = await fixture()
     const client = defaultApi()
     const transitions = client.subscribe("voiceStateUpdate")
@@ -725,6 +725,11 @@ test("private-call voice updates are ignored without interrupting guild voice ob
 
     server.dispatch("VOICE_STATE_UPDATE", voiceStateWire({ guild_id: null, member: null }))
     server.dispatch("VOICE_STATE_UPDATE", voiceStateWire())
+    expect(await settle(transitions.next())).toMatchObject({
+        guildId: null,
+        member: null,
+        connectionId: "voice-connection",
+    })
     expect(await settle(transitions.next())).toMatchObject({ guildId: "40", connectionId: "voice-connection" })
     expect(client.state).toBe("Connected")
 })

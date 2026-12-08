@@ -11,7 +11,9 @@ import { endpointDocsConfig, endpointDocsDirectory, validateManifest } from "../
 import {
     defaultMaxBytes,
     pruneSha256Cache,
+    readContractSourceHashes,
     readLimitedResponse,
+    readPinHashes,
     readVerifiedSha256,
     sha256Hex,
     sha256StoreDir,
@@ -87,10 +89,10 @@ function resolveCacheLocations({ cacheDir, legacyDir }) {
  * upstream cache when its copy matches the pin, seeded from a verified legacy cache copy when available, and downloaded
  * into the cache otherwise
  * @param {any} manifest
- * @param {{ cacheDir?: string, legacyDir?: string | null, fetchFile?: (repository: string, commit: string, path: string) => Promise<Buffer>, log?: (...args: any[]) => void, prune?: boolean }} [options]
+ * @param {{ cacheDir?: string, legacyDir?: string | null, fetchFile?: (repository: string, commit: string, path: string) => Promise<Buffer>, log?: (...args: any[]) => void, prune?: boolean, contractSourcesPath?: string }} [options]
  * @returns {Promise<{ openapi: Buffer, config: string, documents: { path: string, text: string }[], downloaded: string[] }>}
  */
-export async function fluxerSource(manifest, { cacheDir, legacyDir, fetchFile = githubFile, log = console.log, prune = true } = {}) {
+export async function fluxerSource(manifest, { cacheDir, legacyDir, fetchFile = githubFile, log = console.log, prune = true, contractSourcesPath } = {}) {
     validateManifest(manifest)
     if (!manifest.endpointDocs) throw new Error("The upstream manifest pins no endpointDocs. Move the pin with node release/upstream.js --update <commit>")
     const { storeRoot, fallbackLegacyDir } = resolveCacheLocations({ cacheDir, legacyDir })
@@ -118,7 +120,13 @@ export async function fluxerSource(manifest, { cacheDir, legacyDir, fetchFile = 
         }
         files.set(path, bytes)
     }
-    if (prune) await pruneSha256Cache(storeRoot, new Set(pinned.map(({ sha256 }) => sha256)))
+    if (prune) {
+        const keep = new Set(pinned.map(({ sha256 }) => sha256))
+        const persisted = await readPinHashes(storeRoot, manifest.commit)
+        if (persisted) for (const hash of Object.values(persisted)) keep.add(hash)
+        for (const hash of await readContractSourceHashes(manifest.commit, contractSourcesPath)) keep.add(hash)
+        await pruneSha256Cache(storeRoot, keep)
+    }
     return {
         openapi: files.get(manifest.files.openapi.path),
         config: files.get(endpointDocsConfig).toString("utf8"),

@@ -9,7 +9,7 @@ import type * as Scope from "effect/Scope"
 import type * as Stream from "effect/Stream"
 import type { MessageBuilder } from "#sdk/builders"
 import type { PaginationError, HistoryIterationQuery, UserIterationQuery, PinIterationQuery } from "#sdk/pagination"
-import type { ReactionEmojiInput, ReactionUsersQuery, ReactionUsersPage } from "#sdk/reactions"
+import type { ReactionEmojiInput, ReactionRequestOptions, ReactionUsersQuery, ReactionUsersPage } from "#sdk/reactions"
 import type { MessagePinsQuery, MessagePinsPage } from "#sdk/pins"
 import type { MessageOperationFailure, SendError } from "#sdk/message-errors"
 import type {
@@ -361,7 +361,7 @@ export interface Messages<M extends MessageCore = Message> {
         message: MessageReference,
         emoji: ReactionEmojiInput,
         userId: string,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): Effect.Effect<void, MessageOperationFailure>
     /**
      * Remove all users' reactions for one emoji on the message.
@@ -478,7 +478,7 @@ export interface Messages<M extends MessageCore = Message> {
     addReaction(
         message: MessageReference,
         emoji: ReactionEmojiInput,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): Effect.Effect<void, MessageOperationFailure>
     /**
      * Remove only the bot's own reaction for the selected emoji.
@@ -490,7 +490,7 @@ export interface Messages<M extends MessageCore = Message> {
     removeReaction(
         message: MessageReference,
         emoji: ReactionEmojiInput,
-        options?: RequestOptions,
+        options?: ReactionRequestOptions,
     ): Effect.Effect<void, MessageOperationFailure>
     /**
      * Collect a bounded set of future messageCreate events from one channel.

@@ -26,15 +26,27 @@ export interface VoiceJoinWaitOptions {
 }
 
 /**
- * Input for joining a community voice channel through client.voice.join or client.voice.joinAndWait.
- * Sends an opcode 4 Voice State Update on the community's owning shard without opening a media connection
+ * Settings for disconnecting every voice connection held on one shard or across all ready local shards through
+ * client.voice.disconnectAll
+ *
+ * @category Client and lifecycle
+ */
+export interface VoiceDisconnectAllOptions {
+    /** Local shard ID to disconnect, as a non-negative integer. Omit to send the disconnect command on every ready local shard */
+    readonly shardId?: number
+}
+
+/**
+ * Input for joining a community voice channel or private call through client.voice.join or client.voice.joinAndWait.
+ * Sends an opcode 4 Voice State Update on the community's owning shard, or shard 0 when guildId is null, without
+ * opening a media or audio transport connection while Fluxer's own voice engine is not yet shipped
  *
  * @category Client and lifecycle
  */
 export interface VoiceJoinInput {
-    /** Community that owns the target voice channel, as a positive decimal ID */
-    readonly guildId: string
-    /** Target voice channel ID, as a positive decimal ID */
+    /** Community that owns the target voice channel as a positive decimal ID, or null for a direct-message or group-DM call routed through shard 0 */
+    readonly guildId: string | null
+    /** Target voice channel or private call channel ID, as a positive decimal ID */
     readonly channelId: string
     /** Whether the bot reports its microphone as self-muted. Defaults to false */
     readonly selfMute?: boolean
@@ -44,21 +56,33 @@ export interface VoiceJoinInput {
     readonly selfVideo?: boolean
     /** Whether the bot advertises a screen-share track on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
     readonly selfStream?: boolean
+    /** Whether the bot reports itself as a mobile voice client on this connection. Omitted on the wire unless supplied */
+    readonly isMobile?: boolean
+    /** Stream keys this connection is viewing (at most 256 keys formatted as guildId:channelId:connectionId or dm:channelId:connectionId), or null to clear. Omitted on the wire unless supplied */
+    readonly viewerStreamKeys?: readonly string[] | null
+    /** Optional client latitude in degrees (-90 through 90, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with longitude */
+    readonly latitude?: number | string
+    /** Optional client longitude in degrees (-180 through 180, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with latitude */
+    readonly longitude?: number | string
+    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant when Fluxer allows it. Omitted on the wire unless supplied */
+    readonly p2p?: boolean
 }
 
 /**
- * Input for updating, moving or disconnecting the bot's voice state in a community through client.voice.updateState.
- * Pass channelId as null to disconnect, optionally naming connectionId to target one voice connection rather than
- * every voice connection the session holds in that community
+ * Input for updating, moving or disconnecting the bot's voice state in a community or private call through
+ * client.voice.updateState. Pass channelId as null to disconnect, optionally naming connectionId to target one voice
+ * connection rather than every voice connection the session holds in that community or on shard 0.
+ * Sends opcode 4 signaling only and never opens a media or audio transport connection while Fluxer's own voice engine
+ * is not yet shipped
  *
  * @category Client and lifecycle
  */
 export interface VoiceStateUpdateInput {
-    /** Community that owns the voice state, as a positive decimal ID */
-    readonly guildId: string
-    /** Target voice channel ID as a positive decimal string, or null to disconnect */
+    /** Community that owns the voice state as a positive decimal ID, or null for a private call routed through shard 0 */
+    readonly guildId: string | null
+    /** Target voice channel or private call channel ID as a positive decimal string, or null to disconnect */
     readonly channelId: string | null
-    /** Existing voice connection ID to update, move or disconnect. Omission opens a new connection when channelId is a string, or disconnects every session connection in the community when channelId is null */
+    /** Existing voice connection ID to update, move or disconnect. Omission opens a new connection when channelId is a string, or disconnects every session connection in the community (or on shard 0 when guildId is null) when channelId is null */
     readonly connectionId?: string
     /** Whether the bot reports its microphone as self-muted. Defaults to false */
     readonly selfMute?: boolean
@@ -68,6 +92,16 @@ export interface VoiceStateUpdateInput {
     readonly selfVideo?: boolean
     /** Whether the bot advertises a screen-share track on this voice connection. Omitted on the wire unless supplied, where Fluxer defaults it to false */
     readonly selfStream?: boolean
+    /** Whether the bot reports itself as a mobile voice client on this connection. Omitted on the wire unless supplied */
+    readonly isMobile?: boolean
+    /** Stream keys this connection is viewing (at most 256 keys formatted as guildId:channelId:connectionId or dm:channelId:connectionId), or null to clear. Omitted on the wire unless supplied */
+    readonly viewerStreamKeys?: readonly string[] | null
+    /** Optional client latitude in degrees (-90 through 90, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with longitude */
+    readonly latitude?: number | string
+    /** Optional client longitude in degrees (-180 through 180, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with latitude */
+    readonly longitude?: number | string
+    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant when Fluxer allows it. Omitted on the wire unless supplied */
+    readonly p2p?: boolean
 }
 
 /**
@@ -151,6 +185,8 @@ export type VoiceOperation =
     | "voice.join"
     | "voice.joinAndWait"
     | "voice.leave"
+    | "voice.leaveCall"
+    | "voice.disconnectAll"
     | "voice.updateState"
     | "voice.getRegions"
     | "voice.getState"
@@ -160,15 +196,15 @@ export type VoiceOperation =
 
 /**
  * Why a client.voice signaling command or join wait failed.
- * The reason input means the community ID, channel ID, connection ID, flags or options are invalid.
- * The reason notOwned means the community routes to a shard this client does not run.
- * The reason notReady means the owning shard is not currently Connected, lost its connection before the frame reached
+ * The reason input means the community ID, channel ID, connection ID, flags, coordinates, stream keys or options are invalid.
+ * The reason notOwned means the community or private call routes to a shard (such as shard 0 for DM calls) or explicit shardId that this client does not run.
+ * The reason notReady means the target shard is not currently Connected, lost its connection before the frame reached
  * the socket, or has not resolved an automatic shard plan yet.
  * The reason busy means 500 earlier paced commands on that shard are still waiting for the pacing budget.
  * None of input, notOwned, notReady or busy sent anything to Fluxer.
  * For joinAndWait after sending opcode 4, the reason refused means Fluxer replied with an opcode 12 VOICE_* or STAGE_*
  * refusal carrying gatewayErrorCode, timeout means no matching grant or refusal arrived before timeoutMs expired, and
- * connectionLost means the owning shard left Connected while waiting.
+ * connectionLost means the target shard left Connected while waiting.
  * On fire-and-forget voice.join and voice.updateState calls, a refusal from Fluxer still arrives as an opcode 12
  * gatewayError event instead of a VoiceError
  *
@@ -181,7 +217,7 @@ export class VoiceError extends FluxerlyError {
     readonly operation: VoiceOperation
     /** Why the voice signaling command or join wait failed */
     readonly reason: "input" | "notOwned" | "notReady" | "busy" | "refused" | "timeout" | "connectionLost"
-    /** Validated community ID targeted by the command, or null when the supplied guildId was invalid */
+    /** Validated community ID targeted by the command, or null for a private call, a shard-wide disconnect or an invalid guildId */
     readonly guildId: string | null
     /** Owning shard ID resolved from the client's shard plan, or null when unavailable */
     readonly shardId: number | null
@@ -258,24 +294,24 @@ export class VoiceError extends FluxerlyError {
 
 const explanations: Record<VoiceError["reason"], string> = {
     input: "The voice signaling input is invalid",
-    notOwned: "The community belongs to a shard this client does not run",
-    notReady: "The community's shard is not connected",
+    notOwned: "The target shard is not run by this client",
+    notReady: "The target shard is not connected",
     busy: "Too many earlier commands are waiting, because the SDK sends at most 500 commands per minute on each connection",
     refused: "Fluxer refused the voice join",
     timeout: "No matching voice server grant arrived before the wait deadline expired",
-    connectionLost: "The community's shard left Connected before a voice server grant arrived",
+    connectionLost: "The target shard left Connected before a voice server grant arrived",
 }
 
 const hints: Record<VoiceError["reason"], string> = {
-    input: "Pass valid community and channel IDs and boolean flags. Nothing was sent to Fluxer",
+    input: "Pass valid IDs, flags, stream keys and coordinates. Nothing was sent to Fluxer",
     notOwned:
-        "Send voice commands from the client that owns this community's shard. Use client.shardIdForGuild(guildId) to check ownership",
-    notReady: "Connect the client and retry after the community's shard is Connected again",
+        "Send community voice commands from the client that owns that community's shard, and private-call commands from the client that owns shard 0",
+    notReady: "Connect the client and retry after the target shard is Connected again",
     busy: "Wait for earlier gateway commands on this shard to complete before sending more",
     refused:
         "Check channel permissions, user limits and voice connection limits using gatewayErrorCode before retrying",
     timeout: "Retry, or pass a larger timeoutMs",
-    connectionLost: "Wait for the community's shard to return to Connected before joining voice again",
+    connectionLost: "Wait for the target shard to return to Connected before joining voice again",
 }
 
 /**

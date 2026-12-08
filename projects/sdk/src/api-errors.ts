@@ -197,10 +197,6 @@ export const apiErrorMappings = {
     BOT_ALREADY_IN_GUILD: { code: "botAlreadyInGuild", explanation: "The bot is already in the requested community" },
     BOT_IS_PRIVATE: { code: "botIsPrivate", explanation: "Fluxer does not allow adding this private bot" },
     NOT_A_BOT_APPLICATION: { code: "notBotApplication", explanation: "The requested application is not a bot" },
-    APPLICATION_NOT_OWNED: {
-        code: "applicationNotOwned",
-        explanation: "The caller does not own the requested application",
-    },
     RESOURCE_LOCKED: {
         code: "resourceLocked",
         explanation: "Fluxer has temporarily locked the requested resource",
@@ -345,6 +341,145 @@ export const apiErrorMappings = {
         explanation: "Fluxer's channel-webhook limit was reached",
     },
     MAX_WEBHOOKS_PER_GUILD: { code: "resourceLimit", explanation: "Fluxer's community webhook limit was reached" },
+    MAX_BADGES: { code: "resourceLimit", explanation: "Fluxer's badge limit was reached" },
+    MAX_GROUP_DMS: { code: "resourceLimit", explanation: "Fluxer's group direct message limit was reached" },
+    MAX_GROUP_DM_RECIPIENTS: {
+        code: "resourceLimit",
+        explanation: "Fluxer's group direct message recipient limit was reached",
+    },
+    MAX_GUILDS: { code: "resourceLimit", explanation: "Fluxer's community membership limit was reached" },
+    UNKNOWN_BADGE: { code: "unknownResource", explanation: "The requested badge was not found" },
+    UNKNOWN_GIFT_CODE: { code: "unknownResource", explanation: "The requested gift code was not found" },
+    UNKNOWN_VOICE_REGION: { code: "unknownResource", explanation: "The requested voice region was not found" },
+    BOTS_CANNOT_CREATE_GUILDS: {
+        code: "botsCannotCreateGuilds",
+        explanation: "Fluxer does not allow bot accounts to create communities",
+    },
+    BOTS_CANNOT_SEND_FRIEND_REQUESTS: {
+        code: "botsCannotSendFriendRequests",
+        explanation: "Fluxer does not allow bot accounts to send friend requests",
+    },
+    CALL_ALREADY_EXISTS: {
+        code: "callAlreadyExists",
+        explanation: "The channel already has an active call",
+    },
+    CANNOT_TRANSFER_OWNERSHIP_TO_BOT: {
+        code: "cannotTransferOwnershipToBot",
+        explanation: "Fluxer does not allow transferring community ownership to a bot account",
+    },
+    DELETION_FAILED: {
+        code: "deletionFailed",
+        explanation: "Fluxer could not delete the requested resource",
+    },
+    DISCOVERY_NOT_DISCOVERABLE: {
+        code: "discoveryNotDiscoverable",
+        explanation: "The community is not listed in discovery",
+    },
+    GENERAL_ERROR: {
+        code: "generalError",
+        explanation: "Fluxer reported a general request error",
+    },
+    GROUP_DM_MATURE_CONTENT_INELIGIBLE: {
+        code: "groupDmMatureContentIneligible",
+        explanation: "The group direct message cannot be marked as adult content",
+    },
+    GROUP_DM_RECIPIENTS_NOT_ADDABLE: {
+        code: "groupDmRecipientsNotAddable",
+        explanation: "Fluxer refused to add one or more recipients to the group direct message",
+    },
+    GUILD_TEMPLATE_INVALID: {
+        code: "guildTemplateInvalid",
+        explanation: "The supplied community template is invalid",
+    },
+    INVALID_CHANNEL_TYPE_FOR_CALL: {
+        code: "invalidChannelTypeForCall",
+        explanation: "Fluxer does not allow calls in this channel type",
+    },
+    INVALID_PERMISSIONS_INTEGER: {
+        code: "invalidPermissionsInteger",
+        explanation: "Fluxer rejected the permission bitfield because it is not a valid integer",
+    },
+    INVALID_PERMISSIONS_NEGATIVE: {
+        code: "invalidPermissionsNegative",
+        explanation: "Fluxer rejected the permission bitfield because it is negative",
+    },
+    INVALID_REQUEST: {
+        code: "invalidRequest",
+        explanation: "Fluxer rejected the request as invalid",
+    },
+    INVALID_THREAD_NOTIFICATION_SETTINGS: {
+        code: "invalidThreadNotificationSettings",
+        explanation: "Fluxer rejected the thread notification settings",
+    },
+    INVALID_TIMESTAMP: {
+        code: "invalidTimestamp",
+        explanation: "Fluxer rejected the supplied timestamp",
+    },
+    MEDIA_METADATA_ERROR: {
+        code: "mediaMetadataError",
+        explanation: "Fluxer could not process the submitted media metadata",
+    },
+    METHOD_NOT_ALLOWED: {
+        code: "methodNotAllowed",
+        explanation: "Fluxer does not allow this HTTP method for the requested route",
+    },
+    NEW_CONVERSATIONS_LIMITED: {
+        code: "newConversationsLimited",
+        explanation: "Fluxer rate-limited creating new direct message conversations",
+    },
+    NO_ACTIVE_CALL: {
+        code: "noActiveCall",
+        explanation: "The channel does not have an active call",
+    },
+    PROCESSING_FAILED: {
+        code: "processingFailed",
+        explanation: "Fluxer failed while processing the request",
+    },
+    RESPONSE_VALIDATION_ERROR: {
+        code: "responseValidationError",
+        explanation: "Fluxer failed to validate its own response",
+    },
+    SEARCH_INDEX_NOT_READY: {
+        code: "searchIndexNotReady",
+        explanation: "Fluxer is still building the search index for this community",
+    },
+    SINGLE_COMMUNITY_CANNOT_CREATE_GUILDS: {
+        code: "singleCommunityCannotCreateGuilds",
+        explanation:
+            "This Fluxer instance runs as a single community and does not allow creating additional communities",
+    },
+    SINGLE_COMMUNITY_CANNOT_DELETE: {
+        code: "singleCommunityCannotDelete",
+        explanation: "This Fluxer instance runs as a single community that cannot be deleted",
+    },
+    TEMPORARY_INVITE_REQUIRES_PRESENCE: {
+        code: "temporaryInviteRequiresPresence",
+        explanation: "Fluxer requires temporary-membership prerequisites for this invite",
+    },
+    UPDATE_FAILED: {
+        code: "updateFailed",
+        explanation: "Fluxer could not apply the requested update",
+    },
+    USER_BANNED_FROM_GUILD: {
+        code: "userBannedFromGuild",
+        explanation: "The user is banned from this community",
+    },
+    USER_IP_BANNED_FROM_GUILD: {
+        code: "userIpBannedFromGuild",
+        explanation: "The user's address is banned from this community",
+    },
+    VOICE_CHANNEL_FULL: {
+        code: "voiceChannelFull",
+        explanation: "The voice channel has reached its user limit",
+    },
+    WEBHOOK_FORUM_TARGET_CONFLICT: {
+        code: "webhookForumTargetConflict",
+        explanation: "Fluxer does not allow specifying both a thread ID and a new forum post name",
+    },
+    WEBHOOK_SERVICE_FORUM_UNSUPPORTED: {
+        code: "webhookServiceForumUnsupported",
+        explanation: "Fluxer does not allow this webhook service format in a forum or media channel",
+    },
 } as const satisfies Readonly<Record<ApiProviderCode, { readonly code: ApiErrorCode; readonly explanation: string }>>
 
 /**
@@ -353,34 +488,82 @@ export const apiErrorMappings = {
  * @category Errors
  */
 export const validationErrorMappings = {
+    ATTACHMENT_ID_NOT_FOUND_IN_MESSAGE: "The referenced attachment ID does not exist on this message",
     ATTACHMENTS_NOT_ALLOWED_FOR_MESSAGE: "Attachments are not allowed for this message",
+    CANNOT_ADD_YOURSELF_TO_GROUP_DM:
+        "The calling account cannot be added as an explicit group direct message recipient",
     CANNOT_DELETE_MORE_THAN_100_MESSAGES: "Fluxer allows at most 100 messages in one deletion request",
-    CANNOT_SEND_EMPTY_MESSAGE: "Fluxer requires message content, an embed, an attachment, or a sticker",
+    CANNOT_DM_YOURSELF: "A direct message cannot be opened with the calling account itself",
+    CANNOT_EDIT_ATTACHMENT_METADATA: "Attachment metadata cannot be edited in this request",
+    CANNOT_LEAVE_GUILD_AS_OWNER: "The community owner cannot leave the community without transferring ownership",
+    CANNOT_POSITION_CHANNEL_RELATIVE_TO_ITSELF: "A channel cannot be positioned relative to itself",
+    CANNOT_REFERENCE_ATTACHMENTS_WITHOUT_ATTACHMENTS:
+        "Attachments cannot be referenced when no attachments are present",
+    CANNOT_REORDER_EVERYONE_ROLE: "The community's default role cannot be reordered",
+    CANNOT_REPLY_TO_SYSTEM_MESSAGE: "A message cannot reply to a system message",
+    CANNOT_SET_HOIST_FOR_EVERYONE_ROLE: "The community's default role cannot be hoisted",
+    CANNOT_SET_ICON_ON_EVERYONE_ROLE: "The community's default role cannot have an icon",
     CANNOT_SPECIFY_BOTH_BEFORE_AND_AFTER: "Fluxer does not allow both before and after pagination bounds",
+    CATEGORIES_CANNOT_HAVE_PARENTS: "A category channel cannot have a parent category",
+    CATEGORIES_CANNOT_HAVE_PARENT_CHANNEL: "A category channel cannot have a parent channel",
+    CHANNEL_MUST_BE_DM_OR_GROUP_DM: "The target channel must be a direct message or group direct message",
+    CHANNEL_MUST_BE_VOICE: "The target channel must be a voice channel",
+    COLOR_VALUE_TOO_HIGH: "The color value exceeds Fluxer's maximum",
+    COLOR_VALUE_TOO_LOW: "The color value is below Fluxer's minimum",
     CONTENT_EXCEEDS_MAX_LENGTH: "Submitted text exceeds Fluxer's limit",
+    CUSTOM_EMOJI_NOT_FOUND: "The referenced custom emoji was not found",
+    CUSTOM_STICKER_NOT_FOUND: "The referenced custom sticker was not found",
+    DISCRIMINATOR_INVALID_FORMAT: "The discriminator has an invalid format",
+    DISCRIMINATOR_OUT_OF_RANGE: "The discriminator is outside the allowed range",
     DUPLICATE_ATTACHMENT_IDS_NOT_ALLOWED: "Attachment identifiers must be unique",
     DUPLICATE_FILE_INDEX: "Attachment file indexes must be unique",
+    DUPLICATE_RECIPIENTS_NOT_ALLOWED: "Recipient identifiers must be unique",
+    EMBED_INDEX_OUT_OF_BOUNDS: "The selected embed index is out of bounds",
     EMBEDS_EXCEED_MAX_CHARACTERS: "Submitted embeds exceed Fluxer's combined text limit",
     FILE_INDEX_EXCEEDS_MAXIMUM: "An attachment file index exceeds Fluxer's limit",
     INVALID_AUDIT_LOG_REASON: "The audit-log reason is invalid",
+    INVALID_BASE64_FORMAT: "The submitted base64 data has an invalid format",
+    INVALID_CHANNEL_ID: "The submitted channel identifier is invalid",
     INVALID_FORMAT: "A submitted value has an invalid format",
+    INVALID_IMAGE_FORMAT: "The submitted image has an unsupported or invalid format",
+    INVALID_INTEGER_FORMAT: "A submitted value must be a valid integer",
+    INVALID_ISO_TIMESTAMP: "A submitted value must be a valid ISO 8601 timestamp",
     INVALID_MESSAGE_DATA: "The submitted message data is invalid",
+    INVALID_PARENT_CHANNEL: "The specified parent channel is invalid",
+    INVALID_ROLE_ID: "The submitted role identifier is invalid",
+    INVALID_RTC_REGION: "The specified voice region is invalid",
     INVALID_SNOWFLAKE: "A submitted identifier is invalid",
     INVALID_SNOWFLAKE_FORMAT: "A submitted identifier has an invalid format",
+    INVALID_TIMEOUT_VALUE: "The requested timeout is invalid",
     INVALID_URL_FORMAT:
         "A submitted URL is not accepted, such as one that is not http or https, contains a user name or password, or has no top-level domain",
     MESSAGE_IDS_CANNOT_BE_EMPTY: "At least one message identifier is required",
+    MESSAGES_WITH_SNAPSHOTS_CANNOT_BE_EDITED: "Forwarded messages carrying snapshots cannot be edited",
+    NOT_A_VALID_UNICODE_EMOJI: "The submitted value is not a valid Unicode emoji",
+    PARENT_CHANNEL_NOT_IN_GUILD: "The parent channel does not belong to this community",
+    PARENT_MUST_BE_CATEGORY: "The parent channel must be a category channel",
+    PARSE_AND_USERS_OR_ROLES_CANNOT_BE_USED_TOGETHER:
+        "Allowed mentions cannot combine parse values with explicit user or role lists for the same kind",
+    PRECEDING_CHANNEL_MUST_SHARE_PARENT: "The preceding sibling channel must share the same parent category",
+    PRECEDING_CHANNEL_NOT_IN_GUILD: "The preceding sibling channel does not belong to this community",
+    RECIPIENT_IDS_CANNOT_BE_EMPTY: "At least one recipient identifier is required",
+    REFERENCED_ATTACHMENT_NOT_FOUND: "A referenced attachment was not found in the request",
+    ROLE_ICON_AND_EMOJI_EXCLUSIVE: "A role cannot set both an image icon and a Unicode emoji icon",
+    SNOWFLAKE_OUT_OF_RANGE: "A submitted identifier is outside the allowed snowflake range",
+    STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER: "A stage channel cannot use peer-to-peer voice",
     STRING_LENGTH_INVALID: "A submitted string has an invalid length",
+    SYSTEM_CHANNEL_MUST_BE_IN_GUILD: "The system channel must belong to this community",
+    SYSTEM_CHANNEL_MUST_BE_TEXT: "The system channel must be a text channel",
+    TIMEOUT_CANNOT_EXCEED_365_DAYS: "The requested timeout exceeds Fluxer's limit",
+    TOO_LARGE: "Submitted data exceeds Fluxer's limit",
     TOO_MANY_EMBEDS: "Too many embeds were submitted",
     TOO_MANY_FILES: "Too many files were submitted",
-    TOO_LARGE: "Submitted data exceeds Fluxer's limit",
-    ATTACHMENT_FIELDS_REQUIRED: "Required attachment fields are missing",
-    INVALID_TIMEOUT_VALUE: "The requested timeout is invalid",
-    TIMEOUT_CANNOT_EXCEED_365_DAYS: "The requested timeout exceeds Fluxer's limit",
-    RECIPIENT_IDS_CANNOT_BE_EMPTY: "At least one recipient identifier is required",
-    DUPLICATE_RECIPIENTS_NOT_ALLOWED: "Recipient identifiers must be unique",
-    STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER: "A stage channel cannot use peer-to-peer voice",
     UPLOADED_PARTS_MISSING: "One or more multipart attachment upload parts are missing",
+    USER_IS_NOT_BANNED: "The specified user is not banned from this community",
+    USER_NOT_IN_CHANNEL: "The specified user is not in this channel",
+    USERNAME_INVALID_CHARACTERS: "The username contains invalid characters",
+    USERNAME_LENGTH_INVALID: "The username has an invalid length",
+    VALUE_MUST_BE_INTEGER_IN_RANGE: "A submitted integer is outside the allowed range",
     VANITY_URL_CODE_ALREADY_TAKEN: "The vanity URL code is already taken",
     VANITY_URL_CODE_LENGTH_INVALID: "The vanity URL code has an invalid length",
     VANITY_URL_INVALID_CHARACTERS: "The vanity URL code has invalid characters",
@@ -393,6 +576,7 @@ export const validationErrorMappings = {
     VOICE_MESSAGES_CANNOT_HAVE_STICKERS: "A voice note cannot have stickers",
     VOICE_MESSAGES_DURATION_EXCEEDS_LIMIT: "The voice note is longer than this instance allows",
     VOICE_MESSAGES_REQUIRE_SINGLE_ATTACHMENT: "A voice note needs exactly one attachment",
+    WEBHOOK_NAME_LENGTH_INVALID: "The webhook name has an invalid length",
 } as const satisfies Readonly<Record<ApiValidationCode, string>>
 
 /**
@@ -456,7 +640,6 @@ export type ApiErrorCode =
     | "botAlreadyInGuild"
     | "botIsPrivate"
     | "notBotApplication"
-    | "applicationNotOwned"
     | "resourceLocked"
     | "accessDenied"
     | "badRequest"
@@ -495,6 +678,38 @@ export type ApiErrorCode =
     | "discoveryAlreadyApplied"
     | "discoveryApplicationNotFound"
     | "discoveryApplicationAlreadyReviewed"
+    | "botsCannotCreateGuilds"
+    | "botsCannotSendFriendRequests"
+    | "callAlreadyExists"
+    | "cannotTransferOwnershipToBot"
+    | "deletionFailed"
+    | "discoveryNotDiscoverable"
+    | "generalError"
+    | "groupDmMatureContentIneligible"
+    | "groupDmRecipientsNotAddable"
+    | "guildTemplateInvalid"
+    | "invalidChannelTypeForCall"
+    | "invalidPermissionsInteger"
+    | "invalidPermissionsNegative"
+    | "invalidRequest"
+    | "invalidThreadNotificationSettings"
+    | "invalidTimestamp"
+    | "mediaMetadataError"
+    | "methodNotAllowed"
+    | "newConversationsLimited"
+    | "noActiveCall"
+    | "processingFailed"
+    | "responseValidationError"
+    | "searchIndexNotReady"
+    | "singleCommunityCannotCreateGuilds"
+    | "singleCommunityCannotDelete"
+    | "temporaryInviteRequiresPresence"
+    | "updateFailed"
+    | "userBannedFromGuild"
+    | "userIpBannedFromGuild"
+    | "voiceChannelFull"
+    | "webhookForumTargetConflict"
+    | "webhookServiceForumUnsupported"
     | "resourceLimit"
 
 /**
@@ -567,7 +782,6 @@ export type ApiProviderCode =
     | "BOT_ALREADY_IN_GUILD"
     | "BOT_IS_PRIVATE"
     | "NOT_A_BOT_APPLICATION"
-    | "APPLICATION_NOT_OWNED"
     | "RESOURCE_LOCKED"
     | "ACCESS_DENIED"
     | "BAD_REQUEST"
@@ -624,6 +838,45 @@ export type ApiProviderCode =
     | "MAX_THREAD_MEMBERS"
     | "MAX_WEBHOOKS_PER_CHANNEL"
     | "MAX_WEBHOOKS_PER_GUILD"
+    | "MAX_BADGES"
+    | "MAX_GROUP_DMS"
+    | "MAX_GROUP_DM_RECIPIENTS"
+    | "MAX_GUILDS"
+    | "UNKNOWN_BADGE"
+    | "UNKNOWN_GIFT_CODE"
+    | "UNKNOWN_VOICE_REGION"
+    | "BOTS_CANNOT_CREATE_GUILDS"
+    | "BOTS_CANNOT_SEND_FRIEND_REQUESTS"
+    | "CALL_ALREADY_EXISTS"
+    | "CANNOT_TRANSFER_OWNERSHIP_TO_BOT"
+    | "DELETION_FAILED"
+    | "DISCOVERY_NOT_DISCOVERABLE"
+    | "GENERAL_ERROR"
+    | "GROUP_DM_MATURE_CONTENT_INELIGIBLE"
+    | "GROUP_DM_RECIPIENTS_NOT_ADDABLE"
+    | "GUILD_TEMPLATE_INVALID"
+    | "INVALID_CHANNEL_TYPE_FOR_CALL"
+    | "INVALID_PERMISSIONS_INTEGER"
+    | "INVALID_PERMISSIONS_NEGATIVE"
+    | "INVALID_REQUEST"
+    | "INVALID_THREAD_NOTIFICATION_SETTINGS"
+    | "INVALID_TIMESTAMP"
+    | "MEDIA_METADATA_ERROR"
+    | "METHOD_NOT_ALLOWED"
+    | "NEW_CONVERSATIONS_LIMITED"
+    | "NO_ACTIVE_CALL"
+    | "PROCESSING_FAILED"
+    | "RESPONSE_VALIDATION_ERROR"
+    | "SEARCH_INDEX_NOT_READY"
+    | "SINGLE_COMMUNITY_CANNOT_CREATE_GUILDS"
+    | "SINGLE_COMMUNITY_CANNOT_DELETE"
+    | "TEMPORARY_INVITE_REQUIRES_PRESENCE"
+    | "UPDATE_FAILED"
+    | "USER_BANNED_FROM_GUILD"
+    | "USER_IP_BANNED_FROM_GUILD"
+    | "VOICE_CHANNEL_FULL"
+    | "WEBHOOK_FORUM_TARGET_CONFLICT"
+    | "WEBHOOK_SERVICE_FORUM_UNSUPPORTED"
 
 /**
  * Exact Fluxer validation code that the SDK recognizes, read from ApiValidationErrorDetail.providerCode.
@@ -632,33 +885,78 @@ export type ApiProviderCode =
  * @category Errors
  */
 export type ApiValidationCode =
+    | "ATTACHMENT_ID_NOT_FOUND_IN_MESSAGE"
     | "ATTACHMENTS_NOT_ALLOWED_FOR_MESSAGE"
+    | "CANNOT_ADD_YOURSELF_TO_GROUP_DM"
     | "CANNOT_DELETE_MORE_THAN_100_MESSAGES"
-    | "CANNOT_SEND_EMPTY_MESSAGE"
+    | "CANNOT_DM_YOURSELF"
+    | "CANNOT_EDIT_ATTACHMENT_METADATA"
+    | "CANNOT_LEAVE_GUILD_AS_OWNER"
+    | "CANNOT_POSITION_CHANNEL_RELATIVE_TO_ITSELF"
+    | "CANNOT_REFERENCE_ATTACHMENTS_WITHOUT_ATTACHMENTS"
+    | "CANNOT_REORDER_EVERYONE_ROLE"
+    | "CANNOT_REPLY_TO_SYSTEM_MESSAGE"
+    | "CANNOT_SET_HOIST_FOR_EVERYONE_ROLE"
+    | "CANNOT_SET_ICON_ON_EVERYONE_ROLE"
     | "CANNOT_SPECIFY_BOTH_BEFORE_AND_AFTER"
+    | "CATEGORIES_CANNOT_HAVE_PARENTS"
+    | "CATEGORIES_CANNOT_HAVE_PARENT_CHANNEL"
+    | "CHANNEL_MUST_BE_DM_OR_GROUP_DM"
+    | "CHANNEL_MUST_BE_VOICE"
+    | "COLOR_VALUE_TOO_HIGH"
+    | "COLOR_VALUE_TOO_LOW"
     | "CONTENT_EXCEEDS_MAX_LENGTH"
+    | "CUSTOM_EMOJI_NOT_FOUND"
+    | "CUSTOM_STICKER_NOT_FOUND"
+    | "DISCRIMINATOR_INVALID_FORMAT"
+    | "DISCRIMINATOR_OUT_OF_RANGE"
     | "DUPLICATE_ATTACHMENT_IDS_NOT_ALLOWED"
     | "DUPLICATE_FILE_INDEX"
+    | "DUPLICATE_RECIPIENTS_NOT_ALLOWED"
+    | "EMBED_INDEX_OUT_OF_BOUNDS"
     | "EMBEDS_EXCEED_MAX_CHARACTERS"
     | "FILE_INDEX_EXCEEDS_MAXIMUM"
     | "INVALID_AUDIT_LOG_REASON"
+    | "INVALID_BASE64_FORMAT"
+    | "INVALID_CHANNEL_ID"
     | "INVALID_FORMAT"
+    | "INVALID_IMAGE_FORMAT"
+    | "INVALID_INTEGER_FORMAT"
+    | "INVALID_ISO_TIMESTAMP"
     | "INVALID_MESSAGE_DATA"
+    | "INVALID_PARENT_CHANNEL"
+    | "INVALID_ROLE_ID"
+    | "INVALID_RTC_REGION"
     | "INVALID_SNOWFLAKE"
     | "INVALID_SNOWFLAKE_FORMAT"
+    | "INVALID_TIMEOUT_VALUE"
     | "INVALID_URL_FORMAT"
     | "MESSAGE_IDS_CANNOT_BE_EMPTY"
+    | "MESSAGES_WITH_SNAPSHOTS_CANNOT_BE_EDITED"
+    | "NOT_A_VALID_UNICODE_EMOJI"
+    | "PARENT_CHANNEL_NOT_IN_GUILD"
+    | "PARENT_MUST_BE_CATEGORY"
+    | "PARSE_AND_USERS_OR_ROLES_CANNOT_BE_USED_TOGETHER"
+    | "PRECEDING_CHANNEL_MUST_SHARE_PARENT"
+    | "PRECEDING_CHANNEL_NOT_IN_GUILD"
+    | "RECIPIENT_IDS_CANNOT_BE_EMPTY"
+    | "REFERENCED_ATTACHMENT_NOT_FOUND"
+    | "ROLE_ICON_AND_EMOJI_EXCLUSIVE"
+    | "SNOWFLAKE_OUT_OF_RANGE"
+    | "STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER"
     | "STRING_LENGTH_INVALID"
+    | "SYSTEM_CHANNEL_MUST_BE_IN_GUILD"
+    | "SYSTEM_CHANNEL_MUST_BE_TEXT"
+    | "TIMEOUT_CANNOT_EXCEED_365_DAYS"
+    | "TOO_LARGE"
     | "TOO_MANY_EMBEDS"
     | "TOO_MANY_FILES"
-    | "TOO_LARGE"
-    | "ATTACHMENT_FIELDS_REQUIRED"
-    | "INVALID_TIMEOUT_VALUE"
-    | "TIMEOUT_CANNOT_EXCEED_365_DAYS"
-    | "RECIPIENT_IDS_CANNOT_BE_EMPTY"
-    | "DUPLICATE_RECIPIENTS_NOT_ALLOWED"
-    | "STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER"
     | "UPLOADED_PARTS_MISSING"
+    | "USER_IS_NOT_BANNED"
+    | "USER_NOT_IN_CHANNEL"
+    | "USERNAME_INVALID_CHARACTERS"
+    | "USERNAME_LENGTH_INVALID"
+    | "VALUE_MUST_BE_INTEGER_IN_RANGE"
     | "VANITY_URL_CODE_ALREADY_TAKEN"
     | "VANITY_URL_CODE_LENGTH_INVALID"
     | "VANITY_URL_INVALID_CHARACTERS"
@@ -671,6 +969,7 @@ export type ApiValidationCode =
     | "VOICE_MESSAGES_CANNOT_HAVE_STICKERS"
     | "VOICE_MESSAGES_DURATION_EXCEEDS_LIMIT"
     | "VOICE_MESSAGES_REQUIRE_SINGLE_ATTACHMENT"
+    | "WEBHOOK_NAME_LENGTH_INVALID"
 
 /** A validation error reported by Fluxer, with a fixed SDK explanation.
  * This is a server rejection, not a problem found by local input checks.
@@ -914,7 +1213,6 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
         "The community's verification level blocks this request. Check the calling account's verification status before trying again",
     botIsPrivate:
         "Only the application owner can add a private bot, or enable public installation in the application's Fluxer settings",
-    applicationNotOwned: "Use credentials for the account that owns this application",
     captchaRequired:
         "Fluxer requires interactive CAPTCHA verification, which a bot cannot complete automatically, so retrying does not help",
     invalidCaptcha:
@@ -928,6 +1226,39 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
     accessDenied: "Check the bot's permissions, role position and access to this resource",
     forbidden: "Check the bot's permissions, role position and account eligibility for this resource",
     rateLimited: "The request was rate-limited. Wait before retrying",
+    botsCannotCreateGuilds: "Bots cannot create communities on Fluxer, so retrying does not help",
+    botsCannotSendFriendRequests: "Bots cannot send friend requests on Fluxer, so retrying does not help",
+    callAlreadyExists: "Use the existing active call instead of starting a new one",
+    cannotTransferOwnershipToBot: "Transfer community ownership to a user account rather than a bot account",
+    deletionFailed: "Verify the target resource state and retry later if the failure was transient",
+    discoveryNotDiscoverable: "Apply for discovery and wait for approval before updating a public discovery listing",
+    generalError: "Check the request parameters and resource state before retrying",
+    groupDmMatureContentIneligible:
+        "Remove nsfw or check whether this group direct message qualifies for age-restricted content",
+    groupDmRecipientsNotAddable: "Check that each recipient ID belongs to an eligible account that can join the group",
+    guildTemplateInvalid: "Check the community template data before trying again",
+    invalidChannelTypeForCall: "Use a voice or private conversation channel that supports calls",
+    invalidPermissionsInteger: "Supply a valid integer permission bitfield",
+    invalidPermissionsNegative: "Supply a nonnegative permission bitfield",
+    invalidRequest: "Check the request parameters and payload before retrying",
+    invalidThreadNotificationSettings: "Supply valid thread notification flags",
+    invalidTimestamp: "Supply a valid ISO 8601 timestamp with timezone",
+    mediaMetadataError: "Verify the submitted file format and media metadata before uploading again",
+    methodNotAllowed: "Check the HTTP method used for this route",
+    newConversationsLimited: "Wait before opening additional direct message conversations",
+    noActiveCall: "Start a call before performing call-specific actions",
+    processingFailed: "Fluxer failed while processing the request. Retry later if appropriate",
+    responseValidationError: "Fluxer failed to validate its own response. Retry later",
+    searchIndexNotReady: "Wait briefly while Fluxer builds the community search index, then search again",
+    singleCommunityCannotCreateGuilds: "Retrying does not help because this instance runs as a single community",
+    singleCommunityCannotDelete: "Retrying does not help because this instance's single community cannot be deleted",
+    temporaryInviteRequiresPresence: "Adjust the invite settings to match Fluxer's temporary invite rules",
+    updateFailed: "Fetch the resource's current state and retry if the update is still needed",
+    userBannedFromGuild: "Unban the user before attempting this action",
+    userIpBannedFromGuild: "Lift the community IP ban before attempting this action",
+    voiceChannelFull: "Wait for a participant to leave or raise the voice channel user limit",
+    webhookForumTargetConflict: "Supply either threadId for an existing post or threadName for a new post, not both",
+    webhookServiceForumUnsupported: "Use the standard Fluxer webhook format for forum and media channels",
 }
 
 /** Suggested fixes for the standard OAuth error codes that the SDK keeps in oauthError */
@@ -1056,7 +1387,7 @@ function retryAfterHint(
     if (retryAfterMs === null || retryAfterMs <= 0) return undefined
     const formatter = apiError === null ? undefined : retryAfterFormatters[apiError.code]
     if (formatter !== undefined) return formatter(retryAfterMs)
-    return apiError === null && status === 423
+    return (apiError === null || apiError.code === "generalError") && status === 423
         ? `Fluxer is applying another change to this resource, such as a role or channel reorder. Wait at least ${retryAfterMs} ms, then send the change again`
         : undefined
 }
@@ -1080,14 +1411,15 @@ export function apiErrorHint(
     if (credential !== "bot" && (apiError === null ? status === 401 : apiError.code === "unauthorized"))
         return credentialHints[credential]
     if (credential === "webhook" && rejectedWebhookToken(apiError)) return credentialHints.webhook
-    // With a webhook token, Fluxer refuses only a message the webhook did not send this way
-    // (webhook/WebhookService.ts:572, channel/services/message/MessageSendService.ts:1161 and MessageDeleteService.ts:160 at 5f3fc0b1)
+    // Older Fluxer instances return 403 MISSING_PERMISSIONS when a webhook targets a message it did not send,
+    // while Fluxer at 303b2e973f returns 404 UNKNOWN_MESSAGE instead
     if (credential === "webhook" && apiError?.code === "missingPermissions") return webhookMessageHint
     if (apiError?.code === "missingPermissions" && action !== "other") return missingPermissionHints[action]
     if (apiError?.code === "invalidFormBody" && (apiError.validationErrors?.length ?? 0) === 0)
         return "Check the request fields against Fluxer's constraints, because Fluxer rejected the form body without naming individual fields"
     const waited = retryAfterHint(apiError, status, retryAfterMs)
     if (waited !== undefined) return waited
+    if (apiError?.code === "generalError" && status === 423) return statusHints[423]
     const categoryHint = apiError === null ? undefined : apiErrorHints[apiError.code]
     return categoryHint ?? (status === null ? undefined : statusHints[status])
 }

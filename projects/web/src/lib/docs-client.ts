@@ -40,12 +40,14 @@ function applyManager(pm: PackageManager) {
     if (pm === "npm") delete root.dataset.pm
     else root.dataset.pm = pm
     for (const button of document.querySelectorAll<HTMLElement>("[data-set-pm]")) button.setAttribute("aria-pressed", String(button.dataset.setPm === pm))
+    for (const variant of document.querySelectorAll<HTMLElement>("[data-pm-variant]")) variant.inert = variant.dataset.pmVariant !== pm
 }
 
 function applyLanguage(lang: Language) {
     if (lang === "js") delete root.dataset.lang
     else root.dataset.lang = lang
     for (const button of document.querySelectorAll<HTMLElement>("[data-set-lang]")) button.setAttribute("aria-pressed", String(button.dataset.setLang === lang))
+    for (const variant of document.querySelectorAll<HTMLElement>("[data-lang-variant]")) variant.inert = variant.dataset.langVariant !== lang
     for (const name of document.querySelectorAll<HTMLElement>("[data-example-filename]")) name.textContent = (name.textContent ?? "").replace(/\.(js|ts)$/, `.${lang}`)
 }
 
@@ -93,18 +95,24 @@ function setCodeOpen(frame: Element, open: boolean) {
 const slidingFrames = new WeakSet<Element>()
 function slideCode(frame: Element, button: HTMLElement, open: boolean) {
     if (slidingFrames.has(frame)) return
-    const rest = [...frame.querySelectorAll<HTMLElement>(".code-rest")].find((element) => element.closest("pre")?.checkVisibility())
+    const rests = [...frame.querySelectorAll<HTMLElement>(".code-rest")]
+    const rest = rests.find((element) => element.closest("pre")?.checkVisibility({ visibilityProperty: true }))
     if (still() || !rest) {
         if (open) setCodeOpen(frame, true)
         else keepInPlace(button, () => setCodeOpen(frame, false))
         return
     }
     if (open) setCodeOpen(frame, true)
-    const height = rest.offsetHeight
-    const motion = rest.animate(
-        { height: open ? ["0px", `${height}px`] : [`${height}px`, "0px"], overflow: ["clip", "clip"] },
-        { duration: Math.min(900, 320 + height / 4), easing: "cubic-bezier(0.35, 0, 0.65, 1)", fill: "both" },
-    )
+    const maxHeight = Math.max(...rests.map((element) => element.offsetHeight))
+    const duration = Math.min(540, 240 + maxHeight / 6)
+    const animations = rests.map((element) => {
+        const ownHeight = element.offsetHeight
+        return element.animate(
+            { height: open ? ["0px", `${ownHeight}px`] : [`${ownHeight}px`, "0px"], overflow: ["clip", "clip"] },
+            { duration, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "both" },
+        )
+    })
+    const motion = animations[rests.indexOf(rest)]!
     slidingFrames.add(frame)
     if (!open) {
         button.setAttribute("aria-expanded", "false")
@@ -118,16 +126,18 @@ function slideCode(frame: Element, button: HTMLElement, open: boolean) {
         }
         requestAnimationFrame(follow)
     }
-    void motion.finished
+    void Promise.all(animations.map((animation) => animation.finished))
         .catch(() => {})
         .then(() => {
             slidingFrames.delete(frame)
-            if (open) motion.cancel()
-            else
+            if (open) {
+                for (const animation of animations) animation.cancel()
+            } else {
                 keepInPlace(button, () => {
                     setCodeOpen(frame, false)
-                    motion.cancel()
+                    for (const animation of animations) animation.cancel()
                 })
+            }
         })
 }
 
@@ -156,11 +166,12 @@ if (versionMenu) {
 
 // Changing version keeps the page when that version has it, and otherwise opens that version's overview
 document.addEventListener("click", (event) => {
-    const link = (event.target as Element).closest<HTMLAnchorElement>("[data-docs-version]")
-    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+    const control = (event.target as Element).closest<HTMLElement>("[data-docs-version]")
+    if (!control || event.button !== 0) return
+    if (control instanceof HTMLAnchorElement && (event.metaKey || event.ctrlKey || event.shiftKey)) return
     event.preventDefault()
     const here = import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"
-    const base = link.dataset.docsVersion ?? "/docs/"
+    const base = control.dataset.docsVersion ?? "/docs/"
     const page = location.pathname.startsWith(here) ? location.pathname.slice(here.length) : ""
     const target = base + page
     void (async () => {
@@ -243,7 +254,7 @@ document.addEventListener("click", (event) => {
     const copy = target.closest<HTMLElement>("[data-copy]")
     if (copy) {
         const owner = copy.closest("[data-copy-root]")
-        const source = [...(owner?.querySelectorAll<HTMLElement>("[data-copy-text]") ?? [])].find((element) => element.checkVisibility())
+        const source = [...(owner?.querySelectorAll<HTMLElement>("[data-copy-text]") ?? [])].find((element) => element.checkVisibility({ visibilityProperty: true }))
         void (async () => {
             try {
                 await navigator.clipboard.writeText(((source?.querySelector("pre") ?? source)?.textContent ?? "").trimEnd())
@@ -280,7 +291,7 @@ function choosePart(tab: HTMLButtonElement) {
     if (!courseScroll) return
     const here = part.querySelector<HTMLElement>("a[aria-current='page']")
     courseScroll.scrollTop = 0
-    if (here?.checkVisibility()) courseScroll.scrollTop = here.offsetTop + part.offsetTop - (courseScroll.clientHeight - here.offsetHeight) / 2
+    if (here?.checkVisibility({ visibilityProperty: true })) courseScroll.scrollTop = here.offsetTop + part.offsetTop - (courseScroll.clientHeight - here.offsetHeight) / 2
 }
 for (const tab of tabs) {
     tab.addEventListener("click", () => choosePart(tab))

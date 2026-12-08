@@ -20,8 +20,8 @@ const accent = "violet"
     <Scene id="history" step={1} side="left" {accent} guide={guide("history-and-cache", "scan-for-one-message")} guideLabel="History in the Docs">
         <Fragment slot="title">History Without the Gateway</Fragment>
         <Fragment slot="text">
-            <p>Reading earlier messages is a request to Fluxer, so it works without the gateway connection. The <code class="inline-code">iterateHistory</code> helper reads newest first and asks for the next page only when the loop needs it, within the configured <code class="inline-code">maxItems</code> bound</p>
-            <p>When the text is known, <code class="inline-code">search</code> asks Fluxer's search index for a page of results. While Fluxer is still preparing that index, <code class="inline-code">search</code> returns a page with <code class="inline-code">indexing</code> set to true, and this helper returns <code class="inline-code">undefined</code> for it instead of an empty answer that looks final</p>
+            <p>Backfill jobs, moderation exports and scheduled audits should not have to hold a live gateway WebSocket open just to read old messages. Because history calls use REST directly, <code class="inline-code">iterateHistory</code> works standalone, fetches newest first and requests the next page only when iteration advances inside <code class="inline-code">maxItems</code></p>
+            <p>When querying Fluxer's search index directly, <code class="inline-code">search</code> surfaces <code class="inline-code">indexing: true</code> while Fluxer is still building results so callers can wait or return <code class="inline-code">undefined</code> instead of treating a warming index as zero matches</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Scan recent messages for one that matches" code={iterateHistory} />
         <CodePanel file="TypeScript" label="Search the message index" code={searchIndex} />
@@ -30,8 +30,8 @@ const accent = "violet"
     <Scene id="cache" icon="cache-disc" iconAlt="A stack of cached discs" step={2} side="right" {accent} guide={guide("configuration", "cache")} guideLabel="Cache Settings in the Docs">
         <Fragment slot="title">Bounded, Opt-In Caches</Fragment>
         <Fragment slot="text">
-            <p>A cache is a local copy of Fluxer data, and the client keeps none unless asked. Each enabled category is bounded, by default to 1,000 entries and 4 MiB (8 MiB for messages), and a <code class="inline-code">maxAgeMs</code> function decides per entry. The value <code class="inline-code">null</code> keeps it and <code class="inline-code">0</code> skips it</p>
-            <p>Community data stays when a session resumes, except cached threads, which are cleared. A new session clears community data. Messages that a lost connection could have changed are cleared either way</p>
+            <p>Unbounded default caches are the top source of slow memory leaks and stale-permission bugs in long-lived bots. Fluxerly stores nothing locally unless opted in, capping each enabled bucket by default at 1,000 entries and 4 MiB (8 MiB for messages) with a per-entry <code class="inline-code">maxAgeMs</code> policy where <code class="inline-code">null</code> keeps an entry and <code class="inline-code">0</code> skips it</p>
+            <p>Invalidation tracks gateway lifecycle automatically: Resumed sessions retain community records while clearing cached threads, new sessions flush community state, and cached messages always clear across disconnects where edits or deletes could have been missed</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A client with bounded caches" code={cacheSettings} />
     </Scene>
@@ -39,8 +39,8 @@ const accent = "violet"
     <Scene id="get-fetch" step={3} side="left" {accent} guide={guide("history-and-cache", "use-the-cache-then-fetch-if-needed")} guideLabel="Use the Cache, Then Fetch">
         <Fragment slot="title">Local Get, Remote Fetch</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">messages.get</code> method returns the copy the client already holds, without a request, or <code class="inline-code">undefined</code>. Calling <code class="inline-code">fetch</code> asks Fluxer for the current state. The two stay separate calls, so the code always shows which one it uses</p>
-            <p>A cached copy is a snapshot of what the client last saw, and Fluxer still decides what a request may do. After a clear, a read already in flight cannot put the removed entry back</p>
+            <p>Combining local cache hits and remote HTTP calls behind one method hides network latency, rate-limit risk and stale reads inside ordinary lookups. Fluxerly keeps <code class="inline-code">messages.get</code> synchronous and zero-cost (returning the cached copy or <code class="inline-code">undefined</code>) while <code class="inline-code">fetch</code> explicitly asks Fluxer for fresh state and returns a Result</p>
+            <p>Every cached entry is an advisory snapshot rather than an authority. Fluxer still enforces permissions on each request, and cache clear epochs stop slow in-flight fetches from writing removed entries back into memory</p>
         </Fragment>
         <Fragment slot="point">Fluxer still checks every request, whatever the cache holds</Fragment>
         <CodePanel file="TypeScript" label="Read the cached copy, or fetch it" code={cachedOrFetch} />
@@ -49,8 +49,8 @@ const accent = "violet"
     <Scene id="collect" step={4} side="right" {accent} guide={guide("events-and-collectors", "ask-a-question-without-missing-a-fast-reply")} guideLabel="Events and Collectors">
         <Fragment slot="title">Ask, Then Collect the Answer</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">waitFor</code> helper returns the next matching event, or a failed Result if none arrives within <code class="inline-code">timeoutMs</code>, 30 seconds by default. A collector gathers matching messages or reactions for a limited time, and created before the question is sent, it cannot miss a fast reply. When the time runs out, a collector succeeds with what it gathered, which may be nothing</p>
-            <p>Using <code class="inline-code">await using</code> closes the collector when the helper returns or throws, and waits for its cleanup. A lost connection fails the collection instead of returning answers that may be incomplete</p>
+            <p>Interactive chat flows break in two predictable ways: A fast reply arrives before the listener attaches, or an abandoned prompt leaks listeners forever. Creating a collector before sending the prompt closes the race, while <code class="inline-code">waitFor</code> handles single-event waits and fails its Result after <code class="inline-code">timeoutMs</code> (30 seconds by default)</p>
+            <p>Pairing collectors with <code class="inline-code">await using</code> guarantees listener cleanup on return or throw. If the gateway disconnects mid-prompt, the collection fails explicitly instead of returning partial answers as complete</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect one reply" code={askName} />
         <CodePanel file="TypeScript" label="Wait for a confirmation reaction" code={confirmReaction} />
@@ -59,8 +59,8 @@ const accent = "violet"
     <Scene id="rejected" step={5} side="left" {accent} guide={guide("reliability", "limits-and-retry-rules")} guideLabel="Limits and Retry Rules">
         <Fragment slot="title">Invalid Events Are Logged and Skipped</Fragment>
         <Fragment slot="text">
-            <p>When Fluxer sends a known event that fails validation, the SDK logs <code class="inline-code">gateway.dispatchRejected</code> with the event type and the failing field, skips the event and keeps the session running</p>
-            <p>It also clears the cache entries that event could have changed. A bot that would rather stop can set <code class="inline-code">gateway.onMalformedDispatch</code> to <code class="inline-code">"terminate"</code></p>
+            <p>Passing unvalidated wire payloads straight into handlers causes brittle <code class="inline-code">TypeError</code> crashes whenever upstream schemas drift. Fluxerly validates every known gateway dispatch at the edge, logs <code class="inline-code">gateway.dispatchRejected</code> with the event name and failing field, skips the bad dispatch and keeps the shard alive</p>
+            <p>To prevent half-updated state, the SDK also evicts cache entries that the rejected event could have mutated. Deployments that prefer strict fail-fast runs can set <code class="inline-code">gateway.onMalformedDispatch</code> to <code class="inline-code">"terminate"</code></p>
         </Fragment>
         <CodePanel file="TypeScript" label="Count the skipped gateway events" code={skippedEvents} />
     </Scene>

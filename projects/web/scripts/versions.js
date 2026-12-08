@@ -24,6 +24,23 @@ export function retainedVersions(versions) {
     return versions.filter((version) => parseVersion(version).channel === "stable" || targets.has(version))
 }
 
+/**
+ * Plans active channel state for a public docs build. Stable owns /docs/ whenever present.
+ * Nightly is built at /docs/nightly/ only when no Stable exists yet or Nightly is strictly newer than Stable,
+ * otherwise Nightly matches Stable and redirects to /docs/
+ * @param {string[]} versions
+ */
+export function planDocsChannels(versions) {
+    const channels = channelTargets(versions)
+    const newest = channels[0] ?? null
+    const stable = channels.find((target) => target.label === "Stable") ?? null
+    const nightly = channels.find((target) => target.label === "Nightly") ?? null
+    const nightlyAhead = Boolean(stable && nightly && compareVersions(nightly.version, stable.version) > 0)
+    const nightlyMatchesStable = Boolean(stable && nightly && !nightlyAhead)
+    const servedChannels = nightlyMatchesStable ? channels.filter((target) => target.label !== "Nightly") : channels
+    return { channels, servedChannels, newest, stable, nightly, nightlyAhead, nightlyMatchesStable }
+}
+
 export function validateSnapshot(snapshot) {
     if (snapshot?.schemaVersion !== snapshotSchema || !/^[a-f0-9]{40}$/.test(snapshot.sourceCommit)) throw new Error("Invalid docs provenance")
     parseVersion(snapshot.version)
@@ -44,20 +61,31 @@ export function validateSnapshot(snapshot) {
     return snapshot
 }
 
+export const removedVersionNotice = "This release is no longer published on npm. Install a newer release instead"
+
 /**
- * Which of the served versions npm marks as deprecated, with npm's own message, from the package's registry document. A served
- * version npm doesn't list throws, since whether it is deprecated is then unknown and the version menu must not leave it out
- * @param {unknown} packument @param {string[]} versions @returns {Record<string, string>}
+ * Classifies served versions from npm's registry document into npm-deprecated versions (keeping npm's own message) and
+ * older historical snapshots no longer published on npm. Required versions (active channels) missing from npm throw,
+ * since a just-published release or stale response must not go unmarked
+ * @param {unknown} packument @param {string[]} versions @param {{ required?: string[] }} [options] @returns {{ deprecated: Record<string, string>, removed: Record<string, string> }}
  */
-export function npmDeprecations(packument, versions) {
+export function npmVersionStatus(packument, versions, options = {}) {
     const listed = /** @type {{ versions?: Record<string, { deprecated?: unknown }> }} */ (packument)?.versions
-    if (!listed || typeof listed !== "object") throw new Error("npm's registry document lists no versions")
+    if (!listed || typeof listed !== "object" || Object.keys(listed).length === 0) throw new Error("npm's registry document lists no versions")
+    const required = new Set(options.required ?? versions)
     /** @type {Record<string, string>} */
     const deprecated = {}
+    /** @type {Record<string, string>} */
+    const removed = {}
     for (const version of versions) {
         const entry = listed[version]
-        if (!entry || typeof entry !== "object") throw new Error(`npm's registry document doesn't list ${version}, so whether it is deprecated is unknown. A version published a moment ago can take a minute to appear there`)
+        if (!entry || typeof entry !== "object") {
+            if (required.has(version))
+                throw new Error(`npm's registry document doesn't list ${version}, so whether it is deprecated is unknown. A version published a moment ago can take a minute to appear there`)
+            removed[version] = removedVersionNotice
+            continue
+        }
         if (typeof entry.deprecated === "string" && entry.deprecated.trim()) deprecated[version] = entry.deprecated.trim()
     }
-    return deprecated
+    return { deprecated, removed }
 }

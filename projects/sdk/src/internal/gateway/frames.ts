@@ -113,29 +113,107 @@ export function readHello(body: unknown, receivedHello: boolean): number | Frame
     return body.heartbeat_interval
 }
 
-/** A dispatch frame's sequence and type */
-export interface DispatchEnvelope {
+/** Validated fields of a RATE_LIMITED dispatch payload */
+export interface RateLimitedNotice {
     readonly rejected: false
-    readonly sequence: number
-    readonly type: string
+    readonly opcode: number
+    readonly retryAfterMs: number
+    readonly meta: Readonly<Record<string, unknown>>
 }
 
-/** Validate that a dispatch arrived after HELLO with a non-negative sequence and a string type */
+/** Validate a RATE_LIMITED dispatch payload: Non-negative integer opcode, finite non-negative retry_after and object meta */
+export function readRateLimited(body: unknown): RateLimitedNotice | FrameRejection {
+    if (typeof body !== "object" || body === null || Array.isArray(body))
+        return rejection({
+            detail: "received an invalid RATE_LIMITED payload",
+            opcode: Opcode.dispatch,
+            dispatch: "RATE_LIMITED",
+            field: "d",
+        })
+    const payload = body as Readonly<Record<string, unknown>>
+    const opcode = payload.opcode
+    if (typeof opcode !== "number" || !Number.isSafeInteger(opcode) || opcode < 0)
+        return rejection({
+            detail: "received an invalid RATE_LIMITED payload",
+            opcode: Opcode.dispatch,
+            dispatch: "RATE_LIMITED",
+            field: "d.opcode",
+        })
+    const retryAfter = payload.retry_after
+    if (
+        typeof retryAfter !== "number" ||
+        !Number.isFinite(retryAfter) ||
+        retryAfter < 0 ||
+        retryAfter * 1_000 > maximumTimerMs
+    )
+        return rejection({
+            detail: "received an invalid RATE_LIMITED payload",
+            opcode: Opcode.dispatch,
+            dispatch: "RATE_LIMITED",
+            field: "d.retry_after",
+        })
+    const meta = payload.meta
+    if (typeof meta !== "object" || meta === null || Array.isArray(meta))
+        return rejection({
+            detail: "received an invalid RATE_LIMITED payload",
+            opcode: Opcode.dispatch,
+            dispatch: "RATE_LIMITED",
+            field: "d.meta",
+        })
+    return {
+        rejected: false,
+        opcode,
+        retryAfterMs: Math.ceil(retryAfter * 1_000) || 0,
+        meta: meta as Readonly<Record<string, unknown>>,
+    }
+}
+
+/** A dispatch frame's sequence and type, or a sequence-less pre-session RATE_LIMITED notice */
+export type DispatchEnvelope =
+    | {
+          readonly rejected: false
+          readonly sequence: number
+          readonly type: string
+      }
+    | {
+          readonly rejected: false
+          readonly sequence: null
+          readonly type: "RATE_LIMITED"
+          readonly rateLimit: RateLimitedNotice
+      }
+
+/** Validate that a dispatch arrived after HELLO with a non-negative sequence and a string type.
+ * Fluxer sends a sequence-less RATE_LIMITED dispatch (no s) before READY when a bot Identify hits the per-shard
+ * session-start limit (fluxer_gateway/src/fluxer_gateway/gateway/encode.gleam:53-68 and socket.gleam:722-737 at
+ * 303b2e97), so omitted or null s is accepted only for RATE_LIMITED with a valid payload
+ */
 export function readDispatchEnvelope(
     payload: Readonly<Record<string, unknown>>,
     receivedHello: boolean,
 ): DispatchEnvelope | FrameRejection {
+    if (!receivedHello)
+        return rejection({
+            detail: "received a dispatch before HELLO",
+            opcode: Opcode.dispatch,
+            field: "op",
+        })
     const sequence = payload.s
     const type = payload.t
+    const hasType = "t" in payload && typeof type === "string"
     const validSequence =
         "s" in payload && typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0
-    if (!receivedHello || !validSequence || !("t" in payload) || typeof type !== "string")
+    const sequenceLessRateLimited =
+        hasType && type === "RATE_LIMITED" && (!("s" in payload) || sequence === undefined || sequence === null)
+    if (sequenceLessRateLimited) {
+        const rateLimit = readRateLimited(payload.d)
+        if (rateLimit.rejected) return rateLimit
+        return { rejected: false, sequence: null, type, rateLimit }
+    }
+    if (!validSequence || !hasType)
         return rejection({
-            detail: !receivedHello
-                ? "received a dispatch before HELLO"
-                : "received a dispatch without a valid sequence and type",
+            detail: "received a dispatch without a valid sequence and type",
             opcode: Opcode.dispatch,
-            field: !receivedHello ? "op" : !validSequence ? "s" : "t",
+            field: !validSequence ? "s" : "t",
         })
     return { rejected: false, sequence, type }
 }

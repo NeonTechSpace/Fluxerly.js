@@ -40,8 +40,7 @@
     color: var(--ink-muted);
 }
 
-/* Search and area filter: two fields on the night, no card around them. Hidden until the script that runs them is
-   on the page */
+/* Search and area filter: Two fields on the night, no card around them. Hidden when scripting is off */
 
 .ep-tools {
     position: relative;
@@ -50,10 +49,6 @@
     align-items: end;
     gap: 12px 18px;
     margin: 36px 0 0;
-}
-
-.ep-tools[hidden] {
-    display: none;
 }
 
 .ep-field {
@@ -84,9 +79,9 @@
     corner-shape: squircle;
     box-shadow: var(--well-shade);
     transition:
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 .ep-tools :is(input, select):hover {
@@ -144,10 +139,11 @@
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ep-pill:hover {
@@ -174,24 +170,14 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 14px;
-}
-
-/* Visually collapse when unfiltered without display: none so the polite live region stays in the accessibility tree */
-.ep-status-row:has(.ep-status:empty):has(.ep-clear[hidden]) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+    min-height: 36px;
 }
 
 .ep .ep-status {
     margin: 0;
     font-size: var(--type-small);
     color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
 }
 
 .ep-clear {
@@ -210,9 +196,10 @@
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .ep-clear::after {
@@ -221,8 +208,9 @@
     inset: -4px 0;
 }
 
-.ep-clear[hidden] {
-    display: none;
+.ep-clear[data-inactive] {
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .ep-clear:hover {
@@ -262,7 +250,7 @@ html[data-still] .ep-clear {
 
 .ep .ep-tools + .ep-area > h2.ref-heading:first-child,
 .ep .ep-area:nth-child(1 of .ep-area:not([hidden])) > h2.ref-heading:first-child {
-    margin-top: 40px;
+    margin-top: 28px;
 }
 
 /* Rows: a stack by default, with the table's own layout only where the column is wide. The rows lie on the night,
@@ -413,8 +401,8 @@ html[data-still] .ep-clear {
     text-decoration-color: rgb(255 255 255 / 0.48);
     border-radius: 3px;
     transition:
-        color var(--speed-fast) ease,
-        text-decoration-color var(--speed-fast) ease;
+        color var(--speed-fast) var(--ease-out),
+        text-decoration-color var(--speed-fast) var(--ease-out);
 }
 
 .ep .ep-docs:hover,

@@ -13,6 +13,7 @@ import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type { RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import { BotApplicationOperationError, type BotApplicationOperation } from "#sdk/application"
+import { GiftOperationError, type GiftOperation } from "#sdk/gifts"
 import {
     AttachmentRefreshError,
     type Attachment,
@@ -45,6 +46,7 @@ import { RestRequestError, type RestRequest, type RestRequestFailure, type RestR
 import { UserOperationError, type UserOperation } from "#sdk/users"
 import { WebhookOperationError, type WebhookOperation } from "#sdk/webhooks"
 import type { BotApplicationRequest } from "#sdk/internal/application"
+import type { GiftRequest } from "#sdk/internal/gifts"
 import type { ChannelRequest } from "#sdk/internal/channels"
 import { inputId } from "#sdk/internal/decode/primitives"
 import { suspendInput } from "#sdk/internal/defects"
@@ -90,6 +92,7 @@ import {
     buildCallerRestRequest,
     buildChannelRequest,
     buildGatewayBotRequest,
+    buildGiftRequest,
     buildGuildRequest,
     buildRefreshAttachmentUrlsRequest,
     buildUserRequest,
@@ -396,7 +399,7 @@ export class RestOwner<M extends MessageCore = Message> {
         return this.#messageOp(
             token,
             operation,
-            () => buildReactionRequest(operation, target, emoji, rawUserId),
+            () => buildReactionRequest(operation, target, emoji, rawUserId, options),
             options,
         )
     }
@@ -443,6 +446,17 @@ export class RestOwner<M extends MessageCore = Message> {
     ) {
         return this.#executeBuilt(token, () => buildApplicationRequest(operation, build), options).pipe(
             mapFailureCause(restFailures, (error) => operationFailure(error, BotApplicationOperationError, operation)),
+        )
+    }
+
+    gift<A>(
+        token: Redacted.Redacted<string>,
+        operation: GiftOperation,
+        build: () => GiftRequest<A> | InputValidationFailure,
+        options?: RequestOptions,
+    ) {
+        return this.#executeBuilt(token, () => buildGiftRequest(operation, build), options).pipe(
+            mapFailureCause(restFailures, (error) => operationFailure(error, GiftOperationError, operation)),
         )
     }
 

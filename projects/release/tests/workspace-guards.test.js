@@ -9,7 +9,12 @@ import {
     changedFiles,
     changedGroups,
     commandOf,
+    docsGateChangesetNotice,
+    parseCheckArgs,
     planCheckDag,
+    planPresetDag,
+    runDag,
+    sdkBuildNeeded,
     selectedSteps,
     stepResources,
 } from "../../scripts/check.mjs"
@@ -147,7 +152,12 @@ test("changedGroups marks shared workspace manifests and lint config as affectin
     ]) {
         assert.deepEqual(changedGroups([file]).sort(), allGroups, file)
     }
-    assert.deepEqual(changedGroups(["projects/sdk/src/index.ts"]), ["sdk"])
+    assert.deepEqual(changedGroups(["projects/sdk/src/index.ts"]).sort(), ["sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/sdk/examples/bot.ts"]).sort(), ["sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/sdk/package.json"]).sort(), ["sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/sdk/CHANGELOG.md"]).sort(), ["sdk", "web"])
+    assert.deepEqual(changedGroups(["projects/sdk/tests/unit/example.test.ts"]), ["sdk"])
+    assert.deepEqual(changedGroups(["projects/release/upstream/manifest.json"]).sort(), ["release", "sdk", "web"])
     assert.deepEqual(changedGroups(["projects/web/src/pages/index.astro"]), ["web"])
     assert.deepEqual(changedGroups(["projects/release/upstream.js"]), ["release"])
     assert.deepEqual(changedGroups(["docs/REPOSITORY.md"]), ["contributions"])
@@ -709,14 +719,20 @@ test("planPackageConcurrency keeps GOMAXPROCS >= 3 on high-core hosts and separa
     assert.equal(pairedPlan.tscEnv.GOMAXPROCS, "3")
 })
 
-test("check:all builds one deduplicated offline DAG while default check keeps the exact 34 checks unchanged", () => {
+test("check:all builds one deduplicated offline DAG while default check keeps the exact 35 checks unchanged", () => {
     const workspaceManifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
     assert.equal(workspaceManifest.scripts.check, "node scripts/check.mjs")
     assert.equal(workspaceManifest.scripts["check:all"], "node scripts/check.mjs --all")
+    assert.equal(workspaceManifest.scripts["parity:check"], "node sdk/scripts/fluxer-parity.mjs")
+    assert.equal(workspaceManifest.scripts["parity:report"], "node sdk/scripts/fluxer-parity.mjs --report")
 
     const defaultDag = planCheckDag([])
-    assert.equal(defaultDag.steps.length, 34, "Default check must keep the exact 34 checks")
-    assert.equal(defaultDag.names.size, 34)
+    assert.equal(defaultDag.steps.length, 35, "Default check must keep the exact 35 checks")
+    assert.equal(defaultDag.names.size, 35)
+    assert.equal(defaultDag.names.has("sdk parity"), true, "Default check must include sdk parity")
+    const sdkParity = defaultDag.steps.find((step) => step.name === "sdk parity")
+    assert.ok(sdkParity)
+    assert.equal(commandOf(sdkParity), "node sdk/scripts/fluxer-parity.mjs --summary")
     for (const excluded of ["sdk npm", "web screens", "web versions"]) {
         assert.equal(defaultDag.names.has(excluded), false, `Default check must not include ${excluded}`)
     }
@@ -727,7 +743,7 @@ test("check:all builds one deduplicated offline DAG while default check keeps th
     )
 
     const allDag = planCheckDag([], { all: true })
-    assert.equal(allDag.steps.length, 37, "check:all must add exactly the 3 additional offline steps")
+    assert.equal(allDag.steps.length, 38, "check:all must add exactly the 3 additional offline steps")
     assert.equal(allDag.names.size, allDag.steps.length, "Every check:all step name must be unique")
     assert.equal(
         allDag.steps.some((step) => step.group === "public"),
@@ -775,4 +791,202 @@ test("check:all builds one deduplicated offline DAG while default check keeps th
         (webVersions.step.priority ?? 0) > (webScreens.step.priority ?? 0),
         "web versions must prioritize ahead of exclusive web screens so it overlaps the lint tail instead of running serially after sweep",
     )
+})
+
+test("parseCheckArgs and workspace scripts wire fast agent presets and fail-fast cleanly", () => {
+    const workspaceManifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+    assert.equal(workspaceManifest.scripts["check:parity"], "node scripts/check.mjs --preset parity")
+    assert.equal(workspaceManifest.scripts["check:sdk:fast"], "node scripts/check.mjs --preset sdk-fast")
+    assert.equal(workspaceManifest.scripts["check:web:fast"], "node scripts/check.mjs --preset web-fast")
+    assert.equal(workspaceManifest.scripts["check:docs-gate"], "node scripts/check.mjs --preset docs-gate")
+
+    assert.deepEqual(parseCheckArgs(["--preset", "parity", "--fail-fast"]), {
+        changed: false,
+        all: false,
+        failFast: true,
+        preset: "parity",
+        requested: [],
+    })
+    assert.deepEqual(parseCheckArgs(["--preset=web-fast"]), {
+        changed: false,
+        all: false,
+        failFast: false,
+        preset: "web-fast",
+        requested: [],
+    })
+    assert.throws(() => parseCheckArgs(["--preset", "parity", "sdk"]), /Use --preset without/)
+    assert.throws(() => parseCheckArgs(["--changed", "--preset", "parity"]), /Use --changed without/)
+    assert.throws(() => parseCheckArgs(["--bogus"]), /Unknown check option/)
+    assert.throws(() => planPresetDag("unknown"), /Unknown check preset/)
+})
+
+test("planPresetDag builds focused offline graphs for parity, sdk-fast, web-fast and docs-gate", () => {
+    const parityWithoutBuild = planPresetDag("parity", { buildSdk: false, hasFluxerParity: true })
+    assert.deepEqual(
+        parityWithoutBuild.steps.map((step) => step.name),
+        ["sdk parity tests", "sdk pin test", "web parity tests"],
+    )
+    const sdkParityCmd = commandOf(parityWithoutBuild.steps[0])
+    assert.match(sdkParityCmd, /tests\/contract\/rest-routes\.test\.ts/)
+    assert.match(sdkParityCmd, /tests\/contract\/fluxer-parity\.test\.ts/)
+    assert.match(commandOf(parityWithoutBuild.steps[1]), /triage-command\.test\.ts -t "fluxer-pin matches manifest"/)
+    assert.match(commandOf(parityWithoutBuild.steps[2]), /tests\/fluxer-pin\.test\.ts tests\/endpoints\.test\.ts/)
+
+    const parityWithBuild = planPresetDag("parity", { buildSdk: true, hasFluxerParity: false })
+    assert.equal(parityWithBuild.steps[0].name, "sdk build")
+    assert.doesNotMatch(commandOf(parityWithBuild.steps[1]), /fluxer-parity\.test\.ts/)
+
+    const sdkFastChanged = planPresetDag("sdk-fast", {
+        files: ["projects/sdk/src/index.ts"],
+        baseRef: "abc1234",
+        hasFluxerParity: true,
+    })
+    assert.deepEqual(
+        sdkFastChanged.steps.map((step) => step.name),
+        ["sdk build", "sdk types", "sdk public contract", "sdk fast tests"],
+    )
+    assert.match(
+        commandOf(sdkFastChanged.steps[3]),
+        /--project sdk --project sdk-shared-reset --project sdk-isolated --changed abc1234 --passWithNoTests/,
+    )
+
+    const sdkFastFallback = planPresetDag("sdk-fast", {
+        files: ["docs/REPOSITORY.md"],
+        hasFluxerParity: true,
+    })
+    assert.doesNotMatch(commandOf(sdkFastFallback.steps[3]), /--changed/)
+    assert.match(commandOf(sdkFastFallback.steps[3]), /tests\/contract\/fluxer-parity\.test\.ts/)
+
+    const webFastDefault = planPresetDag("web-fast", {
+        files: ["projects/web/src/styles/docs.css"],
+        buildSdk: false,
+        webDistExists: true,
+    })
+    assert.deepEqual(
+        webFastDefault.steps.map((step) => step.name),
+        ["web generate", "web types", "web fast tests"],
+    )
+    assert.doesNotMatch(commandOf(webFastDefault.steps[2]), /playground-ts/)
+
+    const webFastWithSdkSrc = planPresetDag("web-fast", {
+        files: ["projects/sdk/src/index.ts"],
+        buildSdk: false,
+        webDistExists: true,
+    })
+    assert.match(commandOf(webFastWithSdkSrc.steps[2]), /tests\/playground-ts-presets\.test\.ts/)
+
+    const webFastNoDist = planPresetDag("web-fast", {
+        files: ["projects/web/src/styles/docs.css"],
+        buildSdk: false,
+        webDistExists: false,
+    })
+    assert.deepEqual(
+        webFastNoDist.steps.map((step) => step.name),
+        ["web build", "web types", "web fast tests"],
+    )
+
+    const docsGate = planPresetDag("docs-gate")
+    assert.deepEqual(
+        docsGate.steps.map((step) => step.name),
+        [
+            "sdk build",
+            "sdk public contract",
+            "web generate",
+            "docs links",
+            "agent docs sync",
+            "repo dashes",
+            "sdk lint dashes",
+            "web dashes",
+        ],
+    )
+    assert.match(
+        docsGateChangesetNotice(["projects/sdk/tests/contract/conformance-fields-shapes.snapshot.txt"]) ?? "",
+        /Notice: Public shape snapshot .* changed without a projects\/\.changeset\/\*\.md file/,
+    )
+    assert.match(
+        docsGateChangesetNotice([
+            "projects/sdk/tests/contract/conformance-fields-shapes.snapshot.txt",
+            "projects/.changeset/README.md",
+        ]) ?? "",
+        /Notice: Public shape snapshot/,
+    )
+    assert.equal(
+        docsGateChangesetNotice([
+            "projects/sdk/tests/contract/conformance-fields-shapes.snapshot.txt",
+            "projects/.changeset/shape-change.md",
+        ]),
+        null,
+    )
+    assert.equal(docsGateChangesetNotice(["projects/sdk/src/index.ts"]), null)
+    assert.equal(typeof sdkBuildNeeded(), "boolean")
+})
+
+test("runDag prints live failure excerpts and cancels running siblings immediately under --fail-fast", async (t) => {
+    const directory = mkdtempSync(join(realpathSync(tmpdir()), "fluxerly-check-fail-fast-"))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    const resultsFile = join(directory, "results.json")
+    const logs = []
+    const steps = [
+        {
+            name: "fast fail",
+            group: "sdk",
+            folder: ".",
+            node: [
+                "-e",
+                'console.error("stderr | noisy banner"); console.error(" FAIL  tests/a.test.ts > fails"); console.error("AssertionError: expected 1 to be 2"); process.exit(1)',
+            ],
+            weight: 1,
+            priority: 100,
+        },
+        {
+            name: "slow sibling",
+            group: "sdk",
+            folder: ".",
+            node: ["-e", "setTimeout(() => {}, 30000)"],
+            weight: 1,
+            priority: 90,
+        },
+        {
+            name: "after fail",
+            group: "sdk",
+            folder: ".",
+            node: ["-e", "process.exit(0)"],
+            after: ["fast fail"],
+            weight: 1,
+            priority: 50,
+        },
+    ]
+    const dag = {
+        steps,
+        names: new Set(steps.map((step) => step.name)),
+        nodes: steps.map((step) => ({ step, after: step.after ?? [] })),
+    }
+
+    const started = Date.now()
+    const ok = await runDag(dag, {
+        failFast: true,
+        cwd: directory,
+        log: (line) => logs.push(line),
+        resultsFile,
+    })
+    const elapsed = Date.now() - started
+
+    assert.equal(ok, false)
+    assert.ok(elapsed < 5_000, `Expected --fail-fast to cancel the 30s sibling quickly, took ${elapsed}ms`)
+    const failedIndex = logs.findIndex((line) => line.startsWith("FAILED  fast fail"))
+    assert.ok(failedIndex >= 0, "Expected FAILED line for fast fail")
+    assert.ok(
+        logs[failedIndex + 1]?.startsWith("  | "),
+        `Expected live failure excerpt immediately after FAILED line, got: ${logs[failedIndex + 1]}`,
+    )
+    assert.ok(logs.some((line) => line.includes("Stopped early after fast fail failed")))
+
+    const written = JSON.parse(readFileSync(resultsFile, "utf8"))
+    const byName = new Map(written.checks.map((entry) => [entry.name, entry]))
+    assert.equal(byName.get("fast fail")?.result, "failed")
+    assert.equal(byName.get("fast fail")?.error, "FAIL  tests/a.test.ts > fails")
+    assert.equal(byName.get("slow sibling")?.result, "skipped")
+    assert.equal(byName.get("slow sibling")?.blockedBy, "fast fail")
+    assert.equal(byName.get("after fail")?.result, "skipped")
+    assert.equal(byName.get("after fail")?.blockedBy, "fast fail")
 })

@@ -1,25 +1,206 @@
 ---
 import "../styles/features.css"
+import { nightlyRuntimeUrl, stableRuntimeUrl } from "virtual:fluxerly-playground-runtime"
 import sdkPackage from "../../../sdk/package.json"
 import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
 import PlaygroundIsland from "../islands/Playground"
 import { guide } from "../lib/links"
-import { featurePageGraph } from "../lib/seo"
+import { breadcrumbs, org, shareImage, siteName, siteUrl } from "../lib/seo"
 
 const title = "Fluxerly.js SDK Sandbox · Run Bots in the Browser"
 const description =
-    "Edit and run real @neontechspace/fluxerly TypeScript, JavaScript and Effect bots in the browser on createTestBot with live fault injection, logs and wire inspection"
+    "Edit and run real Fluxer bots in the browser with Fluxerly.js, TypeScript and Effect 4 on createTestBot, plus fault injection, live logs and wire traces"
 const stableVersion = sdkPackage.version
 const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
+
+const playgroundUrl = `${siteUrl}/playground/`
+const playgroundAppId = `${playgroundUrl}#app`
+const trail = breadcrumbs([
+    { name: siteName, path: "/" },
+    { name: "SDK Sandbox", path: "/playground/" },
+])
+const playgroundGraph: Record<string, unknown>[] = [
+    {
+        "@type": "WebApplication",
+        "@id": playgroundAppId,
+        name: "Fluxerly.js SDK Sandbox",
+        description,
+        url: playgroundUrl,
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Any",
+        browserRequirements: "Requires JavaScript and Web Workers",
+        softwareVersion: stableVersion,
+        inLanguage: "en",
+        isAccessibleForFree: true,
+        image: shareImage.url,
+        offers: {
+            "@type": "Offer",
+            price: "0",
+            priceCurrency: "USD",
+        },
+        featureList: [
+            "In-memory Fluxer gateway and HTTP server via createTestBot",
+            "Live TypeScript 6.0 autocomplete, hover signatures and diagnostics",
+            "HTTP 429 rate-limit, HTTP 403 and WebSocket disconnect fault injection",
+            "Structured SDK log, REST wire and gateway frame inspection",
+            "Compressed URL hash share links and starter project export",
+        ],
+        author: { "@id": org["@id"] },
+        publisher: { "@id": org["@id"] },
+    },
+    {
+        "@type": "WebPage",
+        "@id": `${playgroundUrl}#webpage`,
+        name: "Fluxerly.js SDK Sandbox",
+        description,
+        url: playgroundUrl,
+        inLanguage: "en",
+        mainEntity: { "@id": playgroundAppId },
+        publisher: { "@id": org["@id"] },
+    },
+    org,
+    ...(trail ? [trail] : []),
+]
+
+interface GuideLink {
+    readonly label: string
+    readonly href: string
+}
+
+interface PresetGuideCard {
+    readonly title: string
+    readonly file: string
+    readonly accent: "cyan" | "violet"
+    readonly summary: string
+    readonly links: readonly GuideLink[]
+}
+
+const presetCards: readonly PresetGuideCard[] = [
+    {
+        title: "Commands",
+        file: "bot.ts",
+        accent: "cyan",
+        summary: "Registers prefix commands with quoted parsing, typed user mentions, integer bounds, rest text arguments and generated help output",
+        links: [
+            { label: "Commands Guide", href: guide("commands") },
+            { label: "Commands Overview", href: "/commands/" },
+        ],
+    },
+    {
+        title: "Results",
+        file: "results.ts",
+        accent: "violet",
+        summary: "Returns typed Result failures instead of crashing handlers on expected Fluxer rejections, with recovery hints, retry checks and clean 404 lookups",
+        links: [
+            { label: "Reliability Guide", href: guide("reliability") },
+            { label: "Typed Results", href: "/results/" },
+        ],
+    },
+    {
+        title: "429 & Resume",
+        file: "resilience.ts",
+        accent: "cyan",
+        summary: "Demonstrates automatic HTTP 429 rate-limit waits, safe REST retries and WebSocket session resume tracked in live diagnostics counters",
+        links: [
+            { label: "Reliability Guide", href: guide("reliability") },
+            { label: "Uptime Overview", href: "/production/" },
+        ],
+    },
+    {
+        title: "Builders",
+        file: "embeds.ts",
+        accent: "cyan",
+        summary: "Builds validated release embeds with fields, relative Fluxer timestamps and safe user mentions using EmbedBuilder and format helpers",
+        links: [{ label: "Messages Guide", href: guide("messages") }],
+    },
+    {
+        title: "Effect 4",
+        file: "bot-effect.ts",
+        accent: "violet",
+        summary: "Runs the native Effect 4 entry point with Effect.gen command handlers, typed error channels, scoped cleanup and on-demand Effect types",
+        links: [
+            { label: "Effect Guide", href: guide("effect-first-bot") },
+            { label: "Effect API", href: "/effect/" },
+        ],
+    },
+    {
+        title: "Guards & Roles",
+        file: "guards.ts",
+        accent: "cyan",
+        summary: "Tests community-only, direct-message, owner-only and permission guards alongside per-user cooldowns across Owner, Moderator, Member and DM personas",
+        links: [{ label: "Guilds and Permissions", href: guide("guilds-and-permissions") }],
+    },
+    {
+        title: "Confirm & Pages",
+        file: "collectors.ts",
+        accent: "violet",
+        summary: "Handles clickable reaction confirmations and multi-page embeds that edit messages in place and clean up bot reactions automatically",
+        links: [
+            { label: "Events and Collectors", href: guide("events-and-collectors") },
+            { label: "Data and Collectors", href: "/data/" },
+        ],
+    },
+    {
+        title: "Custom Bot Code",
+        file: "sandbox.ts",
+        accent: "cyan",
+        summary: "Edit any preset live or launch guide examples straight from the docs with Open in Playground links, instant reloads and zero setup",
+        links: [
+            { label: "Example Bots", href: "/docs/examples/" },
+            { label: "First Reply", href: "/first-reply/" },
+        ],
+    },
+]
+
+const capabilityCards: readonly {
+    readonly title: string
+    readonly accent: "cyan" | "violet"
+    readonly summary: string
+    readonly links: readonly GuideLink[]
+}[] = [
+    {
+        title: "Fault Injection and Personas",
+        accent: "cyan",
+        summary:
+            "Arm HTTP 429 rate limits, inject HTTP 403 permission rejections or drop the simulated WebSocket connection from the channel bar to observe backoff and resume. Switch between Owner, Moderator, Member and DM personas to test role guards",
+        links: [
+            { label: "Testing Without Fluxer", href: guide("testing") },
+            { label: "Testing Overview", href: "/testing/" },
+        ],
+    },
+    {
+        title: "Structured Logs and Wire Traces",
+        accent: "violet",
+        summary:
+            "Inspect structured SDK logs, console output, HTTP request and response JSON bodies and raw gateway frames in the Logs, REST and WS tabs. Request identifiers link chat replies straight to matching REST calls and log records",
+        links: [
+            { label: "Logging Guide", href: guide("logging") },
+            { label: "Logs Overview", href: "/logs/" },
+        ],
+    },
+    {
+        title: "Share Links and Starter Export",
+        accent: "cyan",
+        summary:
+            "Share encodes code, preset and release channel into a compressed #s= URL hash with no backend storage, pausing until Run is clicked. Copy, single-file download and starter ZIP export turn any snippet into a local project",
+        links: [{ label: "Quick Start Guide", href: guide("quick-start") }],
+    },
+]
 ---
 
-<Site {title} {description} plainFooter graph={featurePageGraph({ title: "Fluxerly SDK Sandbox", description, path: "/playground/" })}>
+<Site {title} {description} plainFooter graph={playgroundGraph}>
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
             <div class="pg-ambient-aurora" aria-hidden="true"></div>
             <div class="playground-shell">
-                <PlaygroundIsland client:load stableVersion={stableVersion} nightlyVersion={nightlyVersion} />
+                <PlaygroundIsland
+                    client:idle
+                    stableVersion={stableVersion}
+                    nightlyVersion={nightlyVersion}
+                    stableRuntimeUrl={stableRuntimeUrl}
+                    nightlyRuntimeUrl={nightlyRuntimeUrl}
+                />
 
                 <noscript>
                     <div class="playground-noscript glass">
@@ -34,6 +215,67 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
                         </div>
                     </div>
                 </noscript>
+            </div>
+        </section>
+
+        <section class="playground-guide" aria-labelledby="sandbox-guide-title" data-accent="cyan">
+            <div class="pg-guide-shell">
+                <header class="pg-guide-intro">
+                    <h2 id="sandbox-guide-title">How the Browser SDK Sandbox Works</h2>
+                    <p>
+                        The Fluxerly.js SDK Sandbox runs the real <code class="inline-code">@neontechspace/fluxerly</code> package and its <code class="inline-code">createTestBot</code> harness directly inside an isolated browser iframe and Web Worker. Every bot connects to an in-memory Fluxer gateway and HTTP server with zero external network traffic and no bot token required. TypeScript 6.0 IntelliSense runs in a separate worker to provide member autocomplete, hover signatures and live diagnostics against the active release channel
+                    </p>
+                </header>
+
+                <div class="pg-guide-block">
+                    <div class="pg-guide-block-head">
+                        <h3>Built-In Runnable Presets</h3>
+                        <p>Run seven built-in presets or edit custom code live against the simulated Fluxer transport</p>
+                    </div>
+                    <div class="pg-guide-presets">
+                        {
+                            presetCards.map((preset) => (
+                                <article class="pg-guide-card" data-tone={preset.accent}>
+                                    <div class="pg-guide-card-head">
+                                        <h4>{preset.title}</h4>
+                                        <span class="pg-guide-file">{preset.file}</span>
+                                    </div>
+                                    <p class="pg-guide-card-body">{preset.summary}</p>
+                                    <div class="pg-guide-links">
+                                        {preset.links.map((item) => (
+                                            <a class="prose-link pg-guide-link" href={item.href}>
+                                                {item.label}
+                                            </a>
+                                        ))}
+                                    </div>
+                                </article>
+                            ))
+                        }
+                    </div>
+                </div>
+
+                <div class="pg-guide-block">
+                    <div class="pg-guide-block-head">
+                        <h3>Fault Injection, Wire Inspection and Sharing</h3>
+                    </div>
+                    <div class="pg-guide-capabilities">
+                        {
+                            capabilityCards.map((item) => (
+                                <article class="pg-guide-card" data-tone={item.accent}>
+                                    <h4>{item.title}</h4>
+                                    <p class="pg-guide-card-body">{item.summary}</p>
+                                    <div class="pg-guide-links">
+                                        {item.links.map((link) => (
+                                            <a class="prose-link pg-guide-link" href={link.href}>
+                                                {link.label}
+                                            </a>
+                                        ))}
+                                    </div>
+                                </article>
+                            ))
+                        }
+                    </div>
+                </div>
             </div>
         </section>
     </Space>
@@ -211,6 +453,200 @@ const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
         display: flex;
         flex-wrap: wrap;
         gap: 16px 28px;
+    }
+
+    .playground-guide {
+        position: relative;
+        z-index: 5;
+        padding-top: clamp(28px, 3.2vw, 48px);
+        padding-bottom: clamp(24px, 3vw, 44px);
+    }
+
+    .pg-guide-shell {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: clamp(28px, 3vw, 44px);
+        max-width: 1580px;
+        margin-inline: auto;
+        padding-top: clamp(24px, 2.8vw, 40px);
+        padding-inline: var(--pg-pad, clamp(16px, 2vw, 32px));
+        border-top: 1px solid rgb(160 190 255 / 0.16);
+        box-sizing: border-box;
+        width: 100%;
+    }
+
+    @media (min-width: 1840px) and (min-aspect-ratio: 4/5) {
+        .pg-guide-shell {
+            max-width: min(1860px, calc(100% - 96px));
+        }
+    }
+
+    .pg-guide-intro {
+        display: grid;
+        gap: 14px;
+        max-width: 78ch;
+        min-width: 0;
+    }
+
+    .pg-guide-intro h2 {
+        margin: 0;
+        font-size: var(--type-heading);
+        font-weight: var(--weight-semibold);
+        line-height: 1.18;
+        letter-spacing: var(--tracking-tight);
+        color: var(--color-ink);
+        text-wrap: balance;
+    }
+
+    .pg-guide-intro p {
+        margin: 0;
+        font-size: var(--type-body);
+        line-height: 1.6;
+        color: var(--color-muted);
+        text-wrap: pretty;
+    }
+
+    .pg-guide-block {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        min-width: 0;
+    }
+
+    .pg-guide-block-head {
+        display: grid;
+        gap: 8px;
+        max-width: 72ch;
+        min-width: 0;
+    }
+
+    .pg-guide-block-head h3 {
+        margin: 0;
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        line-height: 1.24;
+        letter-spacing: var(--tracking-snug);
+        color: var(--color-ink);
+    }
+
+    .pg-guide-block-head p {
+        margin: 0;
+        font-size: var(--type-body);
+        line-height: 1.55;
+        color: var(--color-muted);
+    }
+
+    .pg-guide-presets {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+        min-width: 0;
+    }
+
+    @media (max-width: 1159px) {
+        .pg-guide-presets {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @media (max-width: 639px) {
+        .pg-guide-presets {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    .pg-guide-capabilities {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        min-width: 0;
+    }
+
+    @media (max-width: 959px) {
+        .pg-guide-capabilities {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    .pg-guide-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+        padding: 18px 20px;
+        background: var(--glass-fill);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+        box-shadow: var(--glass-highlight);
+    }
+
+    .pg-guide-card[data-tone="violet"] {
+        --accent: var(--color-violet);
+    }
+
+    .pg-guide-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        min-width: 0;
+    }
+
+    .pg-guide-card h4 {
+        margin: 0;
+        font-size: var(--type-lead);
+        font-weight: var(--weight-semibold);
+        line-height: 1.28;
+        color: var(--color-ink);
+    }
+
+    .pg-guide-file {
+        padding: 2px 9px;
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        line-height: 1.4;
+        color: var(--accent, var(--color-cyan));
+        background: color-mix(in srgb, var(--accent, var(--color-cyan)) 12%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent, var(--color-cyan)) 28%, transparent);
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+    }
+
+    .pg-guide-card-body {
+        margin: 0;
+        font-size: var(--type-small);
+        line-height: 1.55;
+        color: var(--color-muted);
+        text-wrap: pretty;
+    }
+
+    .pg-guide-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 18px;
+        margin-top: auto;
+        margin-bottom: -10px;
+        padding-top: 2px;
+    }
+
+    .pg-guide-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        font-size: var(--type-small);
+        font-weight: var(--weight-medium);
+    }
+
+    @media (max-width: 640px) {
+        .pg-guide-shell {
+            padding-inline: 12px;
+        }
+
+        .pg-guide-card {
+            padding: 16px;
+        }
     }
 </style>
 

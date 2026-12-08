@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { afterEach, beforeEach, describe, mock, test } from "node:test"
 import { answerDownloads } from "../functions/api/npm-downloads.ts"
+import { handleWorkerRequest } from "../functions/worker.ts"
 import { packageName, type NpmHistory } from "../src/lib/npm-history.ts"
 
 const hourMs = 3_600_000
@@ -628,5 +629,31 @@ describe("the daily refresh at 02:00 Europe/Berlin", () => {
         assert.equal(response.status, 200)
         assert.deepEqual(await bodyOf(response), current)
         assert.equal(npm.calls.length, 0)
+    })
+})
+
+describe("worker entry routing", () => {
+    test("serves /api/npm-downloads with security headers and delegates all other routes to ASSETS", async () => {
+        kv.seed(current, start - hourMs)
+        const forwarded: string[] = []
+        const assets = {
+            async fetch(request: Request) {
+                forwarded.push(new URL(request.url).pathname)
+                return new Response("static asset", { status: 200 })
+            },
+        }
+        const ctx = { waitUntil: (promise: Promise<unknown>) => void pending.push(promise) }
+        const apiRes = await handleWorkerRequest(new Request("https://fluxerly.test/api/npm-downloads?v=1"), { ASSETS: assets, NPM_DOWNLOADS: kv }, ctx)
+        await settle()
+        assert.equal(apiRes.status, 200)
+        assert.equal(apiRes.headers.get("x-robots-tag"), "noindex")
+        assert.equal(apiRes.headers.get("x-content-type-options"), "nosniff")
+        assert.equal(apiRes.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
+        assert.deepEqual(forwarded, [])
+
+        const staticRes = await handleWorkerRequest(new Request("https://fluxerly.test/docs/"), { ASSETS: assets, NPM_DOWNLOADS: kv }, ctx)
+        assert.equal(staticRes.status, 200)
+        assert.equal(await staticRes.text(), "static asset")
+        assert.deepEqual(forwarded, ["/docs/"])
     })
 })

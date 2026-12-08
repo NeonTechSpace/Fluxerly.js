@@ -62,6 +62,7 @@ const soundWire = (extra: Record<string, unknown> = {}) => ({
 })
 
 const voiceState = (userId: string) => ({
+    guildId: null,
     channelId: "20",
     userId,
     connectionId: `connection-${userId}`,
@@ -79,6 +80,7 @@ const voiceState = (userId: string) => ({
     isPeerToPeer: false,
     version: 3,
     viewerStreamKeys: [],
+    member: null,
 })
 
 const update: CallUpdate = {

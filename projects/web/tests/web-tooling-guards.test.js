@@ -5,10 +5,19 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import ts from "typescript"
-import { buildTypeDocTsconfig } from "../scripts/docs/extract.mjs"
+import { buildPermissionsCatalogue, buildTypeDocTsconfig } from "../scripts/docs/extract.mjs"
 import { generate, isGenerateCacheEnabled } from "../scripts/docs/generate.mjs"
 import { RouteAnalyzer } from "../scripts/docs/sdk-routes.mjs"
 import { realWordsNear, spellingCacheKey } from "../scripts/docs/search-words.mjs"
+
+// Catches: Unmapped SDK Permissions keys silently falling into an "Other" bucket instead of failing closed
+test("extract.mjs permissionGroupMap fails closed on unmapped Permissions keys", () => {
+    const fakeLabel = { label: (name) => name }
+    assert.throws(
+        () => buildPermissionsCatalogue({ ViewChannel: 1n << 10n, FuturePermission: 1n << 60n }, fakeLabel),
+        /FuturePermission/,
+    )
+})
 
 // Catches: Dropping skipLibCheck from TypeDoc's temporary tsconfig and re-introducing slow declaration re-checking
 test("extract.mjs keeps skipLibCheck enabled in TypeDoc's temporary tsconfig", () => {
@@ -305,13 +314,17 @@ test("generate.mjs caches identical inputs, invalidates on any input or output c
     ])
 
     let runs = 0
-    const writeFakeOutputs = async ({ out }) => {
+    const writeFakeOutputs = async ({ out, commit = "1".repeat(40) }) => {
         runs += 1
         await mkdir(join(out, "reference"), { recursive: true })
         await mkdir(join(out, "examples/starter"), { recursive: true })
-        for (const name of ["model.json", "codes.json", "links.json", "permissions.json", "endpoints.json"]) {
+        for (const name of ["model.json", "codes.json", "links.json", "permissions.json"]) {
             await writeFile(join(out, "reference", name), `{"run":${runs}}\n`)
         }
+        await writeFile(
+            join(out, "reference/endpoints.json"),
+            JSON.stringify({ source: { sdk: { version: "1.0.0", commit } }, run: runs }, null, 1) + "\n",
+        )
         await writeFile(join(out, "changelog.md"), `# Changelog run ${runs}\n`)
         await writeFile(join(out, "examples/starter/bot.ts"), "console.log('starter')\n")
     }
@@ -375,9 +388,13 @@ test("generate.mjs caches identical inputs, invalidates on any input or output c
     const pendingAfterEdit = await generate(outDir, runOptions({ withPending: true }))
     assert.equal(pendingAfterEdit.skipped, false)
 
-    // Changing git HEAD invalidates because endpoints.json records source.sdk.commit
+    // Changing git HEAD hits the cache and patches reference/endpoints.json source.sdk.commit in place
+    const runsBeforeHeadChange = runs
     const afterHeadChange = await generate(outDir, runOptions({ withPending: true, gitHead: "2".repeat(40) }))
-    assert.equal(afterHeadChange.skipped, false)
+    assert.equal(afterHeadChange.skipped, true)
+    assert.equal(runs, runsBeforeHeadChange)
+    const patchedEndpoints = JSON.parse(await readFile(join(outDir, "reference/endpoints.json"), "utf8"))
+    assert.equal(patchedEndpoints.source.sdk.commit, "2".repeat(40))
 
     // Missing or emptied output invalidates immediately even when inputs match
     const beforeMissing = runs

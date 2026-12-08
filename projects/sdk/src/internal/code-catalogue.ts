@@ -200,6 +200,12 @@ export const errorCodes = {
         meaning: operationMeaning("bot application"),
         action: operationAction,
     },
+    "gift.<reason>": {
+        error: "GiftOperationError",
+        values: operationReasons,
+        meaning: operationMeaning("gift"),
+        action: operationAction,
+    },
     "rest.<reason>": {
         error: "RestRequestError",
         values: operationReasons,

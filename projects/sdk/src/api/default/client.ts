@@ -78,6 +78,7 @@ import { bindDefault, defaultContext } from "#sdk/internal/binding/default"
 import { localValue, runShutdown } from "#sdk/internal/binding/execute"
 import { type Presence } from "./presence.js"
 import { type CurrentBotApplication } from "./application.js"
+import { type Gifts } from "./gifts.js"
 import { type Users } from "./users.js"
 import { type DirectMessages } from "./direct-messages.js"
 
@@ -136,7 +137,7 @@ import { type DirectMessages } from "./direct-messages.js"
  *
  * @category Client and lifecycle
  */
-export interface Client<M extends MessageCore = Message> extends ClientState, AsyncDisposable {
+export interface Client<out M extends MessageCore = Message> extends ClientState, AsyncDisposable {
     /**
      * Find this client's instance endpoints and get pure asset and link URL helpers for that instance
      */
@@ -150,9 +151,13 @@ export interface Client<M extends MessageCore = Message> extends ClientState, As
      */
     readonly presence: Presence
     /**
-     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without owner details or management operations
+     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without exposing bot tokens or management operations
      */
     readonly application: CurrentBotApplication
+    /**
+     * Inspect gift code metadata without redeeming or caching gift codes
+     */
+    readonly gifts: Gifts
     /**
      * Fetch public account data or look up an account in the optional local cache
      */
@@ -849,6 +854,7 @@ export function createClient<const F extends MessageFields | undefined = undefin
         presence: namespaces.presence,
         cache: namespaces.cache,
         application: namespaces.application,
+        gifts: namespaces.gifts,
         users: namespaces.users,
         directMessages: namespaces.directMessages,
         webhooks: namespaces.webhooks,

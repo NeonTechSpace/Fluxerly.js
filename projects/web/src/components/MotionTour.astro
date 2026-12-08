@@ -301,7 +301,7 @@ import { XIcon } from "../lib/icons-ssr"
             0 0 0 1px rgb(70 227 239 / 0.7),
             0 0 0 200vmax rgb(2 3 18 / 0.62);
         opacity: 0;
-        transition: opacity var(--speed-slow) ease-out;
+        transition: opacity var(--speed-slow) var(--ease-out);
     }
 
     /* The look of the header's own tooltips, with the same notch pointing up at the switch */
@@ -321,10 +321,11 @@ import { XIcon } from "../lib/icons-ssr"
         outline: none;
         pointer-events: auto;
         opacity: 0;
-        transform: translate3d(0, -4px, 0);
+        transform: translate3d(0, -6px, 0) scale(0.96);
+        transform-origin: top right;
         transition:
-            opacity var(--speed-normal) ease-out,
-            transform var(--speed-normal) ease-out;
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     .tour-dismiss {
@@ -342,8 +343,9 @@ import { XIcon } from "../lib/icons-ssr"
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     /* Invisible hit area keeps a 44x44 px touch target without widening the tip card */
@@ -393,6 +395,16 @@ import { XIcon } from "../lib/icons-ssr"
 
     .tour[data-on] .tour-card {
         opacity: 1;
+        transform: none;
+    }
+
+    :global(html[data-still]) .tour-light,
+    :global(html[data-still]) .tour-card,
+    :global(html[data-still]) .tour-dismiss {
+        transition: none;
+    }
+
+    :global(html[data-still]) .tour-card {
         transform: none;
     }
 </style>

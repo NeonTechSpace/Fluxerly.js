@@ -1,5 +1,5 @@
 import type { AuditedRequestOptions } from "./client.js"
-import type { VoiceState } from "./events.js"
+import type { GuildVoiceState } from "./events.js"
 
 /**
  * Visibility level of a live stage instance.
@@ -49,8 +49,8 @@ export interface StageInstance {
 
 /**
  * Input for starting a live stage in a community stage channel through client.stages.create.
- * Fluxer requires ManageChannels, MuteMembers and MoveMembers on the stage channel, and MentionEveryone when
- * sendStartNotification is true
+ * Fluxer requires ModerateStage, or ManageChannels, MuteMembers and MoveMembers together, on the stage channel, and
+ * MentionEveryone when sendStartNotification is true
  *
  * @category Channels
  */
@@ -69,7 +69,7 @@ export interface StageInstanceCreate {
 
 /**
  * Input for updating a live stage instance through client.stages.edit.
- * Fluxer requires ManageChannels, MuteMembers and MoveMembers on the stage channel
+ * Fluxer requires ModerateStage, or ManageChannels, MuteMembers and MoveMembers together, on the stage channel
  *
  * @category Channels
  */
@@ -87,7 +87,7 @@ export interface StageInstanceEdit {
  * @category Options
  */
 export interface StageInstanceDeleteOptions extends AuditedRequestOptions {
-    /** Whether to disconnect everyone currently in the stage channel when ending the stage. Requires MoveMembers. Defaults to false */
+    /** Whether to disconnect everyone currently in the stage channel when ending the stage. Defaults to false */
     readonly disconnectAll?: boolean
 }
 
@@ -133,7 +133,7 @@ export interface StageVoiceStatesSync {
     /** Decimal stage channel ID */
     readonly channelId: string
     /** Frozen replacement voice states for this stage channel, empty when stopping observation or leaving */
-    readonly voiceStates: readonly VoiceState[]
+    readonly voiceStates: readonly GuildVoiceState[]
 }
 
 /**
@@ -161,7 +161,7 @@ export interface SelfVoiceStateUpdate {
     /** Decimal ID of the stage channel the bot is connected to */
     readonly channelId: string
     /** True to move to the audience, decline an open invite or lower a raised hand. False to become a speaker with
-     * MuteMembers, or to accept an open invite without MuteMembers
+     * MuteMembers or ModerateStage, or to accept an open invite without either
      */
     readonly suppress?: boolean
     /** ISO 8601 timestamp with timezone offset (up to 7 days in the future) to raise a hand (requiring RequestToSpeak
@@ -172,7 +172,7 @@ export interface SelfVoiceStateUpdate {
 
 /**
  * Input for updating another member's stage voice state through client.voice.updateUserState.
- * Requires MuteMembers on the stage channel
+ * Requires MuteMembers or ModerateStage on the stage channel
  *
  * @category Client and lifecycle
  */

@@ -495,6 +495,12 @@ export function emptyEventSources<M extends MessageCore>(): EventSourceMap<M> {
         stageCountsUpdate: new Set(),
         stageVoiceStatesSync: new Set(),
         voiceJoinQueued: new Set(),
+        guildMemberListUpdate: new Set(),
+        threadMemberListUpdate: new Set(),
+        stageAudienceListUpdate: new Set(),
+        guildSync: new Set(),
+        shardReady: new Set(),
+        rateLimited: new Set(),
         raw: new Set(),
         gatewayError: new Set(),
     }

@@ -1,8 +1,14 @@
 import type { ResultAsync } from "neverthrow"
-import type { InstanceBadgePage, InstanceBadgeQuery, InstanceResolveError, ResolvedInstance } from "#sdk/instance"
+import type {
+    ExperimentFetchResult,
+    InstanceBadgePage,
+    InstanceBadgeQuery,
+    InstanceResolveError,
+    ResolvedInstance,
+} from "#sdk/instance"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
 import type { GuildOperationFailure } from "#sdk/guilds"
-import type { RequestOptions } from "./options.js"
+import type { ExperimentFetchOptions, RequestOptions } from "./options.js"
 
 /**
  * Find the selected Fluxer instance's endpoints and build links and asset URLs for it.
@@ -50,4 +56,13 @@ export interface Instance {
         query?: InstanceBadgeQuery,
         options?: RequestOptions,
     ): ResultAsync<InstanceBadgePage, GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Read this caller's active feature experiment assignments from /experiments, optionally sending If-None-Match
+     * with a previously returned etag so Fluxer may answer HTTP 304 Not Modified without a body.
+     * It uses the client's REST slots and queue limits, and read failures retry like other reads.
+     * Nothing is cached. Expected failures are GuildOperationError with operation instance.fetchExperiments, or ClientClosedError
+     */
+    fetchExperiments(
+        options?: ExperimentFetchOptions,
+    ): ResultAsync<ExperimentFetchResult, GuildOperationFailure | CancelledError | ConfigurationError>
 }

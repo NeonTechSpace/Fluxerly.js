@@ -59,12 +59,12 @@ A failure that stops the running bot, such as a rejected token, is logged once a
 | [`reportFailure`](/docs/api/js-ts/client-and-lifecycle/#botoptions-reportfailure) | Whether a failed run is logged and sets `process.exitCode`. On by default |
 | [`logging`](/docs/api/js-ts/client-and-lifecycle/#botoptions-logging) | Level, per-category levels, output format and custom sinks. See [logging](/docs/logging/) |
 | [`cache`](/docs/api/js-ts/client-and-lifecycle/#botoptions-cache) | Which resources the client keeps in memory for local lookups. Nothing is cached by default. See [history and cache](/docs/history-and-cache/) |
-| [`gateway`](/docs/api/js-ts/client-and-lifecycle/#botoptions-gateway) | Events Fluxer should not send, session flags, the initial presence and what to do with malformed events |
+| [`gateway`](/docs/api/js-ts/client-and-lifecycle/#botoptions-gateway) | Events Fluxer should not send, session flags, stream compression, Identify properties (`e2eeCapable`, `mobile`, `latitude`/`longitude`), initial presence (`status`, `customStatus`, `afk`, `mobile`) and malformed-event policy |
 | [`sharding`](/docs/api/js-ts/client-and-lifecycle/#botoptions-sharding) | Split the bot across several gateway connections, called [shards](/docs/glossary/#shard). See [sharding](/docs/sharding/) |
 | [`connection`](/docs/api/js-ts/client-and-lifecycle/#botoptions-connection) | Startup deadline, startup attempts and reconnect timing |
 | [`rest`](/docs/api/js-ts/client-and-lifecycle/#botoptions-rest) | How many HTTP requests run and wait at once, and the default request deadline |
 | [`transport`](/docs/api/js-ts/client-and-lifecycle/#botoptions-transport) | Replace the HTTP and WebSocket implementations or the User-Agent, for proxies, instrumentation and tests |
-| [`instance`](/docs/api/js-ts/client-and-lifecycle/#botoptions-instance) | Connect to a self-hosted Fluxer instance instead of hosted Fluxer |
+| [`instance`](/docs/api/js-ts/client-and-lifecycle/#botoptions-instance) | Connect to a [self-hosted Fluxer instance](/docs/self-hosted/) instead of hosted Fluxer |
 | [`messageFields`](/docs/api/js-ts/client-and-lifecycle/#botoptions-messagefields) | Build only the message fields the bot reads |
 | [`uploads`](/docs/api/js-ts/client-and-lifecycle/#botoptions-uploads) | The byte budget reserved by queued and active attachment uploads |
 
@@ -109,7 +109,7 @@ Pass `onError` to send handler and command failures to an error tracker. Each [`
 
 The client keeps no [cache](/docs/glossary/#cache) unless asked. Enable a category with `true`, or pass `{ maxEntries, maxBytes, maxAgeMs }` to bound it. The `maxAgeMs` setting also accepts a function that receives each snapshot and returns its age limit, `null` for no limit or `0` to skip keeping it, so a category can keep only what the bot needs
 
-Caching communities, channels, roles and members lets permission checks such as `guards.requirePermissions` answer without extra requests. Enabled community, role, channel, emoji and sticker caches fill from the community data Fluxer sends when the bot connects. The [history and cache guide](/docs/history-and-cache/) explains what a cached value can and cannot prove
+Caching communities, channels, roles and members lets permission checks such as `guards.requirePermissions` answer without extra requests. Enabled community, role, channel, emoji, sticker and voice-state caches fill from `guildCreate` and `guildSync` snapshots, `cache.directMessages` also seeds from `READY.private_channels` at startup, and `cache.users` stores only public `User` fields even when `users.fetchSelf()` returns `SelfUser`. The [history and cache guide](/docs/history-and-cache/) explains what a cached value can and cannot prove
 
 Each category keeps at most 1,000 entries and 4 MiB by default, and messages 1,000 entries and 8 MiB. The limits apply to the whole client, not per community. When a category is full, its least recently used entry is removed, so lookups start to miss. Size each category for the communities this process serves:
 

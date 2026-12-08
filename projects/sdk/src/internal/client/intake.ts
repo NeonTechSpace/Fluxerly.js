@@ -19,6 +19,7 @@ import { isMessageEvent } from "../events.js"
 import type { GuildCache } from "../guild-cache.js"
 import { memberDecoratedDispatches } from "../guilds.js"
 import type { ClientLogger } from "../logging.js"
+import type { DecodedGuildSnapshot } from "../subscription-events.js"
 import { threadParentTypes } from "../thread-events.js"
 import type { UserCache } from "../user-cache.js"
 import type { VoiceStateCache } from "../voice-cache.js"
@@ -96,12 +97,12 @@ export function shardIntake<M extends MessageCore>(caches: ClientCaches<M>) {
         /** Raw guild intake for the dispatch table, or undefined when no cache can use it */
         guild:
             raw &&
-            ((event: string, value: unknown) => {
+            ((event: string, value: unknown, decoded?: DecodedGuildSnapshot) => {
                 replacedGuild =
                     (event === "GUILD_UPDATE" || event === "GUILD_DELETE") && record(value) && identifier(value.id)
                         ? caches.resources?.peek("guilds", value.id)
                         : undefined
-                raw(event, value)
+                raw(event, value, decoded)
             }),
         /** Apply one decoded event and return the snapshot it replaced */
         event<K extends EventName>(event: K, message: EventMap<M>[K]): PreviousSnapshot<K, M> {
@@ -130,8 +131,17 @@ function applyEvent<M extends MessageCore, K extends EventName>(
     } else if (event === "stageVoiceStatesSync") {
         const sync = message as EventMap["stageVoiceStatesSync"]
         voiceStates?.replaceChannel(sync.guildId, sync.channelId, sync.voiceStates, caches.botUserId)
+    } else if (event === "callCreate" || event === "callUpdate") {
+        const call = message as EventMap["callCreate"] | EventMap["callUpdate"]
+        voiceStates?.replaceChannel(null, call.channelId, call.voiceStates)
+    } else if (event === "callDelete") {
+        const deleted = message as EventMap["callDelete"]
+        voiceStates?.clearChannel(null, deleted.channelId)
     } else if (event === "guildDelete") {
         voiceStates?.clearGuild((message as GuildDeletion).id)
+    } else if (event === "guildSync") {
+        const sync = message as EventMap["guildSync"]
+        if (sync.unavailable) voiceStates?.clearGuild(sync.id)
     } else if (event === "guildChannelDelete") {
         const channel = message as GuildChannel
         voiceStates?.clearChannel(channel.guildId, channel.id)
@@ -225,10 +235,10 @@ function applyThreadEffects<M extends MessageCore>(
  */
 function guildIntake<M extends MessageCore>(
     caches: ClientCaches<M>,
-): ((event: string, value: unknown) => void) | undefined {
+): ((event: string, value: unknown, decoded?: DecodedGuildSnapshot) => void) | undefined {
     const { cache, resources, channelCache, voiceStates, logging } = caches
     if (!resources && !channelCache && !cache && !voiceStates) return undefined
-    return (event, value) => {
+    return (event, value, decoded) => {
         if (memberDecoratedDispatches.has(event)) {
             if (event === "MESSAGE_REACTION_ADD_MANY") {
                 if (applyReactionBatchMembers(resources, value)) {
@@ -262,9 +272,9 @@ function guildIntake<M extends MessageCore>(
                 channelCache?.evictThread(value.id, value.guild_id)
             return
         }
-        resources?.guildEvent(event, value, caches.botUser)
+        resources?.guildEvent(event, value, caches.botUser, decoded)
         if (event !== "GUILD_EMOJIS_UPDATE" && event !== "GUILD_STICKERS_UPDATE")
-            for (const field of channelCache?.guildEvent(event, value) ?? [])
+            for (const field of channelCache?.guildEvent(event, value, decoded) ?? [])
                 logging.log({
                     level: "warn",
                     category: "gateway",
@@ -272,7 +282,7 @@ function guildIntake<M extends MessageCore>(
                     message: `Skipped a thread in a ${event} dispatch because its data did not match the expected shape at ${field}. The channel cache does not hold it, and handlers still receive the community`,
                     fields: { dispatch: event, guildId: (value as { id: string }).id, field },
                 })
-        if (event === "GUILD_DELETE") {
+        if (event === "GUILD_DELETE" || (event === "GUILD_SYNC" && record(value) && value.unavailable === true)) {
             cache?.gap((guildId) => guildId === undefined || (record(value) && value.id === guildId))
             if (record(value) && identifier(value.id)) voiceStates?.clearGuild(value.id)
         }
@@ -314,7 +324,15 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
               : undefined
     if (type === "VOICE_STATE_UPDATE" || type === "STAGE_VOICE_STATES_SYNC") {
         if (value && identifier(value.guild_id)) voiceStates?.clearGuild(value.guild_id)
-        else voiceStates?.gap()
+        else if (type === "VOICE_STATE_UPDATE" && value && value.guild_id === null) {
+            if (identifier(value.channel_id)) voiceStates?.clearChannel(null, value.channel_id)
+            else voiceStates?.clearDm()
+        } else voiceStates?.gap()
+        return
+    }
+    if (type.startsWith("CALL_")) {
+        if (value && identifier(value.channel_id)) voiceStates?.clearChannel(null, value.channel_id)
+        else voiceStates?.clearDm()
         return
     }
     if (guildId !== undefined) {
@@ -425,8 +443,10 @@ function feedsNoCache(type: string): boolean {
         type === "STAGE_COUNTS_UPDATE" ||
         type === "GUILD_AUDIT_LOG_ENTRY_CREATE" ||
         type === "GUILD_HEALTH_UPDATE" ||
-        // Calls and entrance sounds feed no cache category
-        type.startsWith("CALL_") ||
+        type === "GUILD_MEMBER_LIST_UPDATE" ||
+        type === "THREAD_MEMBER_LIST_UPDATE" ||
+        type === "STAGE_AUDIENCE_LIST_UPDATE" ||
+        type === "RATE_LIMITED" ||
         type === "ENTRANCE_SOUND_PLAY"
     )
 }

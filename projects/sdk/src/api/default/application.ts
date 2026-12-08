@@ -7,7 +7,7 @@ import type { RequestOptions } from "./options.js"
  * Read the authenticated bot's application identity and public OAuth2 application metadata.
  * No gateway connection, application management or authorization-page navigation is performed.
  * Each GET uses shared request limits, the client's default deadline (rest.defaultTimeoutMs, 30,000 ms unless configured) and at most two transient read retries.
- * Frozen results are not cached, and secrets, verification keys and private session fields are excluded.
+ * Frozen results are not cached, and client secrets, bot tokens and private session fields are excluded.
  * Fluxer decides application visibility and installability.
  * Input, HTTP and malformed-response failures return BotApplicationOperationError.
  * Closure returns ClientClosedError.

@@ -8,6 +8,17 @@ import { settle, typedResult } from "../../support/settle.js"
 
 afterEach(() => vi.unstubAllGlobals())
 
+const ownerWire = (id = "1750000000000000001", extra: Record<string, unknown> = {}) => ({
+    id,
+    username: "owner",
+    discriminator: "0001",
+    global_name: null,
+    avatar: null,
+    avatar_color: null,
+    flags: 0,
+    ...extra,
+})
+
 const wire = (extra: Record<string, unknown> = {}) => ({
     id: "1750000000000000000",
     name: "Fixture bot",
@@ -15,7 +26,8 @@ const wire = (extra: Record<string, unknown> = {}) => ({
     description: null,
     bot_public: true,
     bot_require_code_grant: false,
-    owner: { id: "1750000000000000001", username: "owner" },
+    verify_key: "compatibility-placeholder",
+    owner: ownerWire(),
     ...extra,
 })
 
@@ -67,10 +79,21 @@ test.each(modes)("%s projects a frozen current-bot application allowlist without
             wire({
                 icon: "bot-avatar",
                 description: "Public bot profile",
-                owner: { id: "1750000000000000002", username: "owner", email: "owner-private@example.test" },
-                redirect_uris: ["https://private.example.test/callback"],
+                owner: ownerWire("1750000000000000002", { email: "owner-private@example.test" }),
+                redirect_uris: ["https://callback.example.test/oauth"],
                 verify_key: "compatibility-placeholder",
-                bot: { token: "bot-secret", mfa_enabled: true, authenticator_types: [0] },
+                bot: {
+                    id: "1750000000000000000",
+                    username: "fixturebot",
+                    discriminator: "0001",
+                    avatar: "bot-avatar",
+                    banner: null,
+                    bio: "Bot biography",
+                    token: "bot-secret",
+                    mfa_enabled: true,
+                    authenticator_types: [0],
+                    flags: 0,
+                },
             }),
         )
     })
@@ -84,18 +107,38 @@ test.each(modes)("%s projects a frozen current-bot application allowlist without
         description: "Public bot profile",
         botPublic: true,
         botRequireCodeGrant: false,
+        verifyKey: "compatibility-placeholder",
+        owner: {
+            id: "1750000000000000002",
+            username: "owner",
+            discriminator: "0001",
+            displayName: null,
+            avatar: null,
+            avatarColor: null,
+            isBot: false,
+            isSystem: false,
+            flags: 0,
+        },
         ownerId: "1750000000000000002",
+        bot: {
+            id: "1750000000000000000",
+            username: "fixturebot",
+            discriminator: "0001",
+            avatar: "bot-avatar",
+            banner: null,
+            bio: "Bot biography",
+            mfaEnabled: true,
+            authenticatorTypes: [0],
+            flags: 0,
+        },
+        redirectUris: ["https://callback.example.test/oauth"],
     })
-    expect(Object.isFrozen(application)).toBe(true)
-    expect(Object.keys(application)).toEqual([
-        "id",
-        "name",
-        "icon",
-        "description",
-        "botPublic",
-        "botRequireCodeGrant",
-        "ownerId",
-    ])
+    expect(
+        Object.isFrozen(application) &&
+            Object.isFrozen(application.owner) &&
+            Object.isFrozen(application.bot) &&
+            Object.isFrozen(application.redirectUris),
+    ).toBe(true)
     expect(Object.hasOwn(api.client.application, "get")).toBe(false)
     expect(calls).toEqual([
         {
@@ -121,10 +164,14 @@ test.each(modes)("%s validates current-app fields and ignores excluded response 
         wire({ description: undefined }),
         wire({ bot_public: "yes" }),
         wire({ bot_require_code_grant: null }),
+        wire({ verify_key: null }),
         wire({ owner: undefined }),
         wire({ owner: null }),
         wire({ owner: { username: "owner" } }),
         wire({ owner: { id: "owner" } }),
+        wire({ owner: ownerWire("1750000000000000001", { username: 4 }) }),
+        wire({ redirect_uris: "not-an-array" }),
+        wire({ bot: { id: "bad" } }),
     ]) {
         response = malformed
         await expect(api.fetchApplication()).rejects.toMatchObject({
@@ -135,15 +182,16 @@ test.each(modes)("%s validates current-app fields and ignores excluded response 
         })
     }
     response = wire({
-        owner: { id: "1750000000000000001", username: 4 },
-        redirect_uris: "not-an-array",
-        verify_key: null,
-        bot: { token: 4 },
+        extra_field: "ignored",
+        owner: ownerWire("1750000000000000001", { email: "private-owner@example.test" }),
     })
-    await expect(api.fetchApplication()).resolves.toMatchObject({
+    const decoded = await api.fetchApplication()
+    expect(decoded).toMatchObject({
         id: "1750000000000000000",
         ownerId: "1750000000000000001",
     })
+    expect(JSON.stringify(decoded)).not.toContain("private-owner@example.test")
+    expect(JSON.stringify(decoded)).not.toContain("ignored")
 })
 
 // Transient read retries are the shared policy covered in client/read-retries.test.ts

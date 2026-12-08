@@ -223,6 +223,25 @@ export class ClientState<M extends MessageCore> {
         }
     }
 
+    subscribeShard(shardId: number, listener: (state: ConnectionState) => void): () => void {
+        const shard = this.shards.get(shardId)
+        if (shard === undefined) {
+            const current = this.connectionState
+            listener(current === "Closing" || current === "Closed" ? current : "Disconnected")
+            return () => {}
+        }
+        let listeners = this.shardListeners.get(shardId)
+        if (!listeners) this.shardListeners.set(shardId, (listeners = new Set()))
+        if (this.lifecycle.kind !== "closed") listeners.add(listener)
+        const current = this.connectionState
+        listener(current === "Closing" || current === "Closed" ? current : shard.state)
+        return () => {
+            listeners.delete(listener)
+            // A move to a larger plan replaces the listener sets, and a new set for the same ID must stay
+            if (!listeners.size && this.shardListeners.get(shardId) === listeners) this.shardListeners.delete(shardId)
+        }
+    }
+
     subscribeGateway(guildId: string | undefined, listener: (state: ConnectionState) => void): () => void {
         if (guildId === undefined) return this.subscribe(listener)
         const id = this.shardIdForGuild(guildId)
@@ -230,15 +249,7 @@ export class ClientState<M extends MessageCore> {
             listener(this.gatewayState(guildId))
             return () => {}
         }
-        let listeners = this.shardListeners.get(id)
-        if (!listeners) this.shardListeners.set(id, (listeners = new Set()))
-        if (this.lifecycle.kind !== "closed") listeners.add(listener)
-        listener(this.gatewayState(guildId))
-        return () => {
-            listeners.delete(listener)
-            // A move to a larger plan replaces the listener sets, and a new set for the same ID must stay
-            if (!listeners.size && this.shardListeners.get(id) === listeners) this.shardListeners.delete(id)
-        }
+        return this.subscribeShard(id, listener)
     }
 
     observeState(): Stream.Stream<ConnectionState> {

@@ -334,7 +334,9 @@ const maxUint64 = (1n << 64n) - 1n
 const isUint64BigInt = (value: unknown): value is bigint =>
     typeof value === "bigint" && value >= 0n && value <= maxUint64
 
-const knownChannelTypes: ReadonlySet<unknown> = new Set(Object.values(ChannelType))
+const knownChannelTypes: ReadonlySet<unknown> = new Set(
+    Object.values(ChannelType).filter((value) => value !== ChannelType.DM && value !== ChannelType.GroupDM),
+)
 
 const isThreadChannelType = (type: unknown): boolean =>
     type === ChannelType.AnnouncementThread || type === ChannelType.PublicThread || type === ChannelType.PrivateThread
@@ -413,6 +415,8 @@ const isThreadChannelFields = (value: Record<string, unknown>): boolean =>
     (value.messageCount === undefined || nonNegativeInt32(value.messageCount)) &&
     (value.totalMessageSent === undefined || nonNegativeInt32(value.totalMessageSent)) &&
     (value.memberCount === undefined || nonNegativeInt32(value.memberCount)) &&
+    (value.memberIdsPreview === undefined ||
+        (Array.isArray(value.memberIdsPreview) && value.memberIdsPreview.every(nonEmptyString))) &&
     (value.rateLimitPerUser === undefined || int32(value.rateLimitPerUser)) &&
     (value.lastMessageId === undefined || value.lastMessageId === null || nonEmptyString(value.lastMessageId)) &&
     (value.lastPinTimestamp === undefined || value.lastPinTimestamp === null || timestamp(value.lastPinTimestamp)) &&
@@ -454,7 +458,10 @@ const isIdValue = <T extends { readonly id: string }>(value: unknown): value is 
     record(value) && nonEmptyString(value.id)
 
 const isVoiceStateValue = (value: unknown): value is VoiceState =>
-    record(value) && nonEmptyString(value.guildId) && nonEmptyString(value.userId) && nonEmptyString(value.connectionId)
+    record(value) &&
+    (value.guildId === null || nonEmptyString(value.guildId)) &&
+    nonEmptyString(value.userId) &&
+    nonEmptyString(value.connectionId)
 
 function findConflictingChannelIds(
     rawChannels: unknown,
@@ -786,7 +793,9 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     }
 
     const parsedVoiceStates = parseEntryList<VoiceState>(snapshot.entries.voiceStates, isVoiceStateValue, (state) =>
-        ownsGuild(state.guildId),
+        state.guildId === null
+            ? meta.totalShards === null || meta.totalShards <= 1 || ownedShards.size === 0 || ownedShards.has(0)
+            : ownsGuild(state.guildId),
     )
     if (parsedVoiceStates !== undefined) {
         skipped += parsedVoiceStates.skipped

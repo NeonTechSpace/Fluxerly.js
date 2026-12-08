@@ -1,3 +1,4 @@
+import type { AuditedRequestOptions } from "./client.js"
 import type { ClientClosedError } from "./errors.js"
 import type { GuildMember } from "./guilds.js"
 import { operationErrorFields, operationErrorSettings, operationErrorText, type ApiErrorDetail } from "./api-errors.js"
@@ -5,7 +6,7 @@ import { FluxerlyError, type OperationErrorOptions, type OperationOutcome, type 
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
 
 /** Choose what a new community channel does: Text messages, announcements, voice calls, stage events, a category that groups channels, or a link.
- * Received channels use the same constants in GuildChannel.type, including threads, forum channels and media channels.
+ * Received community channels use the community constants ({@link GuildChannelType}) in GuildChannel.type, including threads, forum channels and media channels, while private conversations use DM and GroupDM in DirectMessageChannel.
  * A future Fluxer type that this SDK version does not know arrives as a GuildUnknownChannel, whose type is "unknown"
  * and whose rawType keeps the number, or null when Fluxer omits type on a synthesized channel deletion
  *
@@ -14,8 +15,12 @@ import { freezeInputValidationDetail, type InputValidationDetail } from "./input
 export const ChannelType: Readonly<{
     /** A community text conversation */
     Text: 0
+    /** A one-to-one direct message channel */
+    DM: 1
     /** A community voice-call channel */
     Voice: 2
+    /** A group direct message channel */
+    GroupDM: 3
     /** A grouping parent for community channels */
     Category: 4
     /** A community announcement channel whose published messages can reach following channels */
@@ -38,7 +43,9 @@ export const ChannelType: Readonly<{
     Link: 998
 }> = Object.freeze({
     Text: 0,
+    DM: 1,
     Voice: 2,
+    GroupDM: 3,
     Category: 4,
     Announcement: 5,
     AnnouncementThread: 10,
@@ -49,6 +56,60 @@ export const ChannelType: Readonly<{
     Media: 16,
     Link: 998,
 })
+
+/** Known numeric channel types that can appear on a community channel, excluding direct message types
+ *
+ * @category Channels
+ */
+export type GuildChannelType = Exclude<(typeof ChannelType)[keyof typeof ChannelType], 1 | 3>
+
+/** Known bits in the flags of a thread membership.
+ * Test a bit with bitwise AND, such as `(member.flags & ThreadMemberFlags.HasInteracted) !== 0`.
+ * Received flags keep bits this SDK version does not name
+ *
+ * @category Channels
+ */
+export const ThreadMemberFlags: Readonly<{
+    /** The member has interacted with the thread */
+    HasInteracted: 1
+    /** Notify for every message in the thread */
+    AllMessages: 2
+    /** Notify only for mentions in the thread */
+    OnlyMentions: 4
+    /** Suppress thread notifications */
+    NoMessages: 8
+}> = Object.freeze({
+    HasInteracted: 1,
+    AllMessages: 2,
+    OnlyMentions: 4,
+    NoMessages: 8,
+})
+
+/** Known thread-member flag bit value
+ *
+ * @category Channels
+ */
+export type ThreadMemberFlag = (typeof ThreadMemberFlags)[keyof typeof ThreadMemberFlags]
+
+/** Default tag-matching modes for forum and media post searches
+ *
+ * @category Channels
+ */
+export const ForumTagSettings: Readonly<{
+    /** Match posts carrying any of the requested tags */
+    MatchSome: "match_some"
+    /** Match only posts carrying every requested tag */
+    MatchAll: "match_all"
+}> = Object.freeze({
+    MatchSome: "match_some",
+    MatchAll: "match_all",
+})
+
+/** Known forum tag-matching setting value
+ *
+ * @category Channels
+ */
+export type ForumTagSetting = (typeof ForumTagSettings)[keyof typeof ForumTagSettings]
 
 /** Known bits in the flags of a thread, forum channel or media channel.
  * Test a bit with bitwise AND, such as `((channel.flags ?? 0) & ChannelFlags.RequireTag) !== 0`. Received flags keep
@@ -155,10 +216,10 @@ export interface GuildChannelBase {
     readonly id: string
     /** Decimal community ID */
     readonly guildId: string
-    /** A ChannelType constant, or "unknown" for a type this SDK version does not know. Compare it to select the
+    /** A community ChannelType constant, or "unknown" for a type this SDK version does not know. Compare it to select the
      * matching channel shape
      */
-    readonly type: (typeof ChannelType)[keyof typeof ChannelType] | "unknown"
+    readonly type: GuildChannelType | "unknown"
     /** Channel name, when Fluxer supplies one */
     readonly name?: string
     /** Server ordering position, not an immutable ordering guarantee */
@@ -392,6 +453,8 @@ export interface GuildThreadChannelBase extends GuildChannelBase {
     readonly totalMessageSent?: number
     /** Approximate number of thread members, capped at 50 */
     readonly memberCount?: number
+    /** Preview list of decimal user IDs for thread members when Fluxer supplies it. Fluxer names it member_ids_preview */
+    readonly memberIdsPreview?: readonly string[]
     /** The bot's own membership, present when Fluxer reports that the bot is a member. Absence does not prove that the
      * bot is not a member, because some reads leave it out
      */
@@ -411,8 +474,7 @@ export interface GuildAnnouncementThreadChannel extends GuildThreadChannelBase {
 /**
  * A public thread inside a text channel, or a post inside a forum or media channel, selected by
  * `type === ChannelType.PublicThread`.
- * Fluxer's member_ids_preview is not kept, because it only feeds a client's avatar stack. Use threads.fetchMembers for
- * the members of a post
+ * Use threads.fetchMembers for the complete member list of a post
  *
  * @category Channels
  */
@@ -863,7 +925,8 @@ export type ChannelCreate =
 
 /** Change an existing community channel's settings without replacing the channel.
  * Omitted fields stay unchanged. The permissionOverwrites list replaces the whole explicit list, so include entries that
- * must stay. Use channels.reorder to move a channel between categories or change its order. Unknown keys and an empty patch fail locally.
+ * must stay. Supply parentId to move a channel to another category or the top level, or use channels.reorder for bulk
+ * moves and sibling positioning. Unknown keys and an empty patch fail locally.
  * Fluxer checks channel-type compatibility and permissions after local validation
  *
  * @category Channels
@@ -897,6 +960,8 @@ export interface ChannelEdit {
      * unchanged. No URL is fetched by this request
      */
     readonly url?: string
+    /** Parent category ID, with null or an empty string moving the channel to the top level and omission keeping the current parent */
+    readonly parentId?: string | null
     /** Voice or stage bitrate in bits per second, integer 8,000–384,000 (8,000–64,000 on stage channels), or null.
      * Fluxer clamps a voice channel's requested value to the community's enabled bitrate tier. Read the returned channel for the applied value
      */
@@ -974,6 +1039,15 @@ export interface ChannelEdit {
      * Fluxer ignores this setting for another channel type
      */
     readonly flags?: number
+}
+
+/** Options for deleting a channel with channels.delete
+ *
+ * @category Channels
+ */
+export interface ChannelDeleteOptions extends AuditedRequestOptions {
+    /** Whether to also schedule deletion of the authenticated account's messages in the channel */
+    readonly deleteMessages?: boolean
 }
 
 /** Move or reorder one community channel with channels.reorder.

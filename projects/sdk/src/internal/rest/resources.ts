@@ -4,6 +4,7 @@
  */
 import type { RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import type { BotApplicationOperation } from "#sdk/application"
+import type { GiftOperation } from "#sdk/gifts"
 import type { RefreshedAttachmentUrl } from "#sdk/attachments"
 import type { RequestOptions } from "#sdk/client"
 import type { GatewayBotInfo } from "#sdk/gateway"
@@ -12,6 +13,7 @@ import type { RestRequest, RestResponse } from "#sdk/rest"
 import type { UserOperation } from "#sdk/users"
 import type { WebhookOperation } from "#sdk/webhooks"
 import type { BotApplicationRequest } from "#sdk/internal/application"
+import type { GiftRequest } from "#sdk/internal/gifts"
 import { attachmentRefresh } from "#sdk/internal/attachment-refresh"
 import { auditSettings } from "#sdk/internal/audit"
 import type { ChannelRequest } from "#sdk/internal/channels"
@@ -60,6 +62,8 @@ export function buildGuildRequest<A>(
         "signal",
         ...(input.moderation || input.audited ? ["auditReason"] : []),
         ...(input.timeoutReason ? ["timeoutReason"] : []),
+        ...(input.bucket === "instance:experiments" ? ["etag"] : []),
+        ...(input.bucket === "user:guilds:leave" ? ["deleteMessages"] : []),
         ...(input.method === "DELETE" && ["guild:emojis", "guild:stickers"].includes(input.bucket) ? ["purge"] : []),
     ]
     return {
@@ -72,6 +76,8 @@ export function buildGuildRequest<A>(
             ...(input.channelCache === undefined ? {} : { channelCache: input.channelCache }),
             ...(input.moderation === undefined ? {} : { moderation: input.moderation }),
             ...(auditReason === undefined ? {} : { auditReason }),
+            ...(input.ifNoneMatch === undefined ? {} : { ifNoneMatch: input.ifNoneMatch }),
+            ...(input.allowNotModified === undefined ? {} : { allowNotModified: input.allowNotModified }),
             ...(input.deleteAuthorId === undefined ? {} : { deleteAuthorId: input.deleteAuthorId }),
             ...(input.invalidateMessages === undefined ? {} : { invalidateMessages: input.invalidateMessages }),
             ...(input.features === undefined ? {} : { features: input.features }),
@@ -81,8 +87,9 @@ export function buildGuildRequest<A>(
             status: input.status,
             body: input.json === undefined ? undefined : { json: input.json, files: [] },
             decode: async (response, instance, signal) => {
+                if (response.status === 304 && input.onNotModified) return input.onNotModified(response) as A
                 if (input.status === 202 || input.status === 204) return undefined as A
-                return readDecoded(response, signal, (value) => input.decode(value, instance))
+                return readDecoded(response, signal, (value) => input.decode(value, instance, response))
             },
         },
         optionKeys,
@@ -100,6 +107,7 @@ export function buildChannelRequest<A>(
     const optionKeys = [
         ...operationOptionKeys,
         ...(input.audited ? ["auditReason"] : []),
+        ...(input.method === "DELETE" && input.bucket === "channel:delete" ? ["deleteMessages"] : []),
         ...(input.method === "DELETE" && input.bucket === "stage_instance:write" ? ["disconnectAll"] : []),
     ]
     const accepted = input.accepted
@@ -113,6 +121,7 @@ export function buildChannelRequest<A>(
             ...(input.features === undefined ? {} : { features: input.features }),
             ...(input.read === undefined ? {} : { read: input.read }),
             ...(input.retryRead === undefined ? {} : { retryRead: input.retryRead }),
+            ...(input.invalidateMessages === undefined ? {} : { invalidateMessages: input.invalidateMessages }),
             path: input.path,
             method: input.method,
             // A route that can also answer 202 has its status checked here instead
@@ -145,6 +154,7 @@ export function buildUserRequest<A>(
             bucket: `user:${operation}`,
             cache: false,
             ...(input.read === undefined ? {} : { read: input.read }),
+            ...(input.clearMessages === undefined ? {} : { invalidateMessages: input.clearMessages }),
             ...(userGuard === undefined ? {} : { userGuard }),
             path: input.path,
             method: input.method,
@@ -155,6 +165,7 @@ export function buildUserRequest<A>(
                 return readDecoded(response, signal, (value) => input.decode(value))
             },
         },
+        ...(input.optionKeys === undefined ? {} : { optionKeys: input.optionKeys }),
     }
 }
 
@@ -167,6 +178,29 @@ export function buildApplicationRequest<A>(
     return {
         request: {
             channel: "application",
+            bucket: operation,
+            cache: false,
+            read: true,
+            path: input.path,
+            method: input.method,
+            status: input.status,
+            body: undefined,
+            decode: async (response, _instance, signal) => {
+                return readDecoded(response, signal, (value) => input.decode(value))
+            },
+        },
+    }
+}
+
+export function buildGiftRequest<A>(
+    operation: GiftOperation,
+    build: () => GiftRequest<A> | InputValidationFailure,
+): BuiltRequest<A> | RestFailure {
+    const input = build()
+    if (input instanceof InputValidationFailure) return inputFailure(input.detail)
+    return {
+        request: {
+            channel: "gifts",
             bucket: operation,
             cache: false,
             read: true,
@@ -211,7 +245,9 @@ export function buildWebhookRequest<A>(
             ? [...operationOptionKeys, "auditReason"]
             : input.threadOption
               ? [...operationOptionKeys, "threadId"]
-              : operationOptionKeys
+              : input.waitOption
+                ? [...operationOptionKeys, "wait"]
+                : operationOptionKeys
     return {
         request: {
             channel: input.majorId,

@@ -94,6 +94,8 @@ export const restPose: Readonly<Pose> = { time: 0, bob: 0, breath: 1, shiftX: 0,
 export interface World {
     readonly canvas: HTMLCanvasElement
     readonly layout: HeroLayout | null
+    // True when the WebGL context is backed by a CPU software rasterizer (e.g. SwiftShader, llvmpipe)
+    readonly software: boolean
     // The companion the pointer rests on in the last rendered frame
     readonly under: Readonly<Under>
     // Loads the textures and compiles every shader without blocking the page
@@ -130,9 +132,29 @@ const midRatio = 1.5
 const nearRatio = 0.69
 // Reflection render target size relative to the canvas
 const reflectionScale = 0.75
-// Pixel budgets: keeps <= 1920x1080 @ 1.5 (4.67 MPx) completely unchanged while bounding 4K/5K fill rate
+// Pixel budgets: keeps <= 1920x1080 @ 1.5 (4.67 MPx) completely unchanged while bounding 4K/5K fill rate.
+// Software WebGL renderers use tighter budgets so CPU rasterization stays under long-task thresholds
 const maxScenePixels = 4_700_000
 const maxReflectionPixels = 1_200_000
+const softwareMaxScenePixels = 320_000
+const softwareMaxPixelRatio = 0.75
+const softwareReflectionScale = 0.45
+const softwareMaxReflectionPixels = 100_000
+const softwareRendererPattern = /SwiftShader|llvmpipe|Software Rasterizer|Microsoft Basic Render Driver|Apple Software Renderer/i
+
+function detectSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+    try {
+        const debugInfo = gl.getExtension("WEBGL_debug_renderer_info")
+        const rendererName = String(
+            (debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? "",
+        )
+        return softwareRendererPattern.test(rendererName)
+    } catch {
+        return false
+    }
+}
+
+const yieldTask = () => new Promise<void>((done) => window.setTimeout(done, 0))
 // The ring a message leaves on the water under the conductor: its radius as shares of the conductor
 // width as it starts and as it fades
 const ringFrom = 0.12
@@ -152,9 +174,20 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
     return t * t * (3 - 2 * t)
 }
 
-const noiseSize = 256
+const noiseSize = 128
 const noiseBasePeriod = 16
 let cachedNoiseData: Uint8Array<ArrayBuffer> | null = null
+let preloadedWavesGlow: HTMLImageElement | null = null
+
+export function preloadWavesGlow(): HTMLImageElement | null {
+    if (!preloadedWavesGlow && typeof Image !== "undefined") {
+        const img = new Image()
+        img.decoding = "async"
+        img.src = mascotArt.wavesSmall
+        preloadedWavesGlow = img
+    }
+    return preloadedWavesGlow
+}
 
 const fract = (x: number) => x - Math.floor(x)
 
@@ -169,7 +202,7 @@ const hash12 = (x: number, y: number) => {
     return fract((px + py) * pz)
 }
 
-// Bakes a 256x256 tileable RGBA 4-octave value-noise fBm lookup table once per page load.
+// Bakes a 128x128 tileable RGBA 4-octave value-noise fBm lookup table lazily inside load() once per page load.
 // Period-wrapped integer grids keep RepeatWrapping + LinearFilter seamless across tile edges
 // while 16 base cells per tile match the original fbm(p) frequency when sampled at p / 16.0
 function getNoiseData(): Uint8Array<ArrayBuffer> {
@@ -243,6 +276,8 @@ export interface WorldOptions {
     // Still mode captures a single rest frame at dip = 0 and never enters the underwater dive,
     // so it skips allocating the refraction render target and compiling the submerge shader
     readonly still?: boolean
+    // Pre-started waves-glow image so world.load() never waits on a sequential fetch
+    readonly wavesImage?: HTMLImageElement | null
 }
 
 export function createWorld(hero: HTMLElement, options: WorldOptions = {}): World | null {
@@ -257,6 +292,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     } catch {
         return null
     }
+    const software = detectSoftwareRenderer(renderer.getContext())
     renderer.setClearColor(0x02040c, 1)
 
     const scene = new Scene()
@@ -269,13 +305,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const pulseAlong = new Vector3(-1, -1, -1)
     const pulseStrength = new Vector3()
 
-    const noiseTexture = new DataTexture(getNoiseData(), noiseSize, noiseSize, RGBAFormat, UnsignedByteType)
-    noiseTexture.wrapS = RepeatWrapping
-    noiseTexture.wrapT = RepeatWrapping
-    noiseTexture.minFilter = LinearFilter
-    noiseTexture.magFilter = LinearFilter
-    noiseTexture.generateMipmaps = false
-    noiseTexture.needsUpdate = true
+    let noiseTexture: DataTexture | null = null
 
     const backdropUniforms = (ratio: number) => ({
         uSize: { value: size },
@@ -284,7 +314,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         uHalfWidth: { value: 0 },
         uRestHeight: { value: 0 },
         uDepthRatio: { value: ratio },
-        uNoise: { value: noiseTexture },
+        uNoise: { value: null as DataTexture | null },
     })
 
     // Far void and the horizon light
@@ -540,6 +570,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     let lastRefractShiftX = Number.NaN
     let lastRefractHeroTop = Number.NaN
     let lastRefractSettled = false
+    let lastFaceUploadAt = -Infinity
     let restHeight = 0
     let focal = 1
     let twinX = 0
@@ -686,7 +717,9 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         if (next.width < 1 || next.height < 1) return false
         layout = next
         const { width, height, horizon } = next
-        const pixelRatio = Math.min(scenePixelRatio(), Math.sqrt(maxScenePixels / Math.max(1, width * height)))
+        const baseRatio = software ? Math.min(scenePixelRatio(), softwareMaxPixelRatio) : scenePixelRatio()
+        const sceneBudget = software ? softwareMaxScenePixels : maxScenePixels
+        const pixelRatio = Math.min(baseRatio, Math.sqrt(sceneBudget / Math.max(1, width * height)))
         focal = focalScale * height
         restHeight = next.waterLine - horizon
         key = frameKey(width, height)
@@ -781,9 +814,11 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         const hasWater = !next.stacked && height - horizon > 1
         sky.material.uniforms.uHorizonGlow!.value = hasWater ? 1 : 0
         if (hasWater) {
-            const rawReflW = width * pixelRatio * reflectionScale
-            const rawReflH = height * pixelRatio * reflectionScale
-            const reflBudgetScale = Math.min(1, Math.sqrt(maxReflectionPixels / Math.max(1, rawReflW * rawReflH)))
+            const activeReflScale = software ? softwareReflectionScale : reflectionScale
+            const reflBudget = software ? softwareMaxReflectionPixels : maxReflectionPixels
+            const rawReflW = width * pixelRatio * activeReflScale
+            const rawReflH = height * pixelRatio * activeReflScale
+            const reflBudgetScale = Math.min(1, Math.sqrt(reflBudget / Math.max(1, rawReflW * rawReflH)))
             const targetWidth = Math.max(1, Math.round(rawReflW * reflBudgetScale))
             const targetHeight = Math.max(1, Math.round(rawReflH * reflBudgetScale))
             if (reflectionTarget.width !== targetWidth || reflectionTarget.height !== targetHeight) {
@@ -1080,8 +1115,18 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             submergeMesh.visible = false
             if (heroUiTwin) heroUiTwin.mesh.position.set(0, restHeight + layout.horizon - heroUiTwinHeight / 2, -focal)
         }
-        if (liveFace && faceTexture && !uploadedFace && !fullSubmerge && waterBreak < 0.8) {
+        const hasWaterReflection = !layout.stacked && layout.height - layout.horizon > 1
+        if (
+            liveFace &&
+            faceTexture &&
+            !uploadedFace &&
+            !fullSubmerge &&
+            hasWaterReflection &&
+            waterBreak < 0.8 &&
+            (!software || pose.time - lastFaceUploadAt >= 0.16 || pose.time < lastFaceUploadAt)
+        ) {
             faceTexture.needsUpdate = true
+            lastFaceUploadAt = pose.time
         }
 
         // Scissor off-screen top rows during both glides and manual scrolling, with a velocity-aware
@@ -1176,7 +1221,34 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             texture.needsUpdate = true
             return texture
         }
-        const loading = Promise.all([fromHero("[data-mascot]", mascotArt.small), fromHero("[data-waves-glow]", mascotArt.wavesSmall)])
+        const loadWaves = async (): Promise<Texture> => {
+            if (stillOnly) {
+                // Still mode renders only restPose (uGlow = 0), so the waves-glow texture contributes zero
+                const blank = new DataTexture(new Uint8Array(4), 1, 1, RGBAFormat, UnsignedByteType)
+                blank.minFilter = LinearFilter
+                blank.magFilter = LinearFilter
+                blank.generateMipmaps = false
+                blank.needsUpdate = true
+                return blank
+            }
+            const domWaves = hero.querySelector<HTMLImageElement>("[data-waves-glow]")
+            if (domWaves) return fromHero("[data-waves-glow]", mascotArt.wavesSmall)
+            const preloaded = options.wavesImage ?? preloadedWavesGlow
+            if (preloaded) {
+                try {
+                    await preloaded.decode()
+                    if (preloaded.naturalWidth > 0 && preloaded.naturalHeight > 0) {
+                        const texture = new Texture(preloaded)
+                        texture.needsUpdate = true
+                        return texture
+                    }
+                } catch {
+                    // Fall back to TextureLoader when a preloaded image fails
+                }
+            }
+            return loader.loadAsync(mascotArt.wavesSmall)
+        }
+        const loading = Promise.all([fromHero("[data-mascot]", mascotArt.small), loadWaves()])
         const heroIcons = new Map<string, HTMLImageElement>()
         for (const img of hero.querySelectorAll<HTMLImageElement>("[data-sky-icon]")) {
             const slug = img.dataset.skyIcon
@@ -1185,15 +1257,50 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         const companionsLoading = companions.load(loader, parts.stage.clientHeight, scenePixelRatio(), heroIcons)
         // Companions take their places from where the words end, so wait for the real fonts
         const fonts = document.fonts?.ready.catch(() => {})
-        // Compile above-water shaders now; underwater refraction and submerge shaders warm right after hero-ready
+        // Compile above-water shaders now; underwater refraction and submerge shaders warm later on idle or scroll.
+        // Without KHR_parallel_shader_compile, time-slice mesh compiles across tasks so software WebGL never freezes load
         const parallelCompile = Boolean(renderer.getContext().getExtension("KHR_parallel_shader_compile"))
-        water.visible = false
-        if (submergeMesh) submergeMesh.visible = false
-        renderer.setRenderTarget(reflectionTarget)
-        const reflected = parallelCompile ? renderer.compileAsync(scene, reflectionCamera) : (renderer.compile(scene, reflectionCamera), Promise.resolve())
-        water.visible = true
-        renderer.setRenderTarget(null)
-        const direct = parallelCompile ? renderer.compileAsync(scene, camera) : (renderer.compile(scene, camera), Promise.resolve())
+        const compileInChunks = async (targetCamera: PerspectiveCamera, target: WebGLRenderTarget | null) => {
+            const items = scene.children.filter((child) => child.visible && child.layers.test(targetCamera.layers))
+            for (const child of items) child.visible = false
+            let sliceStart = performance.now()
+            try {
+                for (let i = 0; i < items.length; i++) {
+                    items[i]!.visible = true
+                    renderer.setRenderTarget(target)
+                    renderer.compile(scene, targetCamera)
+                    renderer.setRenderTarget(null)
+                    items[i]!.visible = false
+                    if (performance.now() - sliceStart >= 16) {
+                        await yieldTask()
+                        if (released) throw new Error("released")
+                        sliceStart = performance.now()
+                    }
+                }
+            } finally {
+                for (const child of items) child.visible = true
+                renderer.setRenderTarget(null)
+            }
+        }
+        const compileShaders = async () => {
+            if (submergeMesh) submergeMesh.visible = false
+            if (parallelCompile) {
+                water.visible = false
+                renderer.setRenderTarget(reflectionTarget)
+                const reflected = renderer.compileAsync(scene, reflectionCamera)
+                water.visible = true
+                renderer.setRenderTarget(null)
+                const direct = renderer.compileAsync(scene, camera)
+                await Promise.all([reflected, direct])
+                return
+            }
+            water.visible = false
+            await compileInChunks(reflectionCamera, reflectionTarget)
+            water.visible = true
+            await compileInChunks(camera, null)
+        }
+        const compiled = compileShaders()
+        void compiled.catch(() => {})
         const [map, waves] = await loading
         textures = [map, waves]
         if (released) {
@@ -1201,6 +1308,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             throw new Error("released")
         }
         for (const texture of textures) {
+            if (texture instanceof DataTexture) continue
             texture.premultiplyAlpha = true
             texture.minFilter = LinearMipmapLinearFilter
             texture.magFilter = LinearFilter
@@ -1208,16 +1316,37 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         }
         twinMaterial.uniforms.uMap!.value = map
         twinMaterial.uniforms.uWaves!.value = waves
+        // Bake tileable fBm noise lazily inside load() once fetches and parallel shader compilation are underway
+        noiseTexture = new DataTexture(getNoiseData(), noiseSize, noiseSize, RGBAFormat, UnsignedByteType)
+        noiseTexture.wrapS = RepeatWrapping
+        noiseTexture.wrapT = RepeatWrapping
+        noiseTexture.minFilter = LinearFilter
+        noiseTexture.magFilter = LinearFilter
+        noiseTexture.generateMipmaps = false
+        noiseTexture.needsUpdate = true
+        sky.material.uniforms.uNoise!.value = noiseTexture
+        veil.material.uniforms.uNoise!.value = noiseTexture
         const companionTextures = await companionsLoading.catch(() => [])
         if (released) throw new Error("released")
-        // Upload now, so the first live frame does not stall on it
-        for (const texture of [noiseTexture, ...textures, ...companionTextures]) renderer.initTexture(texture)
-        await Promise.all([reflected, direct, fonts])
+        await compiled
+        if (released) throw new Error("released")
+        // Upload now, yielding between textures on software WebGL so no single upload loop blocks input
+        let uploadStart = performance.now()
+        for (const texture of [noiseTexture, ...textures, ...companionTextures]) {
+            renderer.initTexture(texture)
+            if (software && performance.now() - uploadStart >= 16) {
+                await yieldTask()
+                if (released) throw new Error("released")
+                uploadStart = performance.now()
+            }
+        }
+        await fonts
         if (released) throw new Error("released")
     }
 
     const capture = (frame: HTMLCanvasElement) => {
-        if (!layout || released) return
+        if (!layout || released || !canvas.width || !canvas.height) return
+        if (frame.dataset.key === key && frame.width === canvas.width && frame.height === canvas.height) return
         if (frame.width !== canvas.width || frame.height !== canvas.height) {
             frame.width = canvas.width
             frame.height = canvas.height
@@ -1242,7 +1371,8 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         }
         for (const texture of textures) texture.dispose()
         textures = []
-        noiseTexture.dispose()
+        noiseTexture?.dispose()
+        noiseTexture = null
         faceTexture?.dispose()
         faceTexture = null
         faceCanvas = null
@@ -1278,6 +1408,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         get layout() {
             return layout
         },
+        software,
         under: companions.under,
         loadParts: () =>
             companions.loadParts(

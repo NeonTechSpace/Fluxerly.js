@@ -57,7 +57,7 @@ export const repliesLayer = Layer.effect(
 ).pipe(Layer.provideMerge(clientLayer));
 ```
 
-The `FluxerClient` service holds one native client. `FluxerClient.layerConfig` reads the token from the `FLUXER_BOT_TOKEN` environment variable through Effect `Config`, keeps it redacted and creates the client inside the Layer's scope, without connecting. Closing the application scope shuts the client down once. `BotReplies` lets the handler send replies without depending directly on SDK methods
+The [`FluxerClient`](/docs/api/effect/fluxerclient/) service holds one native client. `FluxerClient.layerConfig` reads the token from the `FLUXER_BOT_TOKEN` environment variable through Effect `Config`, keeps it redacted and creates the client inside the Layer's scope, without connecting. Closing the application scope shuts the client down once. `BotReplies` lets the handler send replies without depending directly on SDK methods
 
 <details>
 <summary>Layer failures and other ways to build the client service</summary>
@@ -329,7 +329,7 @@ To test the timeout instead, create the bot under `TestClock`, as described in C
 
 ## Provide the test client as the FluxerClient service
 
-Code that reads its client from the `FluxerClient` service, like `repliesLayer` in the first section, runs against the in-memory Fluxer unchanged. `FluxerTestClient.layer()` from `@neontechspace/fluxerly/effect/testing` creates a test client and provides its client as `FluxerClient`. The same Layer provides the whole test client as `FluxerTestClient`, whose controls drive the test
+Code that reads its client from the [`FluxerClient`](/docs/api/effect/fluxerclient/) service, like `repliesLayer` in the first section, runs against the in-memory Fluxer unchanged. [`FluxerTestClient.layer()`](/docs/api/effect-testing/fluxertestclient/) from `@neontechspace/fluxerly/effect/testing` creates a test client and provides its client as `FluxerClient`. The same Layer provides the whole test client as `FluxerTestClient`, whose controls drive the test
 
 ```ts
 import assert from "node:assert/strict"

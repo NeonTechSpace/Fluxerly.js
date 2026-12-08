@@ -16,12 +16,15 @@ import {
     planScreenGroups,
 } from "../scripts/checks/versions.mjs"
 import {
+    planPublicBuild,
     prepareDocsSrcDir,
     prepareIsolatedAstroRoot,
     publicBuildConcurrency,
     rewriteVersionDocs,
     runPublicPipeline,
+    updatePublicRobots,
 } from "../scripts/docs/build-public.mjs"
+import { planDocsChannels } from "../scripts/versions.js"
 import playgroundRuntime from "../scripts/playground-runtime.mjs"
 
 function createFakePageEnv(initialViewport, cutAtWidth) {
@@ -523,6 +526,7 @@ test("rewriteVersionDocs updates HTML links and peek.json concurrently while kee
     const folder = await mkdtemp(join(tmpdir(), "rewrite-docs-"))
     try {
         const htmlPath = join(folder, "index.html")
+        const excludedPath = join(folder, "excluded.html")
         const peekPath = join(folder, "peek.json")
         const notePath = join(folder, "note.txt")
         await writeFile(
@@ -534,22 +538,50 @@ test("rewriteVersionDocs updates HTML links and peek.json concurrently while kee
                 '<a href="/docs/" data-docs-version="/docs/">Stable</a>',
             ].join("\n"),
         )
+        await writeFile(excludedPath, '<meta name="robots" content="noindex" />')
         await writeFile(peekPath, JSON.stringify({ target: "/docs/glossary/#bot" }))
         await writeFile(notePath, 'href="/docs/untouched/"')
 
         await rewriteVersionDocs(folder, "/docs/nightly/", 4)
 
         const html = await readFile(htmlPath, "utf8")
-        assert.ok(html.includes('<meta name="robots" content="noindex" />'))
+        assert.ok(html.includes('<meta name="robots" content="noindex, nofollow" />'))
         assert.ok(!html.includes('rel="canonical"'))
         assert.ok(html.includes('content="https://fluxerly.neontechspace.com/docs/nightly/commands/"'))
         assert.ok(html.includes('<a href="/docs/nightly/quick-start/">Quick Start</a>'))
         assert.ok(html.includes('<a href="/docs/" data-docs-version="/docs/">Stable</a>'))
+        assert.equal(await readFile(excludedPath, "utf8"), '<meta name="robots" content="noindex, nofollow" />')
         assert.equal(await readFile(peekPath, "utf8"), JSON.stringify({ target: "/docs/nightly/glossary/#bot" }))
         assert.equal(await readFile(notePath, "utf8"), 'href="/docs/untouched/"')
     } finally {
         await rm(folder, { recursive: true, force: true })
     }
+})
+
+test("updatePublicRobots inserts missing archived version Disallow rules inside the User-agent block", () => {
+    const base = [
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /docs/nightly/",
+        "",
+        "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
+    ].join("\n")
+    const updated = updatePublicRobots(base, [
+        { path: "nightly" },
+        { path: "1006.0.0" },
+        { path: "1006.0.0" },
+    ])
+    assert.equal(
+        updated,
+        [
+            "User-agent: *",
+            "Allow: /",
+            "Disallow: /docs/nightly/",
+            "Disallow: /docs/1006.0.0/",
+            "",
+            "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
+        ].join("\n"),
+    )
 })
 
 test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and honors skipSearch", async () => {
@@ -1126,4 +1158,90 @@ test("prepareDocsSrcDir exposes only pages/docs and prepareIsolatedAstroRoot iso
         configSource,
         new RegExp(pathToFileURL(resolve(webDir, "astro.config.mjs")).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
     )
+})
+
+test("planDocsChannels and planPublicBuild handle Nightly ahead of Stable, Stable >= Nightly, deprecations and Nightly-only", () => {
+    // 1. Live Nightly strictly newer than Stable: both channels are served and Nightly carries aheadOfStable
+    {
+        const channels = planDocsChannels(["1000.0.0", "1000.1.0", "1000.2.0-nightly.20261105.1"])
+        assert.equal(channels.newest?.version, "1000.1.0")
+        assert.equal(channels.nightlyAhead, true)
+        assert.equal(channels.nightlyMatchesStable, false)
+        assert.deepEqual(
+            channels.servedChannels.map((target) => target.label),
+            ["Stable", "Nightly"],
+        )
+
+        const plan = planPublicBuild({
+            versions: ["1000.0.0", "1000.1.0", "1000.2.0-nightly.20261105.1"],
+            deprecated: { "1000.0.0": "Upgrade to 1000.1.0" },
+        })
+        assert.deepEqual(plan.shown, [
+            { label: "Stable", version: "1000.1.0", base: "/docs/" },
+            {
+                label: "Nightly",
+                version: "1000.2.0-nightly.20261105.1",
+                base: "/docs/nightly/",
+                aheadOfStable: true,
+            },
+        ])
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["nightly", "1000.0.0"],
+        )
+        assert.ok(!plan.redirects.some((line) => line.startsWith("/docs/nightly")))
+    }
+
+    // 2. Deprecated or removed newer Nightly still builds at /docs/nightly/ but does NOT advertise aheadOfStable
+    for (const status of [
+        { deprecated: { "1000.2.0-nightly.20261105.1": "Broken nightly" } },
+        { removed: { "1000.2.0-nightly.20261105.1": "Removed from npm" } },
+    ]) {
+        const plan = planPublicBuild({
+            versions: ["1000.1.0", "1000.2.0-nightly.20261105.1"],
+            ...status,
+        })
+        const nightlyEntry = plan.shown.find((entry) => entry.label === "Nightly")
+        assert.equal(nightlyEntry?.base, "/docs/nightly/")
+        assert.equal(nightlyEntry?.aheadOfStable, undefined)
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["nightly"],
+        )
+    }
+
+    // 3. Stable newer than or equal to Nightly: skip /docs/nightly/ build, redirect to /docs/, mark nightlyMatchesStable
+    for (const staleNightly of ["1000.1.0-nightly.20261101.1", "1000.0.0-nightly.20261101.1"]) {
+        const plan = planPublicBuild({
+            versions: ["1000.0.0", "1000.1.0", staleNightly],
+        })
+        assert.equal(plan.nightlyAhead, false)
+        assert.equal(plan.nightlyMatchesStable, true)
+        // DOCS_VERSIONS keeps only served bases so llms.txt never emits a stale /docs/nightly/llms.txt link
+        assert.deepEqual(plan.shown, [
+            { label: "Stable", version: "1000.1.0", base: "/docs/", nightlyMatchesStable: true },
+        ])
+        assert.deepEqual(
+            plan.builds.map((target) => target.path),
+            ["1000.0.0"],
+        )
+        assert.ok(plan.redirects.includes("/docs/nightly /docs/ 302"))
+        assert.ok(plan.redirects.includes("/docs/nightly/* /docs/:splat 302"))
+    }
+
+    // 4. Nightly-only (no Stable yet): Nightly owns /docs/ and is never disabled
+    {
+        const plan = planPublicBuild({ versions: ["1000.0.0-nightly.20261101.1"] })
+        assert.equal(plan.newest.label, "Nightly")
+        assert.equal(plan.nightlyAhead, false)
+        assert.equal(plan.nightlyMatchesStable, false)
+        assert.deepEqual(plan.shown, [
+            { label: "Nightly", version: "1000.0.0-nightly.20261101.1", base: "/docs/" },
+        ])
+        assert.deepEqual(plan.builds, [])
+        assert.equal(
+            plan.redirects.filter((line) => line === "/docs/nightly /docs/ 302").length,
+            1,
+        )
+    }
 })

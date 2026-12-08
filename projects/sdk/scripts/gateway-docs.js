@@ -253,11 +253,13 @@ function headingSection(markdown, wanted, where, page) {
     let fenced = false
     for (const line of markdown.split(/\r?\n/)) {
         if (/^\s*```/.test(line)) fenced = !fenced
-        const heading = fenced ? null : /^(#{1,6})\s+(.+?)\s*$/.exec(line)
+        const heading = fenced
+            ? null
+            : /^(#{1,6})\s+(?:<span(?:\s+id="([^"]*)")?[^>]*><\/span>\s*)?(.+?)\s*$/.exec(line)
         if (level === 0) {
-            if (heading && anchor(plain(heading[2])) === wanted) {
+            if (heading && (anchor(plain(heading[3])) === wanted || heading[2] === wanted)) {
                 level = heading[1].length
-                title = plain(heading[2])
+                title = plain(heading[3])
             }
             continue
         }

@@ -68,7 +68,7 @@ export type Limits = Required<Omit<HandlerOptions, "partition" | "hungHandlerMs"
 const parallelConcurrency = 8
 
 /** Events whose own ID is the community they describe */
-const guildSelfEvents: ReadonlySet<EventName> = new Set(["guildCreate", "guildUpdate", "guildDelete"])
+const guildSelfEvents: ReadonlySet<EventName> = new Set(["guildCreate", "guildUpdate", "guildDelete", "guildSync"])
 /** Events whose own ID is the channel they describe, a thread being a channel */
 const channelSelfEvents: ReadonlySet<EventName> = new Set([
     "guildChannelCreate",
@@ -141,7 +141,7 @@ export function eventWithContext<K extends EventName, M extends MessageCore>(
     return Object.freeze({
         payload: delivery.message,
         context: eventContext<K, M>(delivery),
-    })
+    }) as unknown as EventWithContext<K, M>
 }
 
 /** Identity and logging for one event source, shared with its overflow records */
@@ -164,10 +164,10 @@ export function unknownEventError(event: unknown, names: readonly string[]): Con
         return new ConfigurationError("event", "Unsupported event name", {
             hint: "Use an event name such as messageCreate",
         })
-    // Readiness is connection state, not an event, so point to the ways to run code at startup
+    // Readiness is connection state, not a single client-wide event, so point to shardReady and startup lifecycle hooks
     if (readyNames.has(event.toLowerCase()))
         return new ConfigurationError("event", `Unknown event name ${JSON.stringify(event)}`, {
-            hint: "Fluxerly has no ready event. runBot logs when the bot is connected, and its setup option runs startup work before the bot connects. With createClient, code after client.connect() runs once the bot is connected, and client.observeState reports each connection state",
+            hint: 'Fluxerly has no ready event. Subscribe to "shardReady" for per-shard READY metadata. runBot logs when the bot is connected, and its setup option runs startup work before the bot connects. With createClient, code after client.connect() runs once the bot is connected, and client.observeState reports each connection state',
         })
     let best: string | undefined
     let distance = Infinity

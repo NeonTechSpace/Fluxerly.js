@@ -94,10 +94,10 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        border-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .fr-hint-cmd::after {
@@ -128,7 +128,7 @@
 }
 
 .fr-bubble[data-enter] {
-    animation: fr-in 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation: fr-in 260ms var(--ease-fluid) both;
 }
 
 .fr-you {
@@ -179,7 +179,7 @@
 @keyframes fr-in {
     from {
         opacity: 0;
-        transform: translateY(6px);
+        transform: translateY(8px) scale(0.97);
     }
 }
 
@@ -204,8 +204,8 @@
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     transition:
-        border-color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease;
+        border-color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out);
 }
 
 .fr-input:hover {
@@ -238,11 +238,11 @@
         0 8px 20px -12px rgb(70 227 239 / 0.48);
     cursor: pointer;
     transition:
-        border-color var(--speed-fast) ease,
-        box-shadow var(--speed-normal) ease,
-        opacity var(--speed-fast) ease,
-        transform var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        border-color var(--speed-fast) var(--ease-out),
+        box-shadow var(--speed-normal) var(--ease-out),
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 @media (hover: hover) {
@@ -275,7 +275,7 @@
     stroke: var(--color-cyan-pale);
     stroke-width: 1.7;
     stroke-linecap: round;
-    transition: transform var(--speed-normal) ease;
+    transition: transform var(--speed-normal) var(--ease-spring);
 }
 
 .fr-send:focus-visible .fr-send-waves {
@@ -340,9 +340,26 @@
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
+}
+
+.fr-tab::after {
+    content: "";
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: -9px;
+    height: 2px;
+    background: var(--color-cyan);
+    border-radius: 2px;
+    opacity: 0;
+    transform: scaleX(0);
+    transform-origin: center;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .fr-tab:hover {
@@ -356,14 +373,8 @@
 }
 
 .fr-tab[aria-selected="true"]::after {
-    content: "";
-    position: absolute;
-    left: 12px;
-    right: 12px;
-    bottom: -9px;
-    height: 2px;
-    background: var(--color-cyan);
-    border-radius: 2px;
+    opacity: 1;
+    transform: scaleX(1);
 }
 
 .fr-file {
@@ -372,18 +383,82 @@
     color: var(--color-faint);
 }
 
+.fr-panels {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
 .fr-pre {
+    grid-area: 1 / 1;
+    min-width: 0;
     padding-block: 16px 20px;
+}
+
+.fr-pre[data-inactive] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
 }
 
 .fr-pre:focus-visible {
     outline-offset: -2px;
 }
 
+/* Non-copyable editor inlay hints shown on the TypeScript tab */
+.fr-pre .code-hint {
+    display: inline-block;
+    vertical-align: baseline;
+    margin-inline: 0.4ch 0.15ch;
+    padding: 0.05em 0.55em;
+    font-size: var(--type-micro);
+    font-weight: var(--weight-medium);
+    line-height: 1.5;
+    color: var(--color-periwinkle);
+    background: rgb(160 190 255 / 0.11);
+    border: 1px solid rgb(160 190 255 / 0.24);
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    text-indent: 0;
+    user-select: none;
+    pointer-events: none;
+}
+
+.fr-pre .code-hint-end {
+    max-width: calc(100% - 0.75ch);
+    margin-inline: 0.75ch 0;
+    white-space: normal;
+    text-wrap: balance;
+}
+
+.fr-code-foot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    padding: 12px 20px;
+    background: rgb(4 5 26 / 0.28);
+    border-top: 1px solid rgb(160 190 255 / 0.12);
+}
+
+.fr-code-note {
+    grid-area: 1 / 1;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--type-small);
+    line-height: 1.45;
+    color: rgb(195 200 230 / 0.8);
+    text-wrap: pretty;
+}
+
+.fr-code-note[data-inactive] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
+}
+
 .fr-pre .ln {
     transition:
-        background-color var(--speed-slow) ease,
-        box-shadow var(--speed-slow) ease;
+        background-color var(--speed-normal) var(--ease-out),
+        box-shadow var(--speed-normal) var(--ease-out);
 }
 
 .fr-pre .ln.is-lit {
@@ -533,9 +608,12 @@
 
 .fr[data-still] .fr-pre .ln,
 .fr[data-still] .fr-tab,
+.fr[data-still] .fr-tab::after,
 .fr[data-still] .fr-send,
 .fr[data-still] .fr-send-waves,
 .fr[data-still] .fr-hint-cmd,
+html[data-still] .fr-tab,
+html[data-still] .fr-tab::after,
 html[data-still] .fr-send,
 html[data-still] .fr-send-waves,
 html[data-still] .fr-hint-cmd {
@@ -572,6 +650,12 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
     }
 }
 
+@media (max-width: 599px) {
+    .fr-code-foot {
+        padding: 10px 14px;
+    }
+}
+
 /* Narrow phones tighten tab padding so the filename stays inside the header instead of clipping off the edge */
 @media (max-width: 420px) {
     .fr-code-head {
@@ -583,7 +667,7 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
         padding-inline: 8px;
     }
 
-    .fr-tab[aria-selected="true"]::after {
+    .fr-tab::after {
         left: 8px;
         right: 8px;
     }
@@ -598,7 +682,7 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
         gap: 6px 10px;
     }
 
-    .fr-tab[aria-selected="true"]::after {
+    .fr-tab::after {
         bottom: -2px;
     }
 }

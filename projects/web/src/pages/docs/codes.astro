@@ -20,6 +20,7 @@ const errorGroups = errorClasses.map((error) => {
 })
 const areas = [...new Set(codes.logs.map((entry) => entry.code.split(".")[0]!))]
 const logGroups = areas.map((area) => ({ area, id: `log-${area.toLowerCase()}`, entries: codes.logs.filter((entry) => entry.code.split(".")[0] === area) }))
+const totalEntries = codes.errors.length + codes.reasons.length + codes.logs.length
 
 const kindPills = [
     { value: "", label: "All" },
@@ -53,7 +54,8 @@ const toc: TocItem[] = [
             <p>A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>
         </div>
 
-        <form class="codes-tools" role="search" aria-label="Search or Match a Log" hidden data-codes-tools data-pagefind-ignore>
+        <noscript><style is:inline>form.codes-tools[data-codes-tools] { display: none; }</style></noscript>
+        <form class="codes-tools" role="search" aria-label="Search or Match a Log" data-codes-tools data-pagefind-ignore>
             <label class="codes-field">
                 <span class="codes-label">Find a Code or Paste a Log</span>
                 <textarea
@@ -81,8 +83,8 @@ const toc: TocItem[] = [
             </div>
             <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
             <div class="codes-status-row">
-                <p class="codes-status" role="status" aria-live="polite" data-codes-status></p>
-                <button class="codes-reset" type="button" hidden data-codes-reset>Reset</button>
+                <p class="codes-status" role="status" aria-live="polite" data-codes-status>All {totalEntries} entries</p>
+                <button class="codes-reset" type="button" data-codes-reset data-inactive aria-hidden="true" inert>Reset</button>
             </div>
         </form>
 
@@ -341,7 +343,7 @@ const toc: TocItem[] = [
 
             const filtering = Boolean(query.value.trim() || activeKind)
             if (!filtering) {
-                status.textContent = ""
+                status.textContent = `All ${entries.length} entries`
             } else if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
                 const extractedCount = countMatchedCodeTokens(visibleHits)
                 status.textContent = `Extracted ${extractedCount} ${extractedCount === 1 ? "code" : "codes"}, showing ${shown} ${shown === 1 ? "entry" : "entries"}`
@@ -349,7 +351,10 @@ const toc: TocItem[] = [
                 status.textContent = `${shown} of ${entries.length} entries`
             }
 
-            reset.hidden = !filtering
+            reset.toggleAttribute("data-inactive", !filtering)
+            reset.inert = !filtering
+            if (filtering) reset.removeAttribute("aria-hidden")
+            else reset.setAttribute("aria-hidden", "true")
             empty.hidden = shown > 0
             syncPills()
             if (sync) syncHistory()
@@ -360,7 +365,6 @@ const toc: TocItem[] = [
         const kind = params.get("kind")
         if (kind === "error" || kind === "reason" || kind === "log") activeKind = kind
         syncPills()
-        tools.hidden = false
 
         query.addEventListener("input", () => apply())
         for (const pill of kindPills) {
@@ -389,11 +393,7 @@ const toc: TocItem[] = [
     .codes-tools {
         display: grid;
         gap: 14px;
-        margin: 20px 0 36px;
-    }
-
-    .codes-tools[hidden] {
-        display: none;
+        margin: 20px 0 24px;
     }
 
     .codes-field {
@@ -427,9 +427,9 @@ const toc: TocItem[] = [
         field-sizing: content;
         resize: vertical;
         transition:
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-fast) ease,
-            background-color var(--speed-fast) ease;
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out);
     }
 
     .codes-tools textarea:hover {
@@ -467,10 +467,11 @@ const toc: TocItem[] = [
         box-shadow: var(--well-shade);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-pill:hover {
@@ -532,9 +533,10 @@ const toc: TocItem[] = [
         border-radius: var(--corner-small);
         corner-shape: squircle;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-hits :global(.codes-hit::after) {
@@ -555,24 +557,14 @@ const toc: TocItem[] = [
         flex-wrap: wrap;
         align-items: center;
         gap: 8px 14px;
-    }
-
-    /* Visually collapse when unfiltered without display: none so the polite live region stays in the accessibility tree */
-    .codes-status-row:has(.codes-status:empty):has(.codes-reset[hidden]) {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        padding: 0;
-        margin: -1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
+        min-height: 36px;
     }
 
     .codes-page .codes-status {
         margin: 0;
         font-size: var(--type-small);
         color: var(--ink-muted);
+        font-variant-numeric: tabular-nums;
     }
 
     .codes-reset {
@@ -591,9 +583,10 @@ const toc: TocItem[] = [
         box-shadow: var(--well-shade);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .codes-reset::after {
@@ -602,8 +595,9 @@ const toc: TocItem[] = [
         inset: -4px 0;
     }
 
-    .codes-reset[hidden] {
-        display: none;
+    .codes-reset[data-inactive] {
+        visibility: hidden;
+        pointer-events: none;
     }
 
     .codes-reset:hover {

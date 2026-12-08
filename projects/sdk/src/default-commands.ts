@@ -87,7 +87,7 @@ import type { RequestOptions, ConfirmOptions, PaginateOptions } from "./api/defa
  *
  * @category Commands
  */
-export interface PrefixCommandContext<M extends MessageCore = Message> {
+export interface PrefixCommandContext<out M extends MessageCore = Message> {
     /** Client supplied to `attach`, available for explicit operations. The application remains responsible for connecting and shutting it down */
     readonly client: Client<M>
     /** Incoming frozen message with this client's selected fields. The router does not fetch excluded fields */
@@ -162,7 +162,7 @@ export interface PrefixCommandContext<M extends MessageCore = Message> {
  */
 export interface PrefixCommandExecutionContext<
     S extends CommandArgumentSchema = {},
-    M extends MessageCore = Message,
+    out M extends MessageCore = Message,
 > extends PrefixCommandContext<M> {
     /** Frozen values keyed by schema names, such as `values.count`. Empty when no schema is supplied. Pre-parse guards and rejection callbacks never receive partial values */
     readonly values: CommandArgumentValues<S>
@@ -173,7 +173,7 @@ export interface PrefixCommandExecutionContext<
  *
  * @category Commands
  */
-export interface PrefixCommandUnmatchedContext<M extends MessageCore = Message> {
+export interface PrefixCommandUnmatchedContext<out M extends MessageCore = Message> {
     /** Attached client available for explicit feedback. The router does not take ownership of its lifetime */
     readonly client: Client<M>
     /** Incoming frozen message with the attached client's selected fields only */

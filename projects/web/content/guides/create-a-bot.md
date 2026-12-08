@@ -68,4 +68,4 @@ The role Fluxer creates for the bot stays in the community if the bot leaves. Th
 
 ## Next
 
-Continue with the [quick start](/docs/quick-start/) to generate the project, save the token in it and answer `!ping`
+Continue with the [quick start](/docs/quick-start/) to generate the project, save the token in it and answer `!ping`, or browse the [first-reply feature overview](/first-reply/) for a compact tour of a single-file bot

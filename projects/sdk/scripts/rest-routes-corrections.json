@@ -14,6 +14,11 @@
             "evidence": ["fluxer_api/src/api/instance/InstanceController.ts:250-262"]
         },
         {
+            "route": "GET /gifts/{code}",
+            "reason": "Fluxer serves this public route without authentication, so the document lists no token, and it answers a request with a bot token the same way",
+            "evidence": ["fluxer_api/src/api/stripe/StripeController.ts:198-225"]
+        },
+        {
             "route": "GET /instance/badges",
             "reason": "Fluxer serves this public route without authentication, so the document lists no token, and it answers a request with a bot token the same way",
             "evidence": ["fluxer_api/src/api/instance/InstanceController.ts:371-384"]

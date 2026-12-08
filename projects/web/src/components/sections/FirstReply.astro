@@ -14,6 +14,10 @@ import { guide, links } from "../../lib/links"
                     Open in Playground
                     <ArrowRightIcon size={16} weight="bold" aria-hidden="true" />
                 </a>
+                <a class="prose-link go-link" href="/first-reply/">
+                    One-File Bot Walkthrough
+                    <ArrowRightIcon size={16} weight="bold" aria-hidden="true" />
+                </a>
                 <a class="prose-link go-link" href={guide("quick-start")}>
                     Start a Bot in the Docs
                     <ArrowRightIcon size={16} weight="bold" aria-hidden="true" />
@@ -21,7 +25,7 @@ import { guide, links } from "../../lib/links"
             </div>
         </div>
         <div class="scene" data-rise>
-            <FirstReplyScene client:idle />
+            <FirstReplyScene client:visible={{ rootMargin: "120px" }} />
         </div>
     </div>
 </section>

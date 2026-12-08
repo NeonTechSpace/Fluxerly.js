@@ -6,8 +6,16 @@
  */
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RtcRegion, VoiceIceServer, VoiceServerUpdate, VoiceSignal } from "#sdk/voice"
+import { maxClientPayloadBytes, Opcode } from "../protocol/gateway.js"
 import { isValidTimeoutMs } from "../request-options.js"
-import { count as nonNegativeInt32, identifier, inputGatewayId, record } from "./primitives.js"
+import {
+    count as nonNegativeInt32,
+    gatewayIdentifier,
+    identifier,
+    inputGatewayId,
+    inputId,
+    record,
+} from "./primitives.js"
 
 /** Maximum nesting depth accepted inside an opaque VOICE_SIGNAL data object */
 const maxSignalDataDepth = 64
@@ -17,18 +25,29 @@ const maxSignalDataNodes = 4_096
 const maxConnectionIdLength = 64
 /** Maximum Unicode code points accepted for a Fluxer voice connection ID in cache keys and lookups */
 const maxVoiceCacheConnectionIdLength = 32
+/** Maximum number of stream keys allowed in opcode 4 viewer_stream_keys */
+const maxViewerStreamKeys = 256
+/** Maximum character length allowed for a numeric coordinate string */
+const maxCoordinateStringLength = 32
+/** Canonical decimal pattern accepted for numeric coordinate strings */
+const numericCoordinatePattern = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/
 /** Default deadline in milliseconds for voice.joinAndWait */
 const defaultVoiceJoinWaitTimeoutMs = 15_000
 
 /** Outbound opcode 4 VOICE_STATE_UPDATE wire payload */
 export interface GatewayVoiceStateUpdate {
-    readonly guild_id: string
+    readonly guild_id: string | null
     readonly channel_id: string | null
     readonly connection_id?: string
     readonly self_mute: boolean
     readonly self_deaf: boolean
     readonly self_video?: boolean
     readonly self_stream?: boolean
+    readonly is_mobile?: boolean
+    readonly viewer_stream_keys?: readonly string[] | null
+    readonly latitude?: number | string
+    readonly longitude?: number | string
+    readonly p2p?: boolean
 }
 
 const optionalNullableNonEmptyString = (value: unknown): value is string | null | undefined =>
@@ -181,12 +200,15 @@ export function decodeVoiceSignal(value: unknown): VoiceSignal | undefined {
     })
 }
 
-function validateGatewayGuildId(value: unknown): string | InputValidationFailure {
+function validateGatewayGuildId(value: unknown, nullable = false): string | null | InputValidationFailure {
+    if (nullable && value === null) return null
     if (typeof value !== "string")
         return inputValidationFailure(
             "guildId",
             "type",
-            "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            nullable
+                ? "Guild IDs must be decimal strings, or null for a private call"
+                : "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
     const id = inputGatewayId(value)
     return id !== undefined
@@ -220,15 +242,14 @@ function validateGatewayChannelId(value: unknown, nullable: boolean): string | n
 
 function validateOptionalBoolean(
     value: unknown,
-    path: "selfMute" | "selfDeaf" | "selfVideo" | "selfStream",
+    path: "selfMute" | "selfDeaf" | "selfVideo" | "selfStream" | "isMobile" | "p2p",
 ): boolean | undefined | InputValidationFailure {
     if (value === undefined) return undefined
     if (typeof value !== "boolean") return inputValidationFailure(path, "type", `The ${path} flag must be a boolean`)
     return value
 }
 
-function validateOptionalConnectionId(value: unknown): string | undefined | InputValidationFailure {
-    if (value === undefined) return undefined
+function validateRequiredConnectionId(value: unknown): string | InputValidationFailure {
     if (typeof value !== "string")
         return inputValidationFailure("connectionId", "type", "Voice connection IDs must be strings")
     if (value.trim().length === 0 || !value.isWellFormed())
@@ -247,15 +268,156 @@ function validateOptionalConnectionId(value: unknown): string | undefined | Inpu
     return value
 }
 
-const joinKeys = ["guildId", "channelId", "selfMute", "selfDeaf", "selfVideo", "selfStream"] as const
-const updateKeys = ["guildId", "channelId", "connectionId", "selfMute", "selfDeaf", "selfVideo", "selfStream"] as const
+function validateOptionalConnectionId(value: unknown): string | undefined | InputValidationFailure {
+    if (value === undefined) return undefined
+    return validateRequiredConnectionId(value)
+}
+
+function validateSingleCoordinate(
+    value: unknown,
+    path: string,
+    label: "Latitude" | "Longitude",
+    minimum: number,
+    maximum: number,
+): number | string | InputValidationFailure {
+    if (typeof value === "number") {
+        if (!Number.isFinite(value) || value < minimum || value > maximum)
+            return inputValidationFailure(
+                path,
+                "range",
+                `${label} must be a finite number from ${minimum} through ${maximum}`,
+            )
+        return value
+    }
+    if (typeof value === "string") {
+        if (value.length === 0)
+            return inputValidationFailure(path, "format", `${label} strings must be non-empty numeric strings`)
+        if (value.length > maxCoordinateStringLength)
+            return inputValidationFailure(
+                path,
+                "length",
+                `${label} strings must contain at most ${maxCoordinateStringLength} characters`,
+            )
+        if (!numericCoordinatePattern.test(value))
+            return inputValidationFailure(
+                path,
+                "format",
+                `${label} strings must be valid decimal numbers without whitespace`,
+            )
+        const parsed = Number(value)
+        if (!Number.isFinite(parsed) || parsed < minimum || parsed > maximum)
+            return inputValidationFailure(path, "range", `${label} must be from ${minimum} through ${maximum}`)
+        return value
+    }
+    return inputValidationFailure(path, "type", `${label} must be a finite number or numeric string`)
+}
+
+/** Validate an optional paired latitude/longitude coordinate pair for opcode 4 or Identify d.properties */
+export function validateCoordinates(
+    rawLatitude: unknown,
+    rawLongitude: unknown,
+    prefix = "",
+): { readonly latitude?: number | string; readonly longitude?: number | string } | InputValidationFailure {
+    if (rawLatitude === undefined && rawLongitude === undefined) return {}
+    const latitudePath = prefix ? `${prefix}.latitude` : "latitude"
+    const longitudePath = prefix ? `${prefix}.longitude` : "longitude"
+    if (rawLatitude === undefined || rawLongitude === undefined)
+        return inputValidationFailure(
+            rawLatitude === undefined ? latitudePath : longitudePath,
+            "relationship",
+            "Latitude and longitude must be supplied together",
+        )
+    const latitude = validateSingleCoordinate(rawLatitude, latitudePath, "Latitude", -90, 90)
+    if (latitude instanceof InputValidationFailure) return latitude
+    const longitude = validateSingleCoordinate(rawLongitude, longitudePath, "Longitude", -180, 180)
+    if (longitude instanceof InputValidationFailure) return longitude
+    return { latitude, longitude }
+}
+
+function isValidStreamKey(value: unknown): value is string {
+    if (typeof value !== "string") return false
+    const parts = value.split(":")
+    if (parts.length !== 3) return false
+    const [scope, channelId, connectionId] = parts as [string, string, string]
+    if (scope !== "dm" && !gatewayIdentifier(scope)) return false
+    if (!gatewayIdentifier(channelId)) return false
+    return connectionId.trim().length > 0 && isValidVoiceCacheConnectionId(connectionId)
+}
+
+function validateViewerStreamKeys(value: unknown): readonly string[] | null | undefined | InputValidationFailure {
+    if (value === undefined) return undefined
+    if (value === null) return null
+    if (!Array.isArray(value))
+        return inputValidationFailure(
+            "viewerStreamKeys",
+            "type",
+            "The viewerStreamKeys field must be an array of stream keys or null",
+        )
+    if (value.length > maxViewerStreamKeys)
+        return inputValidationFailure(
+            "viewerStreamKeys",
+            "length",
+            `The viewerStreamKeys field can contain at most ${maxViewerStreamKeys} stream keys`,
+        )
+    const snapshot = Array.from(value as readonly unknown[])
+    const keys: string[] = []
+    for (let index = 0; index < snapshot.length; index += 1) {
+        const key = snapshot[index]
+        if (!isValidStreamKey(key))
+            return inputValidationFailure(
+                `viewerStreamKeys[${index}]`,
+                "format",
+                "Each stream key must be formatted as guildId:channelId:connectionId or dm:channelId:connectionId",
+            )
+        keys.push(key)
+    }
+    return Object.freeze(keys)
+}
+
+const joinKeys = [
+    "guildId",
+    "channelId",
+    "selfMute",
+    "selfDeaf",
+    "selfVideo",
+    "selfStream",
+    "isMobile",
+    "viewerStreamKeys",
+    "latitude",
+    "longitude",
+    "p2p",
+] as const
+const updateKeys = [
+    "guildId",
+    "channelId",
+    "connectionId",
+    "selfMute",
+    "selfDeaf",
+    "selfVideo",
+    "selfStream",
+    "isMobile",
+    "viewerStreamKeys",
+    "latitude",
+    "longitude",
+    "p2p",
+] as const
+
+function checkVoicePayloadSize(payload: GatewayVoiceStateUpdate): InputValidationFailure | undefined {
+    if (Buffer.byteLength(JSON.stringify({ op: Opcode.voiceStateUpdate, d: payload })) > maxClientPayloadBytes)
+        return inputValidationFailure(
+            "viewerStreamKeys",
+            "length",
+            `The encoded voice state update must be at most ${maxClientPayloadBytes.toLocaleString("en-US")} bytes`,
+        )
+    return undefined
+}
 
 /** Validate and freeze a voice.join input, reading each property at most once */
 export function validateVoiceJoin(value: unknown): GatewayVoiceStateUpdate | InputValidationFailure {
     if (!record(value)) return inputValidationFailure("input", "type", "Voice join input must be an object")
     const unsupported = unsupportedKeyFailure(value, joinKeys, "input", "the voice join input")
     if (unsupported) return unsupported
-    const guildId = validateGatewayGuildId(value.guildId)
+    const guildId = validateGatewayGuildId(value.guildId, true)
     if (guildId instanceof InputValidationFailure) return guildId
     const channelId = validateGatewayChannelId(value.channelId, false)
     if (channelId instanceof InputValidationFailure) return channelId
@@ -267,23 +429,51 @@ export function validateVoiceJoin(value: unknown): GatewayVoiceStateUpdate | Inp
     if (selfVideo instanceof InputValidationFailure) return selfVideo
     const selfStream = validateOptionalBoolean(value.selfStream, "selfStream")
     if (selfStream instanceof InputValidationFailure) return selfStream
-    return Object.freeze({
+    const isMobile = validateOptionalBoolean(value.isMobile, "isMobile")
+    if (isMobile instanceof InputValidationFailure) return isMobile
+    const viewerStreamKeys = validateViewerStreamKeys(value.viewerStreamKeys)
+    if (viewerStreamKeys instanceof InputValidationFailure) return viewerStreamKeys
+    const coordinates = validateCoordinates(value.latitude, value.longitude)
+    if (coordinates instanceof InputValidationFailure) return coordinates
+    const p2p = validateOptionalBoolean(value.p2p, "p2p")
+    if (p2p instanceof InputValidationFailure) return p2p
+    const payload: GatewayVoiceStateUpdate = Object.freeze({
         guild_id: guildId,
         channel_id: channelId,
         self_mute: selfMute ?? false,
         self_deaf: selfDeaf ?? false,
         ...(selfVideo === undefined ? {} : { self_video: selfVideo }),
         ...(selfStream === undefined ? {} : { self_stream: selfStream }),
+        ...(isMobile === undefined ? {} : { is_mobile: isMobile }),
+        ...(viewerStreamKeys === undefined ? {} : { viewer_stream_keys: viewerStreamKeys }),
+        ...(coordinates.latitude === undefined
+            ? {}
+            : { latitude: coordinates.latitude, longitude: coordinates.longitude }),
+        ...(p2p === undefined ? {} : { p2p }),
     })
+    return checkVoicePayloadSize(payload) ?? payload
 }
 
 /** Validate and freeze a voice.leave community ID */
 export function validateVoiceLeave(guildId: unknown): GatewayVoiceStateUpdate | InputValidationFailure {
-    const validated = validateGatewayGuildId(guildId)
+    const validated = validateGatewayGuildId(guildId, false)
     if (validated instanceof InputValidationFailure) return validated
     return Object.freeze({
         guild_id: validated,
         channel_id: null,
+        self_mute: false,
+        self_deaf: false,
+    })
+}
+
+/** Validate and freeze a voice.leaveCall private-call disconnect payload */
+export function validateVoiceLeaveCall(connectionId: unknown): GatewayVoiceStateUpdate | InputValidationFailure {
+    const validated = validateRequiredConnectionId(connectionId)
+    if (validated instanceof InputValidationFailure) return validated
+    return Object.freeze({
+        guild_id: null,
+        channel_id: null,
+        connection_id: validated,
         self_mute: false,
         self_deaf: false,
     })
@@ -294,7 +484,7 @@ export function validateVoiceStateUpdate(value: unknown): GatewayVoiceStateUpdat
     if (!record(value)) return inputValidationFailure("input", "type", "Voice state update input must be an object")
     const unsupported = unsupportedKeyFailure(value, updateKeys, "input", "the voice state update input")
     if (unsupported) return unsupported
-    const guildId = validateGatewayGuildId(value.guildId)
+    const guildId = validateGatewayGuildId(value.guildId, true)
     if (guildId instanceof InputValidationFailure) return guildId
     const channelId = validateGatewayChannelId(value.channelId, true)
     if (channelId instanceof InputValidationFailure) return channelId
@@ -308,7 +498,15 @@ export function validateVoiceStateUpdate(value: unknown): GatewayVoiceStateUpdat
     if (selfVideo instanceof InputValidationFailure) return selfVideo
     const selfStream = validateOptionalBoolean(value.selfStream, "selfStream")
     if (selfStream instanceof InputValidationFailure) return selfStream
-    return Object.freeze({
+    const isMobile = validateOptionalBoolean(value.isMobile, "isMobile")
+    if (isMobile instanceof InputValidationFailure) return isMobile
+    const viewerStreamKeys = validateViewerStreamKeys(value.viewerStreamKeys)
+    if (viewerStreamKeys instanceof InputValidationFailure) return viewerStreamKeys
+    const coordinates = validateCoordinates(value.latitude, value.longitude)
+    if (coordinates instanceof InputValidationFailure) return coordinates
+    const p2p = validateOptionalBoolean(value.p2p, "p2p")
+    if (p2p instanceof InputValidationFailure) return p2p
+    const payload: GatewayVoiceStateUpdate = Object.freeze({
         guild_id: guildId,
         channel_id: channelId,
         ...(connectionId === undefined ? {} : { connection_id: connectionId }),
@@ -316,7 +514,14 @@ export function validateVoiceStateUpdate(value: unknown): GatewayVoiceStateUpdat
         self_deaf: selfDeaf ?? false,
         ...(selfVideo === undefined ? {} : { self_video: selfVideo }),
         ...(selfStream === undefined ? {} : { self_stream: selfStream }),
+        ...(isMobile === undefined ? {} : { is_mobile: isMobile }),
+        ...(viewerStreamKeys === undefined ? {} : { viewer_stream_keys: viewerStreamKeys }),
+        ...(coordinates.latitude === undefined
+            ? {}
+            : { latitude: coordinates.latitude, longitude: coordinates.longitude }),
+        ...(p2p === undefined ? {} : { p2p }),
     })
+    return checkVoicePayloadSize(payload) ?? payload
 }
 
 /** Validate default-API options passed to client.voice commands */
@@ -324,6 +529,43 @@ export function validateVoiceOptions(options: unknown): InputValidationFailure |
     if (options === undefined) return undefined
     if (!record(options)) return inputValidationFailure("options", "type", "Voice command options must be an object")
     return unsupportedKeyFailure(options, ["signal"], "options", "the voice command options")
+}
+
+/** Validate options passed to client.voice.disconnectAll, reading each property once */
+export function validateVoiceDisconnectAll(
+    options: unknown,
+    allowSignal = false,
+): { readonly shardId?: number } | InputValidationFailure {
+    if (options === undefined) return {}
+    if (!record(options))
+        return inputValidationFailure("options", "type", "Voice disconnectAll options must be an object")
+    const allowed = allowSignal ? ["shardId", "signal"] : ["shardId"]
+    const unsupported = unsupportedKeyFailure(options, allowed, "options", "the voice disconnectAll options")
+    if (unsupported) return unsupported
+    const shardId = options.shardId
+    if (shardId !== undefined) {
+        if (typeof shardId !== "number" || !Number.isSafeInteger(shardId) || shardId < 0)
+            return inputValidationFailure(
+                "shardId",
+                typeof shardId === "number" ? "range" : "type",
+                "Shard IDs must be non-negative integers",
+            )
+        return { shardId }
+    }
+    return {}
+}
+
+/** Validate a nullable voice-state scope guildId (community decimal ID or null for private calls) */
+export function validateVoiceScopeGuildId(value: unknown): string | null | InputValidationFailure {
+    if (value === null) return null
+    const guildId = inputId(value)
+    if (guildId === undefined)
+        return inputValidationFailure(
+            "guildId",
+            "format",
+            "Guild IDs must be decimal strings, or null for private calls",
+        )
+    return guildId
 }
 
 /** Validate options passed to client.voice.joinAndWait, reading each property once */

@@ -69,6 +69,7 @@ import { type EffectShardingOptions } from "./sharding.js"
 import { type ClientLogging } from "./logging.js"
 import { type Presence } from "./presence.js"
 import { type CurrentBotApplication } from "./application.js"
+import { type Gifts } from "./gifts.js"
 import { type Users } from "./users.js"
 import { type DirectMessages } from "./direct-messages.js"
 
@@ -223,7 +224,7 @@ export interface ClientOptions<
  *
  * @category Client and lifecycle
  */
-export interface Client<M extends MessageCore = Message> extends ClientState {
+export interface Client<out M extends MessageCore = Message> extends ClientState {
     /**
      * Find this client's instance endpoints and get pure asset and link URL helpers for that instance
      */
@@ -237,9 +238,13 @@ export interface Client<M extends MessageCore = Message> extends ClientState {
      */
     readonly presence: Presence
     /**
-     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without owner details or management operations
+     * Read documented fields for the authenticated bot's application, or public OAuth2 application metadata with fetchPublic, without exposing bot tokens or management operations
      */
     readonly application: CurrentBotApplication
+    /**
+     * Inspect gift code metadata without redeeming or caching gift codes
+     */
+    readonly gifts: Gifts
     /**
      * Fetch public account data or look up an account in the optional local cache
      */
@@ -885,6 +890,7 @@ export function openClient<
                 presence: namespaces.presence,
                 cache: namespaces.cache,
                 application: namespaces.application,
+                gifts: namespaces.gifts,
                 users: namespaces.users,
                 directMessages: namespaces.directMessages,
                 webhooks: namespaces.webhooks,
@@ -1014,10 +1020,11 @@ export function openClient<
                             )
                         }),
                     )) as Client<M>["subscribe"],
-                waitFor: <K extends EventName>(
+                waitFor: (<K extends EventName>(
                     event: K,
                     options?: EventWaitOptions<K, M>,
-                ): Effect.Effect<EventMap<M>[K], EventWaitFailure> => waitForEvent(owner.events, event, options),
+                ): Effect.Effect<EventMap<M>[K], EventWaitFailure> =>
+                    waitForEvent<K, M>(owner.events, event, options)) as Client<M>["waitFor"],
                 diagnostics: () => owner.diagnostics(),
                 get state() {
                     return owner.state

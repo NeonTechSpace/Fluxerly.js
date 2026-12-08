@@ -280,6 +280,10 @@ export class ConfigurationError extends FluxerlyError {
             | "unsafe"
             | "gateway"
             | "onMalformedDispatch"
+            | "e2eeCapable"
+            | "mobile"
+            | "latitude"
+            | "longitude"
             | "overflow"
             | "childOutput"
             | "token"
@@ -287,6 +291,7 @@ export class ConfigurationError extends FluxerlyError {
             | "sharding"
             | "totalShards"
             | "shardIds"
+            | "shardId"
             | "startupTimeoutMs"
             | "maxStartupAttempts"
             | "event"
@@ -433,6 +438,7 @@ export type Operation =
     | "users.getSelf"
     | "directMessages.send"
     | import("./application.js").BotApplicationOperation
+    | import("./gifts.js").GiftOperation
     | "oauth.create"
     | import("./oauth.js").OAuthOperation
     | import("./counts.js").CountOperation
@@ -447,6 +453,8 @@ export type Operation =
     | "gateway.send"
     | "gateway.requestForumUnreads"
     | "gateway.updateSubscriptions"
+    | "gateway.getReadyInfo"
+    | "gateway.getSessionId"
     | import("./voice.js").VoiceOperation
     | "logging.configure"
     | "cache.onChange"
@@ -919,6 +927,7 @@ export type DefectReason =
               | import("./webhooks.js").WebhookOperationError
               | import("./users.js").UserOperationError
               | import("./application.js").BotApplicationOperationError
+              | import("./gifts.js").GiftOperationError
               | import("./gateway.js").GatewayOperationError
               | import("./gateway.js").GatewaySendError
               | import("./oauth.js").OAuthOperationError

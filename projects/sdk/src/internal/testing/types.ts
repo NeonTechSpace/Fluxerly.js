@@ -285,10 +285,13 @@ export interface TestRoute {
     /** Requests this registration answered so far, in order */
     requests(): readonly TestRequest[]
     /**
-     * Resolve with the next request this registration answers. Each call returns a different request, in order, so
-     * a request that arrived before the call is returned at once.
-     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test. With timeoutMs the promise rejects with TestTimeoutError when no request arrives in time.
-     * It rejects with ClientClosedError when the test client shuts down first. Invalid options throw ConfigurationError
+     * Wait for the next request this registration answers. Each invocation returns a different request, in order, so a
+     * request that arrived earlier is returned at once.
+     * Without timeoutMs the wait has no SDK deadline, so it can run forever unless the test runner stops the test
+     *
+     * @remarks
+     * With timeoutMs the promise rejects with TestTimeoutError when no request arrives in time.
+     * Rejects with ClientClosedError when the test client shuts down first. Invalid options throw ConfigurationError
      */
     next(options?: TestWaitOptions): Promise<TestRequest>
     /** Stop answering requests. Earlier matching registrations apply again. Without a match, message sends and edits
@@ -482,6 +485,8 @@ export interface TestWorldApplication {
     readonly bot_public: boolean
     /** Whether installation requires an OAuth2 code grant */
     readonly bot_require_code_grant: boolean
+    /** Public verification key reported by Fluxer */
+    readonly verify_key: string
     /** Account that owns the application */
     readonly owner: WireUser
 }

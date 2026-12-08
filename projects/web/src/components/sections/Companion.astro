@@ -45,9 +45,9 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         {
             parts && (
                 <span class="parts" aria-hidden="true">
-                    <img class="part-shadow" data-src={parts.shadow} alt="" decoding="async" style={`left: ${pct(-parts.shadowRoom)}; top: ${pct(-parts.shadowRoom)}; width: ${pct(1 + 2 * parts.shadowRoom)}; height: ${pct(1 + 2 * parts.shadowRoom)}`} />
+                    <img class="part-shadow" data-src={parts.shadow} width="320" height="320" alt="" decoding="async" style={`left: ${pct(-parts.shadowRoom)}; top: ${pct(-parts.shadowRoom)}; width: ${pct(1 + 2 * parts.shadowRoom)}; height: ${pct(1 + 2 * parts.shadowRoom)}`} />
                     {parts.pieces.map((piece) => (
-                        <img class="part" data-src={piece.src} data-move={piece.move?.kind} alt="" decoding="async" style={place(piece)} />
+                        <img class="part" data-src={piece.src} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={place(piece)} />
                     ))}
                 </span>
             )

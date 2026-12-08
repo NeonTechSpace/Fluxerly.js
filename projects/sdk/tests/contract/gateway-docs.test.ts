@@ -112,12 +112,7 @@ const fieldCategories: Readonly<Record<string, readonly Status[]>> = {
 }
 
 /** Dispatches the table hands to the owner of a pending request, which validates the body and delivers no event */
-const answersRequest = new Set([
-    "GUILD_MEMBERS_CHUNK",
-    "RATE_LIMITED",
-    "GUILD_COUNTS_UPDATE",
-    "CHANNEL_MEMBER_COUNTS_UPDATE",
-])
+const answersRequest = new Set(["GUILD_MEMBERS_CHUNK", "GUILD_COUNTS_UPDATE", "CHANNEL_MEMBER_COUNTS_UPDATE"])
 /** Dispatches that deliver no event on purpose, so a cache is the only place their fields can show */
 const silent: Readonly<Record<string, string>> = {}
 const handled = new Set(handledDispatchTypes)
@@ -126,9 +121,11 @@ const handled = new Set(handledDispatchTypes)
 const expectedEvents = (type: string): readonly string[] =>
     type === "GUILD_CREATE"
         ? ["guildCreate", "voiceStateSnapshot"]
-        : [dispatchEvent(type) ?? channelEvents[type as keyof typeof channelEvents]].filter(
-              (name) => name !== undefined,
-          )
+        : type === "GUILD_SYNC"
+          ? ["guildSync", "voiceStateSnapshot"]
+          : [dispatchEvent(type) ?? channelEvents[type as keyof typeof channelEvents]].filter(
+                (name) => name !== undefined,
+            )
 const userSessionScopes = new Set([
     "Member list subscription",
     "Passive session",
@@ -318,6 +315,74 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
     GUILD_MEMBER_ADD: (f) => ({ ...f.member() }),
     GUILD_MEMBER_UPDATE: (f) => ({ ...f.member() }),
     GUILD_CREATE: (f) => ({ id: f.ids.guild, unavailable: false, presences: [] }),
+    GUILD_SYNC: (f) => ({ id: f.ids.guild, unavailable: false, presences: [] }),
+    GUILD_MEMBER_LIST_UPDATE: (f) => {
+        const channelId = f.nextId()
+        return {
+            guild_id: f.ids.guild,
+            id: channelId,
+            channel_id: channelId,
+            member_count: 2,
+            online_count: 1,
+            groups: [{ id: "online", count: 1 }],
+            ops: [
+                {
+                    op: "SYNC",
+                    range: [0, 99],
+                    items: [{ group: { id: "online", count: 1 }, member: memberRead(f) }],
+                },
+            ],
+        }
+    },
+    THREAD_MEMBER_LIST_UPDATE: (f) => ({
+        guild_id: f.ids.guild,
+        thread_id: f.nextId(),
+        members: [
+            {
+                user_id: f.nextId(),
+                join_timestamp: timestamp,
+                flags: 1,
+                member: memberRead(f),
+                presence: { status: "online", afk: false, mobile: false, custom_status: null },
+            },
+        ],
+    }),
+    STAGE_AUDIENCE_LIST_UPDATE: (f) => ({
+        guild_id: f.ids.guild,
+        channel_id: f.nextId(),
+        count: 1,
+        ops: [
+            {
+                op: "SYNC",
+                range: [0, 99],
+                items: [
+                    {
+                        user_id: f.nextId(),
+                        connection_id: "conn-1",
+                        suppress: false,
+                        request_to_speak_timestamp: timestamp,
+                        moderator: true,
+                        user: {
+                            username: "speaker",
+                            discriminator: "0001",
+                            global_name: "Speaker",
+                            avatar: "avatar-hash",
+                            avatar_color: 1,
+                            bot: false,
+                            flags: 1,
+                        },
+                        nick: "Speaker",
+                        avatar: "guild-avatar",
+                    },
+                ],
+            },
+        ],
+    }),
+    RATE_LIMITED: (f) => ({
+        opcode: 8,
+        retry_after: 1.5,
+        meta: { guild_id: f.ids.guild, nonce: "nonce-1" },
+    }),
     CALL_CREATE: (f) => ({ voice_states: [callVoiceState(f)] }),
     CALL_UPDATE: (f) => ({ voice_states: [callVoiceState(f)] }),
     FORUM_UNREADS: (f) => ({ threads: [{ thread_id: f.nextId(), count: 1 }] }),
@@ -362,7 +427,16 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
     THREAD_MEMBERS_UPDATE: (f) => {
         const id = f.nextId()
         // Each added member also carries the guild member and presence, as the documents' footnote states
-        return { id, added_members: [{ ...threadMember(f, id), member: memberRead(f), presence: null }] }
+        return {
+            id,
+            added_members: [
+                {
+                    ...threadMember(f, id),
+                    member: memberRead(f),
+                    presence: { status: "online", afk: false, mobile: false, custom_status: null },
+                },
+            ],
+        }
     },
     THREAD_CREATE: (f) => ({ ...f.thread() }),
     THREAD_UPDATE: (f) => ({ ...f.thread() }),
@@ -386,6 +460,16 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
             "stage_instances[].guild_id",
         ],
     ],
+    GUILD_SYNC: [
+        [
+            "id",
+            "properties.id",
+            "voice_states[].guild_id",
+            "channels[].guild_id",
+            "threads[].guild_id",
+            "stage_instances[].guild_id",
+        ],
+    ],
     GUILD_DELETE: [["id", "guild_id"]],
     GUILD_UPDATE: [["id", "guild_id"]],
     MESSAGE_REACTION_ADD: [["user_id", "member.user.id"]],
@@ -400,6 +484,7 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
         ["guild_id", "threads[].guild_id"],
         ["threads[].id", "members[].id"],
     ],
+    THREAD_MEMBER_LIST_UPDATE: [["members[].user_id", "members[].member.user.id"]],
     THREAD_MEMBERS_UPDATE: [["id", "added_members[].id"]],
 }
 
@@ -468,7 +553,11 @@ function withoutKey(body: unknown, pointer: Pointer): unknown {
 /** Arrays the documents say are never sent empty, which the minimal body of a field keeps filled */
 const neverEmpty: Readonly<Record<string, string>> = {
     "CHANNEL_UPDATE_BULK channels": "The document says an empty result produces no Dispatch",
+    "GUILD_MEMBER_LIST_UPDATE ops[].range":
+        "Each SYNC operation range is a two-element [start, end] tuple, never empty",
     "MESSAGE_REACTION_ADD_MANY reactions": "The event merges additions, so a window without any sends nothing",
+    "STAGE_AUDIENCE_LIST_UPDATE ops[].range":
+        "Each SYNC operation range is a two-element [start, end] tuple, never empty",
 }
 
 /** Fields that only make sense beside another field, which the minimal body of the first keeps */
@@ -476,6 +565,10 @@ const keptWith: Readonly<Record<string, { readonly keeps: readonly string[]; rea
     "GUILD_DELETE unavailable_hidden": {
         keeps: ["unavailable"],
         why: "It hides an unavailable guild, so it needs unavailable",
+    },
+    "GUILD_MEMBER_LIST_UPDATE ops[].items": {
+        keeps: ["ops[].items[].group"],
+        why: "Each member list item must carry a group header or a member",
     },
     "MESSAGE_CREATE member": { keeps: ["guild_id"], why: "The member is present in a guild channel" },
     "MESSAGE_DELETE member": {

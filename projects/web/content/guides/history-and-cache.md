@@ -4,7 +4,7 @@ navTitle: History & cache
 description: Read recent messages with fetchHistory and iterateHistory, search the index and use locally cached copies
 ---
 
-After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection
+After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection. For a visual summary of paged history, opt-in caches and collectors, see the [data and caching feature overview](/data/)
 
 ## Scan for one message
 
@@ -124,7 +124,7 @@ When several handlers may miss the cache for the same key at once, call `getOrFe
 
 To keep enabled caches warm across restarts, configure `cache.snapshotStore` with `createFileCacheSnapshotStore` or a custom `CacheSnapshotStore`, or transfer state manually with `client.cache.exportSnapshot()` and `client.cache.importSnapshot()`, as [warm caches across restarts](/docs/sharding/#warm-caches-across-restarts-with-snapshots) shows
 
-A cached channel's `lastMessageId` is kept from when the channel was observed. Sending messages or creating posts does not update it, so fetch the channel with `client.channels.fetch` for a current value
+A cached channel's `lastMessageId` is kept from when the channel was observed. Sending messages or creating posts does not update it, so fetch the channel with `client.channels.fetch` for a current value. When enabled, `cache.users` strips private `SelfUser` fields from `users.fetchSelf()` so cached user entries and snapshots stay public-only, `cache.directMessages` seeds from `READY.private_channels` at startup, and `guildSync` snapshots refresh or clear community caches just like `guildCreate` and `guildDelete`
 
 ## Check whether the limits fit
 

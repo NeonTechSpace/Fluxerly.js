@@ -13,6 +13,7 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Run a first bot that answers !ping](/docs/quick-start/)
 - [Build a bot with commands, a welcome message and clean shutdown](/docs/small-bot/)
 - [Understand clients, events, Results and caches](/docs/core-concepts/)
+- [See patterns that work differently in Fluxerly](/docs/different-patterns/)
 - [Run code when the bot is connected](/docs/starter-lifetime/#run-code-once-the-bot-is-connected)
 - [Copy a complete example bot](/docs/examples/)
 
@@ -21,9 +22,10 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Reply to a message and check the result](/docs/messages/#reply-to-a-message-and-check-what-happened)
 - [Mention a user or role safely](/docs/messages/#mention-someone-deliberately)
 - [Edit a sent message](/docs/messages/#send-then-edit-the-returned-message)
-- [Send an embed](/docs/messages/#build-an-embed)
+- [Send an embed](/docs/messages/#build-an-embed) with [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/)
+- [Assemble messages and attachments with `MessageBuilder`](/docs/api/js-ts/messagebuilder/)
 - [Attach or download a file](/docs/messages/#upload-a-small-generated-file)
-- [Send a direct message](/docs/messages/#send-a-requested-direct-message)
+- [Send a direct message or open a group DM](/docs/messages/#send-a-requested-direct-message)
 - [Send a voice note](/docs/messages/#mark-media-as-explicit-or-send-a-voice-note)
 - [Start a thread in a channel](/docs/threads/#create-a-thread)
 - [Start a post in a forum channel](/docs/forum-channels/#start-posts)
@@ -61,7 +63,9 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Check whether the bot or a moderator outranks a member](/docs/api/js-ts/guilds-and-members/#members-fetchcanmanage)
 - [Give a member a role](/docs/guilds-and-permissions/#grant-a-configured-opt-in-role)
 - [Give a role an icon](/docs/guilds-and-permissions/#give-a-role-an-icon)
-- [Kick, ban or time out a member](/docs/guilds-and-permissions/#moderate-members)
+- [Kick, ban, time out or edit a member](/docs/guilds-and-permissions/#moderate-members)
+- [Manage stage channels and voice signaling](/docs/guilds-and-permissions/#manage-stage-channels)
+- [Look up a gift code](/docs/api/js-ts/invites-and-webhooks/#gifts-fetch), [check a username tag](/docs/api/js-ts/users-and-dms/#users-checktag) or [read instance experiments](/docs/api/js-ts/client-and-lifecycle/#instance-fetchexperiments)
 - [Look up member and role methods](/docs/api/js-ts/guilds-and-members/#members)
 
 ## Data and cache
@@ -75,7 +79,9 @@ Find a task below and follow its link to the guide section or reference page tha
 
 ## Production
 
+- [Run through the production checklist before deploying](/docs/production-checklist/)
 - [Choose client options](/docs/configuration/)
+- [Connect a bot, webhook or OAuth client to a self-hosted Fluxer instance](/docs/self-hosted/)
 - [Read and configure log output](/docs/logging/)
 - [Set the bot's status](/docs/api/js-ts/client-and-lifecycle/#presence-set)
 - [Schedule a task or reminder](/docs/starter-lifetime/#run-work-later-or-on-a-schedule)
@@ -101,7 +107,9 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Provide the client as a service and test with Layers](/docs/effect-application-testing/)
 - [Test a native runBot bot against an in-memory Fluxer](/docs/effect-application-testing/#test-a-runbot-bot-against-an-in-memory-fluxer)
 - [Look up the Effect entry point](/docs/api/effect/)
+- [Look up the FluxerClient service and Layers](/docs/api/effect/fluxerclient/)
 - [Look up the Effect test client](/docs/api/effect-testing/)
+- [Look up the FluxerTestClient service Layer](/docs/api/effect-testing/fluxertestclient/)
 
 ## Help
 

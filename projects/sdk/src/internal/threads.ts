@@ -449,6 +449,7 @@ const searchRules: FieldRules = {
     minId: idField(
         "Thread search cursor IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
     ),
+    slop: integerField(0, 100, "Thread search slop must be an integer from 0 through 100"),
 }
 const searchWireNames: Readonly<Record<string, string>> = {
     name: "name",
@@ -461,6 +462,7 @@ const searchWireNames: Readonly<Record<string, string>> = {
     offset: "offset",
     maxId: "max_id",
     minId: "min_id",
+    slop: "slop",
 }
 
 export function threadSearch<M extends MessageCore>(
@@ -505,10 +507,12 @@ export function threadSearch<M extends MessageCore>(
         // Fluxer answers 202 with SEARCH_INDEX_NOT_READY and retry_after in seconds while it builds the community's
         // search index, and the SDK does not retry it. Any other 202 answer is malformed
         accepted: (value) => {
-            if (!record(value) || value.code !== "SEARCH_INDEX_NOT_READY") return undefined
+            if (!record(value) || value.code !== "SEARCH_INDEX_NOT_READY" || !count(value.documents_indexed))
+                return undefined
             const seconds = value.retry_after
             return Object.freeze({
                 indexing: true as const,
+                documentsIndexed: value.documents_indexed,
                 ...(typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
                     ? { retryAfterMs: Math.ceil(seconds * 1000) }
                     : {}),

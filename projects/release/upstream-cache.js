@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url"
 
 // Shared gitignored root for cached upstream files: Top-level 40-hex Git blob IDs alongside sha256/<64-hex> files
 export const upstreamCachePath = fileURLToPath(new URL("./.cache/upstream/", import.meta.url))
+export const defaultContractSourcesPath = fileURLToPath(
+    new URL("../sdk/tests/contract/fixtures/fluxer-contract-sources.json", import.meta.url),
+)
 export const sha256Pattern = /^[a-f0-9]{64}$/
 export const defaultMaxBytes = 32 * 1024 * 1024
 
@@ -74,6 +77,75 @@ export async function writeVerifiedSha256(root, expectedSha256, bytes) {
     if (actual !== expectedSha256)
         throw new Error(`Upstream bytes hash to ${actual}, not the expected ${expectedSha256}`)
     await writeFileAtomic(sha256EntryPath(root, expectedSha256), bytes)
+}
+
+/**
+ * Path to the persisted pin-file SHA-256 index beside sha256/
+ * @param {string} [root]
+ */
+export const pinHashesPath = (root = upstreamCachePath) => join(root, "pin-hashes.json")
+
+/**
+ * Reads the persisted path-to-SHA-256 index when it matches the requested commit
+ * @param {string} root
+ * @param {string} commit
+ * @returns {Promise<Record<string, string> | undefined>}
+ */
+export async function readPinHashes(root, commit) {
+    try {
+        const parsed = JSON.parse(await readFile(pinHashesPath(root), "utf8"))
+        if (!parsed || parsed.version !== 1 || parsed.commit !== commit) return undefined
+        if (!parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) return undefined
+        /** @type {Record<string, string>} */
+        const verified = {}
+        for (const [path, hash] of Object.entries(parsed.files)) {
+            if (typeof path === "string" && typeof hash === "string" && sha256Pattern.test(hash)) verified[path] = hash
+        }
+        return verified
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * Persists the path-to-SHA-256 map for a pinned commit atomically beside sha256/
+ * @param {string} root
+ * @param {string} commit
+ * @param {Record<string, string>} files
+ */
+export async function writePinHashes(root, commit, files) {
+    const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    const payload = JSON.stringify({ version: 1, commit, files: sorted }, null, 2) + "\n"
+    await writeFileAtomic(pinHashesPath(root), Buffer.from(payload, "utf8"))
+}
+
+/**
+ * Reads pinned SHA-256 digests from fluxer-contract-sources.json when it matches the requested commit,
+ * so cache pruning preserves the SDK contract verifier's 21 raw upstream files alongside manifest pins
+ * @param {string} commit
+ * @param {string} [sourcesPath]
+ * @returns {Promise<string[]>}
+ */
+export async function readContractSourceHashes(commit, sourcesPath = defaultContractSourcesPath) {
+    try {
+        const parsed = JSON.parse(await readFile(sourcesPath, "utf8"))
+        if (!parsed || parsed.commit !== commit) return []
+        /** @type {Set<string>} */
+        const hashes = new Set()
+        if (typeof parsed.openapi?.sha256 === "string" && sha256Pattern.test(parsed.openapi.sha256)) {
+            hashes.add(parsed.openapi.sha256)
+        }
+        if (Array.isArray(parsed.files)) {
+            for (const entry of parsed.files) {
+                if (typeof entry?.sha256 === "string" && sha256Pattern.test(entry.sha256)) {
+                    hashes.add(entry.sha256)
+                }
+            }
+        }
+        return [...hashes]
+    } catch {
+        return []
+    }
 }
 
 /**

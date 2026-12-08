@@ -1,5 +1,4 @@
 import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
-import type { User } from "#sdk/users"
 import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
 import { ResultAsync } from "neverthrow"
@@ -23,6 +22,7 @@ import {
     type OAuthRestRoute,
     type OAuthRestRouteResponse,
     type OAuthTokens,
+    type OAuthUser,
 } from "#sdk/oauth"
 import { makeOAuthOwner } from "#sdk/internal/oauth"
 import { CancelledError, ConfigurationError } from "#sdk/errors"
@@ -134,7 +134,8 @@ export interface OAuthClient extends AsyncDisposable {
         options?: RequestOptions,
     ): ResultAsync<OAuthIdentity, OAuthOperationFailure | CancelledError | ConfigurationError>
     /**
-     * Fetch the delegated user's public account object from `GET /users/@me` with an identify-scoped access token.
+     * Fetch the delegated user's account object from `GET /users/@me` with an identify-scoped access token, including
+     * SelfUser private fields supplied for the token's granted scopes.
      * The access token is not retained by this client.
      * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
      * and network causes retain only sanitized transport facts
@@ -142,7 +143,7 @@ export interface OAuthClient extends AsyncDisposable {
     fetchUser(
         accessToken: string,
         options?: RequestOptions,
-    ): ResultAsync<User, OAuthOperationFailure | CancelledError | ConfigurationError>
+    ): ResultAsync<OAuthUser, OAuthOperationFailure | CancelledError | ConfigurationError>
     /**
      * Fetch what the delegated user authorized with an access token: The application, the granted scopes, when the
      * token expires and, with the identify scope, the user.

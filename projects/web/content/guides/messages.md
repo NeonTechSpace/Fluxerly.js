@@ -51,11 +51,11 @@ A `messageCreate` or `messageUpdate` event for a community message can carry `me
 
 With `cache.members` enabled, `members.get` then answers for that author without a request. The same member arrives as `reaction.member` on `messageReactionAdd` and `messageReactionRemove` events and as `typing.member` on `typingStart` events. A member that Fluxer sends in a form the SDK cannot read is left off, and the event still arrives
 
-A `messageCreate` event, and no other message event, can also carry `message.channelType`, the numeric type of the channel, with 1 for a direct message and 3 for a group direct message, `message.mentionedHere`, which Fluxer sends only as `true` for a here mention, and `message.nicknames`, the nicknames of a group direct message keyed by user ID
+A `messageCreate` event, and no other message event, can also carry `message.channelType`, the numeric type of the channel, with `ChannelType.DM` (`1`) for a direct message and `ChannelType.GroupDM` (`3`) for a group direct message, `message.mentionedHere`, which Fluxer sends only as `true` for a here mention, and `message.nicknames`, the nicknames of a group direct message keyed by user ID
 
-REST reads and `messageUpdate` events never carry them, and the message cache does not keep them. A `messageDelete` event can carry `deletion.member`, the author's community membership without a username or bot flag, because Fluxer removes the member's user from it. The member cache does not store it
+REST reads and `messageUpdate` events never carry them, and the message cache does not keep them. A `messageDelete` event can carry `deletion.member`, the author's community membership without a username or bot flag, because Fluxer removes the member's user from it. The member cache does not store it. Call system messages (`MessageType.Call`) also carry `message.call` with `{ participants, endedAt }` when Fluxer supplies call details
 
-Received messages can carry `message.messageReference`, which points at a replied-to or forwarded message, or at the source of an announcement copy or follow notice. Its `channelId` is always present, but `id` is optional. Check `id`, then build a `MessageReference` from both fields for a fetch or reply. A follow notice identifies only the source channel. See [announcement channels](/docs/announcement-channels/) for publishing messages and handling their copies
+Received messages can carry `message.messageReference`, which points at a replied-to or forwarded message, or at the source of an announcement copy or follow notice. Compare `message.messageReference.type` with `MessageReferenceTypes.Default` (`0`) or `MessageReferenceTypes.Forward` (`1`). Its `channelId` is always present, but `id` is optional. Check `id`, then build a `MessageReference` from both fields for a fetch or reply. A follow notice identifies only the source channel. See [announcement channels](/docs/announcement-channels/) for publishing messages and handling their copies
 
 Sends and edits accept `MessageFlags.SuppressEmbeds` and `MessageFlags.SuppressNotifications`. Message sends also accept `MessageFlags.VoiceMessage` for a [voice note](/docs/messages/#mark-media-as-explicit-or-send-a-voice-note). Message sends include replies, direct messages, the first message of a forum post and webhook sends. Edits and webhook forwards reject that flag, and the SDK rejects any other flag before sending the request. Fluxer sets `Crossposted`, `IsCrosspost` and `SourceMessageDeleted` itself
 
@@ -83,7 +83,7 @@ Add `tts: true` to the content passed to `messages.send`, `messages.reply`, `dir
 In a community, a bot without the Send TTS Messages permission gets a normal message and no error
 
 The `tts` field of a message is meaningful only on the message returned by the send and on the `messageCreate` event. Fluxer does not store it, so fetches, history pages and other later reads always report `false`.
-Webhook messages do not accept `tts`: A webhook send, reply or forward that includes it fails with reason `input` before any request
+Webhook sends, replies and forum posts also accept `tts: true`, while webhook forwards reject `tts` with reason `input` before any request because a forward copies its source message
 
 </details>
 
@@ -114,7 +114,7 @@ The [reliability guide](/docs/reliability/) explains these uncertain writes and 
 
 ## Build an embed
 
-An [embed](/docs/glossary/#embed) is a formatted card with a title, description, color and fields. The embed builder assembles one step by step. Pass the builder in the message's `embeds` list
+An [embed](/docs/glossary/#embed) is a formatted card with a title, description, color and fields. The [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/) class assembles one step by step through `builders.embed()`. Pass the builder in the message's `embeds` list
 
 ```ts
 import { builders, type Client } from "@neontechspace/fluxerly"
@@ -140,11 +140,11 @@ Embed URLs, a link channel's `url` and a webhook message's `avatarUrl` must star
 
 An embed's `image.url` or `thumbnail.url` can use `attachment://filename` to show a new image or video uploaded in the same request. Avoid two dots in a row and names such as CON or AUX, because Fluxer renames those files and the reference then fails. The name must equal the name Fluxer stores for at least one upload, including case, and when several uploads share it Fluxer shows the last one. Its extension must map to an image or video MIME type in Fluxer's filename lookup, such as AVIF or MP4. Without an `attachments` list, an edit may also name a file already attached, which Fluxer moves into the embed. A kept attachment ID cannot supply the URL
 
-In a community channel, sending or editing a message with embeds needs the `EmbedLinks` permission. New communities grant it to everyone, but where it is removed, Fluxer rejects the whole message with a missing-permissions error instead of sending it without the embeds
+In a community channel, sending or editing a message with embeds needs the `EmbedLinks` permission. New communities grant it to everyone, but where it is removed, Fluxer rejects the whole message with a missing-permissions error instead of sending it without the embeds. When reading received embeds, compare `embed.type` against `MessageEmbedTypes` and test `image.flags` or `thumbnail.flags` with `EmbedMediaFlags` (`IsExplicit`, `IsAnimated`)
 
 ## Upload a small generated file
 
-For text already in memory, encode it to bytes and give the attachment a file name. No temporary file on disk is needed
+For text already in memory, encode it to bytes and give the attachment a file name with [`MessageBuilder`](/docs/api/js-ts/messagebuilder/) (`builders.message()`). No temporary file on disk is needed
 
 ```ts
 import { builders, type Client } from "@neontechspace/fluxerly"
@@ -188,9 +188,9 @@ The send reads the file while it uploads, so keep the file unchanged until the s
 
 Set `explicitMedia: true` on an attachment to mark it as sensitive, next to `spoiler`. Fluxer's apps then treat it like media that Fluxer's own check flags. The mark does not make Fluxer refuse the file. Fluxer still checks media itself and refuses explicit media where the community's explicit content filter applies, with `apiError.code` `explicitContentCannotBeSent`
 
-On a received attachment, the explicit-media mark is `(attachment.flags & (1 << 4)) !== 0`. It can be present even when `attachment.nsfw` is false or absent
+On a received attachment, test `attachment.flags` with `MessageAttachmentFlags`: `(attachment.flags & MessageAttachmentFlags.ContainsExplicitMedia) !== 0` checks for explicit media, alongside `MessageAttachmentFlags.IsSpoiler` and `MessageAttachmentFlags.IsAnimated`. The explicit-media flag can be present even when `attachment.nsfw` is false or absent
 
-A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It is separate from live voice channels, where `client.voice` handles gateway signaling while built-in audio transport waits for Fluxer's upcoming native voice engine. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
+A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It is separate from live voice channels, where `client.voice` handles gateway signaling only (with no LiveKit audio transport) while built-in audio transport waits for Fluxer's own native voice engine. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
 
 ```ts
 import { MessageFlags, voiceWaveform, type Client } from "@neontechspace/fluxerly"
@@ -232,7 +232,7 @@ export async function readFirstSmallFile(client: Client, message: Message) {
 }
 ```
 
-Check the file type and contents before processing downloaded bytes. The download uses the attachment's media address on the bot's Fluxer instance and does not accept arbitrary URLs from message text
+Check the file type and contents before processing downloaded bytes. The download uses the attachment's media address on the bot's Fluxer instance (including multi-segment attachment filenames) and does not accept arbitrary URLs from message text. Both `attachments.download` and `attachments.stream` also accept Fluxer media-proxy transform options (`width`, `height`, `format`, `quality` from `AssetQualities`, `animated`, `download` and `effort`), useful when a bot wants a smaller WebP preview or still frame without downloading the full original file
 
 Buffered downloads and `attachments.stream` preserve a sanitized cause for discovery and transport failures, including a safe code such as `ECONNRESET` when available. The original transport error, attachment URL and response body are not retained in that cause
 
@@ -290,7 +290,9 @@ export async function sendRequestedDm(client: Client, recipientId: string) {
 }
 ```
 
-A send can still fail when the recipient's privacy settings block it. To reuse the conversation, `directMessages.open` returns its channel, and existing group conversations use the normal message methods with their channel ID. No method creates a group conversation. Fluxer lets a bot create one with `client.rest.call` and `POST /users/@me/channels` with a `recipients` list, for people who share a community with the bot and allow it. Where the instance turns on CAPTCHA, Fluxer also asks for a solved challenge, which the SDK cannot send, so it fails with `apiError.code` `captchaRequired`. See [private conversations](/docs/api/js-ts/users-and-dms/#directmessages) for reads and permitted management actions
+A send can still fail when the recipient's privacy settings block it. To reuse a one-to-one conversation, `directMessages.open(userId)` returns its channel. To start a group direct message with 1 through 49 distinct recipients, call `directMessages.openGroup(recipientIds)`, then use normal message methods with that channel ID. Where the instance turns on CAPTCHA, Fluxer can still require a solved challenge, which the SDK cannot send, so opening a group DM fails with `apiError.code` `captchaRequired`
+
+To manage an existing group conversation, `directMessages.editGroup` updates its name, icon, nicknames, owner or `nsfw` flag, and `directMessages.close(id, options)` and `directMessages.removeRecipient(id, userId, options)` accept `{ silent: true }` to skip the leave notice and `{ deleteMessages: true }` to also delete the bot's own messages in that channel. See [private conversations](/docs/api/js-ts/users-and-dms/#directmessages) for every method
 
 ## Wire it up
 
@@ -323,4 +325,4 @@ Returning the reply's Result lets the [command router](/docs/glossary/#command-r
 
 Helpers that take a `client`, such as `postSchedule` above, receive it from the command context, for example with `execute: ({ client, message }) => postSchedule(client, message.channelId)`
 
-Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, [history and cache](/docs/history-and-cache/) to read message history and search past page 400 with cursors, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program
+Continue with [prefix commands](/docs/commands/) to turn these helpers into named bot actions, [emoji, reactions and stickers](/docs/emoji-and-stickers/) to send custom community expressions and reactions, [history and cache](/docs/history-and-cache/) to read message history and search past page 400 with cursors, or see the [Effect workflow examples](/docs/effect-workflows/) for the same operations inside an Effect program

@@ -393,11 +393,15 @@ export default {
         },
     },
     test: {
-        // Outside GitHub Actions, Vitest keeps its own reporter choice. The github-actions reporter writes the job summary
-        reporters:
-            process.env.GITHUB_ACTIONS === "true"
-                ? ["default", ["github-actions", { jobSummary: { title: `SDK ${testSet}: Vitest results` } }]]
-                : undefined,
+        // Outside GitHub Actions, leave reporters unset so Vitest uses its built-in default/agent reporter instead of []
+        ...(process.env.GITHUB_ACTIONS === "true"
+            ? {
+                  reporters: [
+                      "default",
+                      ["github-actions", { jobSummary: { title: `SDK ${testSet}: Vitest results` } }],
+                  ],
+              }
+            : {}),
         maxWorkers: workers,
         // Hang guards that end a stuck test or hook, never a measure of speed, so a slow or busy machine can't fail a test.
         // A vi.waitFor poll without its own timeout ends with this one too, through tests/support/wait-deadline.ts. A test

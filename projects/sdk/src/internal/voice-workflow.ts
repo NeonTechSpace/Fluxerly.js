@@ -18,7 +18,7 @@ import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import type { ConnectionState } from "#sdk/client"
 import { ClientClosedError } from "#sdk/errors"
-import type { GatewayErrorEvent, VoiceState } from "#sdk/events"
+import type { GatewayErrorEvent, GuildVoiceState, VoiceState } from "#sdk/events"
 import { InputValidationFailure, inputValidationFailure } from "#sdk/input-validation"
 import { EventOverflowError } from "#sdk/message-errors"
 import type { VoiceJoinQueued } from "#sdk/stages"
@@ -31,7 +31,12 @@ import {
     type VoiceServerUpdate,
 } from "#sdk/voice"
 import { inputId, record } from "./decode/primitives.js"
-import { validateVoiceCacheConnectionId, validateVoiceJoin, validateVoiceJoinWaitOptions } from "./decode/voice.js"
+import {
+    validateVoiceCacheConnectionId,
+    validateVoiceJoin,
+    validateVoiceJoinWaitOptions,
+    validateVoiceScopeGuildId,
+} from "./decode/voice.js"
 import { readCaller, suspendMarked } from "./defects.js"
 import { failures, holdsReason, keepConvertedFailures, mapFailureCause } from "./effect-failures.js"
 import type { EventSource } from "./events.js"
@@ -63,6 +68,8 @@ export interface VoiceJoinWaitHost {
             guildId: string | undefined,
             listener: (state: ConnectionState) => void,
         ) => () => void
+        readonly subscribeShard?:
+            ((shardId: number, listener: (state: ConnectionState) => void) => () => void) | undefined
     }
     readonly events: {
         open(
@@ -93,11 +100,23 @@ export interface VoiceReadHost {
 }
 
 const emptyVoiceStates: readonly VoiceState[] = Object.freeze([])
+const emptyGuildVoiceStates: readonly GuildVoiceState[] = Object.freeze([])
 const emptyRtcRegions: readonly RtcRegion[] = Object.freeze([])
 const maxStaleVoiceJoins = 64
 
+function subscribeTargetShard(
+    state: VoiceJoinWaitHost["state"],
+    shardId: number,
+    guildId: string | null,
+    listener: (next: ConnectionState) => void,
+): () => void {
+    return state.subscribeShard
+        ? state.subscribeShard(shardId, listener)
+        : state.subscribeGateway(guildId ?? undefined, listener)
+}
+
 interface StaleVoiceJoin {
-    readonly guildId: string
+    readonly guildId: string | null
     readonly channelId: string
     readonly absorbGrant: boolean
 }
@@ -138,7 +157,12 @@ function detachPassiveWatcher(shardVoice: ShardVoiceState): void {
     unsubscribe()
 }
 
-function recordStaleJoin(shardVoice: ShardVoiceState, guildId: string, channelId: string, absorbGrant = true): void {
+function recordStaleJoin(
+    shardVoice: ShardVoiceState,
+    guildId: string | null,
+    channelId: string,
+    absorbGrant = true,
+): void {
     while (shardVoice.staleJoins.length >= maxStaleVoiceJoins) shardVoice.staleJoins.shift()
     shardVoice.staleJoins.push({ guildId, channelId, absorbGrant })
 }
@@ -148,7 +172,6 @@ function takeMatchingStaleJoin(
     guildId: string | null,
     channelId: string,
 ): StaleVoiceJoin | undefined {
-    if (guildId === null) return undefined
     const index = shardVoice.staleJoins.findIndex((entry) => entry.guildId === guildId && entry.channelId === channelId)
     if (index === -1) return undefined
     return shardVoice.staleJoins.splice(index, 1)[0]
@@ -290,7 +313,7 @@ function attachPassiveWatcher(
                 }
             })
 
-            const unsub = host.state.subscribeGateway(anchorGuildId, (next) => {
+            const unsub = subscribeTargetShard(host.state, shardId, anchorGuildId, (next) => {
                 if (next !== "Connected") {
                     shardVoice.staleJoins.length = 0
                     stop()
@@ -351,7 +374,7 @@ export function joinVoiceAndWait(
             )
         if (host.state.plan === undefined)
             return Effect.fail(new VoiceError({ operation: "voice.joinAndWait", reason: "notReady", guildId }))
-        const shardId = guildShardId(guildId, host.state.plan.totalShards)
+        const shardId = guildId === null ? 0 : guildShardId(guildId, host.state.plan.totalShards)
         const shard = host.state.shards.get(shardId)
         if (!shard)
             return Effect.fail(new VoiceError({ operation: "voice.joinAndWait", reason: "notOwned", guildId, shardId }))
@@ -628,7 +651,7 @@ export function joinVoiceAndWait(
 
                             yield* Effect.acquireRelease(
                                 Effect.sync(() =>
-                                    host.state.subscribeGateway(guildId, (next) => {
+                                    subscribeTargetShard(host.state, shardId, guildId, (next) => {
                                         if (next === "Closed") {
                                             if (holdsPermit) shardVoice.staleJoins.length = 0
                                             deferredRefusalCode = undefined
@@ -768,15 +791,18 @@ export function getVoiceRegions(host: VoiceReadHost): Effect.Effect<readonly Rtc
     return host.getRtcRegions ? host.getRtcRegions() : Effect.succeed(emptyRtcRegions)
 }
 
-/** Look up one cached voice connection by community ID and connection ID */
+/** Look up one cached voice connection by community ID (or null for private calls) and connection ID */
 export function getCachedVoiceState(
     host: VoiceReadHost,
-    rawGuildId: string,
+    rawGuildId: string | null,
     rawConnectionId: string,
 ): Effect.Effect<VoiceState | undefined, VoiceError | ClientClosedError> {
     return Effect.suspend((): Effect.Effect<VoiceState | undefined, VoiceError | ClientClosedError> => {
-        const guildId = inputId(rawGuildId)
-        if (guildId === undefined) return Effect.fail(invalidIdFailure("voice.getState", "guildId", "Guild IDs"))
+        const guildId = validateVoiceScopeGuildId(rawGuildId)
+        if (guildId instanceof InputValidationFailure)
+            return Effect.fail(
+                new VoiceError({ operation: "voice.getState", reason: "input", inputValidation: guildId.detail }),
+            )
         const connectionId = validateVoiceCacheConnectionId(rawConnectionId)
         if (connectionId instanceof InputValidationFailure)
             return Effect.fail(
@@ -796,25 +822,31 @@ export function getCachedVoiceState(
 export function getCachedGuildVoiceStates(
     host: VoiceReadHost,
     rawGuildId: string,
-): Effect.Effect<readonly VoiceState[], VoiceError> {
-    return Effect.suspend((): Effect.Effect<readonly VoiceState[], VoiceError> => {
+): Effect.Effect<readonly GuildVoiceState[], VoiceError> {
+    return Effect.suspend((): Effect.Effect<readonly GuildVoiceState[], VoiceError> => {
         const guildId = inputId(rawGuildId)
         if (guildId === undefined) return Effect.fail(invalidIdFailure("voice.getGuildStates", "guildId", "Guild IDs"))
-        if (host.state.closingOrClosed() || !host.voiceStates) return Effect.succeed(emptyVoiceStates)
+        if (host.state.closingOrClosed() || !host.voiceStates) return Effect.succeed(emptyGuildVoiceStates)
         return Effect.succeed(host.voiceStates.getGuild(guildId))
     })
 }
 
-/** Look up every cached voice connection in one voice channel, returning an empty frozen list when closed or disabled */
+/** Look up every cached voice connection in one voice or private-call channel, returning an empty frozen list when closed or disabled */
 export function getCachedChannelVoiceStates(
     host: VoiceReadHost,
-    rawGuildId: string,
+    rawGuildId: string | null,
     rawChannelId: string,
 ): Effect.Effect<readonly VoiceState[], VoiceError> {
     return Effect.suspend((): Effect.Effect<readonly VoiceState[], VoiceError> => {
-        const guildId = inputId(rawGuildId)
-        if (guildId === undefined)
-            return Effect.fail(invalidIdFailure("voice.getChannelStates", "guildId", "Guild IDs"))
+        const guildId = validateVoiceScopeGuildId(rawGuildId)
+        if (guildId instanceof InputValidationFailure)
+            return Effect.fail(
+                new VoiceError({
+                    operation: "voice.getChannelStates",
+                    reason: "input",
+                    inputValidation: guildId.detail,
+                }),
+            )
         const channelId = inputId(rawChannelId)
         if (channelId === undefined)
             return Effect.fail(invalidIdFailure("voice.getChannelStates", "channelId", "Channel IDs"))
@@ -823,15 +855,22 @@ export function getCachedChannelVoiceStates(
     })
 }
 
-/** Look up every cached voice connection for one user in one community, returning an empty frozen list when closed or disabled */
+/** Look up every cached voice connection for one user in one community or in private calls, returning an empty frozen list when closed or disabled */
 export function getCachedUserVoiceStates(
     host: VoiceReadHost,
-    rawGuildId: string,
+    rawGuildId: string | null,
     rawUserId: string,
 ): Effect.Effect<readonly VoiceState[], VoiceError> {
     return Effect.suspend((): Effect.Effect<readonly VoiceState[], VoiceError> => {
-        const guildId = inputId(rawGuildId)
-        if (guildId === undefined) return Effect.fail(invalidIdFailure("voice.getUserStates", "guildId", "Guild IDs"))
+        const guildId = validateVoiceScopeGuildId(rawGuildId)
+        if (guildId instanceof InputValidationFailure)
+            return Effect.fail(
+                new VoiceError({
+                    operation: "voice.getUserStates",
+                    reason: "input",
+                    inputValidation: guildId.detail,
+                }),
+            )
         const userId = inputId(rawUserId)
         if (userId === undefined) return Effect.fail(invalidIdFailure("voice.getUserStates", "userId", "User IDs"))
         if (host.state.closingOrClosed() || !host.voiceStates) return Effect.succeed(emptyVoiceStates)

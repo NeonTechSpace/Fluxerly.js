@@ -77,9 +77,15 @@
     --corner-medium: 10px;
     --corner-large: 16px;
     --corner-round: 999px;
+    --speed-press: 95ms;
     --speed-fast: 160ms;
     --speed-normal: 220ms;
     --speed-slow: 360ms;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring: cubic-bezier(0.22, 1.28, 0.36, 1);
+    --ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --ease-press: cubic-bezier(0.2, 0, 0, 1);
     --tracking-tight: -0.022em;
     --tracking-snug: -0.012em;
     --tracking-wide: 0.04em;
@@ -239,15 +245,15 @@ body {
     corner-shape: squircle;
     opacity: 0;
     pointer-events: none;
-    transform: translate(-50%, 8px);
+    transform: translate(-50%, 8px) scale(0.97);
     transition:
-        opacity var(--speed-normal) ease,
-        transform var(--speed-normal) ease;
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
 }
 
 .copy-failed[data-shown] {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translate(-50%, 0) scale(1);
 }
 
 html[data-still] .copy-failed {
@@ -258,12 +264,32 @@ html[data-still] .copy-failed {
 /* A control answers a mouse press with a short press in. Under a finger it would only look like it shrank */
 @media (hover: hover) and (pointer: fine) {
     html:not([data-still])
-        :is(button, .control, .pager-link, .next-link, .way, .source, .visit, a.coin, .pm-option, .option, summary):not(
+        :is(
+            button,
+            .control,
+            .pager-link,
+            .next-link,
+            .way,
+            .source,
+            .visit,
+            a.coin,
+            .pm-option,
+            .option,
+            summary,
+            .code-playground,
+            .ib-open,
+            .codes-hit
+        ):not(
             :disabled,
             [aria-disabled="true"],
-            .station-head
+            .station-head,
+            .code-more,
+            .pg-problem-row,
+            [data-docs-version]
         ):active {
         scale: 0.98;
+        transition-duration: var(--speed-press);
+        transition-timing-function: var(--ease-press);
     }
 }
 
@@ -770,7 +796,9 @@ section[id] {
     text-decoration-color: color-mix(in srgb, var(--accent, var(--color-cyan)) 45%, transparent);
     text-underline-offset: 4px;
     border-radius: 3px;
-    transition: text-decoration-color var(--speed-fast) ease, color var(--speed-fast) ease;
+    transition:
+        text-decoration-color var(--speed-fast) var(--ease-out),
+        color var(--speed-fast) var(--ease-out);
 }
 
 .prose-link:hover,
@@ -790,14 +818,14 @@ section[id] {
 
 .prose-link.go-link {
     transition:
-        text-decoration-color var(--speed-fast) ease,
-        text-underline-offset var(--speed-fast) ease,
-        color var(--speed-fast) ease;
+        text-decoration-color var(--speed-fast) var(--ease-out),
+        text-underline-offset var(--speed-fast) var(--ease-out),
+        color var(--speed-fast) var(--ease-out);
 }
 
 .go-link svg {
     flex: none;
-    transition: transform var(--speed-fast) ease;
+    transition: transform var(--speed-normal) var(--ease-spring);
 }
 
 @media (hover: hover) {
@@ -926,6 +954,25 @@ section[id] {
         0 10px 30px -18px rgb(0 0 0 / 0.9);
 }
 
+.cmd-chip-stack {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    min-width: 0;
+}
+
+.cmd-chip-stack > code {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+
+.cmd-chip-stack > code[data-inactive] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
+}
+
 .cmd-chip code {
     overflow: hidden;
     font-family: var(--font-mono);
@@ -947,6 +994,7 @@ section[id] {
 @media (max-width: 599px) {
     .cmd-chip code {
         white-space: normal;
+        overflow-wrap: break-word;
     }
 }
 
@@ -969,9 +1017,9 @@ section[id] {
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) ease,
-        background-color var(--speed-fast) ease,
-        scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
 .copy-button:hover {
@@ -982,14 +1030,14 @@ section[id] {
 .copy-button svg {
     grid-area: 1 / 1;
     transition:
-        opacity var(--speed-fast) ease,
-        transform var(--speed-normal) ease;
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-spring);
 }
 
 .copy-button .icon-done {
     color: var(--color-cyan);
     opacity: 0;
-    transform: scale(0.7);
+    transform: scale(0.65) rotate(-10deg);
 }
 
 .copy-button[data-copied] .icon-copy {
@@ -1012,7 +1060,7 @@ section[id] {
 }
 
 html:not([data-still]) .copy-button[data-copied] {
-    animation: copy-ring 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 1;
+    animation: copy-ring 440ms var(--ease-fluid) 1;
 }
 
 /* Time stopped: the arrow keeps still when pointed at, and the copy icons swap at once */

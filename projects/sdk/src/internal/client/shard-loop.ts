@@ -20,7 +20,7 @@ import * as Pull from "effect/Pull"
 import * as Random from "effect/Random"
 import * as Schedule from "effect/Schedule"
 import type { ConnectionState } from "#sdk/client"
-import type { GatewayErrorEvent, RawDispatchEvent } from "#sdk/events"
+import type { GatewayErrorEvent, RawDispatchEvent, ShardReadyEvent } from "#sdk/events"
 import {
     ClientClosedError,
     ConnectionError,
@@ -101,8 +101,8 @@ export interface ShardLoopHost<M extends MessageCore> {
     readonly sessions: SessionStore | undefined
     /** Whether shutdown will save this shard's session after its socket closes */
     readonly saveSessionOnClose: (shardId: number) => boolean
-    /** Observe each accepted READY body, which carries the bot's own user and the shard's communities */
-    readonly readyUser?: (body: unknown, shardId: number) => void
+    /** Observe each accepted READY body, seeding DM cache and returning the decoded ShardReadyEvent */
+    readonly readyUser?: (body: unknown, shardId: number, sessionEpoch: number) => ShardReadyEvent | undefined
     /**
      * Offer a 4011 (sharding required) closure to automatic sharding. True means the client moves every shard to a
      * larger plan, so this loop ends without logging a permanent failure. A string explains why it does not
@@ -511,28 +511,39 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                         host.events.offer(event, message, bytes, shard.shardId, shard.sessionEpoch, previous)
                     },
                     onRaw: (t, s, d, bytes) => {
-                        // READY is session control and never reaches the dispatch table, so its user is taken here
-                        if (t === "READY") host.readyUser?.(d, shard.shardId)
-                        // Build nothing unless a raw subscriber exists. Raw bodies are not part of the SDK contract
-                        if (!host.events.hasSources("raw")) return
-                        if (logger.enabled("trace", "events"))
-                            logger.log({
-                                level: "trace",
-                                category: "events",
-                                code: "events.raw",
-                                message: `Delivering raw ${t} dispatch`,
+                        // READY is session control and never reaches the dispatch table, so its metadata and private channels are taken here
+                        const readyEvent =
+                            t === "READY" ? host.readyUser?.(d, shard.shardId, shard.sessionEpoch) : undefined
+                        // Build raw payloads only when a raw subscriber exists. Raw bodies are not part of the SDK contract
+                        if (host.events.hasSources("raw")) {
+                            if (logger.enabled("trace", "events"))
+                                logger.log({
+                                    level: "trace",
+                                    category: "events",
+                                    code: "events.raw",
+                                    message: `Delivering raw ${t} dispatch`,
+                                    shardId: shard.shardId,
+                                    fields: { dispatch: t, sequence: s, bytes },
+                                })
+                            // documented says whether GatewayDispatchPayloads types d, which checks nothing about d itself
+                            const dispatch = {
                                 shardId: shard.shardId,
-                                fields: { dispatch: t, sequence: s, bytes },
-                            })
-                        // documented says whether GatewayDispatchPayloads types d, which checks nothing about d itself
-                        const dispatch = { shardId: shard.shardId, t, s, d, documented: documentedDispatchTypes.has(t) }
-                        host.events.offer(
-                            "raw",
-                            Object.freeze(dispatch) as RawDispatchEvent,
-                            bytes,
-                            shard.shardId,
-                            shard.sessionEpoch,
-                        )
+                                t,
+                                s,
+                                d,
+                                documented: documentedDispatchTypes.has(t),
+                            }
+                            host.events.offer(
+                                "raw",
+                                Object.freeze(dispatch) as RawDispatchEvent,
+                                bytes,
+                                shard.shardId,
+                                shard.sessionEpoch,
+                            )
+                        }
+                        if (readyEvent !== undefined && host.events.hasSources("shardReady")) {
+                            host.events.offer("shardReady", readyEvent, bytes, shard.shardId, shard.sessionEpoch)
+                        }
                     },
                     onGatewayError: (d, bytes) => {
                         const subscribed = host.events.hasSources("gatewayError")

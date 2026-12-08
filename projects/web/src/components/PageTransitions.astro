@@ -30,16 +30,23 @@ import { experienceKey } from "../lib/experience"
 </noscript>
 <script is:inline define:vars={{ key: experienceKey }}>
     // Docs pages are light, so the one under the pointer renders ahead in full. Other pages carry live scenes and are only
-    // fetched. The previous and next guide are fetched as soon as the page opens. Injected at runtime so static HTML
-    // crawlers never extract wildcard patterns as literal page links
+    // fetched on interaction. Selector-based rules target real links without wildcard URL patterns or passive background fetches
     if (HTMLScriptElement.supports?.("speculationrules")) {
         const rules = document.createElement("script")
         rules.type = "speculationrules"
         rules.textContent = JSON.stringify({
-            prerender: [{ where: { href_matches: ["", "docs", "*"].join("/") }, eagerness: "moderate" }],
+            prerender: [
+                {
+                    where: { selector_matches: 'a[href^="/docs/"]:not([href$=".md"]):not([href$=".txt"])' },
+                    eagerness: "moderate",
+                },
+            ],
             prefetch: [
-                { where: { href_matches: ["", "*"].join("/") }, eagerness: "moderate" },
-                { where: { selector_matches: ".pager-link" }, eagerness: "eager" },
+                {
+                    where: { selector_matches: 'a[href^="/"]:not([href^="//"]):not([href^="/api/"]):not([href$=".md"]):not([href$=".txt"])' },
+                    eagerness: "moderate",
+                },
+                { where: { selector_matches: ".pager-link" }, eagerness: "moderate" },
             ],
         })
         document.head.append(rules)

@@ -32,20 +32,20 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "security",
         tab: "Defense",
-        hint: "Anti-nuke, lockdown and staff rights",
+        hint: "Guards, stages and burst retries",
         icon: "guard-shield",
         channel: "staff",
-        aside: "Bot-only staff rights let moderators act through NeonFlux without native server permissions, backed by per-right quotas, reversible channel lockdowns, DEFCON 1-3, jail role restore and alt-account guards",
+        aside: "Powered by Fluxerly's typed permission guards, client.stages controls and automatic HTTP 429 pacing so reversible lockdowns update channels safely under raid bursts",
         messages: [
             { from: "you", text: "!lockdown on Raid wave" },
             {
                 from: "bot",
                 card: {
                     title: "Server Lockdown Active",
-                    description: "Per-channel permission overwrites were saved so every locked channel restores cleanly when lockdown ends",
+                    description: "Channel permission overwrites were saved so every locked channel restores cleanly when lockdown ends",
                     fields: [
-                        ["Server Guard", "Native invites and member DMs paused, live Stage ended"],
-                        ["Active Layers", "Anti-nuke burst and collusion guard, DEFCON 1-3, alt-account check and probation"],
+                        ["Fluxerly Primitives", "Command guards, client.stages teardown and rate-limit-aware REST retries"],
+                        ["Active Protection", "Anti-nuke burst guard, reversible channel locks and new-member probation"],
                     ],
                 },
             },
@@ -54,20 +54,20 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "mcp",
         tab: "MCP v2",
-        hint: "Scoped AI dashboard control",
+        hint: "Scoped Effect service reads",
         icon: "config-sliders",
         channel: "On the Website",
-        aside: "Uses stateless MCP v2 (2026-07-28) with revocable per-server tokens. Message reads stay strictly read-only with allowlist or denylist channel filters, while anti-nuke, staff rights, lockdown, jail, moderation and alerts stay blocked over MCP",
+        aside: "Runs on Fluxerly's Effect FluxerClient Layer and typed REST calls so scoped dashboard tokens inspect allowed channels and apply validated updates with full audit logs",
         messages: [
             {
                 from: "page",
                 card: {
-                    author: "MCP v2 (2026-07-28) at /api/mcp",
-                    title: "Scoped AI Dashboard Control",
-                    description: "Create revocable read-only or read-write tokens in the dashboard so AI tools can inspect settings, read allowed channels and forums, run health checks and apply revision-checked updates with full audit logs",
+                    author: "MCP v2 at /api/mcp",
+                    title: "Scoped Dashboard Automation",
+                    description: "Revocable per-server tokens read allowlisted channels and forums, run health checks and apply revision-checked config updates",
                     fields: [
-                        ["Tools", "Overview, safety health check, channel and forum reads, config diffs and apply, audit log, backups"],
-                        ["Guardrails", "Hashed expiring tokens, dual bot and creator read checks, six security families hard-blocked"],
+                        ["Fluxerly Primitives", "FluxerClient Layer, typed client.rest.call routes and automatic credential masking"],
+                        ["Guardrails", "Read-only message filters and hard-blocked security config families"],
                     ],
                 },
             },
@@ -76,20 +76,20 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "verification",
         tab: "Verification",
-        hint: "Motion puzzle and OAuth check",
+        hint: "OAuth binding and role grants",
         icon: "permission-lock",
         channel: "On the Website",
-        aside: "Guide the Spark combines Fluxer OAuth account binding, Turnstile validation and a live particle-current motion puzzle built to stop single-screenshot solvers, with mouse, touch, keyboard and staff review access",
+        aside: "Combines Fluxerly's OAuthClient.call for Fluxer account binding with scoped Effect fibers that verify new members and assign roles with typed failure recovery",
         messages: [
             {
                 from: "page",
                 card: {
-                    author: "Guide the Spark",
-                    title: "Motion Web Verification",
-                    description: "New members bind their Fluxer account, pass Turnstile and steer through a live particle-current puzzle before receiving verified roles",
+                    author: "Web Verification",
+                    title: "Fluxer OAuth and Motion Check",
+                    description: "New members bind their Fluxer account and complete an accessible motion check before receiving verified roles",
                     fields: [
-                        ["Accessibility", "Supports mouse, touch and keyboard controls plus !verify review for staff fallback"],
-                        ["Protection", "Keyed-HMAC velocity guard paired with new-member probation and alt-account checks"],
+                        ["Fluxerly Primitives", "Typed OAuthClient.call routes, scoped Effect workflows and typed role mutations"],
+                        ["Fallback", "Supports mouse, touch, keyboard and !verify review for staff approval"],
                     ],
                 },
             },
@@ -98,19 +98,19 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "templates",
         tab: "Templates",
-        hint: "46 config families and AES-256 backups",
+        hint: "Typed REST exports and DMs",
         icon: "data-database",
         channel: "On the Website",
-        aside: "Move server setups safely without leaking member data. Templates strip PII across 46 config families, encrypted .nfb backups deliver privately by DM and members can inspect, export or delete their own records with !mydata",
+        aside: "Reads community roles and channels through Fluxerly's typed REST routes and opt-in bounded caches, then delivers encrypted backups privately by DM",
         messages: [
             {
                 from: "page",
                 card: {
                     title: "Portable Templates and Encrypted Backups",
-                    description: "Export zero-PII JSON templates with 4-tier role and channel auto-mapping, or create AES-256-GCM encrypted DM backups with item-level diff previews before restore",
+                    description: "Export zero-PII JSON templates with role and channel mapping, or deliver encrypted DM backups with diff previews",
                     fields: [
-                        ["Templates", "46 config families, dry-run field diffs, drift tokens and live owner checks"],
-                        ["Recovery", "Resumable encrypted restore, open JSON server export and member DM !mydata privacy"],
+                        ["Fluxerly Primitives", "Bounded caches, typed REST snapshots and safe non-duplicating retry rules"],
+                        ["Privacy", "Zero-PII template exports and member DM !mydata export or deletion"],
                     ],
                 },
             },
@@ -119,10 +119,10 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "role-picker",
         tab: "Role Picker",
-        hint: "Web roles and member portal",
+        hint: "Typed role mutations and events",
         icon: "roles-tags",
         channel: "On the Website",
-        aside: "Part of the dedicated Member Portal alongside member profiles, showcases, live voice room controls and role-gated private cases. Servers can run the web role picker, reaction roles or both",
+        aside: "Drives both the web role picker and reaction roles through Fluxerly's gateway event handlers and typed Result error checks so missing permissions report cleanly",
         messages: [
             {
                 from: "page",
@@ -142,10 +142,10 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "audit",
         tab: "Audit",
-        hint: "Six-source diffs and recovery inbox",
+        hint: "Structured logs and recovery",
         icon: "logs-scroll",
         channel: "staff",
-        aside: "A single timeline unifies Dashboard, Chat, MCP, Preset, Backup and System edits with secret redaction, while the Recovery Inbox tracks stalled or unconfirmed work across 24 sources without silently resending native actions",
+        aside: "Built on Fluxerly's structured log codes, credential redaction and typed error hints so permission audits and recovery queues never drop or duplicate work",
         messages: [
             { from: "you", text: "!health safety" },
             {
@@ -153,8 +153,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
                 card: {
                     title: "Server Safety and Recovery Audit",
                     fields: [
-                        ["Permission Audit", "Checks role hierarchy traps, dangerous roles, verification bypasses and public security logs"],
-                        ["Case Privacy", "Moderation cases stay masked over the wire until verified staff unmask them, with every view logged"],
+                        ["Fluxerly Primitives", "Stable error codes, onError routing and automatic token redaction"],
+                        ["Diagnostics", "Role hierarchy checks, unified config diffs and a stalled-work recovery inbox"],
                     ],
                 },
             },
@@ -163,10 +163,10 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "tickets",
         tab: "Tickets",
-        hint: "Help desk and private DM intake",
+        hint: "DM collectors and command router",
         icon: "support-lifebuoy",
         channel: "direct message",
-        aside: "Pairs private DM ticket intake with a Forum Help Desk featuring auto-created solved tags, saved !answer templates and one-command !escalate into a private ticket",
+        aside: "Uses Fluxerly's scoped message collectors for private DM intake alongside prefix commands such as !answer and !escalate with automatic timeout cleanup",
         messages: [
             { from: "bot", text: "Question 1 of 1: What do you need help with?" },
             { from: "you", text: "My role panel stopped working" },
@@ -177,49 +177,49 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
 
 const stats = [
     { value: "60+", label: "Built-In Commands" },
-    { value: "35+", label: "Modular Features" },
+    { value: "35+", label: "Effect Modules" },
     { value: "Open", label: "Self-Hosted Source" },
 ]
 
 const groups: { title: string; text: string; icon: IconName }[] = [
     {
         title: "Defense and Moderation",
-        text: "Burst and collusion anti-nuke, bot-only staff rights with quotas, reversible lockdowns, DEFCON 1-3, jail, alt-account guard, probation, automod, appeals and role-masked private cases",
+        text: "Anti-nuke burst guards, scoped staff permissions, reversible lockdowns and moderation cases backed by Fluxerly guards and rate-limit retries",
         icon: "guard-shield",
     },
     {
         title: "Verification and Roles",
-        text: "Guide the Spark motion web verification, web role picker or reaction roles, newcomer checklists, temporary roles and member list order",
+        text: "Fluxer OAuth web verification, role pickers, reaction roles and temporary roles powered by OAuthClient and typed gateway events",
         icon: "roles-tags",
     },
     {
         title: "Templates and Backups",
-        text: "Zero-PII templates across 46 config families with auto-mapping diffs, AES-256-GCM encrypted DM backups, open JSON server export and member DM !mydata privacy",
+        text: "Zero-PII server templates, encrypted DM backups and !mydata exports built on bounded caches and typed REST endpoints",
         icon: "data-database",
     },
     {
         title: "MCP v2 and Operations",
-        text: "Stateless MCP v2 endpoint with scoped tokens, live permission and role-safety audits, 24-source recovery inbox, 6 setup presets and offline simulation",
+        text: "Scoped MCP v2 automation, live permission audits and a recovery inbox running on Effect Layers and structured error codes",
         icon: "config-sliders",
     },
     {
         title: "Support and Community",
-        text: "Forum help desk with solved tags and ticket escalation, private DM tickets, suggestions, profiles, showcases, leveling, giveaways, events with RSVPs, boards, birthdays and reminders",
+        text: "DM ticket intake, forum help desks, polls, events and reminders orchestrated with Fluxerly collectors and scheduled Effect fibers",
         icon: "support-lifebuoy",
     },
     {
         title: "Voice and Stages",
-        text: "Temporary voice room generators with reaction and web controls, looking-for-group lobbies and live Stage channel logging and lockdown controls",
+        text: "Temporary voice rooms and live Stage channel controls driven by client.voice signaling, voice-state caches and client.stages",
         icon: "first-reply-radio",
     },
     {
         title: "Feeds and Messaging",
-        text: "YouTube, Twitch, Bluesky and X feeds, scheduled announcements, drafts, sticky messages, greetings, custom replies and bulk cleanup",
+        text: "External content feeds, scheduled announcements, sticky messages and bulk cleanup paced cleanly through Fluxerly's REST queue",
         icon: "announce-megaphone",
     },
     {
-        title: "Logs and Analytics",
-        text: "Six-source audit timeline with secret redaction, 8-group channel log routing with micro-batching and privacy-first server analytics with zero user IDs",
+        title: "Logs and Diagnostics",
+        text: "Multi-source audit timelines, batched channel log routing and privacy-first analytics using Fluxerly's redaction and observe hooks",
         icon: "logs-scroll",
     },
 ]
@@ -250,7 +250,7 @@ const proofs = [
     <div class="page-grid">
         <div class="head" data-rise>
             <h2 class="section-title" id="neonflux-title"><span class="station" data-station="neonflux" aria-hidden="true"></span>Meet <span class="hi">NeonFlux</span></h2>
-            <p class="lead">The open-source Fluxer bot that answers to you, from source code to server. It runs on Fluxerly.js through the SDK's Effect API, so every command below is this SDK at work</p>
+            <p class="lead">A full production Fluxer bot built on Fluxerly.js, sharding and the SDK's Effect API. Every workflow below exercises real SDK primitives in the wild</p>
             <div class="ways">
                 <a class="source visit" href={links.neonfluxHome} target="_blank" rel="noopener">
                     Visit NeonFlux
@@ -408,12 +408,12 @@ const proofs = [
             <li class="dashboard">
                 <img src={iconSrc("data-database", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
                 <h3>A Live Collaborative Dashboard</h3>
-                <p>Reactive forms with 3-way per-field auto-merge, live multi-manager presence, fuzzy keyboard search, a visual drag-and-drop server structure editor with conflict diffs and a member portal for roles, showcases, profiles, voice rooms and private cases</p>
+                <p>Reactive server configuration, drag-and-drop structure edits and a member portal synchronized with the running Fluxerly.js bot via Effect services and typed REST routes</p>
             </li>
         </ul>
 
         <div class="closing" data-rise>
-            <p>NeonFlux is an open-source, self-hosted Fluxer bot built on Fluxerly.js, Effect and TypeScript. Inspect the code or run your own copy today</p>
+            <p>NeonFlux is an open-source Fluxerly.js reference deployment built with Effect and TypeScript. Inspect the production architecture or self-host a copy</p>
             <a class="prose-link go-link" href={links.neonflux} target="_blank" rel="noopener">
                 NeonFlux on GitHub
                 <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
@@ -516,12 +516,12 @@ const proofs = [
         border-radius: var(--corner-round);
         box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-normal) ease,
-            transform var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            transform var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -589,7 +589,7 @@ const proofs = [
     }
 
     .source :global(svg:last-child) {
-        transition: transform var(--speed-fast) ease;
+        transition: transform var(--speed-normal) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -720,18 +720,14 @@ const proofs = [
         animation-play-state: running;
     }
 
-    /* Each message arrives in turn only when its channel enters in Motion, never replaying on Still -> Motion */
-    :global(html:not([data-still])) .deck[data-waiting] .message {
-        opacity: 0;
-    }
-
+    /* Keep initial tab messages readable without scrolling; animate staggered arrivals only when switching tabs in Motion */
     :global(html:not([data-still])) .deck:not([data-waiting]) .panel[data-active][data-enter] .message {
-        animation: nf-message 380ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+        animation: nf-message 340ms var(--ease-fluid) both;
         animation-delay: calc(var(--order) * 200ms + 60ms);
     }
 
     :global(html:not([data-still])) .tab img {
-        transition: scale var(--speed-normal) ease;
+        transition: scale var(--speed-normal) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -788,9 +784,10 @@ const proofs = [
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease;
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .tab:hover {
@@ -1053,11 +1050,11 @@ const proofs = [
         border-radius: var(--corner-round);
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            background-color var(--speed-fast) ease,
-            border-color var(--speed-fast) ease,
-            box-shadow var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            border-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .role-pill::after {

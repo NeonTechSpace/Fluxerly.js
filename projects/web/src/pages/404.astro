@@ -251,11 +251,11 @@ const place = (x: number, y: number, size: number) =>
         line-height: 1.2;
         text-decoration: none;
         transition:
-            border-color var(--speed-normal) ease,
-            background-color var(--speed-normal) ease,
-            box-shadow var(--speed-normal) ease,
-            transform var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            border-color var(--speed-fast) var(--ease-out),
+            background-color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            transform var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .way svg {
@@ -310,7 +310,7 @@ const place = (x: number, y: number, size: number) =>
 
     .way-docs svg {
         color: var(--color-violet);
-        transition: color var(--speed-fast) ease;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     @media (hover: hover) {
@@ -348,15 +348,15 @@ const place = (x: number, y: number, size: number) =>
 
     /* Hovering the return links wakes the signal line in that link's voice */
     .line-glow {
-        transition: stroke var(--speed-normal) ease;
+        transition: stroke var(--speed-normal) var(--ease-out);
     }
 
     .stop-halo {
-        transition: fill var(--speed-normal) ease;
+        transition: fill var(--speed-normal) var(--ease-out);
     }
 
     .adrift-ring {
-        transition: stroke var(--speed-normal) ease;
+        transition: stroke var(--speed-normal) var(--ease-out);
     }
 
     @media (hover: hover) {
@@ -542,7 +542,7 @@ const place = (x: number, y: number, size: number) =>
         transform-box: fill-box;
         transform-origin: center;
         animation: lost-ripple 6.85s ease-out infinite paused;
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .lost[data-still] .adrift-pulse {
@@ -615,7 +615,7 @@ const place = (x: number, y: number, size: number) =>
 
     /* Still: the same picture with time stopped */
     .lost .beads {
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .lost[data-still] .beads {

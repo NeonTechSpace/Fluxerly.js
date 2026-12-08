@@ -13,18 +13,17 @@
 //
 // One-time setup, before the first deploy that carries this file:
 //   1. Create the KV namespace: wrangler kv namespace create NPM_DOWNLOADS
-//   2. Bind it to the Pages project with the variable name NPM_DOWNLOADS: Cloudflare dashboard, Workers & Pages,
-//      the project, Settings, Bindings, Add, KV namespace. Set it for Production, and for Preview if wanted
-//   3. Deploy with wrangler pages deploy run from the app folder (projects/web), because wrangler takes functions/
-//      from the folder it runs in. A binding applies from the next deployment on
-// Without the binding the function still works from the snapshot and the edge cache: Each location asks npm once a
+//   2. Set its 32-character lowercase hex ID in GitHub Environment `website` as CLOUDFLARE_KV_NPM_DOWNLOADS_ID
+//   3. Deploy through scripts/deploy.js, which binds NPM_DOWNLOADS in the Worker deploy configuration alongside
+//      functions/worker.ts and dist/ static assets
+// Without the binding the handler still works from the snapshot and the edge cache: Each location asks npm once a
 // day on its own
 
 import snapshot from "../../src/data/npm-downloads.json" with { type: "json" }
 import { fetchNpmHistory, isNpmHistory, isoDay, type NpmHistory } from "../../src/lib/npm-history.ts"
 
 // The few parts of the Workers runtime that this file touches, so it type-checks without the Workers types
-interface Kv {
+export interface Kv {
     get(key: string, type: "json"): Promise<unknown>
     put(key: string, value: string): Promise<void>
 }
@@ -70,7 +69,12 @@ const retryMs = 15 * 60 * 1000
 // The edge cache entry's header with the moment its copy goes stale, so an answer from the edge tells browsers the same
 const staleAtHeader = "x-stale-at"
 
-const json = { "content-type": "application/json" }
+const baseHeaders = {
+    "x-robots-tag": "noindex",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "strict-origin-when-cross-origin",
+}
+const json = { "content-type": "application/json", ...baseHeaders }
 
 // Seconds a cache keeps an answer, until the given moment and for a minute at least
 const cacheSeconds = (lifetimeMs: number) => Math.floor(Math.max(shortestCacheMs, lifetimeMs) / 1000)
@@ -211,7 +215,10 @@ export const onRequest = (context: Context) => answerDownloads(context, builtCop
 export async function answerDownloads(context: Context, built: Copy | undefined): Promise<Response> {
     const { request, env } = context
     if (request.method !== "GET" && request.method !== "HEAD") {
-        return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD", "cache-control": "no-store" } })
+        return new Response("Method not allowed", {
+            status: 405,
+            headers: { ...baseHeaders, allow: "GET, HEAD", "cache-control": "no-store" },
+        })
     }
 
     const edge = (caches as unknown as { default?: EdgeCache } | undefined)?.default
@@ -258,6 +265,9 @@ export async function answerDownloads(context: Context, built: Copy | undefined)
         return answer(request, JSON.stringify(copy.history), copyStaleAt(copy))
     } catch (error) {
         console.error("npm could not be asked for the download counts", error)
-        return new Response("The download counts are not available right now", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } })
+        return new Response("The download counts are not available right now", {
+            status: 503,
+            headers: { ...baseHeaders, "content-type": "text/plain", "cache-control": "no-store" },
+        })
     }
 }

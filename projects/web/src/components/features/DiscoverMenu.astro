@@ -204,8 +204,8 @@ const marks = {
         corner-shape: squircle;
         cursor: pointer;
         transition:
-            color var(--speed-fast) ease,
-            scale var(--speed-fast) cubic-bezier(0.2, 0.7, 0.2, 1);
+            color var(--speed-fast) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
     }
 
     .trigger[data-accent="cyan"] {
@@ -233,7 +233,7 @@ const marks = {
 
     .trigger :global(.caret) {
         opacity: 0.7;
-        transition: transform var(--speed-normal) cubic-bezier(0.2, 0.7, 0.2, 1);
+        transition: transform var(--speed-normal) var(--ease-spring);
     }
 
     .trigger[aria-expanded="true"] :global(.caret) {
@@ -259,7 +259,7 @@ const marks = {
            motion keep the panel where it is and fade it instead */
         --shown: inset(-24px -64px -72px);
         --shut: inset(0 0 100% 0 round 16px);
-        --lift: translateY(-6px);
+        --lift: translateY(-6px) scale(0.985);
         --fade: 1;
 
         position: absolute;
@@ -280,10 +280,11 @@ const marks = {
             inset 0 1px 0 rgb(255 255 255 / 0.06),
             0 30px 60px -28px rgb(0 0 0 / 0.95);
         clip-path: var(--shown);
+        transform-origin: top left;
         transition:
-            clip-path var(--speed-normal) cubic-bezier(0, 0, 0.58, 1),
-            transform var(--speed-normal) cubic-bezier(0, 0, 0.58, 1),
-            opacity var(--speed-fast) ease-out,
+            clip-path var(--speed-normal) var(--ease-fluid),
+            transform var(--speed-normal) var(--ease-fluid),
+            opacity var(--speed-fast) var(--ease-out),
             display var(--speed-normal) allow-discrete;
     }
 
@@ -303,7 +304,7 @@ const marks = {
         opacity: var(--fade);
         pointer-events: none;
         transition-duration: var(--speed-fast), var(--speed-fast), var(--speed-fast), var(--speed-fast);
-        transition-timing-function: cubic-bezier(0.42, 0, 1, 1), cubic-bezier(0.42, 0, 1, 1), ease-in, linear;
+        transition-timing-function: var(--ease-in), var(--ease-in), var(--ease-in), linear;
     }
 
     /* Covers the 14px between the button and the panel, as wide as the panel, while the menu is open */
@@ -334,7 +335,7 @@ const marks = {
         background: rgb(2 3 14 / 0.6);
         opacity: 0;
         pointer-events: none;
-        transition: opacity var(--speed-normal) ease;
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
     .trigger[aria-expanded="true"] ~ .scrim {
@@ -364,7 +365,7 @@ const marks = {
         text-decoration: none;
         border-radius: var(--corner-medium);
         corner-shape: squircle;
-        transition: background-color var(--speed-fast) ease;
+        transition: background-color var(--speed-fast) var(--ease-out);
     }
 
     a[data-accent="cyan"] {
@@ -402,7 +403,10 @@ const marks = {
         border-radius: 50%;
         background: radial-gradient(circle, color-mix(in srgb, var(--accent) 34%, transparent), transparent 68%);
         opacity: 0;
-        transition: opacity var(--speed-normal) ease;
+        transform: scale(0.84);
+        transition:
+            opacity var(--speed-normal) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     .mark img {
@@ -411,17 +415,30 @@ const marks = {
         height: 44px;
         object-fit: contain;
         filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.5));
-        transition: filter var(--speed-normal) ease;
+        transition:
+            filter var(--speed-normal) var(--ease-out),
+            transform var(--speed-normal) var(--ease-spring);
     }
 
     a:hover .mark::before,
     a:focus-visible .mark::before {
         opacity: 1;
+        transform: scale(1);
     }
 
     a:hover .mark img,
     a:focus-visible .mark img {
         filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.5)) brightness(1.16);
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+        :global(html:not([data-still])) a:hover .mark img {
+            transform: scale(1.08);
+        }
+    }
+
+    :global(html:not([data-still])) a:focus-visible .mark img {
+        transform: scale(1.08);
     }
 
     .text {
@@ -469,11 +486,24 @@ const marks = {
     }
 
     :global(html[data-still]) .trigger :global(.caret),
+    :global(html[data-still]) .scrim,
     :global(html[data-still]) .mark::before,
     :global(html[data-still]) .mark img,
+    :global(.site-header[data-instant]) .scrim,
     :global(.site-header[data-instant]) .mark::before,
     :global(.site-header[data-instant]) .mark img {
         transition: none;
+    }
+
+    :global(html[data-still]) .mark::before,
+    :global(html[data-still]) a:is(:hover, :focus-visible) .mark::before,
+    :global(html[data-still]) .mark img,
+    :global(html[data-still]) a:is(:hover, :focus-visible) .mark img,
+    :global(.site-header[data-instant]) .mark::before,
+    :global(.site-header[data-instant]) a:is(:hover, :focus-visible) .mark::before,
+    :global(.site-header[data-instant]) .mark img,
+    :global(.site-header[data-instant]) a:is(:hover, :focus-visible) .mark img {
+        transform: none;
     }
 
     /* On a phone the button shows its compass with the word kept for assistive technology, and the panel becomes a
@@ -489,6 +519,7 @@ const marks = {
             top: calc(100% - 6px);
             left: auto;
             right: var(--frame-inline);
+            transform-origin: top right;
         }
 
         .bridge {
@@ -533,6 +564,7 @@ const marks = {
             right: 10px;
             width: auto;
             padding: 6px;
+            transform-origin: top center;
         }
 
         /* The sheet covers most of the screen, so the page under it steps further back */

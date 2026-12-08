@@ -25,6 +25,7 @@ import {
     type ConnectionFailure,
 } from "#sdk/errors"
 import { GuildOperationError, type GuildOperation } from "#sdk/guilds"
+import type { ShardReadyEvent } from "#sdk/events"
 import type { InputValidationFailure } from "#sdk/input-validation"
 import type { MessageCore, MessageField } from "#sdk/messages"
 import type { SessionSnapshot, SessionStore } from "#sdk/sharding"
@@ -105,6 +106,7 @@ export interface ShardCoordinatorHost<M extends MessageCore> {
     readonly messageFields?: readonly MessageField[] | null | undefined
     readonly clientFingerprint?: string | undefined
     readonly identifyGate: IdentifyGate | undefined
+    readonly onReshard?: (() => void) | undefined
     readonly shardHost: () => ShardLoopHost<M>
     readonly guild: <A>(
         operation: GuildOperation,
@@ -249,6 +251,7 @@ export class ShardCoordinator<M extends MessageCore> {
             presence: presence.identifyPresence(),
             ignoredEvents,
             flags: gateway.flags,
+            ...(gateway.properties ? { properties: gateway.properties } : {}),
         }
     }
 
@@ -469,11 +472,12 @@ export class ShardCoordinator<M extends MessageCore> {
         run: WorkerRun,
     ): Effect.Effect<ShardPlan, ConnectionFailure> {
         const coordinator = this
-        const { state, presence, logging } = this.host
+        const { state, presence, logging, onReshard } = this.host
         return Effect.gen(function* () {
             const waiting = run.groupReady ? "Recovering" : "Connecting"
             coordinator.#restoredShards.clear()
             coordinator.#restoredSessions.clear()
+            onReshard?.()
             for (const shard of state.shards.values()) {
                 state.gapShard(shard.shardId, false)
                 shard.state = waiting
@@ -572,7 +576,8 @@ export function createShardLoopHost<M extends MessageCore>(options: {
     readonly sockets: SocketFactory
     readonly state: ClientState<M>
     readonly sharding: ShardCoordinator<M>
-    readonly readyUser: (body: unknown, shardId: number) => void
+    readonly readyUser: (body: unknown, shardId: number, sessionEpoch: number) => ShardReadyEvent | undefined
+    readonly onNewSession?: ((shardId: number) => void) | undefined
     readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
 }): ShardLoopHost<M> {
     const {
@@ -588,6 +593,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         state,
         sharding,
         readyUser,
+        onNewSession,
         onPendingGatewayFrame,
     } = options
     const loadedSessions = new Map<number, CacheSnapshotShardSession>()
@@ -641,6 +647,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         setShardState: (shard, next) => state.setShardState(shard, next),
         newSession: (shardId) => {
             loadedSessions.delete(shardId)
+            onNewSession?.(shardId)
             state.clearShardGuilds(shardId)
         },
         nextSessionEpoch: () => state.nextSessionEpoch(),

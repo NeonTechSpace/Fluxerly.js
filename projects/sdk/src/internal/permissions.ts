@@ -24,9 +24,11 @@ import type { RequestOptions } from "#sdk/client"
 
 const allPermissions = (1n << 64n) - 1n
 const administrator = 1n << 3n
-/** Bits cleared on stage channels for non-administrators (perm_core/src/views.rs:106-112 at 99c155e3) */
+/** Bits cleared on stage channels for non-administrators (fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f) */
 const stageInapplicable =
     Permissions.Speak | Permissions.UseVad | Permissions.PrioritySpeaker | Permissions.DeafenMembers
+/** Bits kept only on stage channels and categories for non-administrators (fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f) */
+const stageOnly = Permissions.RequestToSpeak | Permissions.ModerateStage
 
 const unsigned64 = (value: unknown): value is bigint =>
     typeof value === "bigint" && value >= 0n && value <= allPermissions
@@ -287,12 +289,14 @@ function calculate(input: ValidatedInput): bigint {
 
     if (inThread) permissions = threadPermissions(permissions)
 
-    // Channel applicability mask (perm_core/src/views.rs:106-112 and channels.rs:63-69 at 99c155e3):
+    // Channel applicability mask (fluxer_gateway/rust/crates/perm_core/src/channels.rs:63-69 and
+    // fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f):
     // Stage channels strip Speak, UseVad, PrioritySpeaker and DeafenMembers, Category keeps all bits, and every other
-    // typed channel (including threads) strips RequestToSpeak. Minimal fixtures that omit type stay unmasked
+    // typed channel (including threads) strips RequestToSpeak and ModerateStage. Minimal fixtures that omit type stay
+    // unmasked
     if (channel.type === ChannelType.Stage) permissions &= ~stageInapplicable
     else if (inThread || (channel.type !== undefined && channel.type !== ChannelType.Category))
-        permissions &= ~Permissions.RequestToSpeak
+        permissions &= ~stageOnly
 
     return permissions
 }

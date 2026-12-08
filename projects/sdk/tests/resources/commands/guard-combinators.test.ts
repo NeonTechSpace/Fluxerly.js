@@ -62,7 +62,16 @@ describe.each(modes)("%s guard singleflight, combinators, group hooks and cooldo
                 description: null,
                 bot_public: true,
                 bot_require_code_grant: false,
-                owner: { id: "30", username: "owner" },
+                verify_key: "compatibility-placeholder",
+                owner: {
+                    id: "30",
+                    username: "owner",
+                    discriminator: "0001",
+                    global_name: null,
+                    avatar: null,
+                    avatar_color: null,
+                    flags: 0,
+                },
             })
         })
         const connected = await connect(mode)

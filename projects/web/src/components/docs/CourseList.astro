@@ -1,6 +1,7 @@
 ---
 // The pages of one station, and below a reference category the class pages inside it
 import type { NavItem } from "../../lib/docs-nav"
+import { isExcludedFromSearch } from "../../lib/index-policy.mjs"
 
 interface Props {
     items: NavItem[]
@@ -19,7 +20,7 @@ const words = (title: string) => (title.includes(" ") ? [title] : title.split(/(
             <li>
                 <a
                     href={item.href}
-                    rel={/\.(?:txt|md)$/i.test(item.href) ? "nofollow" : undefined}
+                    rel={/\.(?:txt|md)$/i.test(item.href) || isExcludedFromSearch(item.href) ? "nofollow" : undefined}
                     aria-current={item.current ? "page" : undefined}
                     data-course-link
                 >

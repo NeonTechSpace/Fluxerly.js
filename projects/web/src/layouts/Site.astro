@@ -25,12 +25,22 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <!-- Paint the dark night ground before stylesheets arrive so navigations never flash white -->
+        <style is:inline>
+            html,
+            body {
+                margin: 0;
+                background: #04051a;
+                color: #eef0ff;
+                color-scheme: dark;
+            }
+        </style>
         <!-- The homepage's heaviest picture, wanted at the size the hero draws it, asked for before any stylesheet can hold the parser up -->
         {Astro.url.pathname === "/" && <link rel="preload" as="image" fetchpriority="high" href={mascotArt.small} imagesrcset={mascotSrcset} imagesizes={mascotSizes} />}
+        <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
+        {Astro.url.pathname === "/playground/" && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
         <Seo title={title} description={description} noindex={noindex} graph={graph} />
         <link rel="alternate" type="text/plain" href="/llms.txt" title="Fluxerly.js docs index for AI tools" />
-        <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
-        {Astro.url.pathname === "/" && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
         <PageTransitions />
         <!-- The homepage's first frame waits for the whole hero, so a reload never shows the header alone, with the conductor gone,
              before the hero arrives. Browsers without this link, such as Firefox, keep the page unseen until the hero's end instead,
