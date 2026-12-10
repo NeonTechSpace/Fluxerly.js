@@ -81,6 +81,7 @@ import {
 } from "./api/effect/bot.js"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "./messages.js"
 import { createClient, type Client, type ClientOptions } from "./api/effect/client.js"
+import type { EventBus, EventSource } from "./internal/events.js"
 import { checkTestOptionKeys, clientWork, TestHarness } from "./internal/testing/harness.js"
 import { nativeBotOptionKeys } from "./internal/bot-runner.js"
 import { clientServices } from "./internal/client-registry.js"
@@ -521,9 +522,12 @@ export interface TestClient<M extends MessageCore = Message> {
      * event and waiting for handlers to finish
      *
      * @remarks
-     * Registration happens immediately when this Effect runs. Fails with TestTimeoutError when options.timeoutMs
-     * elapses independent of TestClock, dies with ClientClosedError on shutdown and dies with ConfigurationError for
-     * invalid event names or options
+     * Registration happens eagerly when waitForHandled is called, capturing the first matching event until the returned
+     * Effect executes, while any options.timeoutMs timer starts only when the Effect executes. The first execution
+     * consumes that eagerly attached waiter, while any subsequent re-execution subscribes only when run, so each
+     * sequential emit should use a fresh waitForHandled call. Closing the test client releases any unused waiter
+     * automatically. Fails with TestTimeoutError when options.timeoutMs elapses independent of TestClock, dies with
+     * ClientClosedError on shutdown and dies with ConfigurationError for invalid event names or options
      */
     waitForHandled<K extends EventName>(
         event: K,
@@ -656,6 +660,15 @@ function openTestClient<
             >,
         )
         harness.attachLogger(clientServices(client)!.logging)
+        const activeWaiters = new Set<() => Effect.Effect<void>>()
+        const closeAllWaiters = (): Effect.Effect<void> =>
+            Effect.suspend(() => {
+                const pending = [...activeWaiters]
+                activeWaiters.clear()
+                return Effect.forEach(pending, (cleanup) => cleanup(), { discard: true })
+            })
+        // Added after the client, so scope close releases unused eager waitForHandled listeners before client shutdown
+        yield* Effect.addFinalizer(() => closeAllWaiters())
         const wrapRoute = (route: InternalTestRoute): TestRoute =>
             Object.freeze({
                 requests: () => route.requests(),
@@ -696,48 +709,151 @@ function openTestClient<
                 reject: (error?: unknown) => hold.reject(error),
                 remove: () => hold.remove(),
             })
-        const waitForHandled = <K extends EventName>(
+        interface WaiterSlot<A> {
+            readonly matched: Deferred.Deferred<A, unknown>
+            readonly source: EventSource<A>
+            readonly isSettled: () => boolean
+            readonly release: () => Effect.Effect<void>
+        }
+        const eventBus = clientServices(client)!.events as unknown as EventBus<SelectedMessage<F>>
+        const openWaiterSlot = <K extends EventName>(
             event: K,
-            waitOptions?: TestWaitForHandledOptions<EventMap<SelectedMessage<F>>[K]>,
+            filter: ((payload: EventMap<SelectedMessage<F>>[K]) => boolean) | undefined,
+        ): Exit.Exit<WaiterSlot<EventMap<SelectedMessage<F>>[K]>> => {
+            const sourceExit = Effect.runSyncExit(
+                eventBus
+                    .open(event, undefined, { whenClosed: "fail", defaultOverflow: "dropOldest" })
+                    .pipe(Effect.orDie),
+            )
+            if (Exit.isFailure(sourceExit)) return Exit.failCause(sourceExit.cause)
+            const source = sourceExit.value
+            const matched = Deferred.makeUnsafe<EventMap<SelectedMessage<F>>[K], unknown>()
+            let settled = false
+            let released = false
+            let draining = false
+            const releaseWith = (closedByShutdown: boolean): Effect.Effect<void> =>
+                Effect.suspend(() => {
+                    if (released) return Effect.void
+                    released = true
+                    activeWaiters.delete(shutdownCleanup)
+                    if (closedByShutdown && !settled) {
+                        settled = true
+                        Deferred.doneUnsafe(matched, Exit.die(new ClientClosedError()))
+                    }
+                    stopSourceClean()
+                    return Effect.void
+                })
+            const shutdownCleanup = () => releaseWith(true)
+            const stopSourceClean = () => {
+                activeWaiters.delete(shutdownCleanup)
+                // Drain queued deliveries before stop so EventSource never records internal waiter discards
+                while (source.active && source.takeFirst(() => true) !== undefined) {
+                    // drained
+                }
+                source.stop()
+            }
+            const drain = () => {
+                if (draining) return
+                draining = true
+                try {
+                    while (!settled && source.active) {
+                        const delivery = source.takeFirst(() => true)
+                        if (delivery === undefined) return
+                        try {
+                            if (filter === undefined || filter(delivery.message)) {
+                                settled = true
+                                Deferred.doneUnsafe(matched, Exit.succeed(delivery.message))
+                                stopSourceClean()
+                                return
+                            }
+                        } catch (error) {
+                            settled = true
+                            Deferred.doneUnsafe(matched, Exit.fail(error))
+                            stopSourceClean()
+                            return
+                        }
+                    }
+                } finally {
+                    draining = false
+                }
+            }
+            source.onArrival(() => drain())
+            activeWaiters.add(shutdownCleanup)
+            return Exit.succeed({
+                matched,
+                source,
+                isSettled: () => settled,
+                release: () => releaseWith(false),
+            })
+        }
+        const awaitWaiterSlot = <K extends EventName>(
+            slot: WaiterSlot<EventMap<SelectedMessage<F>>[K]>,
         ): Effect.Effect<EventMap<SelectedMessage<F>>[K], TestTimeoutError> =>
             Effect.suspend(() => {
-                const timeoutMs = waitTimeout(waitOptions, ["timeoutMs", "filter"])
-                const filter = waitOptions?.filter
-                if (filter !== undefined && typeof filter !== "function")
-                    return Effect.die(
-                        new ConfigurationError("configuration", "Test waitForHandled filter must be a function"),
-                    )
                 if (harness.isClosed) return Effect.die(new ClientClosedError())
-                const awaitMatched: Effect.Effect<EventMap<SelectedMessage<F>>[K]> = Effect.scoped(
-                    Effect.gen(function* () {
-                        const matched = yield* Deferred.make<EventMap<SelectedMessage<F>>[K], unknown>()
-                        const subscription = yield* client.on(event, (payload) =>
-                            Effect.sync(() => {
-                                try {
-                                    if (filter === undefined || filter(payload))
-                                        Deferred.doneUnsafe(matched, Exit.succeed(payload))
-                                } catch (error) {
-                                    Deferred.doneUnsafe(matched, Exit.fail(error))
-                                }
-                            }),
-                        )
-                        return yield* Effect.raceFirst(
-                            Deferred.await(matched).pipe(Effect.orDie),
-                            subscription
-                                .waitForClose()
-                                .pipe(Effect.orDie, Effect.andThen(Effect.die(new ClientClosedError()))),
-                        )
-                    }),
+                const awaitMatched = Effect.raceFirst(
+                    Deferred.await(slot.matched).pipe(Effect.orDie),
+                    Deferred.await(slot.source.closed).pipe(
+                        Effect.orDie,
+                        Effect.andThen(
+                            Effect.suspend(() =>
+                                slot.isSettled()
+                                    ? Deferred.await(slot.matched).pipe(Effect.orDie)
+                                    : Effect.die(new ClientClosedError()),
+                            ),
+                        ),
+                    ),
                 )
-                const settled = awaitMatched.pipe(
+                return awaitMatched.pipe(
                     Effect.flatMap((matched) =>
                         testWait((signal) => harness.idle(clientWork(client), undefined, signal)).pipe(
                             Effect.as(matched),
                         ),
                     ),
                 )
-                return withRealTimeout("waitForHandled", timeoutMs, settled)
+            }).pipe(Effect.ensuring(slot.release()))
+        const waitForHandled = <K extends EventName>(
+            event: K,
+            waitOptions?: TestWaitForHandledOptions<EventMap<SelectedMessage<F>>[K]>,
+        ): Effect.Effect<EventMap<SelectedMessage<F>>[K], TestTimeoutError> => {
+            let timeoutMs: number | undefined
+            let filter: ((payload: EventMap<SelectedMessage<F>>[K]) => boolean) | undefined
+            try {
+                timeoutMs = waitTimeout(waitOptions, ["timeoutMs", "filter"])
+                filter = waitOptions?.filter
+                if (filter !== undefined && typeof filter !== "function")
+                    return Effect.die(
+                        new ConfigurationError("configuration", "Test waitForHandled filter must be a function"),
+                    )
+            } catch (error) {
+                return Effect.die(error)
+            }
+            if (harness.isClosed || client.state === "Closed" || client.state === "Closing")
+                return Effect.die(new ClientClosedError())
+            const eager = openWaiterSlot(event, filter)
+            if (Exit.isFailure(eager)) return Effect.failCause(eager.cause)
+            let initialSlot: WaiterSlot<EventMap<SelectedMessage<F>>[K]> | undefined = eager.value
+            return Effect.suspend(() => {
+                if (harness.isClosed || client.state === "Closed" || client.state === "Closing") {
+                    if (initialSlot !== undefined) {
+                        const stale = initialSlot
+                        initialSlot = undefined
+                        return stale.release().pipe(Effect.andThen(Effect.die(new ClientClosedError())))
+                    }
+                    return Effect.die(new ClientClosedError())
+                }
+                let slot: WaiterSlot<EventMap<SelectedMessage<F>>[K]>
+                if (initialSlot !== undefined) {
+                    slot = initialSlot
+                    initialSlot = undefined
+                } else {
+                    const fresh = openWaiterSlot(event, filter)
+                    if (Exit.isFailure(fresh)) return Effect.failCause(fresh.cause)
+                    slot = fresh.value
+                }
+                return withRealTimeout("waitForHandled", timeoutMs, awaitWaiterSlot(slot))
             })
+        }
         const advanceClock =
             adjustableClock === undefined
                 ? undefined
@@ -793,7 +909,8 @@ function openTestClient<
                 ),
             counters: () => client.diagnostics().counters,
             shutdown: () =>
-                client.shutdown().pipe(
+                closeAllWaiters().pipe(
+                    Effect.andThen(client.shutdown()),
                     Effect.ensuring(Effect.sync(() => harness.close())),
                     Effect.andThen(
                         Effect.try({

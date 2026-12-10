@@ -385,11 +385,11 @@ export interface AuditLogRoleDiff {
 }
 
 /**
- * Permission names and bitmasks added or removed by an audit-log entry's permission changes
+ * Added and removed permission names and bitmasks for one permission field such as `permissions`, `allow` or `deny`
  *
  * @category Guilds and members
  */
-export interface AuditLogPermissionDiffResult {
+export interface AuditLogPermissionDiffDelta {
     /** Known permission names added by the change, in Permissions declaration order */
     readonly added: readonly PermissionName[]
     /** Known permission names removed by the change, in Permissions declaration order */
@@ -398,6 +398,26 @@ export interface AuditLogPermissionDiffResult {
     readonly addedBits: bigint
     /** Unsigned 64-bit mask of all removed permission bits, including unnamed future bits */
     readonly removedBits: bigint
+}
+
+/**
+ * Permission names and bitmasks added or removed by an audit-log entry's permission changes
+ *
+ * @category Guilds and members
+ */
+export interface AuditLogPermissionDiffResult extends AuditLogPermissionDiffDelta {
+    /** Added and removed deny permission bits when a channel overwrite entry records a `deny` change */
+    readonly denied?: AuditLogPermissionDiffDelta
+}
+
+/**
+ * Optional settings for `auditLogChanges.overwriteTarget`
+ *
+ * @category Guilds and members
+ */
+export interface AuditLogOverwriteTargetOptions {
+    /** Fallback overwrite target kind used when Fluxer omits the overwrite `type` field */
+    readonly defaultType?: PermissionOverwrite["type"]
 }
 
 /**
@@ -425,18 +445,22 @@ export type AuditLogChangeHelpers = Readonly<{
     roleDiff(changes: readonly AuditLogChange[] | undefined): AuditLogRoleDiff
     /**
      * Compute added and removed permissions and bitfields from an audit-log change list.
-     * Accepts both Fluxer's `permissions` bitfield changes (decimal strings or safe integers) and `permissions_diff`
-     * objects using either Fluxer `SCREAMING_SNAKE` names (such as `MANAGE_GUILD`) or SDK `PermissionName` strings
-     * (such as `ManageGuild`), falling back to `allow` bitfield changes when neither is present
+     * Accepts Fluxer's `permissions` bitfield changes (decimal strings or safe integers), `{ added?, removed? }` diff
+     * objects on `permissions_diff` or `permissions` using either Fluxer `SCREAMING_SNAKE` names (such as
+     * `MANAGE_GUILD`) or SDK `PermissionName` strings (such as `ManageGuild`), and falls back to `allow` bitfield
+     * changes when neither is present. When a channel overwrite entry also records a `deny` change, attaches its delta
+     * as `denied`
      */
     permissionDiff(changes: readonly AuditLogChange[] | undefined): AuditLogPermissionDiffResult
     /**
      * Extract the targeted role or member `{ id, type }` from a channel permission overwrite audit-log entry
      * (`ChannelOverwriteCreate`, `ChannelOverwriteUpdate` or `ChannelOverwriteDelete`).
+     * Pass `options.defaultType` to supply a fallback when Fluxer omits the overwrite `type`.
      * Returns undefined for other audit actions or when the target ID or overwrite type is unavailable
      */
     overwriteTarget(
         entry: Pick<AuditLogEntry, "actionType" | "options" | "targetId" | "changes">,
+        options?: AuditLogOverwriteTargetOptions,
     ): AuditLogOverwriteTarget | undefined
 }>
 
@@ -479,14 +503,20 @@ function parsePermissionBitfield(value: unknown): bigint | undefined {
     return undefined
 }
 
-function isPermissionsDiffObject(value: unknown): value is AuditLogPermissionsDiff {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        Array.isArray((value as { readonly added?: unknown }).added) &&
-        Array.isArray((value as { readonly removed?: unknown }).removed)
-    )
+function readPermissionsDiffObject(
+    value: unknown,
+): { readonly added: readonly unknown[]; readonly removed: readonly unknown[] } | undefined {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+    const candidate = value as { readonly added?: unknown; readonly removed?: unknown }
+    const hasAdded = candidate.added !== undefined
+    const hasRemoved = candidate.removed !== undefined
+    if (!hasAdded && !hasRemoved) return undefined
+    if ((hasAdded && !Array.isArray(candidate.added)) || (hasRemoved && !Array.isArray(candidate.removed)))
+        return undefined
+    return {
+        added: hasAdded ? (candidate.added as readonly unknown[]) : [],
+        removed: hasRemoved ? (candidate.removed as readonly unknown[]) : [],
+    }
 }
 
 function normalizePermissionName(value: unknown): PermissionName | undefined {
@@ -496,8 +526,13 @@ function normalizePermissionName(value: unknown): PermissionName | undefined {
 }
 
 function parseOverwriteTargetType(value: unknown): PermissionOverwrite["type"] | undefined {
-    if (value === 0 || value === "0" || value === "role") return "role"
-    if (value === 1 || value === "1" || value === "member") return "member"
+    if (value === 0) return "role"
+    if (value === 1) return "member"
+    if (typeof value === "string") {
+        const normalized = value.trim().toLowerCase()
+        if (normalized === "0" || normalized === "role") return "role"
+        if (normalized === "1" || normalized === "member") return "member"
+    }
     return undefined
 }
 
@@ -530,6 +565,40 @@ function parseRoleDiff(changes: readonly AuditLogChange[] | undefined): AuditLog
     return Object.freeze({ added: Object.freeze(added), removed: Object.freeze(removed) })
 }
 
+function buildPermissionDelta(addedBits: bigint, removedBits: bigint): AuditLogPermissionDiffDelta {
+    const added = orderedPermissionNames.filter((name) => (addedBits & Permissions[name]) === Permissions[name])
+    const removed = orderedPermissionNames.filter((name) => (removedBits & Permissions[name]) === Permissions[name])
+    return Object.freeze({
+        added: Object.freeze(added),
+        removed: Object.freeze(removed),
+        addedBits,
+        removedBits,
+    })
+}
+
+function diffBitsFromChange(change: AuditLogChange): { readonly added: bigint; readonly removed: bigint } {
+    const diff = readPermissionsDiffObject(change.newValue) ?? readPermissionsDiffObject(change.oldValue)
+    if (diff !== undefined) {
+        let added = 0n
+        let removed = 0n
+        for (const entry of diff.added) {
+            const name = normalizePermissionName(entry)
+            if (name !== undefined) added |= Permissions[name]
+        }
+        for (const entry of diff.removed) {
+            const name = normalizePermissionName(entry)
+            if (name !== undefined) removed |= Permissions[name]
+        }
+        return { added, removed }
+    }
+    const before = parsePermissionBitfield(change.oldValue)
+    const after = parsePermissionBitfield(change.newValue)
+    if (before !== undefined && after !== undefined) {
+        return { added: after & ~before, removed: before & ~after }
+    }
+    return { added: 0n, removed: 0n }
+}
+
 function parsePermissionDiff(changes: readonly AuditLogChange[] | undefined): AuditLogPermissionDiffResult {
     if (!Array.isArray(changes) || changes.length === 0)
         return Object.freeze({
@@ -541,71 +610,68 @@ function parsePermissionDiff(changes: readonly AuditLogChange[] | undefined): Au
     let addedBits = 0n
     let removedBits = 0n
     let sawPrimary = false
+    let deniedAddedBits = 0n
+    let deniedRemovedBits = 0n
+    let sawDeny = false
     for (const change of changes) {
         if (typeof change !== "object" || change === null) continue
-        if (change.key === "permissions_diff") {
+        if (change.key === "permissions_diff" || change.key === "permissions") {
             sawPrimary = true
-            const diff = isPermissionsDiffObject(change.newValue)
-                ? change.newValue
-                : isPermissionsDiffObject(change.oldValue)
-                  ? change.oldValue
-                  : undefined
-            if (diff === undefined) continue
-            for (const entry of diff.added) {
-                const name = normalizePermissionName(entry)
-                if (name !== undefined) addedBits |= Permissions[name]
-            }
-            for (const entry of diff.removed) {
-                const name = normalizePermissionName(entry)
-                if (name !== undefined) removedBits |= Permissions[name]
-            }
-        } else if (change.key === "permissions") {
-            sawPrimary = true
-            const before = parsePermissionBitfield(change.oldValue)
-            const after = parsePermissionBitfield(change.newValue)
-            if (before !== undefined && after !== undefined) {
-                addedBits |= after & ~before
-                removedBits |= before & ~after
-            }
+            const bits = diffBitsFromChange(change)
+            addedBits |= bits.added
+            removedBits |= bits.removed
+        } else if (change.key === "deny") {
+            sawDeny = true
+            const bits = diffBitsFromChange(change)
+            deniedAddedBits |= bits.added
+            deniedRemovedBits |= bits.removed
         }
     }
     if (!sawPrimary) {
         for (const change of changes) {
             if (typeof change !== "object" || change === null || change.key !== "allow") continue
-            const before = parsePermissionBitfield(change.oldValue)
-            const after = parsePermissionBitfield(change.newValue)
-            if (before !== undefined && after !== undefined) {
-                addedBits |= after & ~before
-                removedBits |= before & ~after
-            }
+            const bits = diffBitsFromChange(change)
+            addedBits |= bits.added
+            removedBits |= bits.removed
         }
     }
-    const added = orderedPermissionNames.filter((name) => (addedBits & Permissions[name]) === Permissions[name])
-    const removed = orderedPermissionNames.filter((name) => (removedBits & Permissions[name]) === Permissions[name])
+    const primary = buildPermissionDelta(addedBits, removedBits)
+    if (!sawDeny) return primary
     return Object.freeze({
-        added: Object.freeze(added),
-        removed: Object.freeze(removed),
-        addedBits,
-        removedBits,
+        ...primary,
+        denied: buildPermissionDelta(deniedAddedBits, deniedRemovedBits),
     })
+}
+
+function isOmittedOverwriteType(value: unknown): boolean {
+    return value === undefined || value === null || (typeof value === "string" && value.trim() === "")
 }
 
 function parseOverwriteTarget(
     entry: Pick<AuditLogEntry, "actionType" | "options" | "targetId" | "changes">,
+    options?: AuditLogOverwriteTargetOptions,
 ): AuditLogOverwriteTarget | undefined {
     if (typeof entry !== "object" || entry === null || !overwriteActionTypes.has(entry.actionType)) return undefined
     let rawId: unknown = entry.options?.id
-    let rawType: unknown = entry.options?.type
+    let rawType: unknown = isOmittedOverwriteType(entry.options?.type) ? undefined : entry.options?.type
     if (Array.isArray(entry.changes)) {
         for (const change of entry.changes) {
             if (typeof change !== "object" || change === null) continue
             if (rawId === undefined && change.key === "id") rawId = change.newValue ?? change.oldValue
-            if (rawType === undefined && change.key === "type") rawType = change.newValue ?? change.oldValue
+            if (rawType === undefined && change.key === "type") {
+                const candidate = !isOmittedOverwriteType(change.newValue) ? change.newValue : change.oldValue
+                if (!isOmittedOverwriteType(candidate)) rawType = candidate
+            }
         }
     }
     if (rawId === undefined) rawId = entry.targetId
     const id = inputId(rawId)
-    const type = parseOverwriteTargetType(rawType)
+    const explicitType = parseOverwriteTargetType(rawType)
+    const fallbackType =
+        isOmittedOverwriteType(rawType) && (options?.defaultType === "role" || options?.defaultType === "member")
+            ? options.defaultType
+            : undefined
+    const type = explicitType ?? fallbackType
     if (id === undefined || type === undefined) return undefined
     return Object.freeze({ id, type })
 }

@@ -5,14 +5,15 @@
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
 import { ConfigurationError } from "#sdk/errors"
-import { TimestampStyles, type TimestampStyle } from "#sdk/helpers"
 import { inputId, record } from "./decode/primitives.js"
+import { TimestampStyles, type TimestampStyle } from "./timestamp-styles.js"
 
 const maxMarkdownDepth = 16
+const maxUrlLength = 2_048
 const largestTimestampSeconds = 8_640_000_000_000
-const timestampStyleSet = new Set<string>(Object.values(TimestampStyles))
-const escapableCharacters = new Set(["*", "_", "~", "|", "`", "\\", "<", ">", "[", "]", "(", ")"])
-const trailingUrlPunctuation = new Set([".", ",", ";", ":", "!", "?", "'", '"'])
+const timestampStyleSet = /* @__PURE__ */ new Set<string>(/* @__PURE__ */ Object.values(TimestampStyles))
+const escapableCharacters = /* @__PURE__ */ new Set(["*", "_", "~", "|", "`", "\\", "<", ">", "[", "]", "(", ")"])
+const trailingUrlPunctuation = /* @__PURE__ */ new Set([".", ",", ";", ":", "!", "?", "'", '"'])
 
 /**
  * Plain text leaf node in a parsed Fluxer Markdown tree
@@ -157,7 +158,7 @@ export interface FluxerMarkdownCustomEmojiNode {
 }
 
 /**
- * Safe HTTPS hyperlink parsed from a bare or angle-bracketed `https://` URL
+ * Safe HTTPS hyperlink parsed from a bare, angle-bracketed or Markdown masked `https://` URL
  *
  * @category Builders and formatting
  */
@@ -166,8 +167,10 @@ export interface FluxerMarkdownLinkNode {
     readonly type: "link"
     /** Validated normalized `https://` destination URL */
     readonly href: string
-    /** Original matched URL text for display */
+    /** Original matched URL text or raw masked-link label text for display */
     readonly label: string
+    /** Parsed inline formatting nodes inside a masked-link label when the label contains Markdown formatting or escapes */
+    readonly children?: readonly FluxerMarkdownNode[]
 }
 
 /**
@@ -217,21 +220,176 @@ interface TokenMatch<N extends FluxerMarkdownNode> {
 }
 
 type BacktickIndex = ReadonlyMap<number, readonly number[]>
+type DelimiterPairs = ReadonlyMap<number, number>
+type SpanDelimiter = "__" | "~~" | "||" | "**" | "***"
+type SpanPositions = ReadonlyMap<SpanDelimiter, readonly number[]>
 
-interface ScanCache {
-    readonly noDelimiterAfter: Map<string, number>
+interface MarkdownIndex {
     readonly backticks: BacktickIndex
-    readonly baseOffset: number
-    nextCloseAngle: number
+    readonly brackets: DelimiterPairs
+    readonly parens: DelimiterPairs
+    readonly spans: SpanPositions
 }
 
-function createScanCache(backticks: BacktickIndex, baseOffset: number): ScanCache {
+interface InlineContext {
+    readonly index: MarkdownIndex
+    readonly baseOffset: number
+    readonly inLink: boolean
+}
+
+interface ScanMemo {
+    readonly from: number
+    readonly result: number
+    readonly skips: readonly number[] | undefined
+}
+
+interface ScanCache {
+    readonly noDelimiterAfter: Map<string, ScanMemo>
+    readonly index: MarkdownIndex
+    readonly baseOffset: number
+    readonly inLink: boolean
+    nextCloseAngle: number
+    unusableStar: ScanMemo | undefined
+}
+
+const emptyPairs: DelimiterPairs = /* @__PURE__ */ new Map()
+const emptySpans: SpanPositions = /* @__PURE__ */ new Map()
+
+function createScanCache(context: InlineContext): ScanCache {
     return {
         noDelimiterAfter: new Map(),
-        backticks,
-        baseOffset,
+        index: context.index,
+        baseOffset: context.baseOffset,
+        inLink: context.inLink,
         nextCloseAngle: -2,
+        unusableStar: undefined,
     }
+}
+
+function isInsideSkippedRange(position: number, skips: readonly number[] | undefined): boolean {
+    if (skips === undefined || skips.length === 0) return false
+    let low = 0
+    let high = skips.length >>> 1
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (skips[mid * 2 + 1]! <= position) low = mid + 1
+        else high = mid
+    }
+    if (low >= skips.length >>> 1) return false
+    return position >= skips[low * 2]! && position < skips[low * 2 + 1]!
+}
+
+function findRootCodeClose(
+    inputLength: number,
+    rootStart: number,
+    tickCount: number,
+    backticks: BacktickIndex,
+): number {
+    if (tickCount === 0) return -1
+    const positions = backticks.get(tickCount)
+    if (positions === undefined || positions.length === 0) return -1
+    const minRootPos = rootStart + tickCount
+    let low = 0
+    let high = positions.length
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (positions[mid]! < minRootPos) low = mid + 1
+        else high = mid
+    }
+    if (low >= positions.length) return -1
+    const pos = positions[low]!
+    return pos + tickCount <= inputLength ? pos : -1
+}
+
+function indexDelimiterPairs(
+    input: string,
+    backticks: BacktickIndex,
+): Readonly<{ brackets: DelimiterPairs; parens: DelimiterPairs; spans: SpanPositions }> {
+    const trackPairs = input.includes("[") && input.includes("]")
+    const trackSpans = input.includes("**") || input.includes("__") || input.includes("~~") || input.includes("||")
+    if (!trackPairs && !trackSpans) return { brackets: emptyPairs, parens: emptyPairs, spans: emptySpans }
+    const brackets = trackPairs ? new Map<number, number>() : emptyPairs
+    const parens = trackPairs ? new Map<number, number>() : emptyPairs
+    const bracketStack: number[] = []
+    const parenStack: number[] = []
+    const spans = new Map<SpanDelimiter, number[]>()
+    const recordSpan = (delimiter: SpanDelimiter, position: number): void => {
+        let list = spans.get(delimiter)
+        if (list === undefined) {
+            list = []
+            spans.set(delimiter, list)
+        }
+        list.push(position)
+    }
+    let index = 0
+    while (index < input.length) {
+        const ch = input[index]!
+        if (ch === "\\" && index + 1 < input.length && escapableCharacters.has(input[index + 1]!)) {
+            index += 2
+            continue
+        }
+        if (ch === "`") {
+            const tickCount = countRun(input, index, "`")
+            const close = findRootCodeClose(input.length, index, tickCount, backticks)
+            index = close !== -1 ? close + tickCount : index + tickCount
+            continue
+        }
+        if (trackPairs) {
+            if (ch === "[") {
+                bracketStack.push(index)
+                index += 1
+                continue
+            }
+            if (ch === "]") {
+                if (bracketStack.length > 0) (brackets as Map<number, number>).set(bracketStack.pop()!, index)
+                index += 1
+                continue
+            }
+            if (ch === "(") {
+                parenStack.push(index)
+                index += 1
+                continue
+            }
+            if (ch === ")") {
+                if (parenStack.length > 0) (parens as Map<number, number>).set(parenStack.pop()!, index)
+                index += 1
+                continue
+            }
+        }
+        if (trackSpans) {
+            if (ch === "*" && input[index + 1] === "*") {
+                const run = countRun(input, index, "*")
+                if (run >= 3) recordSpan("***", index)
+                recordSpan("**", index)
+                index += run
+                continue
+            }
+            if ((ch === "_" || ch === "~" || ch === "|") && input[index + 1] === ch) {
+                recordSpan((ch + ch) as "__" | "~~" | "||", index)
+                index += 2
+                continue
+            }
+        }
+        index += 1
+    }
+    return { brackets, parens, spans }
+}
+
+function findIndexedSpan(delimiter: SpanDelimiter, minLocalPos: number, cache: ScanCache, inputLength: number): number {
+    const positions = cache.index.spans.get(delimiter)
+    if (positions === undefined || positions.length === 0) return -1
+    const minRootPos = cache.baseOffset + minLocalPos
+    const endOffset = cache.baseOffset + inputLength
+    let low = 0
+    let high = positions.length
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (positions[mid]! < minRootPos) low = mid + 1
+        else high = mid
+    }
+    if (low >= positions.length) return -1
+    const pos = positions[low]!
+    return pos + delimiter.length <= endOffset ? pos - cache.baseOffset : -1
 }
 
 function indexBacktickRuns(input: string): BacktickIndex {
@@ -254,7 +412,7 @@ function indexBacktickRuns(input: string): BacktickIndex {
 
 function findCodeClose(start: number, tickCount: number, cache: ScanCache, inputLength: number): number {
     if (tickCount === 0) return -1
-    const positions = cache.backticks.get(tickCount)
+    const positions = cache.index.backticks.get(tickCount)
     if (positions === undefined || positions.length === 0) return -1
     const minRootPos = cache.baseOffset + start + tickCount
     const endOffset = cache.baseOffset + inputLength
@@ -282,11 +440,6 @@ function countRun(input: string, start: number, char: string): number {
 
 function pushText(nodes: FluxerMarkdownNode[], value: string): void {
     if (value.length === 0) return
-    const previous = nodes.at(-1)
-    if (previous !== undefined && previous.type === "text") {
-        nodes[nodes.length - 1] = Object.freeze({ type: "text", value: previous.value + value })
-        return
-    }
     nodes.push(Object.freeze({ type: "text", value }))
 }
 
@@ -352,8 +505,8 @@ function matchCode(
 
 function validateSafeHttpsUrl(candidate: string): string | undefined {
     if (!candidate.startsWith("https://")) return undefined
-    // oxlint-disable-next-line no-control-regex -- rejects ASCII control characters inside URLs
-    if (/[\u0000-\u001f\u007f\s<>]/.test(candidate)) return undefined
+    // oxlint-disable-next-line no-control-regex -- rejects ASCII control characters and backslashes inside URLs
+    if (/[\u0000-\u001f\u007f\s<>\\]/.test(candidate)) return undefined
     try {
         const parsed = new URL(candidate)
         if (parsed.protocol !== "https:" || parsed.hostname.length === 0) return undefined
@@ -494,11 +647,138 @@ function matchBareHttpsLink(input: string, start: number): TokenMatch<FluxerMark
     }
 }
 
-function findUnescapedDelimiter(input: string, start: number, delimiter: string, cache: ScanCache): number {
+function findBoundedAngleClose(input: string, openAngle: number): number {
+    const limit = Math.min(input.length, openAngle + 2 + maxUrlLength)
+    for (let cursor = openAngle + 1; cursor < limit; cursor += 1) {
+        const ch = input[cursor]!
+        if (ch === ">") return cursor
+        const code = ch.charCodeAt(0)
+        if (code <= 0x20 || code === 0x7f || ch === "<" || ch === "\\") return -1
+    }
+    return -1
+}
+
+function skipBareHttpsBeforeDelimiter(input: string, start: number, delimiter: string): number {
+    if (!input.startsWith("https://", start)) return -1
+    const minEnd = start + "https://".length
+    let end = minEnd
+    while (end < input.length && end - start < maxUrlLength) {
+        if (input.startsWith(delimiter, end)) break
+        const ch = input[end]!
+        const code = ch.charCodeAt(0)
+        if (code <= 0x20 || code === 0x7f || ch === "<" || ch === ">" || ch === "`") break
+        end += 1
+    }
+    const candidate = input.slice(start, end)
+    return validateSafeHttpsUrl(candidate) !== undefined ? end : -1
+}
+
+function matchAngleHttpsEnd(input: string, start: number): number {
+    if (!input.startsWith("<https://", start)) return -1
+    const closeAngle = findBoundedAngleClose(input, start)
+    if (closeAngle === -1) return -1
+    const href = validateSafeHttpsUrl(input.slice(start + 1, closeAngle))
+    return href === undefined ? -1 : closeAngle + 1
+}
+
+function matchMaskedLinkSpan(
+    input: string,
+    start: number,
+    cache: ScanCache,
+): Readonly<{ href: string; label: string; nextIndex: number }> | undefined {
+    if (cache.inLink) return undefined
+    const rootCloseBracket = cache.index.brackets.get(cache.baseOffset + start)
+    if (rootCloseBracket === undefined) return undefined
+    const closeBracket = rootCloseBracket - cache.baseOffset
+    if (closeBracket <= start + 1 || closeBracket + 2 >= input.length) return undefined
+    const openParen = closeBracket + 1
+    if (input[openParen] !== "(") return undefined
+
+    let rawUrl: string
+    let nextIndex: number
+    const urlStart = openParen + 1
+    if (input[urlStart] === "<") {
+        if (!input.startsWith("https://", urlStart + 1)) return undefined
+        const closeAngle = findBoundedAngleClose(input, urlStart)
+        if (closeAngle === -1 || input[closeAngle + 1] !== ")") return undefined
+        rawUrl = input.slice(urlStart + 1, closeAngle)
+        nextIndex = closeAngle + 2
+    } else {
+        if (!input.startsWith("https://", urlStart)) return undefined
+        const rootCloseParen = cache.index.parens.get(cache.baseOffset + openParen)
+        if (rootCloseParen === undefined) return undefined
+        const closeParen = rootCloseParen - cache.baseOffset
+        if (closeParen <= urlStart || closeParen >= input.length || closeParen - urlStart > maxUrlLength) {
+            return undefined
+        }
+        rawUrl = input.slice(urlStart, closeParen)
+        nextIndex = closeParen + 1
+    }
+
+    const href = validateSafeHttpsUrl(rawUrl)
+    if (href === undefined) return undefined
+    const label = input.slice(start + 1, closeBracket)
+    if (label.trim().length === 0) return undefined
+    return { href, label, nextIndex }
+}
+
+function matchMaskedLink(
+    input: string,
+    start: number,
+    depth: number,
+    cache: ScanCache,
+): TokenMatch<FluxerMarkdownLinkNode> | undefined {
+    const matched = matchMaskedLinkSpan(input, start, cache)
+    if (matched === undefined) return undefined
+    const { href, label, nextIndex } = matched
+    if (depth < maxMarkdownDepth) {
+        const children = parseInline(label, depth + 1, {
+            index: cache.index,
+            baseOffset: cache.baseOffset + start + 1,
+            inLink: true,
+        })
+        const hasFormatting = children.length !== 1 || children[0]!.type !== "text" || children[0]!.value !== label
+        if (hasFormatting) {
+            return {
+                node: Object.freeze({ type: "link", href, label, children }),
+                nextIndex,
+            }
+        }
+    }
+    return {
+        node: Object.freeze({ type: "link", href, label }),
+        nextIndex,
+    }
+}
+
+function findUnescapedDelimiter(
+    input: string,
+    start: number,
+    delimiter: string,
+    cache: ScanCache,
+    stopAt = input.length,
+): number {
     const knownMiss = cache.noDelimiterAfter.get(delimiter)
-    if (knownMiss !== undefined && start >= knownMiss) return -1
+    if (knownMiss !== undefined && start >= knownMiss.from && !isInsideSkippedRange(start, knownMiss.skips)) return -1
+    const fullScan = stopAt >= input.length
+    const unusable = delimiter === "*" && fullScan && input[start] !== "*" ? cache.unusableStar : undefined
+    if (
+        unusable !== undefined &&
+        start >= unusable.from &&
+        start < unusable.result &&
+        !isInsideSkippedRange(start, unusable.skips)
+    ) {
+        return unusable.result
+    }
+    const maxIndex = Math.min(input.length - delimiter.length, stopAt - 1)
     let index = start
-    while (index <= input.length - delimiter.length) {
+    let skips: number[] | undefined
+    const recordSkip = (from: number, to: number): void => {
+        if (skips === undefined) skips = [from, to]
+        else skips.push(from, to)
+    }
+    let openSingleStar = false
+    while (index <= maxIndex) {
         const ch = input[index]!
         if (ch === "\\") {
             index += 2
@@ -510,11 +790,88 @@ function findUnescapedDelimiter(input: string, start: number, delimiter: string,
             index = close !== -1 ? close + tickCount : index + tickCount
             continue
         }
+        if (ch === "<") {
+            const angleEnd = matchAngleHttpsEnd(input, index)
+            if (angleEnd !== -1) {
+                index = angleEnd
+                continue
+            }
+        }
+        if (ch === "h" && input.startsWith("https://", index)) {
+            const bareEnd = skipBareHttpsBeforeDelimiter(input, index, delimiter)
+            if (bareEnd !== -1) {
+                index = bareEnd
+                continue
+            }
+        }
+        if (ch === "[" && !cache.inLink) {
+            const masked = matchMaskedLinkSpan(input, index, cache)
+            if (masked !== undefined) {
+                index = masked.nextIndex
+                continue
+            }
+        }
+        if (
+            (delimiter === "**" || delimiter === "***") &&
+            (ch === "|" || ch === "~" || ch === "_") &&
+            input[index + 1] === ch
+        ) {
+            const pair = (ch + ch) as "__" | "~~" | "||"
+            const pairClose = findIndexedSpan(pair, index + 2, cache, input.length)
+            if (pairClose > index + 2) {
+                const nextStar =
+                    delimiter === "***"
+                        ? findIndexedSpan("***", index + 2, cache, input.length)
+                        : findIndexedSpan("**", index + 2, cache, input.length)
+                if (nextStar === -1 || pairClose < nextStar) {
+                    const pairEnd = pairClose + 2
+                    recordSkip(index, pairEnd)
+                    index = pairEnd
+                    continue
+                }
+            }
+        }
+        if (
+            (delimiter === "**" || delimiter === "*") &&
+            ch === "*" &&
+            input[index + 1] === "*" &&
+            input[index + 2] === "*" &&
+            input[index + 3] !== "*"
+        ) {
+            if (
+                index + 3 < input.length &&
+                !/\s/.test(input[index + 3]!) &&
+                (index === start || /\s/.test(input[index - 1]!))
+            ) {
+                const tripleClose = findIndexedSpan("***", index + 3, cache, input.length)
+                if (tripleClose > index + 3 && !/\s/.test(input[tripleClose - 1]!)) {
+                    const tripleEnd = tripleClose + 3
+                    recordSkip(index, tripleEnd)
+                    index = tripleEnd
+                    continue
+                }
+            }
+        }
+        if (delimiter === "**" && ch === "*") {
+            if (input[index + 1] !== "*") {
+                if (!openSingleStar) {
+                    if (index + 1 < input.length && !/\s/.test(input[index + 1]!)) openSingleStar = true
+                } else if (index > start && !/\s/.test(input[index - 1]!)) {
+                    openSingleStar = false
+                }
+                index += 1
+                continue
+            }
+            if (openSingleStar && index > start && !/\s/.test(input[index - 1]!) && input[index + 2] === "*") {
+                return index + 1
+            }
+            return index
+        }
         if (input.startsWith(delimiter, index)) {
             if (delimiter === "*" && input[index + 1] === "*") {
-                // Allow closing * inside *** or skip ** when scanning for single *
+                // Allow closing * inside *** only after non-whitespace, skipping even ** runs
                 const run = countRun(input, index, "*")
-                if (run % 2 === 1) return index + run - 1
+                if (run % 2 === 1 && index > start && !/\s/.test(input[index - 1]!)) return index + run - 1
                 index += run
                 continue
             }
@@ -522,11 +879,24 @@ function findUnescapedDelimiter(input: string, start: number, delimiter: string,
                 index += 1
                 continue
             }
+            if (
+                delimiter === "*" &&
+                fullScan &&
+                index > start &&
+                /\s/.test(input[index - 1]!) &&
+                (cache.unusableStar === undefined ||
+                    index > cache.unusableStar.result ||
+                    (index === cache.unusableStar.result && start < cache.unusableStar.from))
+            ) {
+                cache.unusableStar = { from: start, result: index, skips }
+            }
             return index
         }
         index += 1
     }
-    if (knownMiss === undefined || start < knownMiss) cache.noDelimiterAfter.set(delimiter, start)
+    if (fullScan && (knownMiss === undefined || start < knownMiss.from)) {
+        cache.noDelimiterAfter.set(delimiter, { from: start, result: -1, skips })
+    }
     return -1
 }
 
@@ -554,7 +924,11 @@ function matchContainer(
     if (close === -1 || close === innerStart) return undefined
     if (delimiter === "*" && /\s/.test(input[close - 1]!)) return undefined
     const inner = input.slice(innerStart, close)
-    const children = parseInline(inner, depth + 1, cache.backticks, cache.baseOffset + innerStart)
+    const children = parseInline(inner, depth + 1, {
+        index: cache.index,
+        baseOffset: cache.baseOffset + innerStart,
+        inLink: cache.inLink,
+    })
     return {
         node: Object.freeze({ type, children }) as FluxerMarkdownNode,
         nextIndex: close + delimiter.length,
@@ -573,18 +947,45 @@ function matchFormatting(
         if (input.startsWith("***", start)) {
             const innerStart = start + 3
             if (innerStart < input.length && !/\s/.test(input[innerStart]!)) {
-                const close = findUnescapedDelimiter(input, innerStart, "***", cache)
-                if (close !== -1 && close > innerStart && !/\s/.test(input[close - 1]!)) {
-                    const inner = parseInline(
-                        input.slice(innerStart, close),
-                        depth + 2,
-                        cache.backticks,
-                        cache.baseOffset + innerStart,
-                    )
+                const tripleClose = findUnescapedDelimiter(input, innerStart, "***", cache)
+                const boldClose = findUnescapedDelimiter(input, innerStart, "**", cache)
+                const hasValidTriple =
+                    tripleClose !== -1 && tripleClose > innerStart && !/\s/.test(input[tripleClose - 1]!)
+                const hasCandidateBold =
+                    boldClose !== -1 &&
+                    boldClose > innerStart &&
+                    !/\s/.test(input[boldClose - 1]!) &&
+                    (tripleClose === -1 || boldClose < tripleClose)
+                const italicClose =
+                    hasCandidateBold || hasValidTriple
+                        ? findUnescapedDelimiter(
+                              input,
+                              innerStart,
+                              "*",
+                              cache,
+                              hasCandidateBold ? boldClose : tripleClose,
+                          )
+                        : -1
+                const hasEarlierInnerItalic =
+                    italicClose !== -1 &&
+                    italicClose > innerStart &&
+                    !/\s/.test(input[italicClose - 1]!) &&
+                    (tripleClose === -1 || italicClose < tripleClose)
+                const hasEarlierInnerBold = hasCandidateBold && (!hasEarlierInnerItalic || boldClose < italicClose)
+                if (hasEarlierInnerBold) {
+                    const italicOuter = matchContainer(input, start, { delimiter: "*", type: "italic", depth }, cache)
+                    if (italicOuter !== undefined) return italicOuter
+                }
+                if (!hasEarlierInnerItalic && hasValidTriple) {
+                    const inner = parseInline(input.slice(innerStart, tripleClose), depth + 2, {
+                        index: cache.index,
+                        baseOffset: cache.baseOffset + innerStart,
+                        inLink: cache.inLink,
+                    })
                     const italicNode: FluxerMarkdownItalicNode = Object.freeze({ type: "italic", children: inner })
                     return {
                         node: Object.freeze({ type: "bold", children: Object.freeze([italicNode]) }),
-                        nextIndex: close + 3,
+                        nextIndex: tripleClose + 3,
                     }
                 }
             }
@@ -609,19 +1010,21 @@ function matchFormatting(
     return undefined
 }
 
-function parseInline(
-    input: string,
-    depth: number,
-    backticks: BacktickIndex,
-    baseOffset: number,
-): readonly FluxerMarkdownNode[] {
+function parseInline(input: string, depth: number, context: InlineContext): readonly FluxerMarkdownNode[] {
     const nodes: FluxerMarkdownNode[] = []
-    const cache = createScanCache(backticks, baseOffset)
+    const cache = createScanCache(context)
+    const { inLink } = context
+    let pendingText = ""
+    const flushText = () => {
+        if (pendingText.length === 0) return
+        pushText(nodes, pendingText)
+        pendingText = ""
+    }
     let index = 0
     while (index < input.length) {
         const ch = input[index]!
         if (ch === "\\" && index + 1 < input.length && escapableCharacters.has(input[index + 1]!)) {
-            pushText(nodes, input[index + 1]!)
+            pendingText += input[index + 1]!
             index += 2
             continue
         }
@@ -629,25 +1032,37 @@ function parseInline(
             const tickCount = countRun(input, index, "`")
             const match = matchCode(input, index, tickCount, cache)
             if (match !== undefined) {
+                flushText()
                 nodes.push(match.node)
                 index = match.nextIndex
                 continue
             }
-            pushText(nodes, input.slice(index, index + tickCount))
+            pendingText += input.slice(index, index + tickCount)
             index += tickCount
             continue
         }
-        if (ch === "<") {
-            const match = matchAngleToken(input, index, cache)
+        if (ch === "[" && !inLink) {
+            const match = matchMaskedLink(input, index, depth, cache)
             if (match !== undefined) {
+                flushText()
                 nodes.push(match.node)
                 index = match.nextIndex
                 continue
             }
         }
-        if (ch === "h" && input.startsWith("https://", index)) {
+        if (ch === "<") {
+            const match = matchAngleToken(input, index, cache)
+            if (match !== undefined && (!inLink || match.node.type !== "link")) {
+                flushText()
+                nodes.push(match.node)
+                index = match.nextIndex
+                continue
+            }
+        }
+        if (!inLink && ch === "h" && input.startsWith("https://", index)) {
             const match = matchBareHttpsLink(input, index)
             if (match !== undefined) {
+                flushText()
                 nodes.push(match.node)
                 index = match.nextIndex
                 continue
@@ -656,20 +1071,23 @@ function parseInline(
         if (ch === "*" || ch === "_" || ch === "~" || ch === "|") {
             const match = matchFormatting(input, index, depth, cache)
             if (match !== undefined) {
+                flushText()
                 nodes.push(match.node)
                 index = match.nextIndex
                 continue
             }
         }
-        pushText(nodes, ch)
+        pendingText += ch
         index += 1
     }
+    flushText()
     return Object.freeze(nodes)
 }
 
 /**
  * Parse Fluxer message Markdown into a deeply frozen, SSR-safe AST supporting bold, italic, underline, strikethrough,
- * spoilers, inline code, fenced code blocks, user/role/channel mentions, timestamps, custom emojis and safe HTTPS URLs.
+ * spoilers, inline code, fenced code blocks, user/role/channel mentions, timestamps, custom emojis and safe HTTPS links
+ * including Markdown masked links.
  * Unsafe URI schemes such as javascript:, data: or http: remain plain text nodes.
  * Throws ConfigurationError when input is not a string
  *
@@ -678,7 +1096,13 @@ function parseInline(
 export function parseFluxerMarkdown(input: string): readonly FluxerMarkdownNode[] {
     if (typeof input !== "string") throw new ConfigurationError("message", "Fluxer Markdown input must be a string")
     if (input.length === 0) return Object.freeze([])
-    return parseInline(input, 0, indexBacktickRuns(input), 0)
+    const backticks = indexBacktickRuns(input)
+    const { brackets, parens, spans } = indexDelimiterPairs(input, backticks)
+    return parseInline(input, 0, {
+        index: { backticks, brackets, parens, spans },
+        baseOffset: 0,
+        inLink: false,
+    })
 }
 
 function lookupMentionName(source: MentionNameSource | undefined, id: string): string | undefined {
@@ -706,7 +1130,11 @@ export function resolveMentions(text: string, lookup: MentionLookup): string {
     if (text.length === 0 || !text.includes("<")) return text
 
     let output = ""
-    const cache = createScanCache(indexBacktickRuns(text), 0)
+    const cache = createScanCache({
+        index: { backticks: indexBacktickRuns(text), brackets: emptyPairs, parens: emptyPairs, spans: emptySpans },
+        baseOffset: 0,
+        inLink: false,
+    })
     let index = 0
     while (index < text.length) {
         const ch = text[index]!

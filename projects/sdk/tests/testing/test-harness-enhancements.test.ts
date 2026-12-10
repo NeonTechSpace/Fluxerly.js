@@ -274,6 +274,70 @@ describe("waitForHandled", () => {
             expect(fail?._tag === "Fail" && (fail.error as EffectTestTimeoutError).wait).toBe("waitForHandled")
         }
     })
+
+    test("Effect waitForHandled registers eagerly without forkScoped or yieldNow, supports re-execution and releases unused waiters cleanly", async () => {
+        const result = await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const seen: string[] = []
+                    const test = yield* createNativeTestClient()
+                    yield* test.client.on("messageCreate", (message) =>
+                        Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15))).pipe(
+                            Effect.andThen(
+                                Effect.sync(() => {
+                                    seen.push(message.content)
+                                }),
+                            ),
+                        ),
+                    )
+                    yield* test.ready()
+
+                    // Pattern 1: Sequential without forkScoped or Effect.yieldNow, plus timeoutMs starts only on execution
+                    const wait = test.waitForHandled("messageCreate", {
+                        filter: (message) => message.content.startsWith("hit:"),
+                        timeoutMs: 60,
+                    })
+                    yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 80)))
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "miss" }))
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hit:1" }))
+                    const first = yield* wait
+                    const seenAfterFirst = [...seen]
+
+                    // Re-executing the same wait Effect subscribes fresh for a subsequent event
+                    const secondFiber = yield* Effect.forkScoped(wait)
+                    yield* Effect.yieldNow
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hit:2" }))
+                    const second = yield* Fiber.join(secondFiber)
+
+                    // Pattern 2: forkScoped without Effect.yieldNow still captures the emitted event
+                    const forkedFiber = yield* Effect.forkScoped(
+                        test.waitForHandled("messageCreate", {
+                            filter: (message) => message.content === "hit:3",
+                            timeoutMs: 1_000,
+                        }),
+                    )
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hit:3" }))
+                    const third = yield* Fiber.join(forkedFiber)
+
+                    // Unused waiter never executed is cleaned up automatically on scope close with zero leak
+                    void test.waitForHandled("messageCreate", { timeoutMs: 50 })
+
+                    return {
+                        first: first.content,
+                        seenAfterFirst,
+                        second: second.content,
+                        third: third.content,
+                        failures: test.failures(),
+                    }
+                }),
+            ),
+        )
+        expect(result.first).toBe("hit:1")
+        expect(result.seenAfterFirst).toContain("hit:1")
+        expect(result.second).toBe("hit:2")
+        expect(result.third).toBe("hit:3")
+        expect(result.failures).toEqual([])
+    })
 })
 
 describe("runTestBot helper", () => {

@@ -6,8 +6,17 @@
  *
  * @packageDocumentation
  */
+import {
+    createPureInstanceTryAssets,
+    tryAssets as pureTryAssets,
+    type AssetUrlError,
+    type AssetUrlOptions,
+    type ProfileBadgeAssetUrlOptions,
+    type StickerAssetUrlOptions,
+} from "./assets.js"
 import { colors as pureColors, type ColorInput, type RgbColor } from "./colors.js"
-import { GuildOperationError } from "./guilds.js"
+import type { GuildEmoji, GuildSticker } from "./expressions.js"
+import { GuildOperationError, type Guild, type GuildMember, type GuildRole } from "./guilds.js"
 import {
     format as pureFormat,
     snowflakes as pureSnowflakes,
@@ -15,8 +24,8 @@ import {
     type HelperError,
     type Mention,
     type TimestampMarkup,
-    type TimestampStyle,
 } from "./helpers.js"
+import type { TimestampStyle } from "./internal/timestamp-styles.js"
 import { InputValidationFailure, inputValidationFailure } from "./input-validation.js"
 import { inputId, record } from "./internal/decode/primitives.js"
 import { createPkce, createState, type OAuthPkce } from "./oauth.js"
@@ -26,6 +35,8 @@ import {
     validatePermissionRolesList,
     type PermissionInput,
 } from "./permissions.js"
+import type { DirectMessageChannel, ProfileBadge, User, UserProfileFields } from "./users.js"
+import type { Webhook } from "./webhooks.js"
 
 // ---------------------------------------------------------------------------
 // Zero-dependency result union and core wrappers for format, snowflakes and colors
@@ -105,7 +116,11 @@ export const format: CoreFormatHelpers = pureFormat
  * @category Builders and formatting
  */
 export type CoreSnowflakeHelpers = Readonly<{
-    /** Return whether a value is a valid decimal Fluxer snowflake string */
+    /**
+     * Return true for a decimal string from `"0"` through `"9223372036854775807"`, with no extra leading zeroes.
+     * Surrounding whitespace is allowed, as Fluxer trims IDs, and every helper that takes an ID uses the trimmed ID.
+     * Returns false immediately for numbers, inner whitespace and invalid strings, without converting through Number or failing
+     */
     isValid(value: unknown): value is string
     /** Parse a decimal Fluxer snowflake string into a bigint */
     parse(value: string): bigint
@@ -151,6 +166,124 @@ export type CoreColorHelpers = Readonly<{
  * @category Builders and formatting
  */
 export const colors: CoreColorHelpers = pureColors
+
+/**
+ * Pure non-throwing asset URL builders exported by the core entry point.
+ * Each method mirrors the corresponding method on assets and returns CoreResult instead of throwing AssetUrlError
+ *
+ * @category Builders and formatting
+ */
+export type CoreTryAssetHelpers = Readonly<{
+    /** Build an account-banner URL from a users.fetchProfile result, returning CoreResult instead of throwing AssetUrlError */
+    userBanner(
+        profile: Readonly<{
+            /** Account identity from users.fetchProfile, used to select the banner's owner */
+            user: Pick<User, "id">
+            /** Observed banner hash, or null when this profile response does not provide one */
+            profile: Pick<UserProfileFields, "banner">
+        }>,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null, AssetUrlError>
+    /** Build the user's custom-avatar URL, or null when avatar is null, returning CoreResult instead of throwing AssetUrlError */
+    avatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): CoreResult<string | null, AssetUrlError>
+    /** Build Fluxer's static default-avatar URL from a canonical user ID, returning CoreResult instead of throwing AssetUrlError */
+    defaultAvatar(userId: string): CoreResult<string, AssetUrlError>
+    /** Build a displayable user avatar URL using the custom avatar or static default, returning CoreResult instead of throwing AssetUrlError */
+    displayAvatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): CoreResult<string, AssetUrlError>
+    /** Build the member's community avatar URL, returning CoreResult instead of throwing AssetUrlError */
+    memberAvatar(
+        member: Pick<GuildMember, "guildId" | "userId" | "avatar">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build the member's community banner URL, returning CoreResult instead of throwing AssetUrlError */
+    memberBanner(
+        member: Pick<GuildMember, "guildId" | "userId" | "banner">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Choose a community display avatar URL for a matching user and member, returning CoreResult instead of throwing AssetUrlError */
+    displayMemberAvatar(
+        user: Pick<User, "id" | "avatar">,
+        member: Pick<GuildMember, "guildId" | "userId" | "avatar" | "profileFlags">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | undefined, AssetUrlError>
+    /** Choose a community display banner URL for a matching profile and member, returning CoreResult instead of throwing AssetUrlError */
+    displayMemberBanner(
+        profile: Readonly<{
+            /** Account identity from users.fetchProfile, used to verify the banner's owner */
+            user: Pick<User, "id">
+            /** Observed account banner hash, or null when absent or withheld */
+            profile: Pick<UserProfileFields, "banner">
+        }>,
+        member: Pick<GuildMember, "guildId" | "userId" | "banner" | "profileFlags">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a group direct-message icon URL, returning CoreResult instead of throwing AssetUrlError */
+    directMessageIcon(
+        channel: Pick<DirectMessageChannel, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null, AssetUrlError>
+    /** Build a webhook avatar URL, returning CoreResult instead of throwing AssetUrlError */
+    webhookAvatar(
+        webhook: Pick<Webhook, "id" | "avatar">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null, AssetUrlError>
+    /** Resolve the image URL for a ProfileBadge, returning CoreResult instead of throwing AssetUrlError */
+    profileBadge(
+        badge: Pick<ProfileBadge, "asset" | "assetUrl" | "smallAsset">,
+        options?: ProfileBadgeAssetUrlOptions,
+    ): CoreResult<string | null, AssetUrlError>
+    /** Build a role icon URL, returning CoreResult instead of throwing AssetUrlError */
+    roleIcon(
+        role: Pick<GuildRole, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a community icon URL, returning CoreResult instead of throwing AssetUrlError */
+    guildIcon(
+        guild: Pick<Guild, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a community banner URL, returning CoreResult instead of throwing AssetUrlError */
+    guildBanner(
+        guild: Pick<Guild, "id" | "banner">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a community invite-splash URL, returning CoreResult instead of throwing AssetUrlError */
+    guildSplash(
+        guild: Pick<Guild, "id" | "splash">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a community embedded-invite splash URL, returning CoreResult instead of throwing AssetUrlError */
+    guildEmbedSplash(
+        guild: Pick<Guild, "id" | "embedSplash">,
+        options?: AssetUrlOptions,
+    ): CoreResult<string | null | undefined, AssetUrlError>
+    /** Build a custom-emoji image URL, returning CoreResult instead of throwing AssetUrlError */
+    emoji(emoji: Pick<GuildEmoji, "id" | "animated">, options?: AssetUrlOptions): CoreResult<string, AssetUrlError>
+    /** Build a custom-sticker URL, returning CoreResult instead of throwing AssetUrlError */
+    sticker(
+        sticker: Pick<GuildSticker, "id" | "animated">,
+        options?: StickerAssetUrlOptions,
+    ): CoreResult<string, AssetUrlError>
+}>
+
+/**
+ * Pure non-throwing asset URL builders with zero external dependencies.
+ * Each method mirrors assets and reports invalid targets, IDs, hashes or options as a CoreResult failure
+ *
+ * @category Builders and formatting
+ */
+export const tryAssets: CoreTryAssetHelpers = pureTryAssets
+
+/**
+ * Bind the non-throwing core asset helpers to validated instance media and static-CDN bases.
+ * Throws ConfigurationError when either base is not a valid HTTP or HTTPS base URL without credentials, query or fragment.
+ * Keeps the hosted `tryAssets` export stable while returning CoreResult instead of throwing AssetUrlError
+ *
+ * @category Builders and formatting
+ */
+export function createInstanceTryAssets(media: string, staticCdn: string): CoreTryAssetHelpers {
+    return createPureInstanceTryAssets(media, staticCdn)
+}
 
 // ---------------------------------------------------------------------------
 // Pure permission calculator (zero Effect)
@@ -319,6 +452,7 @@ export type {
 // Pure Fluxer constants and domain helpers
 // ---------------------------------------------------------------------------
 
+export { Permissions } from "./internal/permissions-constants.js"
 export {
     GuildContentWarningLevels,
     GuildDefaultMessageNotifications,
@@ -334,7 +468,6 @@ export {
     GuildSystemChannelFlags,
     GuildVerificationLevels,
     MemberMentionPreferences,
-    Permissions,
     guildFeatures,
 } from "./guilds.js"
 export type {
@@ -531,6 +664,8 @@ export type {
     AuditLogEntry,
     AuditLogOptions,
     AuditLogOverwriteTarget,
+    AuditLogOverwriteTargetOptions,
+    AuditLogPermissionDiffDelta,
     AuditLogPermissionDiffResult,
     AuditLogPermissionsDiff,
     AuditLogRoleDiff,
@@ -615,7 +750,9 @@ export type {
     ReactionTarget,
 } from "./reactions.js"
 
-export { HelperError, TimestampStyles, createInstanceLinks, display, links, permissionBits } from "./helpers.js"
+export { TimestampStyles } from "./internal/timestamp-styles.js"
+export type { TimestampStyle } from "./internal/timestamp-styles.js"
+export { HelperError, createInstanceLinks, display, links, permissionBits } from "./helpers.js"
 export type {
     ChannelLinkTarget,
     CustomEmojiMarkup,
@@ -630,7 +767,6 @@ export type {
     PermissionOverwriteBits,
     PermissionOverwriteInput,
     TimestampMarkup,
-    TimestampStyle,
 } from "./helpers.js"
 
 export type { ColorInput, RgbColor } from "./colors.js"

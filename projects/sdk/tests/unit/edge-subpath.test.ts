@@ -507,7 +507,7 @@ describe("createEdgeRestClient", () => {
         expect(seen[0]!.url).toBe("https://fluxer.com/api/v1/channels/123?with_counts=true&tag=a&tag=b")
         expect(seen[0]!.headers.get("authorization")).toBe("Bot bot_secret_token")
         expect(seen[0]!.headers.get("user-agent")).toBe("MyWorker/2.0")
-        expect(seen[0]!.redirect).toBe("error")
+        expect(seen[0]!.redirect).toBe("manual")
 
         const limited = await rest.request("POST", "/rate-limited", {
             body: { content: "hi" },
@@ -556,6 +556,54 @@ describe("createEdgeRestClient", () => {
         const aborted = await rest.request("GET", "/users/@me", { signal: controller.signal })
         expect(aborted).toMatchObject({ ok: false, status: 0, code: "aborted" })
         expect(AllowedMentions.none.everyone).toBe(false)
+    })
+
+    test("blocks 301, 302, 307, 308 and opaqueredirect responses with redirect_blocked and cancels bodies", async () => {
+        for (const status of [301, 302, 307, 308]) {
+            let cancelled = false
+            const rest = createEdgeRestClient({
+                fetch: async () =>
+                    new Response(
+                        new ReadableStream<Uint8Array>({
+                            cancel() {
+                                cancelled = true
+                            },
+                        }),
+                        { status, headers: { location: "https://other.example/next" } },
+                    ),
+            })
+            const result = await rest.request("GET", "/users/@me")
+            expect(result).toMatchObject({
+                ok: false,
+                status,
+                code: "redirect_blocked",
+                headers: { location: "https://other.example/next" },
+            })
+            expect(cancelled).toBe(true)
+        }
+
+        let opaqueCancelled = false
+        const opaqueRest = createEdgeRestClient({
+            fetch: async () =>
+                ({
+                    type: "opaqueredirect",
+                    status: 0,
+                    ok: false,
+                    headers: new Headers(),
+                    body: new ReadableStream<Uint8Array>({
+                        cancel() {
+                            opaqueCancelled = true
+                        },
+                    }),
+                }) as unknown as Response,
+        })
+        const opaqueResult = await opaqueRest.request("GET", "/users/@me")
+        expect(opaqueResult).toMatchObject({
+            ok: false,
+            status: 0,
+            code: "redirect_blocked",
+        })
+        expect(opaqueCancelled).toBe(true)
     })
 })
 

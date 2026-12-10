@@ -47,6 +47,7 @@ export type Paired = {
     text: [typeof Default.text, typeof Native.text]
     links: [typeof Default.links, typeof Native.links]
     assets: [typeof Default.assets, typeof Native.assets]
+    tryAssets: [typeof Default.tryAssets, typeof Native.tryAssets]
 }
 
 // These members have deliberately different callback, cancellation or lazy-stream contracts

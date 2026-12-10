@@ -856,7 +856,9 @@ export type {
     AuditLogIterationQuery,
     AuditLogIterationQueryBase,
     AuditLogOverwriteTarget,
+    AuditLogOverwriteTargetOptions,
     AuditLogPage,
+    AuditLogPermissionDiffDelta,
     AuditLogPermissionDiffResult,
     AuditLogPermissionsDiff,
     AuditLogQuery,
@@ -1034,7 +1036,17 @@ export type {
 // ---------------------------------------------------------------------------
 // Pure helpers: Formatting, snowflakes, permissions, colors, text, links and assets
 // ---------------------------------------------------------------------------
-export { format, snowflakes, display, permissionBits, colors, text, links, assets } from "./api/effect/helpers.js"
+export {
+    format,
+    snowflakes,
+    display,
+    permissionBits,
+    colors,
+    text,
+    links,
+    assets,
+    tryAssets,
+} from "./api/effect/helpers.js"
 export type {
     AssetHelpers,
     ColorHelpers,
@@ -1043,6 +1055,7 @@ export type {
     PermissionBitHelpers,
     SnowflakeHelpers,
     TextHelpers,
+    TryAssetHelpers,
 } from "./api/effect/helpers.js"
 export { HelperError, TimestampStyles } from "./helpers.js"
 export type {

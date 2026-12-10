@@ -28,7 +28,7 @@ export const UserFlags: Readonly<{
     Spammer: 64
     /** Account profile hidden flag (1 << 7). Defined in Fluxer UserConstants.ts outside PUBLIC_USER_FLAGS */
     ProfileHidden: 128
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Staff: 1,
     Partner: 4,
     BugHunter: 8,
@@ -57,7 +57,7 @@ export const ConnectionTypes: Readonly<{
     Domain: "domain"
     /** OAuth or OpenID Connect provider configured on the instance */
     OAuth: "oauth"
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Bluesky: "bsky",
     Domain: "domain",
     OAuth: "oauth",
@@ -82,7 +82,7 @@ export const ConnectionVisibilityFlags: Readonly<{
     Friends: 2
     /** Allow members from mutual communities to see this connection (1 << 2) */
     MutualGuilds: 4
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Everyone: 1,
     Friends: 2,
     MutualGuilds: 4,
@@ -107,7 +107,7 @@ export const UserPremiumTypes: Readonly<{
     Subscription: 1
     /** Lifetime premium entitlement */
     Lifetime: 2
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     None: 0,
     Subscription: 1,
     Lifetime: 2,
@@ -130,7 +130,7 @@ export const UserAuthenticatorTypes: Readonly<{
     Totp: 0
     /** WebAuthn security key or passkey authenticator */
     WebAuthn: 2
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Totp: 0,
     WebAuthn: 2,
 })

@@ -14,7 +14,7 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow"
 import type { GuildChannel, PermissionOverwrite } from "#sdk/channels"
 import type { AuditedRequestOptions, OperationSignal, RequestOptions } from "#sdk/client"
 import { errors } from "#sdk/error-tools"
-import { CancelledError, ClientClosedError, ConfigurationError, FluxerlyError } from "#sdk/errors"
+import { CancelledError, ClientClosedError, ConfigurationError, FluxerlyError, SdkDefect } from "#sdk/errors"
 import { Permissions, type GuildMember, type MemberReference } from "#sdk/guilds"
 import { HelperError, permissionBits, type PermissionOverwriteBits } from "#sdk/helpers"
 import { inputGatewayId, inputId, integerInRange } from "#sdk/internal/decode/primitives"
@@ -148,6 +148,11 @@ export interface ChannelsBatchEffectClient<E = unknown> {
 export interface FetchChannelsBatchOptions extends RequestOptions {
     /** Maximum concurrent per-ID fallback `channels.fetch` calls for threads or channels absent from `fetchAll`, 1 through 16, default 4 */
     readonly concurrency?: number
+    /**
+     * Fall back to bounded-concurrency per-ID `channels.fetch` calls when `channels.fetchAll` fails for a reason other
+     * than cancellation, client closure or `UNKNOWN_GUILD` 404. Defaults to true
+     */
+    readonly fallbackToIndividual?: boolean
     /** Optional cancellation signal for default-API calls */
     readonly signal?: OperationSignal
 }
@@ -757,10 +762,24 @@ function validateChannelIds(channelIds: readonly string[]): readonly string[] {
     return result
 }
 
+function shouldAbortOnFetchAllError(error: unknown, fallbackToIndividual: boolean): boolean {
+    return (
+        !fallbackToIndividual ||
+        error instanceof CancelledError ||
+        error instanceof ClientClosedError ||
+        error instanceof ConfigurationError ||
+        error instanceof SdkDefect ||
+        errors.isRateLimited(error) ||
+        errors.isNotFound(error, "guild")
+    )
+}
+
 /**
  * Fetch a batch of community channels and threads efficiently.
  * Reads `channels.fetchAll(guildId)` once when more than one channel ID is requested, resolves matching channels from
- * the snapshot map, and falls back to per-ID `channels.fetch` for threads or channels absent from `fetchAll`
+ * the snapshot map, and falls back to bounded-concurrency per-ID `channels.fetch` calls for threads, channels absent
+ * from `fetchAll` or when `fetchAll` fails for a reason other than cancellation, client closure, configuration error,
+ * rate limit, `SdkDefect` or `UNKNOWN_GUILD` 404 (unless `fallbackToIndividual` is false)
  *
  * @category Channels
  */
@@ -773,6 +792,7 @@ export function fetchChannelsBatch<E = unknown>(
     let validGuildId: string
     let dedupedIds: readonly string[]
     let concurrency: number
+    let fallbackToIndividual: boolean
     try {
         if (!isPlainObject(options))
             throw new ConfigurationError("configuration", "Channel batch options must be an object")
@@ -784,6 +804,9 @@ export function fetchChannelsBatch<E = unknown>(
         concurrency = options.concurrency ?? defaultChannelFallbackConcurrency
         if (!integerInRange(concurrency, 1, 16))
             throw new ConfigurationError("concurrency", "The concurrency option must be an integer from 1 through 16")
+        if (options.fallbackToIndividual !== undefined && typeof options.fallbackToIndividual !== "boolean")
+            throw new ConfigurationError("configuration", "The fallbackToIndividual option must be a boolean")
+        fallbackToIndividual = options.fallbackToIndividual ?? true
     } catch (error) {
         if (error instanceof ConfigurationError) return errAsync(error)
         throw error
@@ -810,20 +833,25 @@ export function fetchChannelsBatch<E = unknown>(
                 unresolved = [...dedupedIds]
             } else {
                 const allRes = await resolveOutcome(client.channels.fetchAll(validGuildId, reqOptions))
-                if (allRes.isErr()) return err(allRes.error)
-                const allMap = new Map<string, GuildChannel>()
-                for (const ch of allRes.value) allMap.set(ch.id, ch)
-                unresolved = []
-                for (const id of dedupedIds) {
-                    const hit = allMap.get(id)
-                    if (hit !== undefined) channels.set(id, hit)
-                    else unresolved.push(id)
+                if (allRes.isErr()) {
+                    if (shouldAbortOnFetchAllError(allRes.error, fallbackToIndividual)) return err(allRes.error)
+                    if (options.signal?.aborted) return err(new CancelledError())
+                    unresolved = [...dedupedIds]
+                } else {
+                    const allMap = new Map<string, GuildChannel>()
+                    for (const ch of allRes.value) allMap.set(ch.id, ch)
+                    unresolved = []
+                    for (const id of dedupedIds) {
+                        const hit = allMap.get(id)
+                        if (hit !== undefined) channels.set(id, hit)
+                        else unresolved.push(id)
+                    }
                 }
             }
 
             if (unresolved.length > 0) {
                 let cursor = 0
-                let abortFailure: CancelledError | ClientClosedError | undefined
+                let abortFailure: CancelledError | ClientClosedError | ConfigurationError | undefined
                 const worker = async () => {
                     while (abortFailure === undefined) {
                         const index = cursor++
@@ -836,7 +864,11 @@ export function fetchChannelsBatch<E = unknown>(
                         const res = await resolveOutcome(client.channels.fetch(id, reqOptions))
                         if (res.isOk()) {
                             channels.set(id, res.value)
-                        } else if (res.error instanceof CancelledError || res.error instanceof ClientClosedError) {
+                        } else if (
+                            res.error instanceof CancelledError ||
+                            res.error instanceof ClientClosedError ||
+                            res.error instanceof ConfigurationError
+                        ) {
                             abortFailure = res.error
                             return
                         } else if (errors.isNotFound(res.error, "channel")) {
@@ -887,6 +919,11 @@ export function fetchChannelsBatchEffect<E = unknown>(
             return yield* Effect.fail(
                 new ConfigurationError("concurrency", "The concurrency option must be an integer from 1 through 16"),
             )
+        if (options.fallbackToIndividual !== undefined && typeof options.fallbackToIndividual !== "boolean")
+            return yield* Effect.fail(
+                new ConfigurationError("configuration", "The fallbackToIndividual option must be a boolean"),
+            )
+        const fallbackToIndividual = options.fallbackToIndividual ?? true
         const reqOptions: RequestOptions = options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }
 
         const channels = new Map<string, GuildChannel>()
@@ -898,14 +935,20 @@ export function fetchChannelsBatchEffect<E = unknown>(
         if (dedupedIds.length === 1) {
             unresolved = [...dedupedIds]
         } else {
-            const all = yield* client.channels.fetchAll(validGuildId, reqOptions)
-            const allMap = new Map<string, GuildChannel>()
-            for (const ch of all) allMap.set(ch.id, ch)
-            unresolved = []
-            for (const id of dedupedIds) {
-                const hit = allMap.get(id)
-                if (hit !== undefined) channels.set(id, hit)
-                else unresolved.push(id)
+            const allOutcome = yield* Effect.result(client.channels.fetchAll(validGuildId, reqOptions))
+            if (allOutcome._tag === "Failure") {
+                if (shouldAbortOnFetchAllError(allOutcome.failure, fallbackToIndividual))
+                    return yield* Effect.fail(allOutcome.failure)
+                unresolved = [...dedupedIds]
+            } else {
+                const allMap = new Map<string, GuildChannel>()
+                for (const ch of allOutcome.success) allMap.set(ch.id, ch)
+                unresolved = []
+                for (const id of dedupedIds) {
+                    const hit = allMap.get(id)
+                    if (hit !== undefined) channels.set(id, hit)
+                    else unresolved.push(id)
+                }
             }
         }
 
@@ -917,7 +960,11 @@ export function fetchChannelsBatchEffect<E = unknown>(
                         const outcome = yield* Effect.result(client.channels.fetch(id, reqOptions))
                         if (outcome._tag === "Success") {
                             channels.set(id, outcome.success)
-                        } else if (outcome.failure instanceof ClientClosedError) {
+                        } else if (
+                            outcome.failure instanceof CancelledError ||
+                            outcome.failure instanceof ClientClosedError ||
+                            outcome.failure instanceof ConfigurationError
+                        ) {
                             return yield* Effect.fail(outcome.failure as E)
                         } else if (errors.isNotFound(outcome.failure, "channel")) {
                             missingIds.push(id)

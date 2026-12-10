@@ -216,15 +216,15 @@ test("feature page SEO metadata stays Fluxer-native and follows prose rules", ()
     }
 })
 
-test("public _headers and robots.txt harden non-indexed routes without blocking canonical noindex API pages", () => {
+test("public _headers and robots.txt protect non-indexed routes without blocking noindex crawlability", () => {
     const headers = readFileSync(new URL("../public/_headers", import.meta.url), "utf8")
     assert.doesNotMatch(headers, /^\/\*\s*\r?\n(?:[ \t]+[^\r\n]*\r?\n?)*?[ \t]+x-robots-tag\s*:[^\r\n]*noindex/im)
+    assert.doesNotMatch(headers, /^\/sitemap\.xml\b/m, "sitemap.xml must not carry X-Robots-Tag: noindex")
     for (const route of [
         "/404",
         "/404.html",
         "/deployment.json",
         "/api/*",
-        "/sitemap.xml",
         "/llms.txt",
         "/llms-full.txt",
         "/SKILL.md",
@@ -236,22 +236,44 @@ test("public _headers and robots.txt harden non-indexed routes without blocking 
     assert.match(headers, /\/docs\/peek\.json\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+X-Robots-Tag: noindex/)
     assert.match(headers, /\/playground\/ts-manifest\.json\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+X-Robots-Tag: noindex/)
     assert.ok(headers.includes("/playground/runtime-*.js\n  Cache-Control: public, max-age=31536000, immutable"))
-    assert.equal(headers.includes("/docs/api/*.md"), false, "/docs/*.md already matches nested API Markdown on Cloudflare Pages")
+    assert.equal(headers.includes("/docs/api/*.md"), false, "/docs/*.md already matches nested API Markdown on Cloudflare")
+    assert.equal(headers.includes("/docs/*/*.md"), false, "Cloudflare _headers forbids multiple wildcards and /docs/*.md already matches all depths")
+    assert.equal(headers.includes("/docs/*/*.txt"), false, "Cloudflare _headers forbids multiple wildcards and /docs/*.txt already matches all depths")
 
     const robots = readFileSync(new URL("../public/robots.txt", import.meta.url), "utf8")
     for (const rule of [
         "Disallow: /cdn-cgi/",
         "Disallow: /api/",
-        "Disallow: /404",
         "Disallow: /deployment.json",
         "Disallow: /pagefind/",
+        "Disallow: /docs/*/pagefind/",
         "Disallow: /docs/peek.json",
-        "Disallow: /docs/*.md$",
-        "Disallow: /docs/*.txt$",
-        "Disallow: /docs/nightly/",
-        "Disallow: /docs/latest/",
+        "Disallow: /docs/*/peek.json",
+        "Disallow: /playground/ts-manifest.json",
     ]) {
         assert.ok(robots.includes(rule), `missing robots.txt rule: ${rule}`)
     }
-    assert.equal(robots.includes("Disallow: /docs/api/"), false, "canonical API pages must stay crawlable for meta noindex processing")
+    for (const crawlable of [
+        "Disallow: /404",
+        "Disallow: /404.html",
+        "Disallow: /llms.txt",
+        "Disallow: /llms-full.txt",
+        "Disallow: /SKILL.md",
+        "Disallow: /docs/*.md",
+        "Disallow: /docs/*.txt",
+        "Disallow: /docs/nightly/",
+        "Disallow: /docs/latest/",
+        "Disallow: /docs/api/",
+    ]) {
+        assert.equal(
+            robots.includes(crawlable),
+            false,
+            `${crawlable} must stay crawlable so search engines can observe noindex headers or redirects`,
+        )
+    }
+    assert.doesNotMatch(
+        robots,
+        /^Disallow:\s*\/docs\/\d+\./m,
+        "versioned docs trees must stay crawlable so search engines can observe noindex, nofollow",
+    )
 })

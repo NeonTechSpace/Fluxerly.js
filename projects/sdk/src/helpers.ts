@@ -1,6 +1,7 @@
 import { FluxerlyError, operationDetails } from "./errors.js"
 import { operationErrorMessage } from "./api-errors.js"
-import { Permissions } from "./guilds.js"
+import { Permissions } from "./internal/permissions-constants.js"
+import { TimestampStyles, type TimestampStyle } from "./internal/timestamp-styles.js"
 import type { GuildMember } from "./guilds.js"
 import type { PermissionOverwrite } from "./channels.js"
 import type { User } from "./users.js"
@@ -42,48 +43,7 @@ export function pureErr<E>(error: E): PureResult<never, E> {
     return { ok: false, error }
 }
 
-/**
- * Choose how Fluxer displays a timestamp in a message. The viewer's locale and timezone control its rendered text
- *
- * @category Builders and formatting
- */
-export const TimestampStyles: Readonly<{
-    /** Time without seconds */
-    ShortTime: "t"
-    /** Time including seconds */
-    LongTime: "T"
-    /** Compact date */
-    ShortDate: "d"
-    /** Written-out date */
-    LongDate: "D"
-    /** Date and time, the default used by `format.timestamp` */
-    ShortDateTime: "f"
-    /** Written-out date and time */
-    LongDateTime: "F"
-    /** Compact date and short time */
-    ShortDateShortTime: "s"
-    /** Compact date and time including seconds */
-    ShortDateMediumTime: "S"
-    /** Time relative to the viewer's current time, such as "a few minutes ago" */
-    RelativeTime: "R"
-}> = Object.freeze({
-    ShortTime: "t",
-    LongTime: "T",
-    ShortDate: "d",
-    LongDate: "D",
-    ShortDateTime: "f",
-    LongDateTime: "F",
-    ShortDateShortTime: "s",
-    ShortDateMediumTime: "S",
-    RelativeTime: "R",
-})
-
-/**
- * One Fluxer timestamp-markup display style
- *
- * @category Builders and formatting
- */
-export type TimestampStyle = (typeof TimestampStyles)[keyof typeof TimestampStyles]
+export { TimestampStyles, type TimestampStyle } from "./internal/timestamp-styles.js"
 
 /**
  * The result of `format.parseMention`. Read `kind` to identify what was mentioned and `id` to get its decimal ID
@@ -435,8 +395,8 @@ export interface OverwritePatch {
     readonly inherit?: readonly PermissionName[]
 }
 
-const permissionNames = Object.freeze(Object.keys(Permissions) as PermissionName[])
-const knownPermissionBits = Object.values(Permissions).reduce((bits, flag) => bits | flag, 0n)
+const permissionNames = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.keys(Permissions) as PermissionName[])
+const knownPermissionBits = /* @__PURE__ */ (() => Object.values(Permissions).reduce((bits, flag) => bits | flag, 0n))()
 
 function validPermissionBits(bits: unknown): bits is bigint {
     return typeof bits === "bigint" && bits >= 0n && bits <= largestPermissionBits
@@ -575,7 +535,7 @@ function sameOverwriteLists(first: unknown, second: unknown): PureResult<boolean
     return pureOk(true)
 }
 
-const timestampStyleValues = new Set<string>(Object.values(TimestampStyles))
+const timestampStyleValues = /* @__PURE__ */ new Set<string>(/* @__PURE__ */ Object.values(TimestampStyles))
 
 function helperError(operation: HelperError["operation"], reason: HelperError["reason"]): HelperError {
     return new HelperError(operation, reason)
@@ -816,7 +776,7 @@ export type PureFormatHelpers = Readonly<{
  *
  * @internal
  */
-export const format: PureFormatHelpers = Object.freeze({
+export const format: PureFormatHelpers = /* @__PURE__ */ Object.freeze({
     escapeMarkdown(value: string): string {
         if (typeof value !== "string") throw helperError("format.escapeMarkdown", "text")
         return value.replace(markdownEscapable, "\\$&")
@@ -878,7 +838,7 @@ function snowflakeBoundary(value: Date): PureResult<string, HelperError> {
  *
  * @internal
  */
-export const snowflakes: PureSnowflakeHelpers = Object.freeze({
+export const snowflakes: PureSnowflakeHelpers = /* @__PURE__ */ Object.freeze({
     isValid(value: unknown): value is string {
         return inputId(value) !== undefined
     },
@@ -920,7 +880,7 @@ export type DisplayHelpers = Readonly<{
  *
  * @category Builders and formatting
  */
-export const display: DisplayHelpers = Object.freeze({
+export const display: DisplayHelpers = /* @__PURE__ */ Object.freeze({
     name(
         user: Pick<User, "username"> & { readonly displayName?: string | null },
         member?: Pick<GuildMember, "nickname">,
@@ -1124,7 +1084,7 @@ export type PermissionBitHelpers = Readonly<{
  *
  * @category Roles and permissions
  */
-export const permissionBits: PermissionBitHelpers = Object.freeze({
+export const permissionBits: PermissionBitHelpers = /* @__PURE__ */ Object.freeze({
     from: (names: readonly PermissionName[]): bigint => valueOrThrow(namedPermissions(names, "permissionBits.from")),
     has(bits: bigint, permission: PermissionName): boolean {
         if (typeof bits !== "bigint" || bits < 0n || bits > largestPermissionBits)
@@ -1248,7 +1208,7 @@ const hostedWebapp = "https://fluxer.com"
  *
  * @category Builders and formatting
  */
-export const links: LinkHelpers = Object.freeze({
+export const links: LinkHelpers = /* @__PURE__ */ Object.freeze({
     channel(target: ChannelLinkTarget): string {
         const { id, guildId } = valueOrThrow(channelLink(target, "links.channel"))
         return guildId === null ? `${hostedWebapp}/channels/@me/${id}` : `${hostedWebapp}/channels/${guildId}/${id}`

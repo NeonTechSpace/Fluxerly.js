@@ -39,6 +39,7 @@ import {
     type GuildStageChannel,
     type GuildTextChannel,
     type GuildPublicThreadChannel,
+    type MessageReactionEmoji,
 } from "../../src/index.js"
 import { format as nativeFormat, snowflakes as nativeSnowflakes } from "../../src/effect.js"
 
@@ -127,6 +128,29 @@ describe("reactions pure helper and U+FE0F normalization", () => {
         expect(reactions.encode("⭐")).toBe(encodeURIComponent("⭐"))
         expect(reactions.encode(guildEmoji)).toBe(encodeURIComponent("party_time:500"))
         expect(reactions.encode(":bad:")).toBeUndefined()
+
+        // MessageReactionEmoji values with null id/animated work directly without manual conversion
+        const summaryUnicode: MessageReactionEmoji = { name: "⭐", id: null }
+        const summaryUnicodeNullAnim: MessageReactionEmoji = { name: "⭐", id: null, animated: null }
+        const summaryUnicodeFalseAnim: MessageReactionEmoji = { name: "⭐", id: null, animated: false }
+        const summaryCustomNullAnim: MessageReactionEmoji = { name: "party", id: "50", animated: null }
+        expect(reactions.parse(summaryUnicode)).toEqual({ kind: "unicode", name: "⭐" })
+        expect(reactions.parse(summaryUnicodeNullAnim)).toEqual({ kind: "unicode", name: "⭐" })
+        expect(reactions.parse(summaryUnicodeFalseAnim)).toEqual({ kind: "unicode", name: "⭐" })
+        expect(reactions.parse(summaryCustomNullAnim)).toEqual({
+            kind: "custom",
+            name: "party",
+            id: "50",
+            animated: false,
+        })
+        expect(reactions.parse({ name: "⭐", id: null, animated: true })).toBeUndefined()
+        expect(reactions.key(summaryUnicode)).toBe("unicode:⭐")
+        expect(reactions.key(summaryCustomNullAnim)).toBe("custom:50")
+        expect(reactions.matches(summaryUnicode, "⭐\ufe0f")).toBe(true)
+        expect(reactions.matches(summaryUnicodeFalseAnim, summaryUnicodeNullAnim)).toBe(true)
+        expect(reactions.matches(summaryCustomNullAnim, "<:party:50>")).toBe(true)
+        expect(reactions.encode(summaryUnicode)).toBe(encodeURIComponent("⭐"))
+        expect(reactions.encode(summaryCustomNullAnim)).toBe(encodeURIComponent("party:50"))
     })
 })
 
@@ -174,6 +198,29 @@ describe("auditLogChanges pure helpers", () => {
         const numeric = auditLogChanges.permissionDiff([{ key: "allow", oldValue: 0, newValue: 2048 }])
         expect(numeric.added).toEqual(["SendMessages"])
         expect(numeric.addedBits).toBe(Permissions.SendMessages)
+        expect(Object.hasOwn(numeric, "denied")).toBe(false)
+
+        // Partial { added } / { removed } objects work on both permissions_diff and permissions, and deny attaches denied
+        const partialPermissions = auditLogChanges.permissionDiff([
+            { key: "permissions", newValue: { added: ["MANAGE_GUILD"] } as never },
+        ])
+        expect(partialPermissions.added).toEqual(["ManageGuild"])
+        expect(partialPermissions.removed).toEqual([])
+        const overwriteDiff = auditLogChanges.permissionDiff([
+            { key: "allow", oldValue: "0", newValue: Permissions.ViewChannel.toString() },
+            {
+                key: "deny",
+                oldValue: Permissions.AddReactions.toString(),
+                newValue: Permissions.SendMessages.toString(),
+            },
+        ])
+        expect(overwriteDiff.added).toEqual(["ViewChannel"])
+        expect(overwriteDiff.denied).toEqual({
+            added: ["SendMessages"],
+            removed: ["AddReactions"],
+            addedBits: Permissions.SendMessages,
+            removedBits: Permissions.AddReactions,
+        })
     })
 
     test("overwriteTarget extracts target ID and type only for overwrite actions", () => {
@@ -191,6 +238,17 @@ describe("auditLogChanges pure helpers", () => {
                 { key: "type", oldValue: "1" },
             ],
         }
+        const uppercaseRoleFromChanges: AuditLogEntry = {
+            id: "4",
+            actionType: AuditLogActions.ChannelOverwriteUpdate,
+            targetId: "77",
+            changes: [{ key: "type", newValue: " ROLE " }],
+        }
+        const omittedTypeEntry: AuditLogEntry = {
+            id: "5",
+            actionType: AuditLogActions.ChannelOverwriteUpdate,
+            targetId: "88",
+        }
         const channelCreate: AuditLogEntry = {
             id: "3",
             actionType: AuditLogActions.ChannelCreate,
@@ -199,6 +257,12 @@ describe("auditLogChanges pure helpers", () => {
         }
         expect(auditLogChanges.overwriteTarget(roleEntry)).toEqual({ id: "50", type: "role" })
         expect(auditLogChanges.overwriteTarget(memberFromChanges)).toEqual({ id: "99", type: "member" })
+        expect(auditLogChanges.overwriteTarget(uppercaseRoleFromChanges)).toEqual({ id: "77", type: "role" })
+        expect(auditLogChanges.overwriteTarget(omittedTypeEntry)).toBeUndefined()
+        expect(auditLogChanges.overwriteTarget(omittedTypeEntry, { defaultType: "member" })).toEqual({
+            id: "88",
+            type: "member",
+        })
         expect(auditLogChanges.overwriteTarget(channelCreate)).toBeUndefined()
     })
 })

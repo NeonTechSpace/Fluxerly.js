@@ -1100,7 +1100,7 @@ export function unrecognizedProviderCode(body: unknown): string | null {
  * @internal Suggested fixes by API error category. The rejection's explanation says what Fluxer refused, and this text
  * says what to change
  */
-const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
+const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ (() => ({
     missingPermissions:
         "Grant the bot's role the permission this operation needs in the community settings or the channel's permission overrides",
     missingAccess: `Give the bot's role ${label("ViewChannel")} for this channel or its category, and check that the bot is still in the community. For a private thread, ask a thread member to add the bot, or grant ${label("ManageThreads")} in the parent channel. Hidden community channels can also return UNKNOWN_CHANNEL (HTTP 404) instead`,
@@ -1259,7 +1259,7 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = {
     voiceChannelFull: "Wait for a participant to leave or raise the voice channel user limit",
     webhookForumTargetConflict: "Supply either threadId for an existing post or threadName for a new post, not both",
     webhookServiceForumUnsupported: "Use the standard Fluxer webhook format for forum and media channels",
-}
+}))()
 
 /** Suggested fixes for the standard OAuth error codes that the SDK keeps in oauthError */
 const oauthErrorHints: Readonly<Record<string, string>> = {
@@ -1278,7 +1278,7 @@ function oauthErrorHint(oauthError: string | null): string | undefined {
 }
 
 /** Suggested fixes for rejections without a recognized code, by HTTP status */
-const statusHints: Readonly<Record<number, string | undefined>> = {
+const statusHints: Readonly<Record<number, string | undefined>> = /* @__PURE__ */ (() => ({
     400: "Check the request parameters and body against Fluxer's requirements. Nothing was applied",
     401: apiErrorHints.unauthorized,
     403: "Check the bot's permissions and role position for this resource",
@@ -1298,7 +1298,7 @@ const statusHints: Readonly<Record<number, string | undefined>> = {
     502: "Fluxer had a temporary server problem. Retry later",
     503: "Fluxer had a temporary server problem. Retry later",
     504: "Fluxer had a temporary server problem. Retry later",
-}
+}))()
 
 /**
  * @internal The credential a request sent: The bot token, a webhook token, the OAuth client ID and secret, or an OAuth
@@ -1327,7 +1327,7 @@ export type RequestAction =
     "message" | "moderation" | "memberRole" | "unban" | "setOverwrite" | "removeOverwrite" | "other"
 
 /** Missing-permission fixes for actions whose needs are known */
-const missingPermissionHints: Readonly<Record<Exclude<RequestAction, "other">, string>> = {
+const missingPermissionHints: Readonly<Record<Exclude<RequestAction, "other">, string>> = /* @__PURE__ */ (() => ({
     message: `Grant the bot's role ${label("ViewChannel")} and ${label("SendMessages")} in this channel, plus ${label("EmbedLinks")} or ${label("AttachFiles")} when the message has them, in the community settings or the channel's permission overrides. ${threadSend}`,
     moderation:
         "Grant the bot's role the permission this operation needs in the community settings, and move the bot's highest role above the highest role of the member it acts on",
@@ -1337,7 +1337,7 @@ const missingPermissionHints: Readonly<Record<Exclude<RequestAction, "other">, s
     unban: requiredPermissionsHint(permissionRequirement("members.unban")!),
     setOverwrite: requiredPermissionsHint(permissionRequirement("channels.setPermissionOverwrite")!),
     removeOverwrite: requiredPermissionsHint(permissionRequirement("channels.removePermissionOverwrite")!),
-}
+}))()
 
 /** @internal The action of a REST route template and HTTP method, such as GET /channels/:id/messages or DELETE /guilds/:id/bans/:id */
 export function routeAction(template: string, method: string): RequestAction {
@@ -1665,13 +1665,13 @@ const localRejections: Readonly<
             readonly requiredPermissions?: readonly PermissionName[]
         }
     >
-> = {
+> = /* @__PURE__ */ (() => ({
     "members.search": {
         explanation: `The bot needs ${label("ManageGuild")} to search by join source or invite code. The search was not sent`,
         hint: `Grant ${label("ManageGuild")} to the bot, or remove joinSourceTypes and sourceInviteCodes from this search`,
         requiredPermissions: Object.freeze(["ManageGuild"]),
     },
-}
+}))()
 
 function localRejection(fields: OperationErrorFields<string, string, string>) {
     return fields.reason === "rejected" &&

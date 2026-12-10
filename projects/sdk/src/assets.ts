@@ -1,5 +1,5 @@
 import { operationErrorMessage } from "./api-errors.js"
-import { FluxerlyError, operationDetails } from "./errors.js"
+import { ConfigurationError, FluxerlyError, operationDetails } from "./errors.js"
 import { GuildMemberProfileFlags } from "./guilds.js"
 import type { Guild, GuildMember, GuildRole } from "./guilds.js"
 import { pureErr, pureOk, valueOrThrow, type PureResult } from "./helpers.js"
@@ -10,8 +10,59 @@ import type { Webhook } from "./webhooks.js"
 
 const mediaOrigin = "https://fluxerusercontent.com"
 const staticOrigin = "https://fluxerstatic.com"
+const mediaOriginPrefix = `${mediaOrigin}/`
+const staticOriginPrefix = `${staticOrigin}/`
 const largestSize = 4_294_967_295
+const maxHashLength = 128
 const hashPattern = /^[A-Za-z0-9_]+$/u
+const assetBaseSchemePattern = /^https?:\/\//iu
+const assetBaseDotSegmentPattern = /^(?:\.|%2e){1,2}$/iu
+// oxlint-disable-next-line no-control-regex -- rejects ASCII control characters, whitespace and unsafe delimiters inside base URLs
+const assetBaseForbiddenPattern = /[\u0000-\u0020\u007f\s\\?#]/u
+
+function normalizeInstanceAssetBase(value: unknown, field: "media" | "staticCdn"): string {
+    const message = `Instance ${field} base URL must be a valid HTTP or HTTPS base URL without credentials, query or fragment`
+    if (typeof value !== "string" || value.length === 0 || value.trim() !== value) {
+        throw new ConfigurationError("instance", message)
+    }
+    if (assetBaseForbiddenPattern.test(value)) {
+        throw new ConfigurationError("instance", message)
+    }
+    const schemeMatch = assetBaseSchemePattern.exec(value)
+    if (schemeMatch === null) throw new ConfigurationError("instance", message)
+    const afterScheme = value.slice(schemeMatch[0].length)
+    const pathStart = afterScheme.indexOf("/")
+    const authority = pathStart === -1 ? afterScheme : afterScheme.slice(0, pathStart)
+    if (authority.length === 0 || authority.includes("@")) {
+        throw new ConfigurationError("instance", message)
+    }
+    if (pathStart !== -1) {
+        const rawPath = afterScheme.slice(pathStart + 1)
+        for (const segment of rawPath.split("/")) {
+            if (segment.length > 0 && assetBaseDotSegmentPattern.test(segment)) {
+                throw new ConfigurationError("instance", message)
+            }
+        }
+    }
+    let parsed: URL
+    try {
+        parsed = new URL(value)
+    } catch {
+        // allow-silent: Invalid URL syntax is reported through ConfigurationError
+        throw new ConfigurationError("instance", message)
+    }
+    if (
+        (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+        parsed.hostname.length === 0 ||
+        parsed.username !== "" ||
+        parsed.password !== "" ||
+        parsed.search !== "" ||
+        parsed.hash !== ""
+    ) {
+        throw new ConfigurationError("instance", message)
+    }
+    return value.replace(/\/+$/u, "")
+}
 
 /**
  * Choose the image format for an asset URL. WebP is the default. Sticker URLs do not accept this choice
@@ -29,7 +80,7 @@ export const AssetFormats: Readonly<{
     Gif: "gif"
     /** Animated PNG image, can preserve animation */
     Apng: "apng"
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Png: "png",
     Jpeg: "jpeg",
     Webp: "webp",
@@ -58,7 +109,7 @@ export const AssetQualities: Readonly<{
     Lossless: "lossless"
     /** Let Fluxer's media proxy choose output quality */
     Auto: "auto"
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Low: "low",
     High: "high",
     Lossless: "lossless",
@@ -198,7 +249,7 @@ function assetErrorMessage(operation: AssetOperation, reason: AssetUrlError["rea
         reason === "id"
             ? "IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly"
             : reason === "hash"
-              ? "Asset hashes must be strings of letters, digits, or underscores, or null when there is no custom image"
+              ? "Asset hashes must be strings of at most 128 letters, digits or underscores, or null when there is no custom image"
               : reason === "options"
                 ? operation === "assets.sticker"
                     ? "Sticker URL options may contain only size, an integer from 0 through 4,294,967,295, and a boolean animated"
@@ -251,7 +302,7 @@ function id(value: unknown, operation: AssetOperation): PureResult<string, Asset
 }
 
 function hash(value: unknown, operation: AssetOperation): PureResult<string, AssetUrlError> {
-    return typeof value === "string" && value !== "a_" && hashPattern.test(value)
+    return typeof value === "string" && value.length <= maxHashLength && value !== "a_" && hashPattern.test(value)
         ? pureOk(value)
         : pureErr(assetError(operation, "hash"))
 }
@@ -321,8 +372,8 @@ function expressionTarget(
         : pureErr(assetError(operation, "target"))
 }
 
-const imageOptionKeys = new Set(["size", "format", "animated", "quality", "download"])
-const qualityValues = new Set<string>(Object.values(AssetQualities))
+const imageOptionKeys = /* @__PURE__ */ new Set(["size", "format", "animated", "quality", "download"])
+const qualityValues = /* @__PURE__ */ new Set<string>(/* @__PURE__ */ Object.values(AssetQualities))
 
 function imageOptions(
     value: unknown,
@@ -646,8 +697,8 @@ export type AssetHelpers = Readonly<{
     sticker(sticker: Pick<GuildSticker, "id" | "animated">, options?: StickerAssetUrlOptions): string
 }>
 
-/** PureResult-returning URL builders behind the public asset helpers, which throw their AssetUrlError */
-const assetUrls = Object.freeze({
+/** PureResult-returning URL builders behind the public asset and tryAssets helpers */
+const assetUrls = /* @__PURE__ */ Object.freeze({
     userBanner(
         profile: Readonly<{
             user: Pick<User, "id">
@@ -953,6 +1004,39 @@ const assetUrls = Object.freeze({
 })
 
 /**
+ * Pure zero-dependency non-throwing asset URL builders returning PureResult
+ *
+ * @internal
+ */
+export type PureTryAssetHelpers = Readonly<{
+    userBanner: typeof assetUrls.userBanner
+    avatar: typeof assetUrls.avatar
+    defaultAvatar: typeof assetUrls.defaultAvatar
+    displayAvatar: typeof assetUrls.displayAvatar
+    memberAvatar: typeof assetUrls.memberAvatar
+    memberBanner: typeof assetUrls.memberBanner
+    displayMemberAvatar: typeof assetUrls.displayMemberAvatar
+    displayMemberBanner: typeof assetUrls.displayMemberBanner
+    directMessageIcon: typeof assetUrls.directMessageIcon
+    webhookAvatar: typeof assetUrls.webhookAvatar
+    profileBadge: typeof assetUrls.profileBadge
+    roleIcon: typeof assetUrls.roleIcon
+    guildIcon: typeof assetUrls.guildIcon
+    guildBanner: typeof assetUrls.guildBanner
+    guildSplash: typeof assetUrls.guildSplash
+    guildEmbedSplash: typeof assetUrls.guildEmbedSplash
+    emoji: typeof assetUrls.emoji
+    sticker: typeof assetUrls.sticker
+}>
+
+/**
+ * Pure zero-dependency non-throwing asset helper core shared by the core, default and native API surfaces
+ *
+ * @internal
+ */
+export const tryAssets: PureTryAssetHelpers = assetUrls
+
+/**
  * Make image URLs from user, member, community, emoji or sticker information already available to the caller.
  * Each method returns a URL, null or undefined directly, and throws AssetUrlError for invalid input, which indicates a programming mistake.
  * URLs use Fluxer's media and static CDN addresses. Making a URL does not fetch a profile, download an image or check that it exists.
@@ -975,7 +1059,7 @@ const assetUrls = Object.freeze({
  *
  * @category Builders and formatting
  */
-export const assets: AssetHelpers = Object.freeze({
+export const assets: AssetHelpers = /* @__PURE__ */ Object.freeze({
     userBanner: (...input: Parameters<typeof assetUrls.userBanner>) => valueOrThrow(assetUrls.userBanner(...input)),
     avatar: (...input: Parameters<typeof assetUrls.avatar>) => valueOrThrow(assetUrls.avatar(...input)),
     defaultAvatar: (userId: string) => valueOrThrow(assetUrls.defaultAvatar(userId)),
@@ -1006,18 +1090,22 @@ export const assets: AssetHelpers = Object.freeze({
 })
 
 /**
- * Bind the pure asset helpers to validated instance media and static-CDN bases
- *
+ * Bind the pure asset helpers to validated instance media and static-CDN bases.
+ * Throws ConfigurationError when either base is not a valid HTTP or HTTPS base URL without credentials, query or fragment.
  * This keeps the hosted `assets` export stable while preserving its local input
  * validation, including thrown AssetUrlError, for a selected instance
  *
  * @category Builders and formatting
  */
 export function createInstanceAssets(media: string, staticCdn: string): AssetHelpers {
+    const mediaBase = normalizeInstanceAssetBase(media, "media")
+    const staticBase = normalizeInstanceAssetBase(staticCdn, "staticCdn")
     const project = <A extends string | null | undefined>(url: A): A => {
         if (typeof url !== "string") return url
-        if (url.startsWith(mediaOrigin)) return `${media}${url.slice(mediaOrigin.length)}` as A
-        if (url.startsWith(staticOrigin)) return `${staticCdn}${url.slice(staticOrigin.length)}` as A
+        if (url === mediaOrigin) return mediaBase as A
+        if (url.startsWith(mediaOriginPrefix)) return `${mediaBase}${url.slice(mediaOrigin.length)}` as A
+        if (url === staticOrigin) return staticBase as A
+        if (url.startsWith(staticOriginPrefix)) return `${staticBase}${url.slice(staticOrigin.length)}` as A
         return url
     }
     return Object.freeze({
@@ -1043,5 +1131,57 @@ export function createInstanceAssets(media: string, staticCdn: string): AssetHel
             project(assets.guildEmbedSplash(...input)),
         emoji: (...input: Parameters<typeof assets.emoji>) => project(assets.emoji(...input)),
         sticker: (...input: Parameters<typeof assets.sticker>) => project(assets.sticker(...input)),
+    })
+}
+
+/**
+ * Bind the non-throwing pure asset helpers to validated instance media and static-CDN bases
+ *
+ * @internal
+ */
+export function createPureInstanceTryAssets(media: string, staticCdn: string): PureTryAssetHelpers {
+    const mediaBase = normalizeInstanceAssetBase(media, "media")
+    const staticBase = normalizeInstanceAssetBase(staticCdn, "staticCdn")
+    const project = <A extends string | null | undefined>(
+        result: PureResult<A, AssetUrlError>,
+    ): PureResult<A, AssetUrlError> => {
+        if (!result.ok || typeof result.value !== "string") return result
+        if (result.value === mediaOrigin) return pureOk(mediaBase as A)
+        if (result.value.startsWith(mediaOriginPrefix))
+            return pureOk(`${mediaBase}${result.value.slice(mediaOrigin.length)}` as A)
+        if (result.value === staticOrigin) return pureOk(staticBase as A)
+        if (result.value.startsWith(staticOriginPrefix))
+            return pureOk(`${staticBase}${result.value.slice(staticOrigin.length)}` as A)
+        return result
+    }
+    return Object.freeze({
+        userBanner: (...input: Parameters<typeof assetUrls.userBanner>) => project(assetUrls.userBanner(...input)),
+        avatar: (...input: Parameters<typeof assetUrls.avatar>) => project(assetUrls.avatar(...input)),
+        defaultAvatar: (...input: Parameters<typeof assetUrls.defaultAvatar>) =>
+            project(assetUrls.defaultAvatar(...input)),
+        displayAvatar: (...input: Parameters<typeof assetUrls.displayAvatar>) =>
+            project(assetUrls.displayAvatar(...input)),
+        memberAvatar: (...input: Parameters<typeof assetUrls.memberAvatar>) =>
+            project(assetUrls.memberAvatar(...input)),
+        memberBanner: (...input: Parameters<typeof assetUrls.memberBanner>) =>
+            project(assetUrls.memberBanner(...input)),
+        displayMemberAvatar: (...input: Parameters<typeof assetUrls.displayMemberAvatar>) =>
+            project(assetUrls.displayMemberAvatar(...input)),
+        displayMemberBanner: (...input: Parameters<typeof assetUrls.displayMemberBanner>) =>
+            project(assetUrls.displayMemberBanner(...input)),
+        directMessageIcon: (...input: Parameters<typeof assetUrls.directMessageIcon>) =>
+            project(assetUrls.directMessageIcon(...input)),
+        webhookAvatar: (...input: Parameters<typeof assetUrls.webhookAvatar>) =>
+            project(assetUrls.webhookAvatar(...input)),
+        profileBadge: (...input: Parameters<typeof assetUrls.profileBadge>) =>
+            project(assetUrls.profileBadge(...input)),
+        roleIcon: (...input: Parameters<typeof assetUrls.roleIcon>) => project(assetUrls.roleIcon(...input)),
+        guildIcon: (...input: Parameters<typeof assetUrls.guildIcon>) => project(assetUrls.guildIcon(...input)),
+        guildBanner: (...input: Parameters<typeof assetUrls.guildBanner>) => project(assetUrls.guildBanner(...input)),
+        guildSplash: (...input: Parameters<typeof assetUrls.guildSplash>) => project(assetUrls.guildSplash(...input)),
+        guildEmbedSplash: (...input: Parameters<typeof assetUrls.guildEmbedSplash>) =>
+            project(assetUrls.guildEmbedSplash(...input)),
+        emoji: (...input: Parameters<typeof assetUrls.emoji>) => project(assetUrls.emoji(...input)),
+        sticker: (...input: Parameters<typeof assetUrls.sticker>) => project(assetUrls.sticker(...input)),
     })
 }

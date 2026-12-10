@@ -15,6 +15,7 @@ const shared = {
         "snowflakes",
         "sortChannels",
         "text",
+        "tryAssets",
     ],
     "local builders": ["builders", "EmbedBuilder", "MessageBuilder"],
     "local type guards": ["isThreadChannel"],

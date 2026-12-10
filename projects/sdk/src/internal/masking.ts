@@ -19,10 +19,10 @@
  * This module has no SDK imports, so the error classes can use it without an import cycle. Implements [SDK contracts: Logging](/docs/SDK-CONTRACTS.md#logging)
  */
 /** Custom inspect symbol compatible with Node's util.inspect without importing node:util */
-const customInspectSymbol = Symbol.for("nodejs.util.inspect.custom")
+const customInspectSymbol = /* @__PURE__ */ Symbol.for("nodejs.util.inspect.custom")
 
 /** Private probe object used for read-only WeakMap/WeakSet brand checks */
-const slotProbe: object = Object.freeze({})
+const slotProbe: object = /* @__PURE__ */ Object.freeze({})
 
 type PrototypeGetter = ((this: unknown) => unknown) | undefined
 
@@ -31,13 +31,15 @@ function prototypeGetter(prototype: object, property: string): PrototypeGetter {
     return typeof descriptor?.get === "function" ? (descriptor.get as (this: unknown) => unknown) : undefined
 }
 
-const regExpSourceGetter = prototypeGetter(RegExp.prototype, "source")
-const mapSizeGetter = prototypeGetter(Map.prototype, "size")
-const setSizeGetter = prototypeGetter(Set.prototype, "size")
-const arrayBufferByteLengthGetter = prototypeGetter(ArrayBuffer.prototype, "byteLength")
+const regExpSourceGetter = /* @__PURE__ */ prototypeGetter(RegExp.prototype, "source")
+const mapSizeGetter = /* @__PURE__ */ prototypeGetter(Map.prototype, "size")
+const setSizeGetter = /* @__PURE__ */ prototypeGetter(Set.prototype, "size")
+const arrayBufferByteLengthGetter = /* @__PURE__ */ prototypeGetter(ArrayBuffer.prototype, "byteLength")
 const sharedArrayBufferByteLengthGetter =
-    typeof SharedArrayBuffer === "function" ? prototypeGetter(SharedArrayBuffer.prototype, "byteLength") : undefined
-const dataViewByteLengthGetter = prototypeGetter(DataView.prototype, "byteLength")
+    typeof SharedArrayBuffer === "function"
+        ? /* @__PURE__ */ prototypeGetter(SharedArrayBuffer.prototype, "byteLength")
+        : undefined
+const dataViewByteLengthGetter = /* @__PURE__ */ prototypeGetter(DataView.prototype, "byteLength")
 
 function isDateValue(item: unknown): item is Date {
     if (typeof item !== "object" || item === null) return false
@@ -277,7 +279,9 @@ function formatInspectedValue(value: unknown, maxDepth = 2): string {
         if (isDataViewValue(item)) return `DataView { byteLength: ${item.byteLength}, byteOffset: ${item.byteOffset} }`
         if (ArrayBuffer.isView(item)) {
             const bytes = new Uint8Array(item.buffer, item.byteOffset, item.byteLength)
-            if (typeof Buffer === "function" && Buffer.isBuffer(item)) {
+            const bufferCtor = (globalThis as { readonly Buffer?: { readonly isBuffer?: (value: unknown) => boolean } })
+                .Buffer
+            if (typeof bufferCtor?.isBuffer === "function" && bufferCtor.isBuffer(item)) {
                 const shown = Math.min(bytes.length, 50)
                 const hex: string[] = []
                 for (let index = 0; index < shown; index++) hex.push(bytes[index]!.toString(16).padStart(2, "0"))
@@ -413,7 +417,7 @@ const signingParameters = [
     "hm",
 ]
 /** Credential keys, in policy form, that no ending below covers */
-const sensitiveKeys = new Set([
+const sensitiveKeys = /* @__PURE__ */ new Set([
     "authorization",
     "proxyauthorization",
     "cookie",
@@ -436,11 +440,11 @@ const sensitiveKeys = new Set([
  * generic to hide alone, so text hides them after ? or & in a query, and a container hides them next to a companion
  * field below. A lone signature, such as an email signature, stays readable
  */
-const signatureKeys = new Set(["sig", "signature"])
+const signatureKeys = /* @__PURE__ */ new Set(["sig", "signature"])
 /** Fields, in policy form, that only a signed link's query holds: The version, permissions, expiry and resource of an
  * Azure SAS, the GoogleAccessId of a Google V2 link and the Key-Pair-Id of a CloudFront link
  */
-const signedLinkKeys = new Set(["sv", "sp", "se", "sr", "googleaccessid", "keypairid"])
+const signedLinkKeys = /* @__PURE__ */ new Set(["sv", "sp", "se", "sr", "googleaccessid", "keypairid"])
 /** Whether keys are those of a signed link's query, so their sig or Signature is its signature */
 const signedLinkShape = (keys: Iterable<unknown>) => {
     for (const key of keys) if (typeof key === "string" && signedLinkKeys.has(policyKey(key))) return true
@@ -449,7 +453,7 @@ const signedLinkShape = (keys: Iterable<unknown>) => {
 /** Fields of an OAuth callback query or token exchange, in policy form. A code next to one of them is an authorization
  * code, while a lone code such as ECONNRESET stays readable
  */
-const oauthKeys = new Set(["state", "redirecturi", "codeverifier", "granttype"])
+const oauthKeys = /* @__PURE__ */ new Set(["state", "redirecturi", "codeverifier", "granttype"])
 /** Whether keys hold an OAuth field, so their code is an authorization code */
 const oauthShape = (keys: Iterable<unknown>) => {
     for (const key of keys) if (typeof key === "string" && oauthKeys.has(policyKey(key))) return true
@@ -478,7 +482,7 @@ const hiddenEntry = (key: string, value: unknown) => sensitiveKey(key) && !absen
 const companionCredential = (key: string, codes: boolean, signed: boolean) =>
     (codes && key === "code") || (signed && signatureKeys.has(policyKey(key)))
 /** Header names, in policy form, whose value follows them in a header pair list or rawHeaders array */
-const headerKeys = new Set(["authorization", "proxyauthorization", "cookie", "setcookie", "xapikey"])
+const headerKeys = /* @__PURE__ */ new Set(["authorization", "proxyauthorization", "cookie", "setcookie", "xapikey"])
 /** Header names that a list of names holds, such as a list of missing or allowed headers. In a pair list, an entry
  * after a credential header that is itself one of these names stays readable, because a header value is never one
  */
@@ -502,7 +506,7 @@ const headerNames = [
     "X-API-Key",
     "X-Request-ID",
 ]
-const headerNameKeys = new Set(headerNames.map((name) => policyKey(name)))
+const headerNameKeys = /* @__PURE__ */ new Set(headerNames.map((name) => policyKey(name)))
 /** Any other header name as it is usually written: Capitalized words or short acronyms joined by hyphens, such as
  * X-Trace-ID or X-RateLimit-Limit. Case-sensitive, so a random credential value practically never has this shape
  */
@@ -562,7 +566,7 @@ function sensitiveKey(key: string): boolean {
 }
 
 /** Authentication scheme words, lowercase, that a header value can start with */
-const schemeWords = new Set(["bot", "bearer", "basic", "digest", "token", "negotiate"])
+const schemeWords = /* @__PURE__ */ new Set(["bot", "bearer", "basic", "digest", "token", "negotiate"])
 /** Whether the text after a header label is prose rather than a value, such as "not present" or "header missing": Two
  * short lowercase words that are not a scheme and a credential, or one word that says the value is absent or wrong, such
  * as missing or invalid. Case-sensitive for two words, so a value with a capital letter, digit or punctuation is never
@@ -611,19 +615,19 @@ const absentWord = `(?:null|undefined|true|false)(?![^\\s"'&,}])`
 // A key that labels a credential hides its value in an assignment such as FLUXER_BOT_TOKEN=, password= or api_key=, and
 // after a quoted key such as "botToken": or "password":. A quoted value or an array is hidden whole, spaces and
 // punctuation included. The lookbehind starts matches only at word starts, which keeps long words linear
-const labelledAssignment = new RegExp(
+const labelledAssignment = /* @__PURE__ */ new RegExp(
     `(?<![A-Za-z0-9_])(${keyLabel}(?:["']\\s*(?:=>|[=:])|\\s*=)\\s*)(?:${quotedValue(2)}|${arrayValue(4)}|${objectValue}|${urlValue}|(?!${absentWord})${bareValue}+)`,
     "gi",
 )
 // After an unquoted key and a colon, such as password: 'x' in an inspected object, a quoted value, an array, an object or
 // a URL is hidden whole
-const labelledQuoted = new RegExp(
+const labelledQuoted = /* @__PURE__ */ new RegExp(
     `(?<![A-Za-z0-9_])(${keyLabel}\\s*:\\s*)(?:${quotedValue(2)}|${arrayValue(4)}|${objectValue}|${urlValue})`,
     "gi",
 )
 // After an unquoted key, a colon and an unquoted value, such as clientSecret:, only a credential-shaped value is hidden:
 // 8 or more characters with a digit, or 20 or more. Prose such as "Missing token: check config" stays readable
-const labelledColon = new RegExp(
+const labelledColon = /* @__PURE__ */ new RegExp(
     `(?<![A-Za-z0-9_])(${keyLabel}\\s*:\\s*)(?=[^\\s"'&,}]*\\d|[^\\s"'&,}]{20})${bareValue}{8,}`,
     "gi",
 )
@@ -705,7 +709,7 @@ const cookieList = (query: boolean) => {
     return `${field}(?:(?:;|,(?=\\s*${name}=))\\s*${field})*;?`
 }
 const cookieAssignment = `(?:(?<=[?&]${cookieNames}=)${cookieList(true)}|(?<![?&]${cookieNames}=)${cookieList(false)})`
-const credentialHeaders = [
+const credentialHeaders = /* @__PURE__ */ (() => [
     ...header(
         "(?:proxy[-_]?)?authorization|x[-_]?api[-_]?key",
         "\\s*[:=]",
@@ -714,12 +718,15 @@ const credentialHeaders = [
     ),
     ...header(cookieNames, "\\s*:", `(?:(?!["'\`]${stringEnd})[^\\r\\n])+`),
     ...header(cookieNames, "\\s*=", cookieAssignment),
-]
+])()
 
 /** The signing parameters after ? or & in text, such as a URL or a query string, with the sig of an Azure SAS link and the
  * Signature of a Google V2 or CloudFront link
  */
-const signingQuery = new RegExp(`([?&](?:${[...signingParameters, ...signatureKeys].join("|")})=)[^&\\s"'#]+`, "gi")
+const signingQuery = /* @__PURE__ */ new RegExp(
+    `([?&](?:${[...signingParameters, ...signatureKeys].join("|")})=)[^&\\s"'#]+`,
+    "gi",
+)
 /** A signed JSON token, such as a JWT or a Fluxer upload relay token: Base64url JSON that starts with {", then one or two
  * dot-separated parts. Hidden whole wherever it appears, because its name, such as t, is too generic to mask by
  */
@@ -830,17 +837,17 @@ function maskAt(text: string, secrets: readonly string[], depth: number, escaped
     )
 }
 /** Audit log action types for invite creation, update and deletion, whose target ID and code changes are invite codes */
-const inviteAuditActions = new Set([40, 41, 42])
+const inviteAuditActions = /* @__PURE__ */ new Set([40, 41, 42])
 /** Gateway dispatch types whose data carries an invite code, also when it has no other invite field */
-const inviteDispatches = new Set(["INVITE_CREATE", "INVITE_DELETE"])
+const inviteDispatches = /* @__PURE__ */ new Set(["INVITE_CREATE", "INVITE_DELETE"])
 /** REST route templates whose request and response bodies carry an invite or gift code in their code field, such as the vanity
  * code sent to set it or gift metadata
  */
-const inviteCodeRoutes = new Set(["/guilds/:id/vanity-url", "/gifts/:code"])
+const inviteCodeRoutes = /* @__PURE__ */ new Set(["/guilds/:id/vanity-url", "/gifts/:code"])
 /** Audit change pair values in policy form, such as old_value or the SDK's oldValue, which hold a credential when the
  * pair's key is a credential key
  */
-const changeValueKeys = new Set(["oldvalue", "newvalue"])
+const changeValueKeys = /* @__PURE__ */ new Set(["oldvalue", "newvalue"])
 
 type PayloadRange = { readonly start: number; readonly end: number }
 type PayloadObject = {
@@ -1106,8 +1113,8 @@ const printed = (text: string) => ({ [customInspectSymbol]: () => text })
 type Descriptor = { readonly get?: unknown; readonly value?: unknown }
 
 /** The engine's own stack accessor, shared by every Error. Calling it runs no application code */
-const nativeStack = (Object.getOwnPropertyDescriptor(new Error("stack accessor"), "stack") as Descriptor | undefined)
-    ?.get
+const nativeStack = /* @__PURE__ */ (() =>
+    (Object.getOwnPropertyDescriptor(new Error("stack accessor"), "stack") as Descriptor | undefined)?.get)()
 
 /** An Error's stack text, read without calling an application getter */
 function errorStack(error: object): unknown {
@@ -1183,7 +1190,7 @@ function childContext(key: string, inviteAudit: boolean, inviteData: boolean): C
 }
 
 /** Own keys of an Error that its masked copy writes itself rather than copying */
-const errorOwnKeys = new Set(["stack", "message"])
+const errorOwnKeys = /* @__PURE__ */ new Set(["stack", "message"])
 
 /**
  * Copy a value with credential, header and invite-code values masked. Strings are masked as JSON-like text. For a

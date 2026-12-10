@@ -105,7 +105,7 @@ The workflow does not version or publish the SDK
 The canonical SDK manifest remains `private`. The `packages:prepare` package script creates a separate public npm package directory and `sdk.tgz` tarball. Never publish from the SDK checkout
 
 [Package preparation](/projects/sdk/scripts/packages.js) copies compiled JavaScript (including `dist/cli.js`), declarations, maps, sources, all 6 bundled examples (`examples/*/*.{js,ts}`), `esm-only.cjs`, the package README, `agents/AGENTS.md`, `agents/SKILL.md`, `agents/TRIAGE.md`, the license and `CHANGELOG.md` (when present) into a new directory.
-It checks all 11 package export entry points and `sideEffects` (`["./dist/internal/node-version.js", "./dist/internal/effect-error-yield.js", "./dist/errors.js", "./dist/index.js", "./dist/effect.js", "./dist/testing.js", "./dist/effect-testing.js"]`), creates the public npm package directory and verifies the matching `sdk.tgz` inventory
+It checks all 11 package export entry points and `sideEffects` (`["./dist/internal/node-version.js", "./dist/internal/effect-error-yield.js", "./dist/index.js", "./dist/effect.js", "./dist/testing.js", "./dist/effect-testing.js"]`), creates the public npm package directory and verifies the matching `sdk.tgz` inventory
 
 The staged npm manifest receives the reviewed release version and retains Effect as a required peer range.
 [The prerequisite check](/projects/release/support.js) requires a caret range of a stable version and an exact stable development dependency in the same major, at or above the range's lowest version, and rejects an exact, prerelease or optional peer.

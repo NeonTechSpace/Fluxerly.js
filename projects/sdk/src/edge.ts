@@ -43,7 +43,7 @@ import {
     type OAuthTokens,
 } from "./oauth.js"
 import { parseWebhookUrl } from "./webhooks.js"
-import { identifier, inputId, int32, record } from "./internal/decode/primitives.js"
+import { identifier, inputId, int32, optionalNullableText, record } from "./internal/decode/primitives.js"
 import { parseOptionalDiscoveryFields } from "./internal/instance-discovery.js"
 import { platformHttpTransport, withUserAgent, type HttpTransport } from "./internal/transport/http.js"
 import { defaultUserAgent, userAgentMaxLength, validUserAgent } from "./internal/transport/user-agent.js"
@@ -61,9 +61,15 @@ const defaultMaxRestBytes = 16_777_216
 const maxTimeoutMs = 2_147_483_647
 const maxDiscoveryRedirectsLimit = 5
 const maxPermissionBits = (1n << 64n) - 1n
+const maxOAuthTokenLength = 4_096
+const bearerAccessTokenPattern = /^[\u0021-\u007e]{1,4096}$/
+const restTokenPattern = /^[\u0021-\u007e]+$/
+const dotSegmentPattern = /^(?:\.|%2e){1,2}$/i
 const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const headerUnsafeValuePattern = /[\r\n\0]/
-const forbiddenEdgeHeaders = new Set([
+// oxlint-disable-next-line no-control-regex -- rejects ASCII control characters and non-ByteString values in HTTP headers
+const httpHeaderUnsafeValuePattern = /[\u0000-\u0008\u000a-\u001f\u007f]|[^\u0000-\u00ff]/
+const forbiddenEdgeHeaders = /* @__PURE__ */ new Set([
     "host",
     "content-length",
     "transfer-encoding",
@@ -73,7 +79,7 @@ const forbiddenEdgeHeaders = new Set([
     "authorization",
     "cookie",
 ])
-const validOAuthScopes = new Set<string>(["identify", "email", "guilds", "connections", "bot"])
+const validOAuthScopes = /* @__PURE__ */ new Set<string>(["identify", "email", "guilds", "connections", "bot"])
 const webhookTokenPattern = /^[A-Za-z0-9_-]{1,256}$/
 const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
@@ -94,6 +100,13 @@ export type EdgeFetch = (url: string, init: RequestInit) => Promise<Response>
  * @category Edge
  */
 export type EdgeHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
+
+/**
+ * Response body decoding mode for createEdgeRestClient
+ *
+ * @category Edge
+ */
+export type EdgeRestResponseType = "auto" | "json" | "text"
 
 /**
  * Parsed Fluxer rate-limit metadata extracted from HTTP response headers or a 429 body
@@ -292,6 +305,8 @@ export interface EdgeRestClientOptions {
     readonly timeoutMs?: number
     /** Maximum accepted response body size in bytes. Defaults to 16,777,216 (16 MiB) */
     readonly maxResponseBytes?: number
+    /** Default response decoding mode. Use "auto" to inspect Content-Type, "json" to always parse JSON or "text" to return UTF-8 text. Defaults to "auto" */
+    readonly responseType?: EdgeRestResponseType
     /** Custom Fetch-compatible HTTP transport */
     readonly fetch?: EdgeFetch
     /** Custom User-Agent header value */
@@ -318,6 +333,8 @@ export interface EdgeRestRequestOptions extends EdgeRequestOptions {
     readonly token?: string
     /** Override the default auth scheme for this request only */
     readonly authScheme?: "Bot" | "Bearer"
+    /** Override the default response decoding mode for this request only */
+    readonly responseType?: EdgeRestResponseType
 }
 
 /**
@@ -342,6 +359,8 @@ export interface EdgeOAuthClientOptions {
     readonly clientId: string
     /** Application client secret for confidential server-side token exchange, refresh and revocation */
     readonly clientSecret?: string
+    /** Authentication style for confidential client credentials on token exchange, refresh and revocation. Use "basic" for HTTP Basic authorization or "body" for form-encoded client_id and client_secret fields. Defaults to "basic" */
+    readonly clientAuthMethod?: "basic" | "body"
     /** Explicit Fluxer API v1 base URL. Defaults to "https://fluxer.com/api/v1" */
     readonly apiBaseUrl?: string
     /** Explicit Fluxer web application base URL for consent redirects. Defaults to "https://fluxer.com" */
@@ -368,7 +387,7 @@ export interface EdgeOAuthAuthorizeInput {
     readonly redirectUri: string
     /** Non-empty list of Fluxer OAuth scopes */
     readonly scopes: readonly OAuthScope[]
-    /** Caller-generated CSRF state token */
+    /** Caller-generated CSRF state token (1 through 256 characters) */
     readonly state: string
     /** S256 PKCE code challenge (43 base64url characters) paired with a stored verifier */
     readonly codeChallenge: string
@@ -390,7 +409,7 @@ export interface EdgeOAuthAuthorizeInput {
  * @category Edge
  */
 export interface EdgeOAuthCodeExchangeInput {
-    /** Authorization code received on the callback */
+    /** Authorization code received on the callback (1 through 256 characters) */
     readonly code: string
     /** Matching redirect URI sent in authorizeUrl */
     readonly redirectUri: string
@@ -404,7 +423,7 @@ export interface EdgeOAuthCodeExchangeInput {
  * @category Edge
  */
 export interface EdgeOAuthRevokeInput {
-    /** Access or refresh token to revoke */
+    /** Access or refresh token to revoke (1 through 4,096 characters without control characters or surrounding whitespace) */
     readonly token: string
     /** Optional token type hint, defaulting to "refresh_token" so Fluxer checks refresh tokens then access tokens */
     readonly tokenTypeHint?: "access_token" | "refresh_token"
@@ -496,9 +515,9 @@ export interface EdgeOAuthClient {
     authorizeUrl(input: EdgeOAuthAuthorizeInput): string
     /** Exchange an authorization callback code for access and refresh tokens */
     exchangeCode(input: EdgeOAuthCodeExchangeInput, options?: EdgeRequestOptions): Promise<EdgeResult<OAuthTokens>>
-    /** Exchange a refresh token for a rotated token pair */
+    /** Exchange a refresh token (1 through 4,096 characters) for a rotated token pair */
     refreshToken(refreshToken: string, options?: EdgeRequestOptions): Promise<EdgeResult<OAuthTokens>>
-    /** Revoke an access or refresh token */
+    /** Revoke an access or refresh token (1 through 4,096 characters) */
     revokeToken(input: EdgeOAuthRevokeInput, options?: EdgeRequestOptions): Promise<EdgeResult<void>>
     /** Fetch authorization metadata from `GET /v1/oauth2/@me` using a user access token */
     fetchTokenInfo(accessToken: string, options?: EdgeRequestOptions): Promise<EdgeResult<OAuthAuthorization>>
@@ -762,9 +781,50 @@ function validateTimeoutMs(value: unknown, fallback: number): number {
     return value
 }
 
+function extractSafeRawPath(beforeQuery: string): string | undefined {
+    const schemeMatch = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(beforeQuery)
+    if (schemeMatch !== null) {
+        const afterScheme = beforeQuery.slice(schemeMatch[0].length)
+        if (!afterScheme.startsWith("//")) return undefined
+        const afterSlashes = afterScheme.slice(2)
+        const slashIndex = afterSlashes.indexOf("/")
+        const authority = slashIndex === -1 ? afterSlashes : afterSlashes.slice(0, slashIndex)
+        if (authority.length === 0 || authority.includes("@")) return undefined
+        return slashIndex === -1 ? "" : afterSlashes.slice(slashIndex)
+    }
+    if (beforeQuery.startsWith("//")) {
+        const afterSlashes = beforeQuery.slice(2)
+        const slashIndex = afterSlashes.indexOf("/")
+        const authority = slashIndex === -1 ? afterSlashes : afterSlashes.slice(0, slashIndex)
+        if (authority.length === 0 || authority.includes("@")) return undefined
+        return slashIndex === -1 ? "" : afterSlashes.slice(slashIndex)
+    }
+    return beforeQuery
+}
+
+function isSafeRawUrl(raw: string, allowQuery: boolean): boolean {
+    // oxlint-disable-next-line no-control-regex -- rejects ASCII control characters stripped by WHATWG URL parsing
+    if (raw.length === 0 || raw !== raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return false
+    if (raw.includes("\\") || raw.includes("#")) return false
+    const queryIndex = raw.indexOf("?")
+    if (queryIndex !== -1 && (!allowQuery || queryIndex === raw.length - 1)) return false
+    const rawPath = extractSafeRawPath(queryIndex === -1 ? raw : raw.slice(0, queryIndex))
+    if (rawPath === undefined) return false
+    if (rawPath.length === 0) return true
+    return !rawPath.split("/").some((segment) => dotSegmentPattern.test(segment))
+}
+
 function validateBaseUrl(value: unknown, field: "instance" | "configuration", allowInsecure = false): string {
     if (typeof value !== "string") {
         throw new ConfigurationError(field, "Base URL must be an absolute https:// URL")
+    }
+    if (!isSafeRawUrl(value, false)) {
+        throw new ConfigurationError(
+            field,
+            allowInsecure
+                ? "Base URL must use http:// or https:// without credentials, query, fragment, backslashes or dot-segments"
+                : "Base URL must use https:// without credentials, query, fragment, backslashes or dot-segments",
+        )
     }
     let parsed: URL
     try {
@@ -1089,6 +1149,14 @@ function edgeError(
     })
 }
 
+async function cancelEdgeResponseBody(response: Response): Promise<void> {
+    try {
+        await response.body?.cancel()
+    } catch {
+        // allow-silent: Discarded response bodies never override structured edge outcomes
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 1. Workers-safe Instance Discovery (discoverEdgeInstance)
 // ---------------------------------------------------------------------------
@@ -1104,7 +1172,7 @@ function removeTrailingSlash(url: URL): string {
 }
 
 function parseEndpointUrl(value: unknown, protocol: "http" | "ws", allowInsecure: boolean): string | undefined {
-    if (typeof value !== "string") return undefined
+    if (typeof value !== "string" || !isSafeRawUrl(value, protocol === "ws")) return undefined
     try {
         const url = new URL(value)
         const secure = protocol === "http" ? "https:" : "wss:"
@@ -1114,6 +1182,7 @@ function parseEndpointUrl(value: unknown, protocol: "http" | "ws", allowInsecure
             url.username !== "" ||
             url.password !== "" ||
             (protocol === "http" && url.search !== "") ||
+            (value.includes("?") && url.search === "") ||
             url.hash !== ""
         ) {
             return undefined
@@ -1277,6 +1346,7 @@ function resolveAllowedRedirectTarget(
     allowInsecure: boolean,
     allowedOrigins: ReadonlySet<string> | undefined,
 ): string | undefined {
+    if (!isSafeRawUrl(location, false)) return undefined
     try {
         const next = new URL(location, previousUrl)
         if (previousUrl.startsWith("https://") && next.protocol !== "https:") return undefined
@@ -1301,6 +1371,51 @@ interface ValidatedDiscoveryConfig {
     readonly http: HttpTransport
     readonly initialUrl: string
     readonly allowedOrigins: ReadonlySet<string> | undefined
+}
+
+function parseDiscoveryBootstrapOrigin(
+    origin: unknown,
+    allowInsecure: boolean,
+): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly error: EdgeErrorResult } {
+    if (typeof origin !== "string" || !isSafeRawUrl(origin, false)) {
+        return {
+            ok: false,
+            error: edgeError(
+                0,
+                "invalid_input",
+                "Discovery origin must be an origin URL without path, query, fragment or credentials",
+            ),
+        }
+    }
+    let bootstrapUrl: URL
+    try {
+        bootstrapUrl = new URL(origin)
+    } catch {
+        // allow-silent: Invalid origin URL returns structured invalid_input result
+        return {
+            ok: false,
+            error: edgeError(0, "invalid_input", "Discovery origin must be an absolute https:// origin URL"),
+        }
+    }
+    const protocolAllowed = bootstrapUrl.protocol === "https:" || (allowInsecure && bootstrapUrl.protocol === "http:")
+    if (
+        !protocolAllowed ||
+        bootstrapUrl.pathname !== "/" ||
+        bootstrapUrl.username !== "" ||
+        bootstrapUrl.password !== "" ||
+        bootstrapUrl.search !== "" ||
+        bootstrapUrl.hash !== ""
+    ) {
+        return {
+            ok: false,
+            error: edgeError(
+                0,
+                "invalid_input",
+                "Discovery origin must be an origin URL without path, query, fragment or credentials",
+            ),
+        }
+    }
+    return { ok: true, url: bootstrapUrl }
 }
 
 function validateDiscoveryConfig(
@@ -1348,34 +1463,8 @@ function validateDiscoveryConfig(
             error: edgeError(0, "invalid_input", error instanceof Error ? error.message : "Invalid discovery options"),
         }
     }
-    let bootstrapUrl: URL
-    try {
-        bootstrapUrl = new URL(origin)
-    } catch {
-        // allow-silent: Invalid origin URL returns structured invalid_input result
-        return {
-            ok: false,
-            error: edgeError(0, "invalid_input", "Discovery origin must be an absolute https:// origin URL"),
-        }
-    }
-    const protocolAllowed = bootstrapUrl.protocol === "https:" || (allowInsecure && bootstrapUrl.protocol === "http:")
-    if (
-        !protocolAllowed ||
-        bootstrapUrl.pathname !== "/" ||
-        bootstrapUrl.username !== "" ||
-        bootstrapUrl.password !== "" ||
-        bootstrapUrl.search !== "" ||
-        bootstrapUrl.hash !== ""
-    ) {
-        return {
-            ok: false,
-            error: edgeError(
-                0,
-                "invalid_input",
-                "Discovery origin must be an origin URL without path, query, fragment or credentials",
-            ),
-        }
-    }
+    const bootstrapResult = parseDiscoveryBootstrapOrigin(origin, allowInsecure)
+    if (!bootstrapResult.ok) return bootstrapResult
     const allowedOriginsResult = parseAllowedRedirectOrigins(options?.allowedRedirectOrigins)
     if (!allowedOriginsResult.ok) return allowedOriginsResult
     return {
@@ -1386,7 +1475,7 @@ function validateDiscoveryConfig(
             timeoutMs,
             signal,
             http,
-            initialUrl: `${removeTrailingSlash(bootstrapUrl)}${discoveryPath}`,
+            initialUrl: `${removeTrailingSlash(bootstrapResult.url)}${discoveryPath}`,
             allowedOrigins: allowedOriginsResult.origins,
         },
     }
@@ -1419,8 +1508,36 @@ function parseAllowedRedirectOrigins(
                 error: edgeError(0, "invalid_input", "Each allowedRedirectOrigins entry must be an origin URL string"),
             }
         }
+        if (!isSafeRawUrl(entry, false)) {
+            return {
+                ok: false,
+                error: edgeError(
+                    0,
+                    "invalid_input",
+                    "Each allowedRedirectOrigins entry must be an http:// or https:// origin without path, query, fragment or credentials",
+                ),
+            }
+        }
         try {
-            origins.add(new URL(entry).origin)
+            const parsed = new URL(entry)
+            if (
+                (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+                parsed.pathname !== "/" ||
+                parsed.username !== "" ||
+                parsed.password !== "" ||
+                parsed.search !== "" ||
+                parsed.hash !== ""
+            ) {
+                return {
+                    ok: false,
+                    error: edgeError(
+                        0,
+                        "invalid_input",
+                        "Each allowedRedirectOrigins entry must be an http:// or https:// origin without path, query, fragment or credentials",
+                    ),
+                }
+            }
+            origins.add(parsed.origin)
         } catch {
             // allow-silent: Malformed allowlist origin returns structured invalid_input result
             return {
@@ -1466,10 +1583,17 @@ export async function discoverEdgeInstance(
                 return classifyNetworkFailure(timedOut, options?.signal, timeoutMs)
             }
             const headers = collectResponseHeaders(response.headers)
+            if (response.type === "opaqueredirect") {
+                await cancelEdgeResponseBody(response)
+                return edgeError(
+                    0,
+                    "redirect_blocked",
+                    "Discovery received an opaque redirect that cannot be verified",
+                    { headers },
+                )
+            }
             if ([301, 302, 303, 307, 308].includes(response.status)) {
-                await response.body?.cancel().catch(() => {
-                    // allow-silent: Redirect bodies are discarded before following or rejecting the redirect
-                })
+                await cancelEdgeResponseBody(response)
                 if (hop >= maxRedirects) {
                     return edgeError(
                         response.status,
@@ -1496,9 +1620,7 @@ export async function discoverEdgeInstance(
             }
 
             if (!response.ok && response.status !== 429) {
-                await response.body?.cancel().catch(() => {
-                    // allow-silent: Error body is discarded so callers see safe HTTP status without raw payloads
-                })
+                await cancelEdgeResponseBody(response)
                 const rateLimit = parseEdgeRateLimit(headers)
                 return edgeError(response.status, "http_error", `Discovery failed with HTTP ${response.status}`, {
                     headers,
@@ -1660,8 +1782,8 @@ function sanitizeEdgeHeaders(
         if (forbiddenEdgeHeaders.has(lower) || (hasBody && lower === "content-type")) {
             return { ok: false, message: `Reserved header ${JSON.stringify(name)} cannot be overridden` }
         }
-        if (typeof value !== "string" || headerUnsafeValuePattern.test(value)) {
-            return { ok: false, message: "Request header values must be strings without CR, LF or NUL characters" }
+        if (typeof value !== "string" || httpHeaderUnsafeValuePattern.test(value)) {
+            return { ok: false, message: "Request header values must be ByteString strings without control characters" }
         }
         Object.defineProperty(out, lower, {
             value,
@@ -1671,6 +1793,31 @@ function sanitizeEdgeHeaders(
         })
     }
     return { ok: true, headers: out }
+}
+
+function buildEdgeHttpError(
+    status: number,
+    headers: Readonly<Record<string, string>>,
+    errorBody?: unknown,
+): EdgeErrorResult {
+    const rateLimit = parseEdgeRateLimit(headers, errorBody)
+    const providerCode = extractProviderCode(errorBody)
+    if (status === 429) {
+        return edgeError(429, "rate_limit", "Fluxer rate-limited this request", {
+            retryAfterMs: rateLimit?.retryAfterMs,
+            providerCode,
+            headers,
+            rateLimit,
+        })
+    }
+    return edgeError(
+        status,
+        "http_error",
+        providerCode === undefined
+            ? `Fluxer rejected the request with HTTP ${status}`
+            : `Fluxer rejected the request with HTTP ${status} (${providerCode})`,
+        { providerCode, headers, rateLimit },
+    )
 }
 
 async function executeEdgeHttp<T>(input: {
@@ -1690,16 +1837,24 @@ async function executeEdgeHttp<T>(input: {
     try {
         let response: Response
         try {
-            response = await input.http(input.url, { ...input.init, redirect: "error", signal })
+            response = await input.http(input.url, { ...input.init, redirect: "manual", signal })
         } catch {
             // allow-silent: Transport, timeout and abort errors return structured EdgeErrorResult
             return classifyNetworkFailure(timedOut, input.callerSignal, input.timeoutMs)
         }
         const headers = collectResponseHeaders(response.headers)
-        if (response.status === 204 || response.status === 205 || input.init.method === "HEAD") {
-            await response.body?.cancel().catch(() => {
-                // allow-silent: No-content responses discard any stray body
-            })
+        const isOpaqueRedirect = response.type === "opaqueredirect"
+        if (isOpaqueRedirect || [301, 302, 303, 307, 308].includes(response.status)) {
+            await cancelEdgeResponseBody(response)
+            return edgeError(
+                isOpaqueRedirect ? 0 : response.status,
+                "redirect_blocked",
+                "Redirects are not followed on this endpoint",
+                { headers },
+            )
+        }
+        if (response.status === 204 || response.status === 205 || (input.init.method === "HEAD" && response.ok)) {
+            await cancelEdgeResponseBody(response)
             const rateLimit = parseEdgeRateLimit(headers)
             const decoded = input.decode(response, undefined, headers)
             if (!decoded.ok) {
@@ -1712,6 +1867,10 @@ async function executeEdgeHttp<T>(input: {
                 headers,
                 ...(rateLimit === undefined ? {} : { rateLimit }),
             })
+        }
+        if (input.init.method === "HEAD" || response.status === 304) {
+            await cancelEdgeResponseBody(response)
+            return buildEdgeHttpError(response.status, headers)
         }
 
         let bodyOutcome: ReadBodyOutcome
@@ -1728,10 +1887,10 @@ async function executeEdgeHttp<T>(input: {
             })
         }
 
-        const bytes = bodyOutcome.kind === "ok" ? bodyOutcome.bytes : undefined
+        const bytes = bodyOutcome.kind === "ok" ? bodyOutcome.bytes : new Uint8Array(0)
         if (!response.ok) {
             let errorBody: unknown
-            if (bytes !== undefined) {
+            if (bytes.byteLength > 0) {
                 try {
                     errorBody = JSON.parse(new TextDecoder("utf-8", { fatal: false }).decode(bytes)) as unknown
                 } catch {
@@ -1739,24 +1898,7 @@ async function executeEdgeHttp<T>(input: {
                     errorBody = undefined
                 }
             }
-            const rateLimit = parseEdgeRateLimit(headers, errorBody)
-            const providerCode = extractProviderCode(errorBody)
-            if (response.status === 429) {
-                return edgeError(429, "rate_limit", "Fluxer rate-limited this request", {
-                    retryAfterMs: rateLimit?.retryAfterMs,
-                    providerCode,
-                    headers,
-                    rateLimit,
-                })
-            }
-            return edgeError(
-                response.status,
-                "http_error",
-                providerCode === undefined
-                    ? `Fluxer rejected the request with HTTP ${response.status}`
-                    : `Fluxer rejected the request with HTTP ${response.status} (${providerCode})`,
-                { providerCode, headers, rateLimit },
-            )
+            return buildEdgeHttpError(response.status, headers, errorBody)
         }
 
         const rateLimit = parseEdgeRateLimit(headers)
@@ -1779,14 +1921,29 @@ async function executeEdgeHttp<T>(input: {
 function decodeAutoResponseBody<T>(
     response: Response,
     bytes: Uint8Array | undefined,
+    responseType: EdgeRestResponseType = "auto",
 ): { readonly ok: true; readonly data: T } | { readonly ok: false; readonly message: string } {
-    if (bytes === undefined || bytes.byteLength === 0) return { ok: true, data: undefined as T }
+    if (bytes === undefined) return { ok: true, data: undefined as T }
+    if (bytes.byteLength === 0) {
+        if (responseType === "json") return { ok: false, message: "Expected a JSON response body" }
+        if (responseType === "text") return { ok: true, data: "" as T }
+        return { ok: true, data: undefined as T }
+    }
     let textValue: string
     try {
         textValue = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     } catch {
         // allow-silent: Invalid UTF-8 response becomes invalid_response
         return { ok: false, message: "Response body contained invalid UTF-8 bytes" }
+    }
+    if (responseType === "text") return { ok: true, data: textValue as T }
+    if (responseType === "json") {
+        try {
+            return { ok: true, data: JSON.parse(textValue) as T }
+        } catch {
+            // allow-silent: Malformed JSON response becomes invalid_response
+            return { ok: false, message: "Response body was not valid JSON" }
+        }
     }
     const mediaType = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase()
     if (mediaType === "application/json" || mediaType.endsWith("+json")) {
@@ -1841,8 +1998,8 @@ function attachRestAuthHeader(
         return edgeError(0, "invalid_input", 'Request authScheme must be "Bot" or "Bearer"')
     }
     if (token === undefined) return undefined
-    if (typeof token !== "string" || token.length === 0 || headerUnsafeValuePattern.test(token)) {
-        return edgeError(0, "invalid_input", "Authorization token must be a safe non-empty string")
+    if (typeof token !== "string" || !restTokenPattern.test(token)) {
+        return edgeError(0, "invalid_input", "Authorization token must be printable ASCII characters without spaces")
     }
     headers.authorization = `${scheme} ${token}`
     return undefined
@@ -1860,21 +2017,17 @@ export function createEdgeRestClient(options: EdgeRestClientOptions = {}): EdgeR
     if (authScheme !== "Bot" && authScheme !== "Bearer") {
         throw new ConfigurationError("configuration", 'Edge REST authScheme must be "Bot" or "Bearer"')
     }
-    if (
-        options.token !== undefined &&
-        (typeof options.token !== "string" ||
-            options.token.length === 0 ||
-            headerUnsafeValuePattern.test(options.token))
-    ) {
-        throw new ConfigurationError(
-            "token",
-            "Edge REST token must be a non-empty string without CR, LF or NUL characters",
-        )
+    if (options.token !== undefined && (typeof options.token !== "string" || !restTokenPattern.test(options.token))) {
+        throw new ConfigurationError("token", "Edge REST token must be printable ASCII characters without spaces")
     }
     const defaultTimeout = validateTimeoutMs(options.timeoutMs, defaultRequestTimeoutMs)
     const maxResponseBytes = options.maxResponseBytes ?? defaultMaxRestBytes
     if (typeof maxResponseBytes !== "number" || !Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) {
         throw new ConfigurationError("maxBytes", "Edge REST maxResponseBytes must be a positive safe integer")
+    }
+    const defaultResponseType = options.responseType ?? "auto"
+    if (defaultResponseType !== "auto" && defaultResponseType !== "json" && defaultResponseType !== "text") {
+        throw new ConfigurationError("configuration", 'Edge REST responseType must be "auto", "json" or "text"')
     }
     if (options.allowInsecure !== undefined && typeof options.allowInsecure !== "boolean") {
         throw new ConfigurationError("configuration", "Edge REST allowInsecure must be a boolean")
@@ -1915,6 +2068,10 @@ export function createEdgeRestClient(options: EdgeRestClientOptions = {}): EdgeR
             const validatedOptions = validateEdgeRequestOptions(requestOptions, defaultTimeout)
             if (!validatedOptions.ok) return validatedOptions.error
             const { timeoutMs, signal: callerSignal } = validatedOptions
+            const responseType = requestOptions?.responseType ?? defaultResponseType
+            if (responseType !== "auto" && responseType !== "json" && responseType !== "text") {
+                return edgeError(0, "invalid_input", 'Request responseType must be "auto", "json" or "text"')
+            }
             const encodedQuery = encodeEdgeQuery(requestOptions?.query)
             if (!encodedQuery.ok) return edgeError(0, "invalid_input", encodedQuery.message)
 
@@ -1955,7 +2112,7 @@ export function createEdgeRestClient(options: EdgeRestClientOptions = {}): EdgeR
                 timeoutMs,
                 maxBytes: maxResponseBytes,
                 callerSignal,
-                decode: (response, bytes) => decodeAutoResponseBody<T>(response, bytes),
+                decode: (response, bytes) => decodeAutoResponseBody<T>(response, bytes, responseType),
             })
         },
     })
@@ -2002,6 +2159,20 @@ function canonicalOAuthText(value: unknown): value is string {
     )
 }
 
+const accessTokenValidationMessage = "Access token must be 1 to 4096 printable ASCII characters without spaces"
+
+function canonicalOAuthToken(value: unknown): value is string {
+    return (
+        typeof value === "string" &&
+        value.length > 0 &&
+        value.length <= maxOAuthTokenLength &&
+        value.isWellFormed() &&
+        // oxlint-disable-next-line no-control-regex -- rejects ASCII control characters and bidi override in OAuth tokens
+        !/[\u0000-\u001f\u007f\u202e]/.test(value) &&
+        value === value.trim()
+    )
+}
+
 function decodeOAuthTokens(value: unknown): OAuthTokens | undefined {
     if (
         !record(value) ||
@@ -2009,23 +2180,33 @@ function decodeOAuthTokens(value: unknown): OAuthTokens | undefined {
         value.access_token.length === 0 ||
         typeof value.refresh_token !== "string" ||
         value.refresh_token.length === 0 ||
-        value.token_type !== "Bearer" ||
-        typeof value.scope !== "string" ||
-        value.scope.length === 0 ||
+        typeof value.token_type !== "string" ||
+        value.token_type.toLowerCase() !== "bearer" ||
+        (value.scope !== undefined && typeof value.scope !== "string") ||
         typeof value.expires_in !== "number" ||
         !Number.isSafeInteger(value.expires_in) ||
         value.expires_in < 0
     ) {
         return undefined
     }
+    const scopes =
+        value.scope === undefined || value.scope.length === 0
+            ? Object.freeze([])
+            : Object.freeze(value.scope.split(/[\s+]+/).filter(Boolean))
     return Object.freeze({
         accessToken: value.access_token,
         refreshToken: value.refresh_token,
         tokenType: "Bearer",
         expiresInSeconds: value.expires_in,
-        scopes: Object.freeze(value.scope.split(/[\s+]+/).filter(Boolean)),
+        scopes,
     })
 }
+
+const isOptionalNullableInt32 = (value: unknown): value is number | null | undefined =>
+    value === undefined || value === null || int32(value)
+
+const isOptionalNullableBoolean = (value: unknown): value is boolean | null | undefined =>
+    value === undefined || value === null || typeof value === "boolean"
 
 function decodeEdgeOAuthIdentity(value: unknown): OAuthIdentity | undefined {
     if (
@@ -2045,6 +2226,13 @@ function decodeEdgeOAuthIdentity(value: unknown): OAuthIdentity | undefined {
     ) {
         return undefined
     }
+    if (
+        !optionalNullableText(value.email) ||
+        !isOptionalNullableBoolean(value.verified) ||
+        (value.flags !== undefined && !int32(value.flags))
+    ) {
+        return undefined
+    }
     return Object.freeze({
         id: value.id,
         username: value.username,
@@ -2054,9 +2242,9 @@ function decodeEdgeOAuthIdentity(value: unknown): OAuthIdentity | undefined {
         avatarColor: value.avatar_color,
         isBot: value.bot,
         isSystem: value.system,
-        ...(value.email === undefined ? {} : { email: value.email as string | null }),
-        ...(value.verified === undefined ? {} : { verified: value.verified as boolean | null }),
-        ...(value.flags === undefined ? {} : { flags: value.flags as number }),
+        ...(value.email === undefined ? {} : { email: value.email }),
+        ...(value.verified === undefined ? {} : { verified: value.verified }),
+        ...(value.flags === undefined ? {} : { flags: value.flags }),
     })
 }
 
@@ -2093,68 +2281,83 @@ function decodeEdgeTokenInfo(value: unknown): OAuthAuthorization | undefined {
     })
 }
 
+function decodeEdgeCurrentUserExtras(
+    value: Record<string, unknown>,
+): Pick<EdgeCurrentUser, "flags" | "email" | "verified" | "banner" | "accentColor" | "bio"> | undefined {
+    if (
+        (value.flags !== undefined && !int32(value.flags)) ||
+        !optionalNullableText(value.email) ||
+        !isOptionalNullableBoolean(value.verified) ||
+        !optionalNullableText(value.banner) ||
+        !isOptionalNullableInt32(value.accent_color) ||
+        !optionalNullableText(value.bio)
+    ) {
+        return undefined
+    }
+    return {
+        ...(value.flags === undefined ? {} : { flags: value.flags }),
+        ...(value.email === undefined ? {} : { email: value.email }),
+        ...(value.verified === undefined ? {} : { verified: value.verified }),
+        ...(value.banner === undefined ? {} : { banner: value.banner }),
+        ...(value.accent_color === undefined ? {} : { accentColor: value.accent_color }),
+        ...(value.bio === undefined ? {} : { bio: value.bio }),
+    }
+}
+
 function decodeEdgeCurrentUser(value: unknown): EdgeCurrentUser | undefined {
-    if (!record(value) || !identifier(value.id) || typeof value.username !== "string") return undefined
-    const discriminator = typeof value.discriminator === "string" ? value.discriminator : "0"
-    const displayName = typeof value.global_name === "string" ? value.global_name : null
-    const avatar = typeof value.avatar === "string" ? value.avatar : null
-    const avatarColor = int32(value.avatar_color) ? value.avatar_color : null
+    if (
+        !record(value) ||
+        !identifier(value.id) ||
+        typeof value.username !== "string" ||
+        (value.discriminator !== undefined && typeof value.discriminator !== "string") ||
+        !optionalNullableText(value.global_name) ||
+        !optionalNullableText(value.avatar) ||
+        !isOptionalNullableInt32(value.avatar_color) ||
+        (value.bot !== undefined && typeof value.bot !== "boolean") ||
+        (value.system !== undefined && typeof value.system !== "boolean")
+    ) {
+        return undefined
+    }
+    const extras = decodeEdgeCurrentUserExtras(value)
+    if (extras === undefined) return undefined
     return Object.freeze({
         id: value.id,
         username: value.username,
-        discriminator,
-        displayName,
-        avatar,
-        avatarColor,
+        discriminator: value.discriminator ?? "0",
+        displayName: value.global_name ?? null,
+        avatar: value.avatar ?? null,
+        avatarColor: value.avatar_color ?? null,
         isBot: value.bot === true,
         isSystem: value.system === true,
-        ...(int32(value.flags) ? { flags: value.flags } : {}),
-        ...(value.email === undefined || value.email === null || typeof value.email === "string"
-            ? value.email === undefined
-                ? {}
-                : { email: value.email }
-            : {}),
-        ...(value.verified === undefined || value.verified === null || typeof value.verified === "boolean"
-            ? value.verified === undefined
-                ? {}
-                : { verified: value.verified }
-            : {}),
-        ...(value.banner === undefined || value.banner === null || typeof value.banner === "string"
-            ? value.banner === undefined
-                ? {}
-                : { banner: value.banner }
-            : {}),
-        ...(value.accent_color === undefined || value.accent_color === null || int32(value.accent_color)
-            ? value.accent_color === undefined
-                ? {}
-                : { accentColor: value.accent_color }
-            : {}),
-        ...(value.bio === undefined || value.bio === null || typeof value.bio === "string"
-            ? value.bio === undefined
-                ? {}
-                : { bio: value.bio }
-            : {}),
+        ...extras,
     })
+}
+
+function decodeEdgeGuildPermissions(value: unknown): bigint | undefined {
+    if (value === undefined) return 0n
+    if (typeof value === "string") {
+        if (value.length > 20 || !/^(0|[1-9][0-9]*)$/.test(value)) return undefined
+        const parsed = BigInt(value)
+        return parsed <= maxPermissionBits ? parsed : undefined
+    }
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        return BigInt(value)
+    }
+    return undefined
 }
 
 function decodeEdgeGuildSummaryList(value: unknown): readonly EdgeGuildSummary[] | undefined {
     if (!Array.isArray(value)) return undefined
     const guilds: EdgeGuildSummary[] = []
-    for (const item of value) {
+    for (let index = 0; index < value.length; index += 1) {
+        if (!Object.hasOwn(value, index)) return undefined
+        const item: unknown = value[index]
         if (!record(item) || !identifier(item.id) || typeof item.name !== "string") return undefined
         if (item.icon !== null && item.icon !== undefined && typeof item.icon !== "string") return undefined
         if (item.owner_id !== null && item.owner_id !== undefined && !identifier(item.owner_id)) return undefined
         if (!isDenseArrayOf(item.features, isString)) return undefined
-        let permissions = 0n
-        if (typeof item.permissions === "string" && /^\d+$/.test(item.permissions)) {
-            permissions = BigInt(item.permissions)
-        } else if (
-            typeof item.permissions === "number" &&
-            Number.isSafeInteger(item.permissions) &&
-            item.permissions >= 0
-        ) {
-            permissions = BigInt(item.permissions)
-        }
+        const permissions = decodeEdgeGuildPermissions(item.permissions)
+        if (permissions === undefined) return undefined
         guilds.push(
             Object.freeze({
                 id: item.id,
@@ -2300,6 +2503,10 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             "Edge OAuth clientSecret must be a non-empty string without CR, LF or NUL characters",
         )
     }
+    const clientAuthMethod = options.clientAuthMethod ?? "basic"
+    if (clientAuthMethod !== "basic" && clientAuthMethod !== "body") {
+        throw new ConfigurationError("configuration", 'Edge OAuth clientAuthMethod must be "basic" or "body"')
+    }
     if (options.allowInsecure !== undefined && typeof options.allowInsecure !== "boolean") {
         throw new ConfigurationError("configuration", "Edge OAuth allowInsecure must be a boolean")
     }
@@ -2326,13 +2533,24 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
 
     const clientAuthHeaders = (): Record<string, string> => ({
         "Content-Type": "application/x-www-form-urlencoded",
-        ...(clientSecret === undefined
-            ? {}
-            : { Authorization: `Basic ${encodeUtf8Base64(`${clientId}:${clientSecret}`)}` }),
+        ...(clientSecret !== undefined && clientAuthMethod === "basic"
+            ? { Authorization: `Basic ${encodeUtf8Base64(`${clientId}:${clientSecret}`)}` }
+            : {}),
     })
 
+    const applyClientAuthBody = (form: URLSearchParams): void => {
+        if (clientSecret === undefined) {
+            form.set("client_id", clientId)
+        } else if (clientAuthMethod === "body") {
+            form.set("client_id", clientId)
+            form.set("client_secret", clientSecret)
+        }
+    }
+
     const validateAccessToken = (token: unknown): string | undefined =>
-        typeof token === "string" && token.length > 0 && !headerUnsafeValuePattern.test(token) ? token : undefined
+        typeof token === "string" && token.length <= maxOAuthTokenLength && bearerAccessTokenPattern.test(token)
+            ? token
+            : undefined
 
     return Object.freeze({
         createPkce,
@@ -2359,7 +2577,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
                 redirect_uri: redirect.exchange,
                 code_verifier: input.codeVerifier,
             })
-            if (clientSecret === undefined) form.set("client_id", clientId)
+            applyClientAuthBody(form)
             return executeEdgeHttp({
                 http,
                 url: `${apiBaseUrl}/oauth2/token`,
@@ -2374,13 +2592,17 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             refreshToken: string,
             requestOptions?: EdgeRequestOptions,
         ): Promise<EdgeResult<OAuthTokens>> {
-            if (!canonicalOAuthText(refreshToken)) {
-                return edgeError(0, "invalid_input", "Refresh token must be 1 through 256 characters")
+            if (!canonicalOAuthToken(refreshToken)) {
+                return edgeError(
+                    0,
+                    "invalid_input",
+                    "Refresh token must be 1 through 4,096 characters without control characters or surrounding whitespace",
+                )
             }
             const validatedOptions = validateEdgeRequestOptions(requestOptions, defaultTimeout)
             if (!validatedOptions.ok) return validatedOptions.error
             const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken })
-            if (clientSecret === undefined) form.set("client_id", clientId)
+            applyClientAuthBody(form)
             return executeEdgeHttp({
                 http,
                 url: `${apiBaseUrl}/oauth2/token`,
@@ -2392,8 +2614,15 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             })
         },
         async revokeToken(input: EdgeOAuthRevokeInput, requestOptions?: EdgeRequestOptions): Promise<EdgeResult<void>> {
-            if (!record(input) || !canonicalOAuthText(input.token)) {
-                return edgeError(0, "invalid_input", "Revocation token must be 1 through 256 characters")
+            if (!record(input)) {
+                return edgeError(0, "invalid_input", "Revocation input must be an object")
+            }
+            if (!canonicalOAuthToken(input.token)) {
+                return edgeError(
+                    0,
+                    "invalid_input",
+                    "Revocation token must be 1 through 4,096 characters without control characters or surrounding whitespace",
+                )
             }
             if (
                 input.tokenTypeHint !== undefined &&
@@ -2408,7 +2637,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
                 token: input.token,
                 token_type_hint: input.tokenTypeHint ?? "refresh_token",
             })
-            if (clientSecret === undefined) form.set("client_id", clientId)
+            applyClientAuthBody(form)
             return executeEdgeHttp<void>({
                 http,
                 url: `${apiBaseUrl}/oauth2/token/revoke`,
@@ -2425,11 +2654,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
         ): Promise<EdgeResult<OAuthAuthorization>> {
             const safeToken = validateAccessToken(accessToken)
             if (safeToken === undefined) {
-                return edgeError(
-                    0,
-                    "invalid_input",
-                    "Access token must be a non-empty string without control characters",
-                )
+                return edgeError(0, "invalid_input", accessTokenValidationMessage)
             }
             const validatedOptions = validateEdgeRequestOptions(requestOptions, defaultTimeout)
             if (!validatedOptions.ok) return validatedOptions.error
@@ -2449,11 +2674,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
         ): Promise<EdgeResult<EdgeCurrentUser>> {
             const safeToken = validateAccessToken(accessToken)
             if (safeToken === undefined) {
-                return edgeError(
-                    0,
-                    "invalid_input",
-                    "Access token must be a non-empty string without control characters",
-                )
+                return edgeError(0, "invalid_input", accessTokenValidationMessage)
             }
             const validatedOptions = validateEdgeRequestOptions(requestOptions, defaultTimeout)
             if (!validatedOptions.ok) return validatedOptions.error
@@ -2474,11 +2695,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
         ): Promise<EdgeResult<readonly EdgeGuildSummary[]>> {
             const safeToken = validateAccessToken(accessToken)
             if (safeToken === undefined) {
-                return edgeError(
-                    0,
-                    "invalid_input",
-                    "Access token must be a non-empty string without control characters",
-                )
+                return edgeError(0, "invalid_input", accessTokenValidationMessage)
             }
             if (query !== undefined && !record(query)) {
                 return edgeError(0, "invalid_input", "Guild pagination query must be an object")
@@ -2920,7 +3137,7 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
  *
  * @category Edge
  */
-export const createEdgeWebhookClient: CreateEdgeWebhookClient = Object.assign(makeEdgeWebhookClient, {
+export const createEdgeWebhookClient: CreateEdgeWebhookClient = /* @__PURE__ */ Object.assign(makeEdgeWebhookClient, {
     fromUrl(url: string | URL, options?: EdgeWebhookClientUrlOptions): EdgeWebhookClient {
         if (options !== undefined && !record(options)) {
             throw new ConfigurationError("configuration", "Edge webhook fromUrl options must be an object")

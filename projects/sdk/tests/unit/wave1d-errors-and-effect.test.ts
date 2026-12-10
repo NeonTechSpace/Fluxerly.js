@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest"
 import {
     ApplicationError,
     AssetUrlError,
+    AttachmentDownloadError,
     CancelledError,
     ClientClosedError,
     ConfigurationError,
@@ -178,6 +179,32 @@ describe("errors.inspect, isMissingPermissions, isRateLimited, reason and classi
         expect(errors.inspect(dieCause).tag).toBeUndefined()
         expect(errors.inspect(Cause.interrupt(1)).isDefect).toBe(true)
 
+        // Cause.die(sdkError) surfaces fixed SDK identity while keeping defect semantics
+        const dieConfig = errors.inspect(Cause.die(new ConfigurationError("token", "Missing token")))
+        expect(dieConfig).toEqual({
+            tag: "ConfigurationError",
+            code: "configuration.invalid",
+            reason: undefined,
+            outcome: undefined,
+            status: undefined,
+            apiCode: undefined,
+            retryable: false,
+            retryAfterMs: undefined,
+            isDefect: true,
+        })
+        const dieClosed = errors.inspect(Cause.die(new ClientClosedError({ outcome: "notDispatched" })))
+        expect(dieClosed).toEqual({
+            tag: "ClientClosedError",
+            code: "client.closed",
+            reason: undefined,
+            outcome: undefined,
+            status: undefined,
+            apiCode: undefined,
+            retryable: false,
+            retryAfterMs: undefined,
+            isDefect: true,
+        })
+
         // Hostile proxy never throws
         const hostile = new Proxy(
             {},
@@ -190,7 +217,7 @@ describe("errors.inspect, isMissingPermissions, isRateLimited, reason and classi
         expect(errors.inspect(hostile).isDefect).toBe(true)
     })
 
-    test("errors.isMissingPermissions matches missingPermissions, missingAccess, twoFactorRequired, 403 and requiredPermissions", () => {
+    test("errors.isMissingPermissions matches missingPermissions, missingAccess, requiredPermissions and bare 403 while excluding MFA and non-permission 403s", () => {
         const permErr = new GuildOperationError({
             operation: "guilds.edit",
             reason: "rejected",
@@ -224,7 +251,44 @@ describe("errors.inspect, isMissingPermissions, isRateLimited, reason and classi
                 explanation: "Two-factor authentication is required",
             },
         })
+        const commDisabledErr = new MessageError({
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+            apiError: {
+                code: "communicationDisabled",
+                providerCode: "COMMUNICATION_DISABLED",
+                explanation: "Communication is disabled",
+            },
+        })
+        const cannotDmErr = new MessageError({
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+            apiError: {
+                code: "cannotSendMessagesToUser",
+                providerCode: "CANNOT_SEND_MESSAGES_TO_USER",
+                explanation: "Cannot send messages to user",
+            },
+        })
+        const unrecognizedProvider403 = new GuildOperationError({
+            operation: "guilds.edit",
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+            providerCode: "FUTURE_POLICY_BLOCK",
+        })
+        const attachment403 = new AttachmentDownloadError({ reason: "response", status: 403 })
         const bare403 = new MessageError({ reason: "rejected", outcome: "rejected", status: 403 })
+        const localRequiredPerms = Object.assign(
+            new GuildOperationError({
+                operation: "roles.edit",
+                reason: "rejected",
+                outcome: "notDispatched",
+                status: null,
+            }),
+            { details: Object.freeze({ requiredPermissions: Object.freeze(["ManageRoles"]) }) },
+        )
         const notFound = new MessageOperationError({
             operation: "fetch",
             reason: "notFound",
@@ -234,9 +298,15 @@ describe("errors.inspect, isMissingPermissions, isRateLimited, reason and classi
 
         expect(errors.isMissingPermissions(permErr)).toBe(true)
         expect(errors.isMissingPermissions(accessErr)).toBe(true)
-        expect(errors.isMissingPermissions(mfaErr)).toBe(true)
         expect(errors.isMissingPermissions(bare403)).toBe(true)
-        expect(errors.isMissingPermissions(Cause.fail(mfaErr))).toBe(true)
+        expect(errors.isMissingPermissions(localRequiredPerms)).toBe(true)
+        expect(errors.isMissingPermissions(Cause.fail(permErr))).toBe(true)
+        expect(errors.isMissingPermissions(mfaErr)).toBe(false)
+        expect(errors.isMissingPermissions(Cause.fail(mfaErr))).toBe(false)
+        expect(errors.isMissingPermissions(commDisabledErr)).toBe(false)
+        expect(errors.isMissingPermissions(cannotDmErr)).toBe(false)
+        expect(errors.isMissingPermissions(unrecognizedProvider403)).toBe(false)
+        expect(errors.isMissingPermissions(attachment403)).toBe(false)
         expect(errors.isMissingPermissions(Cause.die(permErr))).toBe(false)
         expect(errors.isMissingPermissions(notFound)).toBe(false)
         expect(errors.isMissingPermissions(new Error("403"))).toBe(false)

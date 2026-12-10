@@ -23,7 +23,7 @@ export function waitTimeout(
     options: TestWaitOptions | undefined,
     supported: readonly string[] = ["timeoutMs"],
 ): number | undefined {
-    if (options !== undefined && (typeof options !== "object" || options === null))
+    if (options !== undefined && (typeof options !== "object" || options === null || Array.isArray(options)))
         throw new ConfigurationError("configuration", "Test wait options must be an object")
     const unsupported = options === undefined ? undefined : Object.keys(options).find((key) => !supported.includes(key))
     if (unsupported !== undefined)

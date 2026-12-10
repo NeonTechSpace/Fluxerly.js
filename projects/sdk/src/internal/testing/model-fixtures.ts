@@ -75,10 +75,14 @@ export interface ModelFixtures {
     voiceState(overrides?: Partial<GuildVoiceState>): GuildVoiceState
 }
 
-function mergeModel<T extends object>(defaults: T, overrides: Partial<T> | undefined): T {
-    if (overrides === undefined) return Object.freeze(defaults)
-    if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides))
+function validateModelOverrides(overrides: unknown): void {
+    if (overrides !== undefined && (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)))
         throw new TypeError("Model fixture overrides must be a plain object")
+}
+
+function mergeModel<T extends object>(defaults: T, overrides: Partial<T> | undefined): T {
+    validateModelOverrides(overrides)
+    if (overrides === undefined) return Object.freeze(defaults)
     return Object.freeze({ ...defaults, ...overrides })
 }
 
@@ -175,6 +179,11 @@ export function buildModelFixtures(source: {
         return mergeModel(base as GuildChannel, overrides)
     }
 
+    const resolveId = (overrides: { readonly id?: string | undefined } | undefined): string => {
+        validateModelOverrides(overrides)
+        return overrides !== undefined && Object.hasOwn(overrides, "id") ? (overrides.id as string) : nextId()
+    }
+
     function thread(
         overrides?: Partial<Omit<GuildPublicThreadChannel, "type">> & {
             readonly type?: typeof ChannelType.PublicThread
@@ -182,10 +191,11 @@ export function buildModelFixtures(source: {
     ): GuildPublicThreadChannel
     function thread<T extends GuildThreadChannel>(overrides: Partial<T> & { readonly type: T["type"] }): T
     function thread(overrides?: Partial<GuildThreadChannel>): GuildThreadChannel {
+        const id = resolveId(overrides)
         const isPrivate = overrides?.type === 12
         const base: GuildThreadChannel = isPrivate
             ? {
-                  id: nextId(),
+                  id,
                   guildId: ids.guild,
                   type: 12,
                   parentId: ids.channel,
@@ -206,7 +216,7 @@ export function buildModelFixtures(source: {
                   memberCount: 1,
               }
             : {
-                  id: nextId(),
+                  id,
                   guildId: ids.guild,
                   type: 11,
                   parentId: ids.channel,
@@ -232,7 +242,7 @@ export function buildModelFixtures(source: {
         mergeModel<GuildRole>(
             {
                 guildId: ids.guild,
-                id: nextId(),
+                id: resolveId(overrides),
                 name: "fixture-role",
                 color: 0,
                 position: 1,
@@ -270,10 +280,11 @@ export function buildModelFixtures(source: {
     }
 
     const message = (overrides?: Partial<Message>): Message => {
+        const id = resolveId(overrides)
         const defaultAuthor = user()
         return mergeModel<Message>(
             {
-                id: nextId(),
+                id,
                 channelId: ids.channel,
                 guildId: ids.guild,
                 author: defaultAuthor,

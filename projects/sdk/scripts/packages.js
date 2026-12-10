@@ -37,7 +37,6 @@ export function packageManifest(version) {
     assert.deepEqual(manifest.sideEffects, [
         "./dist/internal/node-version.js",
         "./dist/internal/effect-error-yield.js",
-        "./dist/errors.js",
         "./dist/index.js",
         "./dist/effect.js",
         "./dist/testing.js",

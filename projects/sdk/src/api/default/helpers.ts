@@ -17,7 +17,19 @@ import {
 } from "#sdk/helpers"
 import { colors as sharedColors, type ColorInput, type RgbColor } from "#sdk/colors"
 import { type TextHelpers, text as sharedText } from "#sdk/text"
-import { type AssetHelpers, assets as sharedAssets } from "#sdk/assets"
+import {
+    type AssetHelpers,
+    type AssetUrlError,
+    type AssetUrlOptions,
+    type ProfileBadgeAssetUrlOptions,
+    type StickerAssetUrlOptions,
+    assets as sharedAssets,
+    tryAssets as sharedTryAssets,
+} from "#sdk/assets"
+import type { GuildEmoji, GuildSticker } from "#sdk/expressions"
+import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
+import type { DirectMessageChannel, ProfileBadge, User, UserProfileFields } from "#sdk/users"
+import type { Webhook } from "#sdk/webhooks"
 
 function toResult<A, E>(outcome: PureResult<A, E>): Result<A, E> {
     return outcome.ok ? ok(outcome.value) : err(outcome.error)
@@ -150,7 +162,7 @@ export type FormatHelpers = Readonly<{
  *
  * @category Builders and formatting
  */
-export const format: FormatHelpers = Object.freeze({
+export const format: FormatHelpers = /* @__PURE__ */ Object.freeze({
     escapeMarkdown: sharedFormat.escapeMarkdown,
     codeBlock: sharedFormat.codeBlock,
     inlineCode: sharedFormat.inlineCode,
@@ -233,7 +245,7 @@ export type SnowflakeHelpers = Readonly<{
  *
  * @category Builders and formatting
  */
-export const snowflakes: SnowflakeHelpers = Object.freeze({
+export const snowflakes: SnowflakeHelpers = /* @__PURE__ */ Object.freeze({
     isValid: sharedSnowflakes.isValid,
     parse: sharedSnowflakes.parse,
     tryParse: (value: string) => toResult(sharedSnowflakes.tryParse(value)),
@@ -306,7 +318,7 @@ export type ColorHelpers = Readonly<{
  *
  * @category Builders and formatting
  */
-export const colors: ColorHelpers = Object.freeze({
+export const colors: ColorHelpers = /* @__PURE__ */ Object.freeze({
     parse: sharedColors.parse,
     tryParse: (value: ColorInput) => toResult(sharedColors.tryParse(value)),
     toHex: sharedColors.toHex,
@@ -345,3 +357,216 @@ export const links: LinkHelpers = sharedLinks
  * @category Builders and formatting
  */
 export const assets: AssetHelpers = sharedAssets
+
+/**
+ * Methods of the non-throwing tryAssets helper, mirroring assets for untrusted or partially validated inputs.
+ * Each method validates targets, IDs, hashes and options without throwing and returns a Result holding the URL, null,
+ * undefined or AssetUrlError
+ *
+ * @category Builders and formatting
+ */
+export type TryAssetHelpers = Readonly<{
+    /**
+     * Build an account-banner URL from a users.fetchProfile result with the same rules as assets.userBanner, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    userBanner: (
+        profile: Readonly<{
+            /** Account identity from users.fetchProfile, used to select the banner's owner */
+            user: Pick<User, "id">
+            /** Observed banner hash, or null when this profile response does not provide one */
+            profile: Pick<UserProfileFields, "banner">
+        }>,
+        options?: AssetUrlOptions,
+    ) => Result<string | null, AssetUrlError>
+    /**
+     * Build the user's custom-avatar URL with the same rules as assets.avatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    avatar: (user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions) => Result<string | null, AssetUrlError>
+    /**
+     * Build Fluxer's static default-avatar URL with the same rules as assets.defaultAvatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    defaultAvatar: (userId: string) => Result<string, AssetUrlError>
+    /**
+     * Build a displayable user avatar URL with the same rules as assets.displayAvatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    displayAvatar: (user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions) => Result<string, AssetUrlError>
+    /**
+     * Build the member's community avatar URL with the same rules as assets.memberAvatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    memberAvatar: (
+        member: Pick<GuildMember, "guildId" | "userId" | "avatar">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build the member's community banner URL with the same rules as assets.memberBanner, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    memberBanner: (
+        member: Pick<GuildMember, "guildId" | "userId" | "banner">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Choose a community display avatar URL with the same rules as assets.displayMemberAvatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    displayMemberAvatar: (
+        user: Pick<User, "id" | "avatar">,
+        member: Pick<GuildMember, "guildId" | "userId" | "avatar" | "profileFlags">,
+        options?: AssetUrlOptions,
+    ) => Result<string | undefined, AssetUrlError>
+    /**
+     * Choose a community display banner URL with the same rules as assets.displayMemberBanner, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    displayMemberBanner: (
+        profile: Readonly<{
+            /** Account identity from users.fetchProfile, used to verify the banner's owner */
+            user: Pick<User, "id">
+            /** Observed account banner hash, or null when absent or withheld */
+            profile: Pick<UserProfileFields, "banner">
+        }>,
+        member: Pick<GuildMember, "guildId" | "userId" | "banner" | "profileFlags">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a group direct-message icon URL with the same rules as assets.directMessageIcon, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    directMessageIcon: (
+        channel: Pick<DirectMessageChannel, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null, AssetUrlError>
+    /**
+     * Build a webhook avatar URL with the same rules as assets.webhookAvatar, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    webhookAvatar: (
+        webhook: Pick<Webhook, "id" | "avatar">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null, AssetUrlError>
+    /**
+     * Resolve a ProfileBadge image URL with the same rules as assets.profileBadge, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    profileBadge: (
+        badge: Pick<ProfileBadge, "asset" | "assetUrl" | "smallAsset">,
+        options?: ProfileBadgeAssetUrlOptions,
+    ) => Result<string | null, AssetUrlError>
+    /**
+     * Build a role icon URL with the same rules as assets.roleIcon, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    roleIcon: (
+        role: Pick<GuildRole, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a community icon URL with the same rules as assets.guildIcon, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    guildIcon: (
+        guild: Pick<Guild, "id" | "icon">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a community banner URL with the same rules as assets.guildBanner, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    guildBanner: (
+        guild: Pick<Guild, "id" | "banner">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a community invite-splash URL with the same rules as assets.guildSplash, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    guildSplash: (
+        guild: Pick<Guild, "id" | "splash">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a community embedded-invite splash URL with the same rules as assets.guildEmbedSplash, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL, null, undefined or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    guildEmbedSplash: (
+        guild: Pick<Guild, "id" | "embedSplash">,
+        options?: AssetUrlOptions,
+    ) => Result<string | null | undefined, AssetUrlError>
+    /**
+     * Build a custom-emoji image URL with the same rules as assets.emoji, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    emoji: (emoji: Pick<GuildEmoji, "id" | "animated">, options?: AssetUrlOptions) => Result<string, AssetUrlError>
+    /**
+     * Build a custom-sticker URL with the same rules as assets.sticker, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    sticker: (
+        sticker: Pick<GuildSticker, "id" | "animated">,
+        options?: StickerAssetUrlOptions,
+    ) => Result<string, AssetUrlError>
+}>
+
+/**
+ * Non-throwing counterpart of assets for hosted Fluxer URLs.
+ * Every method applies the same local validation as assets and returns a Result holding the URL, null, undefined or
+ * AssetUrlError instead of throwing. No network request occurs
+ *
+ * @category Builders and formatting
+ */
+export const tryAssets: TryAssetHelpers = /* @__PURE__ */ Object.freeze({
+    userBanner: (...input: Parameters<typeof sharedTryAssets.userBanner>) =>
+        toResult(sharedTryAssets.userBanner(...input)),
+    avatar: (...input: Parameters<typeof sharedTryAssets.avatar>) => toResult(sharedTryAssets.avatar(...input)),
+    defaultAvatar: (userId: string) => toResult(sharedTryAssets.defaultAvatar(userId)),
+    displayAvatar: (...input: Parameters<typeof sharedTryAssets.displayAvatar>) =>
+        toResult(sharedTryAssets.displayAvatar(...input)),
+    memberAvatar: (...input: Parameters<typeof sharedTryAssets.memberAvatar>) =>
+        toResult(sharedTryAssets.memberAvatar(...input)),
+    memberBanner: (...input: Parameters<typeof sharedTryAssets.memberBanner>) =>
+        toResult(sharedTryAssets.memberBanner(...input)),
+    displayMemberAvatar: (...input: Parameters<typeof sharedTryAssets.displayMemberAvatar>) =>
+        toResult(sharedTryAssets.displayMemberAvatar(...input)),
+    displayMemberBanner: (...input: Parameters<typeof sharedTryAssets.displayMemberBanner>) =>
+        toResult(sharedTryAssets.displayMemberBanner(...input)),
+    directMessageIcon: (...input: Parameters<typeof sharedTryAssets.directMessageIcon>) =>
+        toResult(sharedTryAssets.directMessageIcon(...input)),
+    webhookAvatar: (...input: Parameters<typeof sharedTryAssets.webhookAvatar>) =>
+        toResult(sharedTryAssets.webhookAvatar(...input)),
+    profileBadge: (...input: Parameters<typeof sharedTryAssets.profileBadge>) =>
+        toResult(sharedTryAssets.profileBadge(...input)),
+    roleIcon: (...input: Parameters<typeof sharedTryAssets.roleIcon>) => toResult(sharedTryAssets.roleIcon(...input)),
+    guildIcon: (...input: Parameters<typeof sharedTryAssets.guildIcon>) =>
+        toResult(sharedTryAssets.guildIcon(...input)),
+    guildBanner: (...input: Parameters<typeof sharedTryAssets.guildBanner>) =>
+        toResult(sharedTryAssets.guildBanner(...input)),
+    guildSplash: (...input: Parameters<typeof sharedTryAssets.guildSplash>) =>
+        toResult(sharedTryAssets.guildSplash(...input)),
+    guildEmbedSplash: (...input: Parameters<typeof sharedTryAssets.guildEmbedSplash>) =>
+        toResult(sharedTryAssets.guildEmbedSplash(...input)),
+    emoji: (...input: Parameters<typeof sharedTryAssets.emoji>) => toResult(sharedTryAssets.emoji(...input)),
+    sticker: (...input: Parameters<typeof sharedTryAssets.sticker>) => toResult(sharedTryAssets.sticker(...input)),
+})

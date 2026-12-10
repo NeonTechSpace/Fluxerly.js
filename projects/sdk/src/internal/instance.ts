@@ -49,6 +49,7 @@ const discoveryPath = "/.well-known/fluxer"
 const maximumBootstrapRedirects = 3
 const maximumDocumentBytes = 1_048_576
 const defaultResolveTimeoutMs = 30_000
+const dotSegmentPattern = /^(?:\.|%2e){1,2}$/i
 
 /** Validated local instance selection, with no network result retained at creation */
 export interface InstanceConfiguration {
@@ -104,6 +105,39 @@ interface ResolveTask {
     readonly controller: AbortController
 }
 
+function extractSafeRawPath(beforeQuery: string): string | undefined {
+    const schemeMatch = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(beforeQuery)
+    if (schemeMatch !== null) {
+        const afterScheme = beforeQuery.slice(schemeMatch[0].length)
+        if (!afterScheme.startsWith("//")) return undefined
+        const afterSlashes = afterScheme.slice(2)
+        const slashIndex = afterSlashes.indexOf("/")
+        const authority = slashIndex === -1 ? afterSlashes : afterSlashes.slice(0, slashIndex)
+        if (authority.length === 0 || authority.includes("@")) return undefined
+        return slashIndex === -1 ? "" : afterSlashes.slice(slashIndex)
+    }
+    if (beforeQuery.startsWith("//")) {
+        const afterSlashes = beforeQuery.slice(2)
+        const slashIndex = afterSlashes.indexOf("/")
+        const authority = slashIndex === -1 ? afterSlashes : afterSlashes.slice(0, slashIndex)
+        if (authority.length === 0 || authority.includes("@")) return undefined
+        return slashIndex === -1 ? "" : afterSlashes.slice(slashIndex)
+    }
+    return beforeQuery
+}
+
+function isSafeRawUrl(raw: string, allowQuery: boolean): boolean {
+    // oxlint-disable-next-line no-control-regex -- rejects ASCII control characters stripped by WHATWG URL parsing
+    if (raw.length === 0 || raw !== raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return false
+    if (raw.includes("\\") || raw.includes("#")) return false
+    const queryIndex = raw.indexOf("?")
+    if (queryIndex !== -1 && (!allowQuery || queryIndex === raw.length - 1)) return false
+    const rawPath = extractSafeRawPath(queryIndex === -1 ? raw : raw.slice(0, queryIndex))
+    if (rawPath === undefined) return false
+    if (rawPath.length === 0) return true
+    return !rawPath.split("/").some((segment) => dotSegmentPattern.test(segment))
+}
+
 function removeTrailingSlash(url: URL): string {
     if (!url.search && !url.hash) return url.href.endsWith("/") ? url.href.slice(0, -1) : url.href
     if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
@@ -115,7 +149,7 @@ function removeTrailingSlash(url: URL): string {
 }
 
 function localUrl(value: unknown, allowInsecure: boolean): string | undefined {
-    if (typeof value !== "string") return undefined
+    if (typeof value !== "string" || !isSafeRawUrl(value, false)) return undefined
     try {
         const url = new URL(value)
         if (
@@ -163,7 +197,7 @@ export function instanceConfiguration(value: unknown): InstanceConfiguration | C
 }
 
 function endpoint(value: unknown, protocol: "http" | "ws", allowInsecure: boolean): string | undefined {
-    if (typeof value !== "string") return undefined
+    if (typeof value !== "string" || !isSafeRawUrl(value, protocol === "ws")) return undefined
     try {
         const url = new URL(value)
         const secure = protocol === "http" ? "https:" : "wss:"
@@ -173,6 +207,7 @@ function endpoint(value: unknown, protocol: "http" | "ws", allowInsecure: boolea
             url.username ||
             url.password ||
             (protocol === "http" && url.search) ||
+            (value.includes("?") && url.search === "") ||
             url.hash
         )
             return undefined
@@ -184,6 +219,7 @@ function endpoint(value: unknown, protocol: "http" | "ws", allowInsecure: boolea
 }
 
 function discoveryUrl(value: string, allowInsecure: boolean): string | undefined {
+    if (!isSafeRawUrl(value, false)) return undefined
     try {
         const url = new URL(value)
         if (
@@ -203,8 +239,11 @@ function discoveryUrl(value: string, allowInsecure: boolean): string | undefined
 }
 
 function redirectUrl(location: string, previous: string, allowInsecure: boolean): string | undefined {
+    if (!isSafeRawUrl(location, false)) return undefined
     try {
-        return discoveryUrl(new URL(location, previous).href, allowInsecure)
+        const next = new URL(location, previous)
+        if (previous.startsWith("https://") && next.protocol !== "https:") return undefined
+        return discoveryUrl(next.href, allowInsecure)
     } catch {
         // allow-silent: An unparsable redirect is rejected as a protocol failure
         return undefined
@@ -493,6 +532,8 @@ function readDocument(
     return Effect.acquireUseRelease(
         responseRequest(target, state),
         (response) => {
+            if (response.type === "opaqueredirect")
+                return Effect.fail(invalidDocument(null, "the redirect location is opaque and cannot be verified"))
             if ([301, 302, 303, 307, 308].includes(response.status)) {
                 if (redirects >= maximumBootstrapRedirects)
                     return Effect.fail(

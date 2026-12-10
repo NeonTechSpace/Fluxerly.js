@@ -77,8 +77,9 @@ export interface ReactionUsersPage {
 
 /** Emoji accepted by reaction operations and reaction collector selection.
  * Pass literal Unicode such as `"👍"`, custom markup such as `"<:party:123>"` or `"<a:party:123>"`,
- * a `{ name, id, animated? }` value, or a `GuildEmoji` returned by `client.emojis`.
- * Values returned by `format.parseCustomEmoji`, `emojis.fetchMetadata` and reaction events can be reused directly
+ * a `{ name, id?, animated? }` value (including nullable `MessageReactionEmoji` values from `message.reactions`),
+ * or a `GuildEmoji` returned by `client.emojis`.
+ * Values returned by `format.parseCustomEmoji`, `emojis.fetchMetadata`, `message.reactions` and reaction events can be reused directly
  *
  * Custom names use 1 through 32 ASCII letters, digits, underscores or hyphens. IDs are decimal strings.
  * Markup must occupy the whole string. Shortcodes such as `:wave:` and URL-encoded text are rejected.
@@ -90,7 +91,18 @@ export interface ReactionUsersPage {
  *
  * @category Messages
  */
-export type ReactionEmojiInput = string | ReactionEmoji | ExpressionBase
+export type ReactionEmojiInput =
+    | string
+    | ReactionEmoji
+    | {
+          /** Literal Unicode emoji text or custom emoji name */
+          readonly name: string
+          /** Custom emoji ID as a decimal string, or null or undefined for Unicode emoji */
+          readonly id?: string | null | undefined
+          /** Whether a custom emoji is animated, or null or undefined when unspecified */
+          readonly animated?: boolean | null | undefined
+      }
+    | ExpressionBase
 
 /** Emoji identity supplied in a reaction event.
  * This frozen value records the name and any custom ID or animation flag supplied by Fluxer
@@ -282,15 +294,16 @@ function parseReactionInput(value: ReactionEmojiInput): ParsedReactionEmoji | un
         })
     }
     if (!record(value)) return undefined
-    const hasGuildId = "guildId" in value
-    const hasAnimated = "animated" in value
-    const guildId = hasGuildId ? value.guildId : undefined
-    const animated = hasAnimated ? value.animated : undefined
+    const obj: Record<string, unknown> = value
+    const hasGuildId = "guildId" in obj
+    const hasAnimated = "animated" in obj
+    const guildId = hasGuildId ? obj.guildId : undefined
+    const animated = hasAnimated ? obj.animated : undefined
     const snapshot = hasGuildId && hasAnimated && inputId(guildId) !== undefined && typeof animated === "boolean"
-    const allowCloning = snapshot ? value.allowCloning : undefined
+    const allowCloning = snapshot ? obj.allowCloning : undefined
     const metadata = snapshot && typeof allowCloning === "boolean"
     if (
-        Object.keys(value).some(
+        Object.keys(obj).some(
             (key) =>
                 ![
                     "name",
@@ -302,11 +315,14 @@ function parseReactionInput(value: ReactionEmojiInput): ParsedReactionEmoji | un
         )
     )
         return undefined
-    if (snapshot && value.nsfw !== undefined && typeof value.nsfw !== "boolean") return undefined
-    const rawId = value.id
-    if (animated !== undefined && (typeof animated !== "boolean" || rawId === undefined)) return undefined
-    const nameValue = value.name
-    if (rawId === undefined) return parseUnicodeReaction(nameValue)
+    if (snapshot && obj.nsfw !== undefined && typeof obj.nsfw !== "boolean") return undefined
+    const rawId = obj.id
+    const isUnicode = rawId === undefined || rawId === null
+    if (snapshot && isUnicode) return undefined
+    if (animated !== undefined && animated !== null && typeof animated !== "boolean") return undefined
+    if (isUnicode && animated === true) return undefined
+    const nameValue = obj.name
+    if (isUnicode) return parseUnicodeReaction(nameValue)
     const id = inputId(rawId)
     if (typeof nameValue !== "string" || !customEmojiNamePattern.test(nameValue) || id === undefined) return undefined
     return Object.freeze({

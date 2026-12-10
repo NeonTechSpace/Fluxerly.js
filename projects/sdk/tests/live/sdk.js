@@ -95,6 +95,17 @@ async function waitForReady(client) {
 
 const get = (path, token) => readSandbox(path, token, { timeout: 10_000 })
 
+function optionalHttpsEndpoint(value) {
+    if (typeof value !== "string") return undefined
+    try {
+        const url = new URL(value)
+        if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return undefined
+        return url.href.endsWith("/") ? url.href.slice(0, -1) : url.href
+    } catch {
+        return undefined
+    }
+}
+
 function instanceDocument(value) {
     assert.equal(typeof value, "object")
     assert.ok(value !== null && !Array.isArray(value))
@@ -106,6 +117,20 @@ function instanceDocument(value) {
     assert.equal(typeof value.features, "object")
     assert.ok(value.features !== null && !Array.isArray(value.features))
     assert.equal(typeof value.features.presigned_attachment_uploads, "boolean")
+    const optionalEndpoints = {}
+    for (const [wireKey, field] of [
+        ["api", "api"],
+        ["api_client", "apiClient"],
+        ["api_transport", "apiTransport"],
+        ["upload_relay", "uploadRelay"],
+        ["marketing", "marketing"],
+        ["docs", "docs"],
+        ["admin", "admin"],
+        ["gift", "gift"],
+    ]) {
+        const normalized = optionalHttpsEndpoint(value.endpoints[wireKey])
+        if (normalized !== undefined) optionalEndpoints[field] = normalized
+    }
     return {
         endpoints: {
             apiPublic: value.endpoints.api_public,
@@ -114,6 +139,7 @@ function instanceDocument(value) {
             staticCdn: value.endpoints.static_cdn,
             webapp: value.endpoints.webapp,
             invite: value.endpoints.invite,
+            ...optionalEndpoints,
         },
         presignedAttachmentUploads: value.features.presigned_attachment_uploads,
     }
@@ -210,28 +236,71 @@ async function observeHeartbeat(client) {
 }
 
 function verifyCurrentApplication(value, applicationId, response) {
-    assert.deepEqual(Object.keys(value), [
+    const expectedKeys = [
         "id",
         "name",
         "icon",
         "description",
         "botPublic",
         "botRequireCodeGrant",
+        "verifyKey",
         "ownerId",
-    ])
+        "owner",
+        ...(response.bot !== undefined ? ["bot"] : []),
+        ...(response.redirect_uris !== undefined ? ["redirectUris"] : []),
+    ]
+    assert.deepEqual(Object.keys(value), expectedKeys)
     assert.equal(value.id, applicationId)
     assert.equal(value.name, response.name)
     assert.equal(value.icon, response.icon)
     assert.equal(value.description, response.description)
     assert.equal(value.botPublic, response.bot_public)
     assert.equal(value.botRequireCodeGrant, response.bot_require_code_grant)
+    assert.equal(value.verifyKey, response.verify_key)
     assert.match(value.ownerId, /^[1-9]\d*$/)
     assert.equal(value.ownerId, response.owner.id)
     assert.ok(Object.isFrozen(value))
-    assert.equal(Object.hasOwn(value, "owner"), false)
-    assert.equal(Object.hasOwn(value, "redirectUris"), false)
-    assert.equal(Object.hasOwn(value, "verifyKey"), false)
-    assert.equal(Object.hasOwn(value, "bot"), false)
+    assert.ok(Object.isFrozen(value.owner))
+    assert.equal(value.owner.id, response.owner.id)
+    assert.equal(value.owner.username, response.owner.username)
+    assert.equal(value.owner.discriminator, response.owner.discriminator)
+    assert.equal(value.owner.displayName, response.owner.global_name)
+    assert.equal(value.owner.avatar, response.owner.avatar)
+    assert.equal(value.owner.avatarColor, response.owner.avatar_color)
+    assert.equal(value.owner.isBot, response.owner.bot === true)
+    assert.equal(value.owner.isSystem, response.owner.system === true)
+    assert.equal(value.owner.flags, response.owner.flags)
+    assert.equal(Object.hasOwn(value.owner, "email"), false)
+    if (response.bot === undefined) {
+        assert.equal(Object.hasOwn(value, "bot"), false)
+    } else {
+        assert.ok(Object.isFrozen(value.bot))
+        assert.equal(value.bot.id, response.bot.id)
+        assert.equal(value.bot.username, response.bot.username)
+        assert.equal(value.bot.discriminator, response.bot.discriminator)
+        assert.equal(value.bot.avatar, response.bot.avatar ?? null)
+        assert.equal(value.bot.banner, response.bot.banner ?? null)
+        assert.equal(value.bot.bio, response.bot.bio)
+        assert.equal(value.bot.flags, response.bot.flags)
+        assert.equal(Object.hasOwn(value.bot, "token"), false)
+        if (response.bot.mfa_enabled === undefined) {
+            assert.equal(Object.hasOwn(value.bot, "mfaEnabled"), false)
+        } else {
+            assert.equal(value.bot.mfaEnabled, response.bot.mfa_enabled)
+        }
+        if (response.bot.authenticator_types === undefined) {
+            assert.equal(Object.hasOwn(value.bot, "authenticatorTypes"), false)
+        } else {
+            assert.deepEqual(value.bot.authenticatorTypes, response.bot.authenticator_types)
+            assert.ok(Object.isFrozen(value.bot.authenticatorTypes))
+        }
+    }
+    if (response.redirect_uris === undefined) {
+        assert.equal(Object.hasOwn(value, "redirectUris"), false)
+    } else {
+        assert.deepEqual(value.redirectUris, response.redirect_uris)
+        assert.ok(Object.isFrozen(value.redirectUris))
+    }
 }
 
 async function verifyInstallationLink(link, applicationId) {

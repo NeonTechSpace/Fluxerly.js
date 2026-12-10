@@ -343,7 +343,7 @@ export const MessageReferenceTypes: Readonly<{
     Default: 0
     /** Forwarded message reference */
     Forward: 1
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Default: 0,
     Forward: 1,
 })
@@ -512,10 +512,10 @@ export const AllowedMentions: Readonly<{
         /** Disables reply-target author notifications */
         readonly repliedUser: false
     }>
-}> = Object.freeze({
-    none: Object.freeze({
-        users: Object.freeze([]),
-        roles: Object.freeze([]),
+}> = /* @__PURE__ */ Object.freeze({
+    none: /* @__PURE__ */ Object.freeze({
+        users: /* @__PURE__ */ Object.freeze([]),
+        roles: /* @__PURE__ */ Object.freeze([]),
         everyone: false,
         repliedUser: false,
     }),
@@ -560,7 +560,7 @@ export const MessageLimits: Readonly<{
     readonly voiceWaveform: 4_096
     /** Maximum normalized UTF-16 code units in a webhook voice-note waveform */
     readonly webhookVoiceWaveform: 256
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     content: 4_000,
     embeds: 10,
     attachments: 10,
@@ -618,7 +618,7 @@ export const MessageFlags: Readonly<{
     readonly VoiceMessage: 8192
     /** Server-managed bit on a StageEnd system message indicating that the stage ended automatically without a moderator ending it */
     readonly StageEndedAutomatically: 16_777_216
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Crossposted: 1,
     IsCrosspost: 2,
     SuppressEmbeds: 4,
@@ -679,7 +679,7 @@ export const MessageType: Readonly<{
     readonly StageRaiseHand: 30
     /** A notice in a stage channel that a live stage's topic changed */
     readonly StageTopic: 31
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Default: 0,
     RecipientAdd: 1,
     RecipientRemove: 2,

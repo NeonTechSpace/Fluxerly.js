@@ -144,30 +144,17 @@ export function buildHomeEarlyHints(indexHtml) {
     return hints.length > 0 ? `/\n${hints.join("\n")}\n` : ""
 }
 
-// Appends Disallow rules for every non-newest version emitted into the public build inside the User-agent: * block,
-// preserving valid RFC 9309 group structure and deduplicating against static entries in public/robots.txt
-export function updatePublicRobots(robotsText, builds) {
-    const normalized = robotsText.replaceAll("\r\n", "\n")
-    const lines = normalized.split("\n")
-    const existing = new Set(lines.map((line) => line.trim()))
-    const missing = []
+// Emits Cloudflare _headers rules marking every non-newest version tree noindex, nofollow
+// while leaving versioned paths crawlable in robots.txt so search engines can observe and drop them
+export function buildVersionHeaders(builds) {
+    const seen = new Set()
+    const blocks = []
     for (const target of builds) {
-        const rule = `Disallow: /docs/${target.path}/`
-        if (!existing.has(rule)) {
-            existing.add(rule)
-            missing.push(rule)
-        }
+        if (seen.has(target.path)) continue
+        seen.add(target.path)
+        blocks.push(`/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)
     }
-    if (!missing.length) return normalized
-    const sitemapIndex = lines.findIndex((line) => line.trim().startsWith("Sitemap:"))
-    if (sitemapIndex > 0) {
-        let insertAt = sitemapIndex
-        while (insertAt > 0 && lines[insertAt - 1].trim() === "") insertAt -= 1
-        lines.splice(insertAt, 0, ...missing)
-        return lines.join("\n")
-    }
-    const trimmed = normalized.trimEnd()
-    return `${trimmed}\n${missing.join("\n")}\n`
+    return blocks.join("\n")
 }
 
 export async function rewriteVersionDocs(docs, base, concurrency = ioConcurrency) {
@@ -509,19 +496,11 @@ async function main() {
         writeMetadata: async () => {
             // Addresses that lead to the newest version, and those that must stay out of search results
             await writeFile(join(out, "_redirects"), `${redirects.join("\n")}\n`)
-            const hidden = builds
-                .map((target) => `/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)
-                .join("\n")
+            const hidden = buildVersionHeaders(builds)
             const homeIndex = await readFile(join(out, "index.html"), "utf8").catch(() => null)
             const homeHints = homeIndex ? buildHomeEarlyHints(homeIndex) : ""
             const extraHeaders = [homeHints, hidden].filter(Boolean).join("\n")
             if (extraHeaders) await appendFile(join(out, "_headers"), `\n${extraHeaders}`)
-            const robotsPath = join(out, "robots.txt")
-            const robotsText = await readFile(robotsPath, "utf8").catch(() => null)
-            if (robotsText !== null) {
-                const updatedRobots = updatePublicRobots(robotsText, builds)
-                if (updatedRobots !== robotsText) await writeFile(robotsPath, updatedRobots)
-            }
         },
     })
 

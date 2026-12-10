@@ -16,13 +16,13 @@ import {
     planScreenGroups,
 } from "../scripts/checks/versions.mjs"
 import {
+    buildVersionHeaders,
     planPublicBuild,
     prepareDocsSrcDir,
     prepareIsolatedAstroRoot,
     publicBuildConcurrency,
     rewriteVersionDocs,
     runPublicPipeline,
-    updatePublicRobots,
 } from "../scripts/docs/build-public.mjs"
 import { planDocsChannels } from "../scripts/versions.js"
 import playgroundRuntime from "../scripts/playground-runtime.mjs"
@@ -558,30 +558,22 @@ test("rewriteVersionDocs updates HTML links and peek.json concurrently while kee
     }
 })
 
-test("updatePublicRobots inserts missing archived version Disallow rules inside the User-agent block", () => {
-    const base = [
-        "User-agent: *",
-        "Allow: /",
-        "Disallow: /docs/nightly/",
-        "",
-        "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
-    ].join("\n")
-    const updated = updatePublicRobots(base, [
-        { path: "nightly" },
-        { path: "1006.0.0" },
-        { path: "1006.0.0" },
-    ])
+test("buildVersionHeaders emits deduplicated noindex, nofollow headers for every non-newest version tree", () => {
+    const headers = buildVersionHeaders([{ path: "nightly" }, { path: "1006.0.0" }, { path: "1006.0.0" }])
     assert.equal(
-        updated,
+        headers,
         [
-            "User-agent: *",
-            "Allow: /",
-            "Disallow: /docs/nightly/",
-            "Disallow: /docs/1006.0.0/",
+            "/docs/nightly/*",
+            "  ! X-Robots-Tag",
+            "  X-Robots-Tag: noindex, nofollow",
             "",
-            "Sitemap: https://fluxerly.neontechspace.com/sitemap.xml",
+            "/docs/1006.0.0/*",
+            "  ! X-Robots-Tag",
+            "  X-Robots-Tag: noindex, nofollow",
+            "",
         ].join("\n"),
     )
+    assert.equal(buildVersionHeaders([]), "")
 })
 
 test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and honors skipSearch", async () => {

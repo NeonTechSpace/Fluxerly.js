@@ -133,9 +133,9 @@ function errorJson(error: FluxerlyError, depth: number): FluxerlyErrorJson {
     }
 }
 
-const customInspectSymbol = Symbol.for("nodejs.util.inspect.custom")
+const customInspectSymbol = /* @__PURE__ */ Symbol.for("nodejs.util.inspect.custom")
 
-const inspectLocalMisuseTags = new Set([
+const inspectLocalMisuseTags = /* @__PURE__ */ new Set([
     "ConfigurationError",
     "HelperError",
     "AssetUrlError",

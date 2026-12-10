@@ -41,7 +41,7 @@ export const ChannelType: Readonly<{
     Media: 16
     /** A channel that points to an external URL */
     Link: 998
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Text: 0,
     DM: 1,
     Voice: 2,
@@ -78,7 +78,7 @@ export const ThreadMemberFlags: Readonly<{
     OnlyMentions: 4
     /** Suppress thread notifications */
     NoMessages: 8
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     HasInteracted: 1,
     AllMessages: 2,
     OnlyMentions: 4,
@@ -100,7 +100,7 @@ export const ForumTagSettings: Readonly<{
     MatchSome: "match_some"
     /** Match only posts carrying every requested tag */
     MatchAll: "match_all"
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     MatchSome: "match_some",
     MatchAll: "match_all",
 })
@@ -126,7 +126,7 @@ export const ChannelFlags: Readonly<{
     RequireTag: 16
     /** On a media channel only: Clients hide the media download options */
     HideMediaDownloadOptions: 32768
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Pinned: 2,
     RequireTag: 16,
     HideMediaDownloadOptions: 32768,
@@ -147,7 +147,7 @@ export const ThreadAutoArchiveMinutes: Readonly<{
     ThreeDays: 4320
     /** Archive after one week without activity */
     OneWeek: 10080
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     OneHour: 60,
     OneDay: 1440,
     ThreeDays: 4320,
@@ -164,7 +164,7 @@ export const ForumSortOrder: Readonly<{
     LatestActivity: 0
     /** Newest post first */
     CreationTime: 1
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     LatestActivity: 0,
     CreationTime: 1,
 })
@@ -181,7 +181,7 @@ export const ForumLayout: Readonly<{
     List: 1
     /** Posts as a grid of previews */
     Grid: 2
-}> = Object.freeze({
+}> = /* @__PURE__ */ Object.freeze({
     Default: 0,
     List: 1,
     Grid: 2,

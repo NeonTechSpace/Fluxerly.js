@@ -8,6 +8,7 @@ import DocText from "../../../../components/docs/reference/DocText.astro"
 import Heading from "../../../../components/docs/reference/Heading.astro"
 import Md from "../../../../components/docs/reference/Md.astro"
 import { isReexport, model, referenceUrl, type Entry, type TocItem } from "../../../../lib/reference"
+import { plainText } from "../../../../lib/seo"
 
 export function getStaticPaths() {
     return model.entries.map((entry) => ({ params: { entry: entry.key }, props: { entry } }))
@@ -46,6 +47,7 @@ const toc: TocItem[] = [
 <Docs
     title={entry.title}
     description={`Import from ${entry.importPath}`}
+    searchDescription={plainText(entryDoc?.summary)}
     section="reference"
     current={current}
     toc={toc}

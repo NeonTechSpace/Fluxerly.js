@@ -863,10 +863,14 @@ export interface Fixtures {
     readonly decoded: ModelFixtures
 }
 
-function merge<T>(defaults: T, overrides: WireOverrides<T> | undefined): T {
-    if (overrides === undefined) return defaults
-    if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides))
+function validateOverrides(overrides: unknown): void {
+    if (overrides !== undefined && (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)))
         throw new TypeError("Fixture overrides must be a plain object of wire fields")
+}
+
+function merge<T>(defaults: T, overrides: WireOverrides<T> | undefined): T {
+    validateOverrides(overrides)
+    if (overrides === undefined) return defaults
     return { ...defaults, ...overrides } as T
 }
 
@@ -950,11 +954,16 @@ export function createFixtures(): Fixtures {
             },
             overrides,
         )
+    const resolveId = (overrides: { readonly id?: string | undefined } | undefined): string => {
+        validateOverrides(overrides)
+        return overrides !== undefined && Object.hasOwn(overrides, "id") ? (overrides.id as string) : nextId()
+    }
     const thread = (overrides?: WireOverrides<WireThread>): WireThread => {
+        const id = resolveId(overrides)
         const isPrivate = overrides?.type === 12
         return merge<WireThread>(
             {
-                id: nextId(),
+                id,
                 guild_id: ids.guild,
                 type: 11,
                 parent_id: ids.channel,
@@ -982,7 +991,7 @@ export function createFixtures(): Fixtures {
     const forumChannel = (overrides?: WireOverrides<WireForumChannel>): WireForumChannel =>
         merge<WireForumChannel>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 guild_id: ids.guild,
                 type: 15,
                 name: "fixture-forum",
@@ -1008,7 +1017,7 @@ export function createFixtures(): Fixtures {
     const role = (overrides?: WireOverrides<WireRole>): WireRole =>
         merge<WireRole>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 name: "fixture-role",
                 color: 0,
                 position: 1,
@@ -1065,7 +1074,7 @@ export function createFixtures(): Fixtures {
     const message = (overrides?: WireOverrides<WireMessage>): WireMessage =>
         merge<WireMessage>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 channel_id: ids.channel,
                 guild_id: ids.guild,
                 author: user(),
@@ -1110,7 +1119,7 @@ export function createFixtures(): Fixtures {
     const dmChannel = (overrides?: WireOverrides<WireDmChannel>): WireDmChannel =>
         merge<WireDmChannel>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 type: 1,
                 recipients: [user()],
                 name: null,
@@ -1133,7 +1142,7 @@ export function createFixtures(): Fixtures {
     const auditLogEntry = (overrides?: WireOverrides<WireAuditLogEntry>): WireAuditLogEntry =>
         merge<WireAuditLogEntry>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 action_type: 1,
                 user_id: ids.user,
                 target_id: ids.guild,
@@ -1167,7 +1176,7 @@ export function createFixtures(): Fixtures {
     const stageInstance = (overrides?: WireOverrides<WireStageInstance>): WireStageInstance =>
         merge<WireStageInstance>(
             {
-                id: nextId(),
+                id: resolveId(overrides),
                 guild_id: ids.guild,
                 channel_id: ids.channel,
                 topic: "Fixture Stage",
@@ -1218,7 +1227,8 @@ export function createFixtures(): Fixtures {
         )
     }
     const attachment = (overrides?: WireOverrides<WireAttachment>): WireAttachment => {
-        const id = nextId()
+        const id = resolveId(overrides)
+        const hasId = typeof id === "string" && id.length > 0
         return merge<WireAttachment>(
             {
                 id,
@@ -1226,23 +1236,32 @@ export function createFixtures(): Fixtures {
                 size: 12,
                 flags: 0,
                 content_type: "text/plain",
-                url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
-                proxy_url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
+                ...(hasId
+                    ? {
+                          url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
+                          proxy_url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
+                      }
+                    : {}),
             },
             overrides,
         )
     }
-    const reactionAdd = (overrides?: WireOverrides<WireReactionAdd>): WireReactionAdd =>
-        merge<WireReactionAdd>(
+    const reactionAdd = (overrides?: WireOverrides<WireReactionAdd>): WireReactionAdd => {
+        validateOverrides(overrides)
+        return merge<WireReactionAdd>(
             {
                 user_id: ids.user,
                 channel_id: ids.channel,
-                message_id: nextId(),
+                message_id:
+                    overrides !== undefined && Object.hasOwn(overrides, "message_id")
+                        ? (overrides.message_id as string)
+                        : nextId(),
                 guild_id: ids.guild,
                 emoji: { name: "👍" },
             },
             overrides,
         )
+    }
     const decoded = buildModelFixtures({ ids, nextId, timestamp: fixtureTimestamp })
     return Object.freeze({
         ids,

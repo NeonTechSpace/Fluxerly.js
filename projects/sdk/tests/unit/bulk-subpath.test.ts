@@ -19,7 +19,7 @@ import {
     type SafeOverwriteClient,
 } from "../../src/bulk.js"
 import { ChannelOperationError, ChannelType, type GuildChannel, type PermissionOverwrite } from "../../src/channels.js"
-import { CancelledError, ConfigurationError } from "../../src/errors.js"
+import { CancelledError, ClientClosedError, ConfigurationError } from "../../src/errors.js"
 import { GuildOperationError, Permissions, type GuildMember } from "../../src/guilds.js"
 import { MemberChunkError, type MemberChunk } from "../../src/member-chunks.js"
 
@@ -845,6 +845,124 @@ describe("bulk subpath", () => {
             expect(recovered.value.members.has("703")).toBe(true)
             expect(recovered.value.timedOut).toBe(false)
         }
+    })
+
+    test("fetchChannelsBatch and fetchChannelsBatchEffect fall back to per-ID fetches on fetchAll 403 and short-circuit on UNKNOWN_GUILD, fallbackToIndividual false, cancellation and closure", async () => {
+        const forbidden403 = new ChannelOperationError({
+            operation: "channels.fetchAll",
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+            apiError: apiErrorDetail({ code: "MISSING_ACCESS" }),
+        })
+        const unknownGuild404 = new ChannelOperationError({
+            operation: "channels.fetchAll",
+            reason: "notFound",
+            outcome: "rejected",
+            status: 404,
+            apiError: apiErrorDetail({ code: "UNKNOWN_GUILD" }),
+        })
+        const unknownChannel404 = new ChannelOperationError({
+            operation: "channels.fetch",
+            reason: "notFound",
+            outcome: "rejected",
+            status: 404,
+            apiError: apiErrorDetail({ code: "UNKNOWN_CHANNEL" }),
+        })
+        const perId403 = new ChannelOperationError({
+            operation: "channels.fetch",
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+        })
+
+        const perIdCalls: string[] = []
+        let fetchAllError: ChannelOperationError | CancelledError | ClientClosedError = forbidden403
+        const client: ChannelsBatchClient<ChannelOperationError | CancelledError | ClientClosedError> = {
+            channels: {
+                fetchAll: () => errAsync(fetchAllError),
+                fetch(id) {
+                    perIdCalls.push(id)
+                    if (id === "301") return okAsync(makeTextChannel("301"))
+                    if (id === "302") return errAsync(unknownChannel404)
+                    return errAsync(perId403)
+                },
+            },
+        }
+
+        // Default fallbackToIndividual: true recovers accessible channels on fetchAll 403
+        const recovered = await fetchChannelsBatch(client, guildId, ["301", "302", "303"])
+        expect(recovered.isOk()).toBe(true)
+        if (recovered.isOk()) {
+            expect([...recovered.value.channels.keys()]).toEqual(["301"])
+            expect(recovered.value.missingIds).toEqual(["302"])
+            expect(recovered.value.failed.get("303")).toBe(perId403)
+        }
+        expect(perIdCalls.sort()).toEqual(["301", "302", "303"])
+
+        // fallbackToIndividual: false aborts with fetchAll error and sends zero per-ID calls
+        perIdCalls.length = 0
+        const disabled = await fetchChannelsBatch(client, guildId, ["301", "302"], { fallbackToIndividual: false })
+        expect(disabled.isErr() && disabled.error === forbidden403).toBe(true)
+        expect(perIdCalls).toEqual([])
+
+        // UNKNOWN_GUILD 404 short-circuits immediately with zero per-ID calls
+        fetchAllError = unknownGuild404
+        const missingGuild = await fetchChannelsBatch(client, guildId, ["301", "302"])
+        expect(missingGuild.isErr() && missingGuild.error === unknownGuild404).toBe(true)
+        expect(perIdCalls).toEqual([])
+
+        // CancelledError and ClientClosedError abort immediately with zero per-ID calls
+        fetchAllError = new CancelledError()
+        const cancelled = await fetchChannelsBatch(client, guildId, ["301", "302"])
+        expect(cancelled.isErr() && cancelled.error instanceof CancelledError).toBe(true)
+        expect(perIdCalls).toEqual([])
+
+        fetchAllError = new ClientClosedError()
+        const closed = await fetchChannelsBatch(client, guildId, ["301", "302"])
+        expect(closed.isErr() && closed.error instanceof ClientClosedError).toBe(true)
+        expect(perIdCalls).toEqual([])
+
+        // Effect counterpart matches fallback and short-circuit behavior
+        const effectPerIdCalls: string[] = []
+        const effectRecovered = await Effect.runPromise(
+            fetchChannelsBatchEffect(
+                {
+                    channels: {
+                        fetchAll: () => Effect.fail(forbidden403),
+                        fetch: (id) => {
+                            effectPerIdCalls.push(id)
+                            if (id === "301") return Effect.succeed(makeTextChannel("301"))
+                            return Effect.fail(unknownChannel404)
+                        },
+                    },
+                },
+                guildId,
+                ["301", "302"],
+            ),
+        )
+        expect([...effectRecovered.channels.keys()]).toEqual(["301"])
+        expect(effectRecovered.missingIds).toEqual(["302"])
+        expect(effectPerIdCalls.sort()).toEqual(["301", "302"])
+
+        effectPerIdCalls.length = 0
+        const effectUnknownGuild = await Effect.runPromiseExit(
+            fetchChannelsBatchEffect(
+                {
+                    channels: {
+                        fetchAll: () => Effect.fail(unknownGuild404),
+                        fetch: (id) => {
+                            effectPerIdCalls.push(id)
+                            return Effect.succeed(makeTextChannel(id))
+                        },
+                    },
+                },
+                guildId,
+                ["301", "302"],
+            ),
+        )
+        expect(Exit.isFailure(effectUnknownGuild)).toBe(true)
+        expect(effectPerIdCalls).toEqual([])
     })
 
     test("default and Effect SDK Client types satisfy bulk client interfaces without casts", () => {

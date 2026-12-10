@@ -11,7 +11,17 @@ import { clientNamespaces } from "./client-namespaces.js"
 const clientNamespaceTypes = clientNamespaces.map(({ type }) => type)
 const clientNamespaceSignatures = clientNamespaces.map(({ signature }) => signature)
 const returnedHandles = ["Subscription", "Collector", "ReactionCollector", "ScheduledTask"]
-const pairedValues = ["format", "snowflakes", "display", "permissionBits", "colors", "text", "links", "assets"]
+const pairedValues = [
+    "format",
+    "snowflakes",
+    "display",
+    "permissionBits",
+    "colors",
+    "text",
+    "links",
+    "assets",
+    "tryAssets",
+]
 const pairedSurfaces = [
     "Client",
     "WebhookClient",

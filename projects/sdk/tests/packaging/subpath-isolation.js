@@ -150,7 +150,6 @@ function walkDistGraph(packageRoot, entryFile) {
 const expectedSideEffects = Object.freeze([
     "./dist/internal/node-version.js",
     "./dist/internal/effect-error-yield.js",
-    "./dist/errors.js",
     "./dist/index.js",
     "./dist/effect.js",
     "./dist/testing.js",

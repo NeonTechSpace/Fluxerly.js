@@ -636,9 +636,9 @@ function safeApiAttachmentFilename(raw: string): boolean {
 }
 
 function rawPathHasUnsafeSegment(rawUrl: string): boolean {
-    const schemeEnd = rawUrl.indexOf("://")
-    if (schemeEnd === -1) return true
-    const pathStart = rawUrl.indexOf("/", schemeEnd + 3)
+    const schemeMatch = /^https?:\/\//iu.exec(rawUrl)
+    if (schemeMatch === null) return true
+    const pathStart = rawUrl.indexOf("/", schemeMatch[0].length)
     if (pathStart === -1) return false
     const rawPath = rawUrl.slice(pathStart).split(/[?#]/, 1)[0] ?? ""
     return rawPath.includes("\\") || rawPath.split("/").some((segment) => segment === "." || segment === "..")

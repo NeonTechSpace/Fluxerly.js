@@ -8,7 +8,7 @@ import type { Client as EffectClient } from "../../src/effect.js"
 import { apiErrorDetail } from "../../src/api-errors.js"
 import { builders } from "../../src/builders.js"
 import type { EmbedInput } from "../../src/embeds.js"
-import { ApplicationError, ConfigurationError } from "../../src/errors.js"
+import { ApplicationError, CancelledError, ClientClosedError, ConfigurationError } from "../../src/errors.js"
 import { MessageError, MessageOperationError } from "../../src/message-errors.js"
 import type { Message } from "../../src/messages.js"
 import {
@@ -1116,6 +1116,117 @@ describe("panels subpath", () => {
 
         handle.close()
         expect(closedCount).toBe(3)
+    })
+
+    test("syncReactions and syncReactionsEffect support continueOnError while aborting on cancellation or client closure", async () => {
+        const forbiddenErr = new MessageOperationError({
+            operation: "addReaction",
+            reason: "rejected",
+            outcome: "rejected",
+            status: 403,
+        })
+        const missingErr = new MessageOperationError({
+            operation: "removeReaction",
+            reason: "notFound",
+            outcome: "rejected",
+            status: 404,
+        })
+        const suppressor = createEchoSuppressor()
+        const client: ReactionSyncClient<MessageOperationError | ClientClosedError> = {
+            users: { getSelf: () => ({ id: botUserId }) },
+            messages: {
+                addReaction: (_target, emoji) => (emoji === "❌" ? errAsync(forbiddenErr) : okAsync(undefined)),
+                removeReaction: (_target, emoji) =>
+                    typeof emoji !== "string" && emoji.id === "9001" ? errAsync(missingErr) : okAsync(undefined),
+            },
+        }
+
+        const partial = await syncReactions(client, channelId, "5200", ["✅", "❌", "🔥"], {
+            existing: [
+                { emoji: { name: "stale1", id: "9001" }, count: 1, me: true },
+                { emoji: { name: "stale2", id: "9002" }, count: 1, me: true },
+            ],
+            removeStale: true,
+            continueOnError: true,
+            echoSuppressor: suppressor,
+        })
+        expect(partial.isOk()).toBe(true)
+        if (partial.isOk()) {
+            expect(partial.value.added).toEqual(["unicode:✅", "unicode:🔥"])
+            expect(partial.value.removed).toEqual(["custom:9002"])
+            expect(partial.value.failed).toEqual([
+                { key: "unicode:❌", action: "add", error: forbiddenErr },
+                { key: "custom:9001", action: "remove", error: missingErr },
+            ])
+            expect(Object.isFrozen(partial.value.failed)).toBe(true)
+        }
+        expect(suppressor.peek(reactionEchoKey(channelId, "5200", botUserId, "❌")!)).toBe(0)
+        expect(suppressor.peek(reactionEchoKey(channelId, "5200", botUserId, "<:stale1:9001>")!)).toBe(0)
+        expect(suppressor.peek(reactionEchoKey(channelId, "5200", botUserId, "✅")!)).toBe(1)
+
+        // ClientClosedError and CancelledError still abort immediately under continueOnError
+        const closedRes = await syncReactions(
+            {
+                messages: {
+                    addReaction: () => errAsync(new ClientClosedError()),
+                },
+            },
+            channelId,
+            "5201",
+            ["✅", "🔥"],
+            { existing: [], continueOnError: true },
+        )
+        expect(closedRes.isErr() && closedRes.error instanceof ClientClosedError).toBe(true)
+
+        const controller = new AbortController()
+        let attempts = 0
+        const cancelledRes = await syncReactions(
+            {
+                messages: {
+                    addReaction: () => {
+                        attempts++
+                        controller.abort()
+                        return errAsync(new CancelledError())
+                    },
+                },
+            },
+            channelId,
+            "5202",
+            ["✅", "🔥"],
+            { existing: [], continueOnError: true, signal: controller.signal },
+        )
+        expect(cancelledRes.isErr() && cancelledRes.error instanceof CancelledError).toBe(true)
+        expect(attempts).toBe(1)
+
+        // Effect counterpart continues on per-emoji errors and revokes definite-failure echoes
+        const effectSuppressor = createEchoSuppressor()
+        const effectPartial = await Effect.runPromise(
+            syncReactionsEffect(
+                {
+                    users: { getSelf: () => Effect.succeed({ id: botUserId }) },
+                    messages: {
+                        addReaction: (_target, emoji) => (emoji === "❌" ? Effect.fail(forbiddenErr) : Effect.void),
+                        removeReaction: () => Effect.fail(missingErr),
+                    },
+                },
+                channelId,
+                "5203",
+                ["✅", "❌", "🔥"],
+                {
+                    existing: [{ emoji: { name: "stale", id: "9001" }, count: 1, me: true }],
+                    removeStale: true,
+                    continueOnError: true,
+                    echoSuppressor: effectSuppressor,
+                },
+            ),
+        )
+        expect(effectPartial.added).toEqual(["unicode:✅", "unicode:🔥"])
+        expect(effectPartial.removed).toEqual([])
+        expect(effectPartial.failed).toEqual([
+            { key: "unicode:❌", action: "add", error: forbiddenErr },
+            { key: "custom:9001", action: "remove", error: missingErr },
+        ])
+        expect(effectSuppressor.peek(reactionEchoKey(channelId, "5203", botUserId, "❌")!)).toBe(0)
     })
 
     test("default and Effect SDK Client types satisfy panel client interfaces without casts", () => {

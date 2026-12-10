@@ -15,7 +15,14 @@ import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import type { OperationSignal, RequestOptions } from "#sdk/client"
 import type { Embed, EmbedInput } from "#sdk/embeds"
 import { errors } from "#sdk/error-tools"
-import { ApplicationError, CancelledError, ConfigurationError, FluxerlyError } from "#sdk/errors"
+import {
+    ApplicationError,
+    CancelledError,
+    ClientClosedError,
+    ConfigurationError,
+    FluxerlyError,
+    SdkDefect,
+} from "#sdk/errors"
 import { inputId, integerInRange, record } from "#sdk/internal/decode/primitives"
 import type {
     AllowedMentions,
@@ -174,8 +181,24 @@ export interface SyncReactionsOptions extends ReactionRequestOptions {
     readonly echoSuppressor?: EchoSuppressor
     /** Optional decimal bot user ID used for echo-suppressor keys when `users.getSelf()` is unavailable */
     readonly botUserId?: string
+    /** Continue synchronizing remaining emojis after a per-emoji add or remove failure and report each failure in `result.failed`. Defaults to false */
+    readonly continueOnError?: boolean
     /** Optional cancellation signal for default-API calls */
     readonly signal?: OperationSignal
+}
+
+/**
+ * One per-emoji failure recorded by {@link syncReactions} or {@link syncReactionsEffect} when `continueOnError` is true
+ *
+ * @category Messages
+ */
+export interface SyncReactionFailure<E = unknown> {
+    /** Canonical reaction key whose operation failed */
+    readonly key: string
+    /** Whether the failed operation tried to add a desired reaction or remove a stale bot reaction */
+    readonly action: "add" | "remove"
+    /** Operation failure returned by the client */
+    readonly error: E
 }
 
 /**
@@ -183,13 +206,15 @@ export interface SyncReactionsOptions extends ReactionRequestOptions {
  *
  * @category Messages
  */
-export interface SyncReactionsResult {
+export interface SyncReactionsResult<E = unknown> {
     /** Canonical reaction keys added during this call in order */
     readonly added: readonly string[]
     /** Canonical reaction keys removed during this call when `removeStale` was enabled */
     readonly removed: readonly string[]
     /** Canonical reaction keys already present on the message for the bot */
     readonly existing: readonly string[]
+    /** Frozen list of per-emoji failures in attempt order when `continueOnError` is true, omitted otherwise */
+    readonly failed?: readonly SyncReactionFailure<E>[]
 }
 
 /**
@@ -888,7 +913,18 @@ function revokeReactionEchoOnDefiniteFailure(
     error: unknown,
 ): void {
     if (suppressor === undefined || echoKey === undefined) return
-    if (errors.outcome(error) !== "unknown") suppressor.consume(echoKey)
+    const outcome = errors.outcome(error)
+    if (outcome === "notDispatched" || outcome === "rejected") suppressor.consume(echoKey)
+}
+
+function isReactionSyncAbortError(error: unknown): boolean {
+    return (
+        error instanceof CancelledError ||
+        error instanceof ClientClosedError ||
+        error instanceof ConfigurationError ||
+        error instanceof SdkDefect ||
+        errors.isRateLimited(error)
+    )
 }
 
 async function applyDesiredReactions<E>(input: {
@@ -899,8 +935,10 @@ async function applyDesiredReactions<E>(input: {
     readonly botUserId: string | undefined
     readonly options: SyncReactionsOptions | undefined
     readonly reqOptions: ReactionRequestOptions & { readonly signal?: OperationSignal }
+    readonly continueOnError: boolean
+    readonly failed: SyncReactionFailure<E>[]
 }): Promise<Result<{ readonly added: readonly string[]; readonly existing: readonly string[] }, E | CancelledError>> {
-    const { client, target, desired, botReactions, botUserId, options, reqOptions } = input
+    const { client, target, desired, botReactions, botUserId, options, reqOptions, continueOnError, failed } = input
     const added: string[] = []
     const existing: string[] = []
     for (const entry of desired) {
@@ -913,7 +951,9 @@ async function applyDesiredReactions<E>(input: {
         const addRes = await resolveOutcome(client.messages.addReaction(target, entry.emoji, reqOptions))
         if (addRes.isErr()) {
             revokeReactionEchoOnDefiniteFailure(options?.echoSuppressor, echoKey, addRes.error)
-            return err(addRes.error)
+            if (!continueOnError || isReactionSyncAbortError(addRes.error)) return err(addRes.error)
+            failed.push(Object.freeze({ key: entry.key, action: "add", error: addRes.error }))
+            continue
         }
         added.push(entry.key)
     }
@@ -928,8 +968,10 @@ async function removeStaleReactions<E>(input: {
     readonly botUserId: string | undefined
     readonly options: SyncReactionsOptions | undefined
     readonly reqOptions: ReactionRequestOptions & { readonly signal?: OperationSignal }
+    readonly continueOnError: boolean
+    readonly failed: SyncReactionFailure<E>[]
 }): Promise<Result<readonly string[], E | CancelledError>> {
-    const { client, target, desiredKeys, botReactions, botUserId, options, reqOptions } = input
+    const { client, target, desiredKeys, botReactions, botUserId, options, reqOptions, continueOnError, failed } = input
     const removed: string[] = []
     if (options?.removeStale !== true || client.messages.removeReaction === undefined) return ok(removed)
     for (const [key, staleEmoji] of botReactions) {
@@ -939,7 +981,9 @@ async function removeStaleReactions<E>(input: {
         const removeRes = await resolveOutcome(client.messages.removeReaction(target, staleEmoji, reqOptions))
         if (removeRes.isErr()) {
             revokeReactionEchoOnDefiniteFailure(options.echoSuppressor, echoKey, removeRes.error)
-            return err(removeRes.error)
+            if (!continueOnError || isReactionSyncAbortError(removeRes.error)) return err(removeRes.error)
+            failed.push(Object.freeze({ key, action: "remove", error: removeRes.error }))
+            continue
         }
         removed.push(key)
     }
@@ -959,10 +1003,11 @@ export function syncReactions<E = unknown>(
     messageId: string,
     emojis: readonly ReactionEmojiInput[],
     options?: SyncReactionsOptions,
-): ResultAsync<SyncReactionsResult, E | CancelledError | ConfigurationError> {
+): ResultAsync<SyncReactionsResult<E>, E | CancelledError | ConfigurationError> {
     let cleanChannelId: string
     let cleanMessageId: string
     let desired: readonly NormalizedEmojiEntry[]
+    let continueOnError: boolean
     try {
         if (options !== undefined && !isPlainObject(options))
             throw new ConfigurationError("configuration", "Reaction sync options must be an object")
@@ -976,6 +1021,9 @@ export function syncReactions<E = unknown>(
         cleanMessageId = resolvedMessageId
         if (options?.botUserId !== undefined && inputId(options.botUserId) === undefined)
             throw new ConfigurationError("configuration", "The botUserId option must be a valid decimal string")
+        if (options?.continueOnError !== undefined && typeof options.continueOnError !== "boolean")
+            throw new ConfigurationError("configuration", "The continueOnError option must be a boolean")
+        continueOnError = options?.continueOnError === true
         desired = prepareDesiredEmojis(emojis)
     } catch (error) {
         if (error instanceof ConfigurationError) return errAsync(error)
@@ -990,7 +1038,7 @@ export function syncReactions<E = unknown>(
     }
 
     return new ResultAsync(
-        (async (): Promise<Result<SyncReactionsResult, E | CancelledError | ConfigurationError>> => {
+        (async (): Promise<Result<SyncReactionsResult<E>, E | CancelledError | ConfigurationError>> => {
             if (options?.signal?.aborted) return err(new CancelledError())
             let summaries = options?.existing
             if (summaries === undefined && client.messages.fetch !== undefined) {
@@ -1000,6 +1048,7 @@ export function syncReactions<E = unknown>(
             }
             const botReactions = extractBotExistingReactions(summaries)
             const botUserId = options?.botUserId ?? client.users?.getSelf?.()?.id
+            const failed: SyncReactionFailure<E>[] = []
 
             const addRes = await applyDesiredReactions({
                 client,
@@ -1009,6 +1058,8 @@ export function syncReactions<E = unknown>(
                 botUserId,
                 options,
                 reqOptions,
+                continueOnError,
+                failed,
             })
             if (addRes.isErr()) return err(addRes.error)
 
@@ -1020,6 +1071,8 @@ export function syncReactions<E = unknown>(
                 botUserId,
                 options,
                 reqOptions,
+                continueOnError,
+                failed,
             })
             if (removeRes.isErr()) return err(removeRes.error)
 
@@ -1028,6 +1081,7 @@ export function syncReactions<E = unknown>(
                     added: Object.freeze(addRes.value.added),
                     removed: Object.freeze(removeRes.value),
                     existing: Object.freeze(addRes.value.existing),
+                    ...(continueOnError ? { failed: Object.freeze(failed) } : {}),
                 }),
             )
         })(),
@@ -1043,11 +1097,14 @@ function applyReactionsEffect<E>(input: {
     readonly botUserId: string | undefined
     readonly options: Omit<SyncReactionsOptions, "signal"> | undefined
     readonly reqOptions: ReactionRequestOptions
-}): Effect.Effect<SyncReactionsResult, E> {
-    const { client, target, desired, desiredKeys, botReactions, botUserId, options, reqOptions } = input
+    readonly continueOnError: boolean
+}): Effect.Effect<SyncReactionsResult<E>, E> {
+    const { client, target, desired, desiredKeys, botReactions, botUserId, options, reqOptions, continueOnError } =
+        input
     return Effect.gen(function* () {
         const added: string[] = []
         const existing: string[] = []
+        const failed: SyncReactionFailure<E>[] = []
         for (const entry of desired) {
             if (botReactions.has(entry.key)) {
                 existing.push(entry.key)
@@ -1057,7 +1114,10 @@ function applyReactionsEffect<E>(input: {
             const addOutcome = yield* Effect.result(client.messages.addReaction(target, entry.emoji, reqOptions))
             if (addOutcome._tag === "Failure") {
                 revokeReactionEchoOnDefiniteFailure(options?.echoSuppressor, echoKey, addOutcome.failure)
-                return yield* Effect.fail(addOutcome.failure)
+                if (!continueOnError || isReactionSyncAbortError(addOutcome.failure))
+                    return yield* Effect.fail(addOutcome.failure)
+                failed.push(Object.freeze({ key: entry.key, action: "add", error: addOutcome.failure }))
+                continue
             }
             added.push(entry.key)
         }
@@ -1071,7 +1131,10 @@ function applyReactionsEffect<E>(input: {
                 )
                 if (removeOutcome._tag === "Failure") {
                     revokeReactionEchoOnDefiniteFailure(options.echoSuppressor, echoKey, removeOutcome.failure)
-                    return yield* Effect.fail(removeOutcome.failure)
+                    if (!continueOnError || isReactionSyncAbortError(removeOutcome.failure))
+                        return yield* Effect.fail(removeOutcome.failure)
+                    failed.push(Object.freeze({ key, action: "remove", error: removeOutcome.failure }))
+                    continue
                 }
                 removed.push(key)
             }
@@ -1080,6 +1143,7 @@ function applyReactionsEffect<E>(input: {
             added: Object.freeze(added),
             removed: Object.freeze(removed),
             existing: Object.freeze(existing),
+            ...(continueOnError ? { failed: Object.freeze(failed) } : {}),
         })
     })
 }
@@ -1096,7 +1160,7 @@ export function syncReactionsEffect<E = unknown>(
     messageId: string,
     emojis: readonly ReactionEmojiInput[],
     options?: Omit<SyncReactionsOptions, "signal">,
-): Effect.Effect<SyncReactionsResult, E | ConfigurationError> {
+): Effect.Effect<SyncReactionsResult<E>, E | ConfigurationError> {
     return Effect.gen(function* () {
         if (options !== undefined && !record(options))
             return yield* Effect.fail(
@@ -1114,6 +1178,11 @@ export function syncReactionsEffect<E = unknown>(
             return yield* Effect.fail(
                 new ConfigurationError("configuration", "The botUserId option must be a valid decimal string"),
             )
+        if (options?.continueOnError !== undefined && typeof options.continueOnError !== "boolean")
+            return yield* Effect.fail(
+                new ConfigurationError("configuration", "The continueOnError option must be a boolean"),
+            )
+        const continueOnError = options?.continueOnError === true
         let desired: readonly NormalizedEmojiEntry[]
         try {
             desired = prepareDesiredEmojis(emojis)
@@ -1151,6 +1220,7 @@ export function syncReactionsEffect<E = unknown>(
             botUserId,
             options,
             reqOptions,
+            continueOnError,
         })
     })
 }
@@ -1743,8 +1813,9 @@ export function createReactionActionBar<E = unknown>(options: ReactionActionBarO
 
 function normalizeRadioOption(entry: ReactionEmojiInput | ReactionRadioOption): ReactionRadioSelection {
     if (record(entry) && "emoji" in entry) {
-        const normalized = normalizeReactionEntry(entry.emoji as ReactionEmojiInput)
-        const value = entry.value === undefined ? normalized.key : entry.value
+        const option = entry as ReactionRadioOption
+        const normalized = normalizeReactionEntry(option.emoji)
+        const value = option.value === undefined ? normalized.key : option.value
         if (typeof value !== "string")
             throw new ConfigurationError("configuration", "Reaction radio option value must be a string")
         return Object.freeze({ key: normalized.key, value, emoji: normalized.emoji })

@@ -385,11 +385,7 @@ function reason(error: unknown): string | undefined {
     return reasonFromReasons(reasons)
 }
 
-const permissionApiCodes: ReadonlySet<ApiErrorCode> = new Set([
-    "missingPermissions",
-    "missingAccess",
-    "twoFactorRequired",
-])
+const permissionApiCodes: ReadonlySet<ApiErrorCode> = new Set(["missingPermissions", "missingAccess"])
 
 /** Whether one error value represents a missing-permissions or missing-access rejection */
 function ownIsMissingPermissions(error: unknown, seen = new Set<object>(), depth = 0): boolean {
@@ -400,16 +396,22 @@ function ownIsMissingPermissions(error: unknown, seen = new Set<object>(), depth
     try {
         if (sdk instanceof ShardConnectionError) return ownIsMissingPermissions(sdk.failure, seen, depth + 1)
         const code = ownApiCode(sdk)
-        if (code !== undefined && permissionApiCodes.has(code)) return true
-        if (ownStatus(sdk) === 403) return true
-        return ownRequiredPermissions(sdk) !== undefined
+        if (code !== undefined) return permissionApiCodes.has(code)
+        if (ownRequiredPermissions(sdk) !== undefined) return true
+        return (
+            ownStatus(sdk) === 403 &&
+            sdk.details.providerCode === undefined &&
+            sdk.details.oauthError === undefined &&
+            sdk._tag !== "AttachmentDownloadError" &&
+            sdk._tag !== "OAuthOperationError"
+        )
     } catch {
         // allow-silent: A proxy of an SDK error whose properties reject reads does not match missing permissions
         return false
     }
 }
 
-/** Whether an SDK error or Effect Cause represents a missing-permissions, missing-access, two-factor or HTTP 403 rejection */
+/** Whether an SDK error or Effect Cause represents a missing-permissions, missing-access or bare HTTP 403 rejection */
 function isMissingPermissions(error: unknown): boolean {
     const reasons = causeOf(error)
     if (reasons === undefined) return ownIsMissingPermissions(error)
@@ -495,15 +497,31 @@ function inspect(error: unknown): ErrorSummary {
     const reasons = causeOf(error)
     if (reasons !== undefined) {
         let firstFailSdk: FluxerlyError | undefined
+        let firstDieSdk: FluxerlyError | undefined
         let hasDefectOrInterrupt = reasons.length === 0
         for (const item of reasons) {
             if (item._tag !== "Fail") {
                 hasDefectOrInterrupt = true
+                if (firstDieSdk === undefined && item._tag === "Die") firstDieSdk = sdkErrorOf(item.defect)
                 continue
             }
             const sdk = sdkErrorOf(item.error)
             if (firstFailSdk === undefined && sdk !== undefined) firstFailSdk = sdk
             if (!expectedSdkError(item.error)) hasDefectOrInterrupt = true
+        }
+        if (firstFailSdk === undefined && firstDieSdk !== undefined) {
+            const identity = ownTagAndCode(firstDieSdk)
+            return Object.freeze({
+                tag: identity.tag,
+                code: identity.code,
+                reason: ownReason(firstDieSdk),
+                outcome: undefined,
+                status: ownStatus(firstDieSdk),
+                apiCode: ownApiCode(firstDieSdk),
+                retryable: false,
+                retryAfterMs: undefined,
+                isDefect: true,
+            })
         }
         const identity = firstFailSdk === undefined ? { tag: undefined, code: undefined } : ownTagAndCode(firstFailSdk)
         return Object.freeze({
@@ -753,13 +771,16 @@ export interface ErrorTools {
     readonly status: (error: unknown) => number | undefined
     /** Return a frozen, PII-free structured summary of any error value or Effect Cause, containing only fixed tag, code,
      * reason, outcome, HTTP status, recognized API code, retryable flag, retry delay and defect flag with no free-text
-     * messages, hints or stack traces. Never throws
+     * messages, hints or stack traces. For an Effect Cause with no SDK failure reason, inspects the first SDK error
+     * defect for tag, code, reason, status and apiCode while keeping isDefect true, retryable false, outcome undefined
+     * and retryAfterMs undefined. Never throws
      */
     readonly inspect: (error: unknown) => ErrorSummary
     /** Whether the value is an SDK error or Effect Cause representing a permission or access refusal: Recognized API code
-     * `missingPermissions`, `missingAccess` or `twoFactorRequired`, HTTP status 403, or a local pre-dispatch refusal
-     * listing `requiredPermissions`. For an Effect Cause, returns true when any Fail reason matches, ignoring defects and
-     * interruptions. Never throws
+     * `missingPermissions` or `missingAccess`, a refusal listing `requiredPermissions`, or a bare HTTP 403 rejection
+     * without a Fluxer error code (excluding AttachmentDownloadError and OAuthOperationError). Non-permission rejections
+     * such as `twoFactorRequired`, `communicationDisabled` and `cannotSendMessagesToUser` return false. For an Effect
+     * Cause, returns true when any Fail reason matches, ignoring defects and interruptions. Never throws
      */
     readonly isMissingPermissions: (error: unknown) => boolean
     /** Whether the value is an SDK error or Effect Cause representing a rate limit: HTTP status 429, local

@@ -307,3 +307,43 @@ test("throws AssetUrlError for invalid targets and unsafe animation requests in 
         reason: "options",
     })
 })
+
+test("enforces the 128-character asset hash maximum and exposes non-throwing tryAssets", async () => {
+    const { Effect, Exit } = await import("effect")
+    const maxStaticHash = "a".repeat(128)
+    const maxAnimatedHash = `a_${"b".repeat(126)}`
+    const oversizedStaticHash = "a".repeat(129)
+    const oversizedAnimatedHash = `a_${"b".repeat(127)}`
+
+    expect(defaultApi.assets.avatar({ id: userId, avatar: maxStaticHash })).toBe(
+        `https://fluxerusercontent.com/avatars/${userId}/${maxStaticHash}.webp`,
+    )
+    expect(defaultApi.assets.avatar({ id: userId, avatar: maxAnimatedHash })).toBe(
+        `https://fluxerusercontent.com/avatars/${userId}/${maxAnimatedHash}.webp`,
+    )
+    for (const badHash of [oversizedStaticHash, oversizedAnimatedHash]) {
+        expect(thrown(() => defaultApi.assets.avatar({ id: userId, avatar: badHash }))).toMatchObject({
+            _tag: "AssetUrlError",
+            operation: "assets.avatar",
+            reason: "hash",
+            message: expect.stringContaining("128"),
+        })
+        const defaultResult = defaultApi.tryAssets.avatar({ id: userId, avatar: badHash })
+        expect(defaultResult.isErr()).toBe(true)
+        if (defaultResult.isErr()) {
+            expect(defaultResult.error).toBeInstanceOf(defaultApi.AssetUrlError)
+            expect(defaultResult.error.reason).toBe("hash")
+        }
+        const nativeExit = Effect.runSyncExit(native.tryAssets.avatar({ id: userId, avatar: badHash }))
+        expect(Exit.isFailure(nativeExit)).toBe(true)
+    }
+
+    const okDefault = defaultApi.tryAssets.avatar({ id: userId, avatar: maxStaticHash })
+    expect(okDefault.isOk()).toBe(true)
+    if (okDefault.isOk()) {
+        expect(okDefault.value).toBe(`https://fluxerusercontent.com/avatars/${userId}/${maxStaticHash}.webp`)
+    }
+    expect(Effect.runSync(native.tryAssets.avatar({ id: userId, avatar: maxStaticHash }))).toBe(
+        `https://fluxerusercontent.com/avatars/${userId}/${maxStaticHash}.webp`,
+    )
+})

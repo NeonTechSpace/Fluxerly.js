@@ -396,13 +396,18 @@ async function main() {
         expect(!sitemap.includes("/docs/nightly/"), "the sitemap must list only the newest version")
         const headers = await read("_headers")
         expect(
-            headers.includes("/docs/nightly/*") && headers.includes("X-Robots-Tag: noindex, nofollow"),
-            "another version's address must carry the noindex, nofollow header",
+            headers.includes("/docs/nightly/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow") &&
+                headers.includes(`/docs/${older}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow`),
+            "every non-newest version tree must carry the noindex, nofollow header",
         )
         const robots = await read("robots.txt")
         expect(
-            robots.includes("Disallow: /docs/nightly/") && robots.includes(`Disallow: /docs/${older}/`),
-            "robots.txt must disallow non-newest version trees",
+            !robots.includes("Disallow: /docs/nightly/") &&
+                !robots.includes(`Disallow: /docs/${older}/`) &&
+                !robots.includes("Disallow: /docs/latest/") &&
+                !robots.includes("Disallow: /docs/*.md") &&
+                !robots.includes("Disallow: /docs/*.txt"),
+            "robots.txt must keep versioned docs and Markdown files crawlable so search engines can observe noindex",
         )
         const olderPage = await read(`docs/${older}/commands/index.html`)
         expect(

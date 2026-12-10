@@ -25,6 +25,7 @@ import { rejectCheck } from "./decode/trace.js"
 /** Filters accept only known actions, while entries keep any action number, including one Fluxer adds later */
 const actionTypes = new Set<number>(Object.values(AuditLogActions))
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
+const strictNonNegativeInt = /^(?:0|[1-9][0-9]*)$/
 const actionType = (value: unknown): value is AuditLogActionType => typeof value === "number" && actionTypes.has(value)
 const nullableIdentifier = (value: unknown): value is string | null => value === null || identifier(value)
 
@@ -47,15 +48,17 @@ function changeValue(value: unknown): AuditLogChangeValue | undefined {
     if (!record(value)) return undefined
     // A forum or media channel change records default_reaction_emoji as an object of its two emoji fields
     if ("emoji_id" in value || "emoji_name" in value) return decodeForumDefaultReaction(value)
-    if (!Array.isArray(value.added) || !Array.isArray(value.removed)) return undefined
-    if (
-        !value.added.every((item) => typeof item === "string") ||
-        !value.removed.every((item) => typeof item === "string")
-    )
+    const hasAdded = value.added !== undefined
+    const hasRemoved = value.removed !== undefined
+    if (!hasAdded && !hasRemoved) return undefined
+    const added = hasAdded ? value.added : []
+    const removed = hasRemoved ? value.removed : []
+    if (!Array.isArray(added) || !Array.isArray(removed)) return undefined
+    if (!added.every((item) => typeof item === "string") || !removed.every((item) => typeof item === "string"))
         return undefined
     return Object.freeze({
-        added: Object.freeze([...value.added]),
-        removed: Object.freeze([...value.removed]),
+        added: Object.freeze([...added]),
+        removed: Object.freeze([...removed]),
     }) as AuditLogPermissionsDiff
 }
 
@@ -168,8 +171,27 @@ export function decodeAuditLogEntry(value: unknown): AuditLogEntry | undefined {
     ]) {
         const item = normalized[key]
         if (typeof item !== "string") continue
+        if (key === "type") {
+            const trimmed = item.trim()
+            if (trimmed === "") {
+                delete normalized[key]
+                continue
+            }
+            const lower = trimmed.toLowerCase()
+            if (lower === "role") {
+                normalized[key] = 0
+                continue
+            }
+            if (lower === "member") {
+                normalized[key] = 1
+                continue
+            }
+            const parsedType = strictNonNegativeInt.test(trimmed) ? Number(trimmed) : -1
+            normalized[key] = Number.isSafeInteger(parsedType) ? parsedType : -1
+            continue
+        }
         const parsed = Number(item)
-        if (Number.isNaN(parsed)) delete normalized[key]
+        if (Number.isNaN(parsed) && item.trim().toLowerCase() !== "nan") delete normalized[key]
         else normalized[key] = parsed
     }
     if (typeof normalized.temporary === "string") {

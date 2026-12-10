@@ -859,7 +859,7 @@ function extractSdkAssetContract(/** @type {string} */ source) {
 function verifyDomainConstantsMatrix(/** @type {any} */ contract, /** @type {any} */ exclusions) {
     const readSdk = (/** @type {string} */ rel) => parseTsConstants(readFileSync(resolve(sdkRoot, rel), "utf8")).values
     const sdkChannels = readSdk("src/channels.ts")
-    const sdkGuilds = readSdk("src/guilds.ts")
+    const sdkGuilds = { ...readSdk("src/internal/permissions-constants.ts"), ...readSdk("src/guilds.ts") }
     const sdkMessages = readSdk("src/messages.ts")
     const sdkAudit = readSdk("src/audit-logs.ts")
     const sdkUsers = readSdk("src/users.ts")
