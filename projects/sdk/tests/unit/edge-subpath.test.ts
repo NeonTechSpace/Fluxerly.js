@@ -256,6 +256,7 @@ describe("createEdgeOAuthClient", () => {
                         id: "900",
                         name: "Fluxer HQ",
                         icon: "icon_hash",
+                        owner_id: "42",
                         owner: true,
                         permissions: Permissions.Administrator.toString(),
                         features: ["ANIMATED_ICON"],
@@ -326,6 +327,7 @@ describe("createEdgeOAuthClient", () => {
         expect(guilds.ok).toBe(true)
         if (guilds.ok) {
             expect(guilds.data).toHaveLength(1)
+            expect(guilds.data[0]!.ownerId).toBe("42")
             expect(guilds.data[0]!.permissions).toBe(Permissions.Administrator)
         }
 
@@ -340,6 +342,48 @@ describe("createEdgeOAuthClient", () => {
         // Basic auth header uses UTF-8 base64 encoding matching Buffer.from("100:secrét-key").toString("base64")
         expect(requests[0]!.auth).toBe(`Basic ${Buffer.from("100:secrét-key", "utf8").toString("base64")}`)
         expect(requests[3]!.auth).toBe("Bearer acc_123")
+    })
+
+    test("fetchCurrentUserGuilds decodes Fluxer owner_id without boolean owner and rejects malformed owner_id", async () => {
+        const validClient = createEdgeOAuthClient({
+            clientId: "100",
+            fetch: async () =>
+                Response.json([
+                    {
+                        id: "901",
+                        name: "Owner ID Guild",
+                        icon: null,
+                        owner_id: "777",
+                        permissions: "40",
+                        features: [],
+                    },
+                ]),
+        })
+        const okResult = await validClient.fetchCurrentUserGuilds("acc_123")
+        expect(okResult.ok).toBe(true)
+        if (okResult.ok) {
+            expect(okResult.data[0]!.ownerId).toBe("777")
+            expect(okResult.data[0]!.owner).toBe(false)
+            expect(okResult.data[0]!.permissions).toBe(40n)
+        }
+
+        const invalidClient = createEdgeOAuthClient({
+            clientId: "100",
+            fetch: async () =>
+                Response.json([
+                    {
+                        id: "902",
+                        name: "Bad Owner Guild",
+                        icon: null,
+                        owner_id: "not-a-snowflake",
+                        permissions: "0",
+                        features: [],
+                    },
+                ]),
+        })
+        const badResult = await invalidClient.fetchCurrentUserGuilds("acc_123")
+        expect(badResult.ok).toBe(false)
+        if (!badResult.ok) expect(badResult.code).toBe("invalid_response")
     })
 })
 

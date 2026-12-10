@@ -472,7 +472,9 @@ export interface EdgeGuildSummary {
     readonly name: string
     /** Community icon hash, or null when unset */
     readonly icon: string | null
-    /** Whether the authenticated user owns this community */
+    /** Decimal user ID of the community owner from Fluxer's `owner_id` field, or null when omitted */
+    readonly ownerId: string | null
+    /** Whether the server explicitly reported boolean `owner: true` (compare `ownerId` against the current user ID on Fluxer) */
     readonly owner: boolean
     /** User's community permissions as an unsigned 64-bit bigint */
     readonly permissions: bigint
@@ -2141,6 +2143,7 @@ function decodeEdgeGuildSummaryList(value: unknown): readonly EdgeGuildSummary[]
     for (const item of value) {
         if (!record(item) || !identifier(item.id) || typeof item.name !== "string") return undefined
         if (item.icon !== null && item.icon !== undefined && typeof item.icon !== "string") return undefined
+        if (item.owner_id !== null && item.owner_id !== undefined && !identifier(item.owner_id)) return undefined
         if (!isDenseArrayOf(item.features, isString)) return undefined
         let permissions = 0n
         if (typeof item.permissions === "string" && /^\d+$/.test(item.permissions)) {
@@ -2157,6 +2160,7 @@ function decodeEdgeGuildSummaryList(value: unknown): readonly EdgeGuildSummary[]
                 id: item.id,
                 name: item.name,
                 icon: item.icon ?? null,
+                ownerId: identifier(item.owner_id) ? item.owner_id : null,
                 owner: item.owner === true,
                 permissions,
                 features: Object.freeze([...(item.features as string[])]),
