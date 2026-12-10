@@ -13,7 +13,7 @@
 
 /docs/peek.json
   Cache-Control: public, max-age=300, stale-while-revalidate=86400
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /playground/
   Link: </fonts/jetbrains-mono.woff2>; rel=preload; as=font; type=font/woff2; crossorigin
@@ -30,7 +30,7 @@
 
 /playground/ts-manifest.json
   Cache-Control: public, max-age=0, must-revalidate
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /playground/ts-*.js
   Cache-Control: public, max-age=31536000, immutable
@@ -40,6 +40,7 @@
 
 /pagefind/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  X-Robots-Tag: noindex, nofollow
 
 /favicon*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
@@ -54,31 +55,31 @@
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
 /404
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /404.html
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /deployment.json
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /api/*
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /llms.txt
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /llms-full.txt
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /SKILL.md
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /docs/*.md
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /docs/*.txt
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow
 
 /4889a7c8908f587d9229d40b7b5b75e0.txt
-  X-Robots-Tag: noindex
+  X-Robots-Tag: noindex, nofollow

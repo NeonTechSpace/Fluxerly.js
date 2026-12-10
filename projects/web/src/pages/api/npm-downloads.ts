@@ -8,7 +8,7 @@ export function GET() {
     return new Response(JSON.stringify(snapshot), {
         headers: {
             "content-type": "application/json",
-            "x-robots-tag": "noindex",
+            "x-robots-tag": "noindex, nofollow",
             "x-content-type-options": "nosniff",
             "referrer-policy": "strict-origin-when-cross-origin",
         },

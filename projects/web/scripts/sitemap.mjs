@@ -53,6 +53,7 @@ const apiModulePrefixes = {
         "projects/sdk/src/api/effect/stages.ts",
         "projects/sdk/src/api/effect/voice.ts",
     ],
+    "channels-and-threads": ["projects/sdk/src/channels.ts"],
     "client-and-lifecycle": [
         "projects/sdk/src/client.ts",
         "projects/sdk/src/bot-runner.ts",
@@ -195,6 +196,16 @@ const apiModulePrefixes = {
     fluxertestclient: ["projects/sdk/src/effect-testing.ts", "projects/sdk/src/internal/testing/"],
 }
 
+const subpathEntryPrefixes = {
+    core: ["projects/sdk/src/core.ts"],
+    edge: ["projects/sdk/src/edge.ts"],
+    preflight: ["projects/sdk/src/preflight.ts"],
+    panels: ["projects/sdk/src/panels.ts"],
+    bulk: ["projects/sdk/src/bulk.ts"],
+    health: ["projects/sdk/src/health.ts"],
+    otel: ["projects/sdk/src/otel.ts"],
+}
+
 const featureSnippetsCache = new Map()
 
 function featurePagePrefixes(slug) {
@@ -217,13 +228,20 @@ function featurePagePrefixes(slug) {
     return prefixes
 }
 
-function apiRoutePrefixes(clean) {
+export function apiRoutePrefixes(clean) {
     if (clean === "docs/api") {
         return [
             "projects/sdk/src/index.ts",
             "projects/sdk/src/effect.ts",
             "projects/sdk/src/testing.ts",
             "projects/sdk/src/effect-testing.ts",
+            "projects/sdk/src/core.ts",
+            "projects/sdk/src/edge.ts",
+            "projects/sdk/src/preflight.ts",
+            "projects/sdk/src/panels.ts",
+            "projects/sdk/src/bulk.ts",
+            "projects/sdk/src/health.ts",
+            "projects/sdk/src/otel.ts",
         ]
     }
     if (clean === "docs/api/endpoints") {
@@ -245,7 +263,24 @@ function apiRoutePrefixes(clean) {
         if (entry === "effect") return ["projects/sdk/src/effect.ts", "projects/sdk/src/api/effect/"]
         if (entry === "testing") return ["projects/sdk/src/testing.ts", "projects/sdk/src/internal/testing/"]
         if (entry === "effect-testing") return ["projects/sdk/src/effect-testing.ts", "projects/sdk/src/internal/testing/"]
+        if (entry in subpathEntryPrefixes) return subpathEntryPrefixes[entry]
         return ["projects/sdk/src/"]
+    }
+    if (entry === "core" && page.toLowerCase() === "builders-and-formatting") {
+        return [
+            "projects/sdk/src/core.ts",
+            "projects/sdk/src/assets.ts",
+            "projects/sdk/src/builders.ts",
+            "projects/sdk/src/embeds.ts",
+            "projects/sdk/src/colors.ts",
+            "projects/sdk/src/text.ts",
+            "projects/sdk/src/internal/markdown.ts",
+            "projects/sdk/src/internal/cards.ts",
+            "projects/sdk/src/internal/timestamp-styles.ts",
+        ]
+    }
+    if (entry in subpathEntryPrefixes && entry !== "core") {
+        return subpathEntryPrefixes[entry]
     }
     const mapped = apiModulePrefixes[page.toLowerCase()]
     if (mapped) {

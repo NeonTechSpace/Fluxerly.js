@@ -70,7 +70,7 @@ const retryMs = 15 * 60 * 1000
 const staleAtHeader = "x-stale-at"
 
 const baseHeaders = {
-    "x-robots-tag": "noindex",
+    "x-robots-tag": "noindex, nofollow",
     "x-content-type-options": "nosniff",
     "referrer-policy": "strict-origin-when-cross-origin",
 }

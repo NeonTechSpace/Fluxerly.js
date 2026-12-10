@@ -1,4 +1,5 @@
 ---
+import { getEntry } from "astro:content"
 import { ArrowRightIcon } from "../../../lib/icons-ssr"
 import { iconSrc, type IconName } from "../../../lib/art"
 // The reference landing: the public entry points, then the task index and the code catalogue. An entry point's import
@@ -8,7 +9,14 @@ import Docs from "../../../layouts/Docs.astro"
 import Code from "../../../components/docs/Code.astro"
 import Heading from "../../../components/docs/reference/Heading.astro"
 import Md from "../../../components/docs/reference/Md.astro"
-import { codesUrl, endpointsUrl, model, referenceUrl, tasksUrl, type TocItem } from "../../../lib/reference"
+import { isExcludedFromSearch } from "../../../lib/index-policy.mjs"
+import { codesUrl, endpointsUrl, model, referenceUrl, tasksUrl, type Entry, type TocItem } from "../../../lib/reference"
+
+const hasEdgeGuide = Boolean(await getEntry("guides", "edge-and-dashboards"))
+const entryHref = (entry: Entry) =>
+    isExcludedFromSearch(entry.url)
+        ? (entry.categories.find((category) => !isExcludedFromSearch(category.url))?.url ?? entry.url)
+        : entry.url
 
 const toc: TocItem[] = [
     ...model.entries.map((entry) => ({ depth: 2 as const, text: entry.title, id: entry.key })),
@@ -49,11 +57,19 @@ const entryIcons: Record<string, IconName> = {
                     <Md md={entry.doc.summary} entry={entry.key} class="ref-summary" />
                     <Md md={entry.doc.examples?.[0]} entry={entry.key} class="ref-example" />
                     <p class="ref-more">
-                        <a class="prose-link go-link" href={entry.url}>
+                        <a class="prose-link go-link" href={entryHref(entry)}>
                             Browse {entry.title}
                             <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
                         </a>
                     </p>
+                    {entry.key === "edge" && hasEdgeGuide && (
+                        <p class="ref-more">
+                            <a class="prose-link go-link" href="/docs/edge-and-dashboards/">
+                                Read the Edge and Dashboards Guide
+                                <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
+                            </a>
+                        </p>
+                    )}
                 </section>
             ))
         }

@@ -400,14 +400,31 @@ async function main() {
                 headers.includes(`/docs/${older}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow`),
             "every non-newest version tree must carry the noindex, nofollow header",
         )
-        const robots = await read("robots.txt")
+        const headerRuleCount = headers.split(/\r?\n/).filter((line) => line.startsWith("/")).length
         expect(
-            !robots.includes("Disallow: /docs/nightly/") &&
-                !robots.includes(`Disallow: /docs/${older}/`) &&
-                !robots.includes("Disallow: /docs/latest/") &&
-                !robots.includes("Disallow: /docs/*.md") &&
-                !robots.includes("Disallow: /docs/*.txt"),
-            "robots.txt must keep versioned docs and Markdown files crawlable so search engines can observe noindex",
+            headerRuleCount <= 100,
+            `built _headers must stay within Cloudflare's 100-rule limit (got ${headerRuleCount})`,
+        )
+        const robots = await read("robots.txt")
+        const robotDisallows = robots
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => /^disallow:/i.test(line))
+            .map((line) => line.replace(/^disallow:\s*/i, ""))
+            .sort()
+        expect(
+            JSON.stringify(robotDisallows) ===
+                JSON.stringify([
+                    "/api/",
+                    "/cdn-cgi/",
+                    "/deployment.json",
+                    "/docs/*/pagefind/",
+                    "/docs/*/peek.json",
+                    "/docs/peek.json",
+                    "/pagefind/",
+                    "/playground/ts-manifest.json",
+                ]),
+            `robots.txt must keep versioned docs, 404 and Markdown files crawlable (got ${JSON.stringify(robotDisallows)})`,
         )
         const olderPage = await read(`docs/${older}/commands/index.html`)
         expect(
@@ -457,9 +474,13 @@ async function main() {
         )
         // npm's deprecation shows in every version's menu and on the deprecated version's own pages, and nowhere else
         const menuEntry = (page, version) =>
-            new RegExp(`data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</(?:a|button)>`).exec(
+            new RegExp(`<button\\b[^>]*data-docs-version="/docs/${version.replaceAll(".", "\\.")}/"[^>]*>[\\s\\S]*?</button>`).exec(
                 page,
             )?.[0] ?? ""
+        expect(
+            !/<a\b[^>]*data-docs-version="\/docs\/(?:nightly|\d+\.)/i.test(newest),
+            "older and nightly version menu entries must stay <button> controls, never crawlable <a> links",
+        )
         expect(
             menuEntry(newest, older).includes("version-deprecated") &&
                 menuEntry(other, older).includes("version-deprecated"),
@@ -574,31 +595,40 @@ async function main() {
             ) && !/\]\(\/docs\//.test(await read("docs/nightly/llms-full.txt")),
             "guide links must be full addresses to Markdown",
         )
-        // Each guide names its Markdown in its head, in its own version. Pages with no Markdown don't
+        // Each guide offers a Copy as Markdown button in its own version without emitting HTML alternate links that pull search crawlers into .md or llms.txt trees
         expect(
-            newest.includes('<link rel="alternate" type="text/markdown" href="/docs/commands.md"'),
-            "the newest version's guides must name their Markdown",
+            newest.includes('data-copy-markdown="/docs/commands.md"'),
+            "the newest version's guides must offer Copy as Markdown for their own Markdown route",
         )
         expect(
-            other.includes('<link rel="alternate" type="text/markdown" href="/docs/nightly/commands.md"'),
-            "another version's guides must name their own Markdown",
+            other.includes('data-copy-markdown="/docs/nightly/commands.md"'),
+            "another version's guides must offer Copy as Markdown for their own versioned Markdown route",
+        )
+        const hasAlternateCrawlLink = (html) =>
+            [...html.matchAll(/<link\b([^>]*)>/gi)].some(([, attrs]) => {
+                const rel = /\brel=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs ?? "")
+                const href = /\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs ?? "")
+                const relVal = (rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? "").toLowerCase().split(/\s+/)
+                const hrefVal = href?.[1] ?? href?.[2] ?? href?.[3] ?? ""
+                return relVal.includes("alternate") && /(?:llms|\.md|\.txt)(?:[?#]|$)/i.test(hrefVal)
+            })
+        expect(
+            !hasAlternateCrawlLink(newest) && !hasAlternateCrawlLink(other) && !hasAlternateCrawlLink(await read("index.html")),
+            "HTML pages must not emit rel=alternate links to Markdown or llms.txt regardless of attribute order",
         )
         expect(
             !(await read("docs/changelog/index.html")).includes("data-copy-markdown"),
             "a page with no Markdown must not offer to copy it",
         )
-        // Every docs page leads to its version's index for AI tools, in its head for tools and in its menu for anyone reading the page as text
+        // Every docs page links its version's AI index in its menu with rel="nofollow" and never emits head alternate links
         for (const [name, page] of [
             ["another version's guide", other],
             ["another version's reference page", await read("docs/nightly/api/index.html")],
         ]) {
+            expect(!hasAlternateCrawlLink(page), `${name} must not emit a head rel=alternate link to llms.txt or Markdown`)
             expect(
-                /<link rel="alternate" type="text\/plain" href="\/docs\/nightly\/llms\.txt"/.test(page),
-                `${name} must name its version's llms.txt in its head`,
-            )
-            expect(
-                /<a [^>]*href="\/docs\/nightly\/llms\.txt"/.test(page),
-                `${name} must link its version's llms.txt in its menu`,
+                /<a [^>]*href="\/docs\/nightly\/llms\.txt"[^>]*rel="nofollow"/.test(page),
+                `${name} must link its version's llms.txt in its menu with rel="nofollow"`,
             )
         }
         expect(!index.includes("nightly/llms.txt"), "a version's llms.txt must not list itself")

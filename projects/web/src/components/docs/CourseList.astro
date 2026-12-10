@@ -20,7 +20,7 @@ const words = (title: string) => (title.includes(" ") ? [title] : title.split(/(
             <li>
                 <a
                     href={item.href}
-                    rel={/\.(?:txt|md)$/i.test(item.href) || isExcludedFromSearch(item.href) ? "nofollow" : undefined}
+                    rel={isExcludedFromSearch(item.href) ? "nofollow" : undefined}
                     aria-current={item.current ? "page" : undefined}
                     data-course-link
                 >

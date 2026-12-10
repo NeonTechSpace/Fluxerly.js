@@ -646,7 +646,7 @@ describe("worker entry routing", () => {
         const apiRes = await handleWorkerRequest(new Request("https://fluxerly.test/api/npm-downloads?v=1"), { ASSETS: assets, NPM_DOWNLOADS: kv }, ctx)
         await settle()
         assert.equal(apiRes.status, 200)
-        assert.equal(apiRes.headers.get("x-robots-tag"), "noindex")
+        assert.equal(apiRes.headers.get("x-robots-tag"), "noindex, nofollow")
         assert.equal(apiRes.headers.get("x-content-type-options"), "nosniff")
         assert.equal(apiRes.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
         assert.deepEqual(forwarded, [])

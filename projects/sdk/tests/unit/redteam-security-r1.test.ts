@@ -448,14 +448,14 @@ describe("R1-B4: Redact stream_key and invite_code secrets in routeTemplate and 
             transport: {
                 fetch: async (target) => {
                     if (target === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                    return new Response(JSON.stringify({ retry_after: 0.5, global: false }), {
+                    return new Response(JSON.stringify({ retry_after: 2, global: false }), {
                         status: 429,
                         headers: {
-                            "retry-after": "0.5",
+                            "retry-after": "2",
                             "x-ratelimit-bucket": inviteBucketHash,
                             "x-ratelimit-limit": "5",
                             "x-ratelimit-remaining": "0",
-                            "x-ratelimit-reset-after": "0.5",
+                            "x-ratelimit-reset-after": "2",
                         },
                     })
                 },
@@ -479,7 +479,7 @@ describe("R1-B4: Redact stream_key and invite_code secrets in routeTemplate and 
         await settle(host2.instance.resolve())
 
         const limited = await expectErr(
-            host1.rest.request({ method: "GET", path: `/invites/${inviteSecret}`, timeoutMs: 100 }),
+            host1.rest.request({ method: "GET", path: `/invites/${inviteSecret}`, timeoutMs: 400 }),
         )
         expect(limited).toMatchObject({ reason: "rateLimit" })
         await vi.waitFor(async () => {
@@ -489,7 +489,7 @@ describe("R1-B4: Redact stream_key and invite_code secrets in routeTemplate and 
 
         // Same invite code is paused on host2 without hitting Fluxer
         const pausedSame = await expectErr(
-            host2.rest.request({ method: "GET", path: `/invites/${inviteSecret}`, timeoutMs: 100 }),
+            host2.rest.request({ method: "GET", path: `/invites/${inviteSecret}`, timeoutMs: 400 }),
         )
         expect(pausedSame).toMatchObject({ reason: "rateLimit", outcome: "notDispatched" })
         expect(host2Calls).toBe(0)

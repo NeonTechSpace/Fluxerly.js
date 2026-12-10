@@ -37,16 +37,16 @@ import { experienceKey } from "../lib/experience"
         rules.textContent = JSON.stringify({
             prerender: [
                 {
-                    where: { selector_matches: 'a[href^="/docs/"]:not([href$=".md"]):not([href$=".txt"])' },
+                    where: { selector_matches: 'a[href^="/docs/"]:not([href$=".md"]):not([href$=".txt"]):not([rel~="nofollow"])' },
                     eagerness: "moderate",
                 },
             ],
             prefetch: [
                 {
-                    where: { selector_matches: 'a[href^="/"]:not([href^="//"]):not([href^="/api/"]):not([href$=".md"]):not([href$=".txt"])' },
+                    where: { selector_matches: 'a[href^="/"]:not([href^="//"]):not([href^="/api/"]):not([href$=".md"]):not([href$=".txt"]):not([rel~="nofollow"])' },
                     eagerness: "moderate",
                 },
-                { where: { selector_matches: ".pager-link" }, eagerness: "moderate" },
+                { where: { selector_matches: '.pager-link:not([rel~="nofollow"])' }, eagerness: "moderate" },
             ],
         })
         document.head.append(rules)

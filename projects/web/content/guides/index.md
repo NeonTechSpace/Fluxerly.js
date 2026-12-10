@@ -84,9 +84,11 @@ Prepare a bot to stay online unattended across restarts, traffic spikes and comm
 
 ## API reference
 
-The [API reference](/docs/api/) covers every exported function, class, option and error across all four package entry points:
+The [API reference](/docs/api/) covers every exported function, class, option and error across the default, Effect, testing and focused subpath entry points:
 
 - [`Client` reference](/docs/api/js-ts/client/): Explore every namespace on the default client, or browse [methods by task](/docs/api/tasks/)
+- [Edge workers, dashboards and previews](/docs/edge-and-dashboards/): Use zero-dependency [core builders and formatting](/docs/api/core/builders-and-formatting/) and Fetch-only [edge REST, OAuth and webhook clients](/docs/api/edge/edge/) in Workers, Convex and browsers
+- Focused bot helpers: Plan capability invites with [permission preflight](/docs/api/preflight/roles-and-permissions/), sync persistent [interactive panels](/docs/api/panels/messages/), run [safe bulk permission updates](/docs/api/bulk/roles-and-permissions/), expose [health probes](/docs/api/health/logging-and-diagnostics/) and export [OpenTelemetry metrics](/docs/api/otel/logging-and-diagnostics/)
 - [Fluxer endpoints](/docs/api/endpoints/): Match any bot HTTP route to its Fluxerly method or typed `client.rest.call` fallback
 - [Error and log codes](/docs/codes/): Search every stable error code, failure reason and structured log record, or paste a log line to match it
 

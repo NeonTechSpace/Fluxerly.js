@@ -20,7 +20,7 @@ test("public IndexNow key file matches configured key and carries a noindex head
     assert.match(keyFile, /^[a-f0-9]{32}$/)
 
     const headers = readFileSync(new URL("../public/_headers", import.meta.url), "utf8")
-    assert.ok(headers.includes(`/${indexNowKey}.txt\n  X-Robots-Tag: noindex`))
+    assert.ok(headers.includes(`/${indexNowKey}.txt\n  X-Robots-Tag: noindex, nofollow`))
 })
 
 test("parseSitemapUrls keeps unique same-origin URLs and rejects empty sitemaps", () => {

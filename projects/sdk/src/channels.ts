@@ -1209,7 +1209,7 @@ export type ChannelOperationFailure = ChannelOperationError | ClientClosedError
  * One category and its sorted child channels returned by groupChannelsByCategory, or the top-level and orphaned
  * uncategorized channels when `category` is null
  *
- * @category Channels and threads
+ * @category Channels
  */
 export interface ChannelCategoryGroup {
     /** Owning category channel, or null for top-level channels and orphaned children whose parentId is not in the supplied list */
@@ -1293,7 +1293,7 @@ function compareChannelSortKeys(
  * The input array is not mutated.
  * Throws ChannelOperationError channels.sort/input when channels is not an array or contains a malformed channel
  *
- * @category Channels and threads
+ * @category Channels
  */
 export function sortChannels<T extends GuildChannel>(channels: readonly T[]): readonly T[] {
     if (!Array.isArray(channels))
@@ -1316,7 +1316,7 @@ export function sortChannels<T extends GuildChannel>(channels: readonly T[]): re
  * Throws ChannelOperationError channels.groupByCategory/input when channels is not an array or contains a malformed
  * channel
  *
- * @category Channels and threads
+ * @category Channels
  */
 export function groupChannelsByCategory(channels: readonly GuildChannel[]): readonly ChannelCategoryGroup[] {
     if (!Array.isArray(channels))

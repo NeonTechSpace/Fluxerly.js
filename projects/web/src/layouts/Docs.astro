@@ -330,13 +330,15 @@ const hasVersionMenu = allVersions.length > 1 || nightlyMatchesStable
 // The Fluxer commit this version's docs were checked against, from its own endpoint map
 const fluxerPin = fluxerPinOf(endpoints.source)
 
-// Marks internal links to noindexed docs stubs (error classes, Effect twins, changelog) with rel="nofollow"
-// so indexable pages keep clean crawl paths while humans and in-site navigation still reach every page
+// Marks internal links to excluded routes (error stubs, Effect twins, subpath hubs, changelog, .md/.txt)
+// with rel="nofollow" so indexable pages keep clean crawl paths while humans still reach every page
 const addNofollowToExcluded = (html: string) =>
-    html.replace(/<a\b[^>]*\bhref="(\/docs\/[^"]+)"[^>]*>/gi, (tag, href: string) => {
+    html.replace(/<a\b[^>]*\bhref=(["'])([^"']+)\1[^>]*>/gi, (tag, _quote: string, href: string) => {
+        if (/^(?:#|mailto:|tel:|javascript:)/i.test(href)) return tag
+        if (/^https?:\/\//i.test(href) && !/^https?:\/\/fluxerly\.neontechspace\.com(?:\/|$)/i.test(href)) return tag
         if (!isExcludedFromSearch(href)) return tag
-        if (/\brel="[^"]*"/i.test(tag)) {
-            return tag.replace(/\brel="([^"]*)"/i, (attr, value: string) => (/\bnofollow\b/i.test(value) ? attr : `rel="${value ? `${value} ` : ""}nofollow"`))
+        if (/\brel=(["'])[^"']*\1/i.test(tag)) {
+            return tag.replace(/\brel=(["'])([^"']*)\1/i, (attr, q: string, value: string) => (/\bnofollow\b/i.test(value) ? attr : `rel=${q}${value ? `${value} ` : ""}nofollow${q}`))
         }
         return tag.replace(/^<a\b/i, '<a rel="nofollow"')
     })
@@ -371,12 +373,14 @@ const metaDescription =
               toc.filter((item) => item.depth === 2).map((item) => item.text),
           )
 const noindex = isExcludedFromSearch(current)
+// Keep visible breadcrumbs and JSON-LD BreadcrumbList aligned without emitting excluded noindex URLs from indexable pages
+const visibleCrumbs = noindex ? (crumbs ?? []) : (crumbs ?? []).filter((crumb) => !isExcludedFromSearch(crumb.href))
 // The trail search engines show above a result: Docs, the reference's own steps where it has them, then this page
 // An outline entry, with the heading it sits under for screen readers where one is given
 const outlineHtml = (item: TocItem) => `${item.under ? `<span class="sr-only">${item.under.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`)} </span>` : ""}${identifierHtml(item.text)}`
 const trail = breadcrumbs([
     { name: "Docs", path: "/docs/" },
-    ...(crumbs ?? []).map((crumb) => ({ name: crumb.title, path: crumb.href })),
+    ...visibleCrumbs.map((crumb) => ({ name: crumb.title, path: crumb.href })),
     ...(slug === "index" ? [] : [{ name: title, path: current }]),
 ])
 const faqSource = slug === "faq" ? guides.find((guide) => guide.slug === "faq")?.source : undefined
@@ -404,8 +408,6 @@ const graph =
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <Seo title={pageTitle} description={metaDescription} noindex={noindex} type={slug === "index" ? "website" : "article"} graph={graph} />
-        {markdownUrl && <link rel="alternate" type="text/markdown" href={markdownUrl} title="This page as Markdown" />}
-        <link rel="alternate" type="text/plain" href={`${docsBase}llms.txt`} title="Docs index for AI tools" />
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
         <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
         <!-- The package manager and code language chosen earlier apply before the first paint -->
@@ -638,10 +640,10 @@ const graph =
                     {searchTerms?.length ? <span hidden data-pagefind-meta="search[data-search]" data-search={searchTerms.join(", ")} /> : null}
                     {aliases.map((term) => <span hidden data-pagefind-filter="alias[data-alias]" data-alias={aliasKey(term)} />)}
                     {
-                        crumbs?.length ? (
+                        visibleCrumbs.length ? (
                             <nav class="crumbs" aria-label="Breadcrumbs" data-pagefind-ignore>
                                 <a href="/docs/">Docs</a>
-                                {crumbs.map((crumb) => (
+                                {visibleCrumbs.map((crumb) => (
                                     <a href={crumb.href} rel={isExcludedFromSearch(crumb.href) ? "nofollow" : undefined}>
                                         {crumb.title}
                                     </a>
